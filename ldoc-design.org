@@ -1,0 +1,411 @@
+:PROPERTIES:
+:ID:       7ccd9926-cd0d-4940-b984-e266ea5c65bb
+:END:
+#+title: ldoc: design notes
+
+This is the next generation of [[https://lilac.funloop.org][lilac.funloop.org]]. It is a static site
+generator for ~.ldoc~ ("lilac document") files, written in Rust.
+
+Each point below carries a status:
+
+  - *[decided]* :: settled by the author
+
+  - *[proposed]* :: working proposal, open to change
+
+  - *[open]* :: undecided
+
+* Goals and non-goals
+
+  - *[decided]* Extreme performance is the primary design constraint. The
+    inspiration is the mold linker (phase-parallel design, minimal serial work).
+
+  - *[decided]* No incremental compilation. Rebuild everything from scratch on
+    every run, in the spirit of Jai. Speed must come from design, not caching.
+
+  - *[decided]* No Orgmode compatibility.
+
+  - *[decided]* Output is HTML only: one ~.html~ file per ~.ldoc~ file.
+
+  - *[decided]* Built-in formatter for ~.ldoc~.
+
+  - *[decided]* Stable IDs for documents and headings. Links target IDs, and
+    backlinks come from a graph of links.
+
+  - *[decided]* Math and bibliography citations, via third-party OSS components.
+
+  - *[decided]* Literate programming: code chunks in ~.ldoc~ are tangled out to
+    real source files (including test cases) for compilation.
+
+  - *[decided]* Implementation language: Rust.
+
+  - Focus area: technical documentation.
+
+** Performance budget *[proposed]*
+
+  - Set a concrete target early, for example 10k docs (50 MB) of text in under
+    100 ms with a warm cache.
+
+  - The expected bottlenecks are process startup, filesystem I/O and heavy
+    dependencies (math, citations, highlighting), not parsing.
+
+  - Build a synthetic corpus generator on day one. Track wall time per phase in
+    CI.
+
+* Build pipeline *[proposed]*
+
+The phases are separated by barriers. Every phase except global resolve runs in
+parallel, one file at a time.
+
+  1) *Discover*: walk directories in parallel.
+
+  2) *Read*: mmap or read each file.
+
+  3) *Parse*: one linear scan per file, files in parallel. Each thread gets its
+     own arena.
+
+  4) *Global resolve*: the only serial-ish phase, so keep it tiny. It does the
+     following:
+
+       - build the ID table and intern IDs to dense ~u32~
+
+       - detect duplicate IDs
+
+       - resolve links and report dangling ones
+
+       - resolve tangle chunk references and detect cycles
+
+  5) *Graph*: build backlinks by transposing the ~(src, dst)~ edge list into
+     compressed sparse row (CSR) form with a parallel counting sort. Record the
+     span of text around each link during parsing, for backlink previews.
+
+  6) *Render*: one HTML file per document, in parallel.
+
+  7) *Write*: HTML and tangled sources. *Only write files whose bytes changed.*
+     This keeps mtimes stable for rsync and deploys, and stops cargo from
+     rebuilding all tangled code.
+
+** Data layout and memory
+
+  - Use per-thread arena or bump allocators (for example ~bumpalo~).
+
+  - Store nodes in flat arrays with ~u32~ indices; no ~Rc<RefCell<…>>~ trees.
+
+  - Keep strings as slices into the source buffer.
+
+  - At exit, skip freeing memory: ~std::mem::forget~ or ~Box::leak~ the big
+    structures, or ~std::process::exit~ after flushing all writers. Rust's
+    automatic ~Drop~ would otherwise deallocate millions of objects one by one
+    for no benefit. Do this only in the CLI entry point; library code stays
+    idiomatic.
+
+  - A long-running mode (LSP, watch) must free memory between rebuilds: drop
+    the arenas after each one.
+
+** Determinism
+
+Sort diagnostics and outputs by file index so parallel builds give identical
+output.
+
+** Rendering
+
+  - Templates are compiled into the binary; there is no runtime template engine.
+
+  - Write into pre-sized byte buffers with fast HTML escaping. Avoid ~format!~
+    in hot loops.
+
+* IDs
+
+  - *[decided]* 128 bits, purely random (not UUIDv4 or UUIDv7: no version bits, no time
+    ordering), encoded in base62.
+
+  - *[proposed]* Always exactly 22 characters, zero-padded. Fixed width gives
+    one canonical spelling and lets the lexer read an ID without scanning.
+    Reject 22-character strings whose value overflows 128 bits.
+
+  - *[proposed]* Generate IDs in the formatter from the OS CSPRNG (the
+    ~getrandom~ crate).
+
+  - *[proposed]* Parse to ~u128~ at once. Because the bits are uniformly random,
+    a hash table can use the low 64 bits as the hash directly (no SipHash).
+    Then intern to a dense ~u32~ for the graph.
+
+  - *[proposed]* Don't use IDs as output filenames: base62 is case-sensitive,
+    and macOS and Windows filesystems are not. Name each output file after its
+    source path, and use IDs only in fragments and link targets.
+
+  - *[proposed]* Prefix IDs in HTML (~id="h-…"~) so CSS selectors and
+    ~querySelector~ never see an ID that starts with a digit.
+
+  - *[open]* Does the formatter add IDs to every heading, or only when a heading
+    is first linked to?
+
+  - Alternatives considered: 64-bit IDs (11 characters) would be enough for one
+    site. Crockford base32 (26 characters, case-insensitive) would avoid
+    filesystem case problems.
+
+* Syntax *[proposed]*
+
+** Parsing model
+
+  - One linear scan per file. Parallelism comes from having many files.
+
+  - Per-file scanning runs at hundreds of MB/s, so splitting single files across
+    threads is not needed for a personal or technical-docs site.
+
+  - Block kind is decided at the start of each line, with no backtracking.
+
+  - One lossless parser, shared by the compiler and the formatter. The formatter
+    is parse, then print the canonical form. Fuzz it for round-trip and
+    idempotency.
+
+** Draft
+
+[[ldoc-draft-syntax]] shows what an ~.ldoc~ file could look like.
+
+#+name: ldoc-draft-syntax
+#+caption: Draft ~.ldoc~ syntax.
+#+begin_src txt
+= Lilac design notes ^3fK9aLm2QxZ8vR1tB7nYc0
+:date 2026-11-03
+:tags design rust
+
+Plain lines form paragraphs. A blank line ends one.
+Links go by ID: {link 7Hq2pXw9LmA4cE6tR0zK1s}, or with text:
+{link 7Hq2pXw9LmA4cE6tR0zK1s the parser section}.
+
+== Parsing ^7Hq2pXw9LmA4cE6tR0zK1s
+
+- unordered item
+  continuation, indented to the content column
+  - nested item, exactly 2 spaces per level
++ ordered item (number generated)
+
+Inline math {m e^{i\pi} + 1 = 0}, a citation {cite knuth1984},
+*bold*, _italic_, `code`.
+
+\begin{code}[rust]
+fn main() { println!("hi"); }
+\end{code}
+
+\begin{math}
+\sum_{k=1}^{n} k = \frac{n(n+1)}{2}
+\end{math}
+
+\begin{aside}
+Normal ldoc markup, *nesting* allowed.
+\end{aside}
+
+> quoted text
+
+| col a | col b |
+| 1     | 2     |
+
+; comment, not rendered
+#+end_src
+
+** Line starts
+
+The first byte of a line decides what kind of line it is, as listed in
+[[tbl:ldoc-line-starts]].
+
+#+name: tbl:ldoc-line-starts
+#+caption: Meaning of each line start.
+| Start                 | Meaning                                              |
+|-----------------------+------------------------------------------------------|
+| ~=~                     | Heading; the number of ~=~ is the level                |
+| ~:~                     | Document metadata at the top of the file             |
+| ~-~ or ~+~             | Unordered or ordered list item                       |
+| ~>~                     | Quote                                                |
+| \vert{}               | Table row                                            |
+| ~;~                     | Comment                                              |
+| ~\begin~ or ~\end~      | Environment delimiters (only at the start of a line) |
+| backslash             | Escape: the rest of the line is paragraph text       |
+| anything else         | Paragraph text                                       |
+
+** Headings and document identity
+
+  - The single ~=~ heading is the document title. Its ID is the document's ID.
+
+  - An ID sits at the end of a heading line as ~ ^~ plus 22 characters, so the
+    parser finds it by checking the last 24 bytes of the line.
+
+  - IDs are globally unique, so links need no document prefix.
+
+  - A link with no text displays the target heading's title, filled in during
+    global resolve.
+
+** Environments (TeX-style begin and end)
+
+  - ~\begin~ and ~\end~ are recognised only at the start of a line.
+
+  - *Verbatim* environments (~code~, ~math~): the body is raw bytes up to the
+    matching ~\end{name}~ at the start of a line. Finding it is a single
+    memchr-driven scan.
+
+  - *Structural* environments (~aside~, ~quote~, ~figure~, …): they nest and
+    contain ldoc markup. The parser keeps a small stack for them.
+
+  - Collision escape: an optional delimiter label, for example
+    ~\begin{code}[rust]{x}~ … ~\end{code}{x}~.
+
+  - Error recovery: an unclosed structural environment is reported and
+    recovered at the next heading. Verbatim environments can't recover this way,
+    since their content can contain anything.
+
+** Inline syntax
+
+  - There are only five special bytes: ~{~, ~*~, ~_~, ~`~, and backslash. The
+    lexer can find them with a SIMD or table scan.
+
+  - Rich inline elements use one braced form, ~{tag content}~: ~link~, ~m~
+    (math), ~cite~, and new tags later without new syntax.
+
+  - Braces nest by counting balance, which also works for TeX inside ~{m …}~.
+
+  - Emphasis rules are strict:
+
+      - an opener must be followed by a non-space
+
+      - the closer must be in the same paragraph
+
+      - the same kind of emphasis doesn't nest
+
+      - no emphasis inside words
+
+      - do not copy Markdown's "flanking" rules
+
+** Open syntax questions
+
+  - *[open]* Does the formatter reflow paragraphs, or leave line breaks alone (or
+    use one sentence per line)? Leaving them alone gives cleaner diffs and a
+    simpler formatter.
+
+  - *[open]* Final heading marker and ID marker characters.
+
+* Technical-documentation features
+
+These are borrowed from AsciiDoc.
+
+  - *Take*:
+
+      - admonitions (note, tip, important, warning, caution)
+
+      - block titles and captions, with automatic numbering of figures, tables
+        and examples (a cheap pass per document)
+
+      - code callouts (~<1>~ markers explained in a list below the block)
+
+      - cross-references whose text comes from the target title (already covered
+        by ID links)
+
+      - footnotes, table of contents, section numbering
+
+      - rich tables
+
+  - *Avoid*: AsciiDoc's substitution model, where ordered passes of attribute,
+    quote and macro replacement run over the text. Resolve everything in one
+    parse into a tree.
+
+  - *Avoid or restrict*: doc-to-doc includes and conditionals. They create
+    dependencies between documents and branching at build time.
+
+** Includes
+
+  - *[proposed]* Include files that aren't ldoc as verbatim content, selected by
+    tag regions (~tag::name[]~ and ~end::name[]~) rather than line ranges, which
+    silently break when the file changes.
+
+      - Remove the tag markers and the common indentation.
+
+      - A missing tag is a hard build error.
+
+      - This is a leaf read: it adds no dependencies between documents and never
+        touches the ID graph.
+
+      - Mostly needed for code that isn't literate (existing libraries,
+        third-party examples), since literate programming covers testing doc
+        examples.
+
+  - *[proposed]* Data includes: render a CSV or JSON file as a table. Good for
+    generated reference material (CLI help, config options, error codes).
+
+  - *[decided in principle]* ldoc never runs external programs. Generators run
+    before the build (make, just, CI) and write files that ldoc reads. The
+    build is a pure function of files on disk.
+
+  - *[open]* Reusing ldoc content in several places. If added at all:
+
+      - a separate fragment file type (for example ~.ldocf~)
+
+      - no IDs inside fragments, since including one twice would duplicate IDs
+
+      - fragments can't include other fragments
+
+      - simple parameters only, no conditionals
+
+      - or skip the feature and link to one canonical page instead
+
+* Literate programming and tangling
+
+  - *[decided]* Code chunks in ~.ldoc~ are tangled into real source files,
+    including tests, and compiled and tested by external tooling (cargo, CI).
+
+  - *[proposed]* Chunks form a second graph:
+
+      - named chunks reference each other (Noweb-style)
+
+      - give each chunk an ID
+
+      - resolve references in the global resolve phase
+
+      - detect cycles and undefined references
+
+      - define the order when a chunk is defined in several places
+
+      - render "defined in" and "used in" links both ways in the HTML
+
+  - *[proposed]* Source maps: Rust has no ~#line~ directive. Tangle out a map
+    from each generated line to its ~.ldoc~ file and line, plus a tool or editor
+    integration that rewrites compiler diagnostics. Plan this from day one.
+
+  - *[proposed]* Only write tangled files whose bytes changed, so cargo doesn't
+    rebuild everything.
+
+  - *[proposed]* Chunk attributes that hide or collapse a chunk in the HTML
+    (tests, imports, ~mod~ boilerplate) while still tangling it.
+
+  - *[open]* How a chunk declares its target file path. What happens when two
+    documents target the same file: an error, or an explicit, ordered append.
+
+* Heavy dependencies
+
+  - *Math*: avoid KaTeX through Node, since process startup alone would exceed
+    the build budget. Browsers now render MathML natively. Convert TeX to
+    MathML in Rust (candidate crates: ~pulldown-latex~, ~latex2mathml~).
+
+  - *Citations*: ~hayagriva~ (Typst's crate): BibLaTeX and CSL in Rust. Parse
+    the ~.bib~ file once per build.
+
+  - *Syntax highlighting*: syntect's startup cost and per-line regex matching
+    are a risk. Evaluate tree-sitter or a simpler highlighter.
+
+  - *[open]* Allow a cache keyed only on content, for expensive dependency
+    output only? It conflicts with "from scratch every time". Default: no cache;
+    measure first.
+
+* Tooling
+
+  - Writing raw IDs into links by hand is impractical, so an LSP or editor
+    plugin is likely needed (completion, go to definition, backlinks).
+
+  - A full build should take tens of milliseconds, so the LSP can simply rebuild
+    everything on each change. That's a payoff of the no-incremental design.
+
+* Settle first
+
+  1) Grammar and ID syntax, including whether the formatter adds IDs. These are
+     expensive to change later.
+
+  2) Tangle semantics: chunk naming, target files, source maps.
+
+  3) The cache question for math and highlighting output.
