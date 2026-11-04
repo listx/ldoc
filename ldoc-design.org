@@ -41,6 +41,9 @@ Each point below carries a status:
   - Focus area: technical documentation.
 
 ** Performance budget *[proposed]*
+:PROPERTIES:
+:ID:       de231490-9e72-46e0-9484-519db307ca87
+:END:
 
   - Set a concrete target early, for example 10k docs (50 MB) of text in under
     100 ms with a warm cache.
@@ -52,6 +55,9 @@ Each point below carries a status:
     CI.
 
 * Build pipeline *[proposed]*
+:PROPERTIES:
+:ID:       ee484328-482e-42a4-af5d-edfd97464a1b
+:END:
 
 The phases are separated by barriers. Every phase except global resolve runs in
 parallel, one file at a time.
@@ -74,6 +80,9 @@ parallel, one file at a time.
 
        - resolve tangle chunk references and detect cycles
 
+       - mold suggests parallelizing this phase too; see [[id:feaeff28-1336-4a9a-bdaf-cce1860d656c][Pass structure]] and
+         [[id:324d71b9-4e30-4fb0-8b9a-a072a4cead6e][Name resolution without locks]]
+
   5) *Graph*: build backlinks by transposing the ~(src, dst)~ edge list into
      compressed sparse row (CSR) form with a parallel counting sort. Record the
      span of text around each link during parsing, for backlink previews.
@@ -85,8 +94,14 @@ parallel, one file at a time.
      rebuilding all tangled code.
 
 ** Data layout and memory
+:PROPERTIES:
+:ID:       27223b5e-c290-4388-935b-b67ac28126a0
+:END:
 
   - Use per-thread arena or bump allocators (for example ~bumpalo~).
+
+      - mold found its bump allocator slower than mimalloc; see
+        [[id:cfcf2fc2-3b64-408f-a7b5-63673491eb93][System-level]]
 
   - Store nodes in flat arrays with ~u32~ indices; no ~Rc<RefCell<…>>~ trees.
 
@@ -362,6 +377,8 @@ These are borrowed from AsciiDoc.
 
       - define the order when a chunk is defined in several places
 
+          - proposed answer: forbid it; see [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]]
+
       - render "defined in" and "used in" links both ways in the HTML
 
   - *[proposed]* Source maps: Rust has no ~#line~ directive. Tangle out a map
@@ -377,7 +394,13 @@ These are borrowed from AsciiDoc.
   - *[open]* How a chunk declares its target file path. What happens when two
     documents target the same file: an error, or an explicit, ordered append.
 
+      - proposed answer for the second question: an error; see
+        [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]]
+
 * Heavy dependencies
+:PROPERTIES:
+:ID:       d83bee37-e573-4cf9-8698-025030e58e4a
+:END:
 
   - *Math*: avoid KaTeX through Node, since process startup alone would exceed
     the build budget. Browsers now render MathML natively. Convert TeX to
@@ -400,6 +423,382 @@ These are borrowed from AsciiDoc.
 
   - A full build should take tens of milliseconds, so the LSP can simply rebuild
     everything on each change. That's a payoff of the no-incremental design.
+
+* Lessons from mold *[proposed]*
+:PROPERTIES:
+:ID:       2283c6dd-c1f3-4788-850b-b07f0a575e3f
+:END:
+
+These ideas come from Rui Ueyama's paper on the mold linker ([[https://arxiv.org/abs/2608.23228][arXiv:2608.23228]]).
+A linker has the same shape as ldoc: read many inputs, resolve names across
+them, write many outputs. mold is 2.4 to 16 times faster than lld, and the
+paper's ablation study shows that no single pass explains the gap. The speedup
+comes from leaving no serial work anywhere.
+
+** Pass structure
+:PROPERTIES:
+:ID:       feaeff28-1336-4a9a-bdaf-cce1860d656c
+:END:
+
+  - Run passes one at a time, and parallelize inside each pass with parallel-for
+    loops over homogeneous arrays (files, cells, links, chunks). Don't overlap
+    phases with a task graph. gold tried that: its tasks serialized on their
+    dependency chains, and it ships with threads off by default. The barrier
+    design of the [[id:ee484328-482e-42a4-af5d-edfd97464a1b][build pipeline]] already follows this.
+
+  - Parallelize every pass, global resolve included. By Amdahl's law the serial
+    remainder caps the speedup. In mold's ablation, serializing even the build-ID
+    pass, about 2% of the run time, added 62% to the link time.
+
+  - Parallelism per file leaves a serial tail, because the biggest file finishes
+    last. Lilac's own ~parse.org~ is about 40% of Lilac's Org text. After
+    parsing, split work per cell or per chunk instead of per file, with a
+    runtime that supports nested parallel-for (rayon's work stealing does).
+    lld lost time this way: it can't nest parallel loops, so one large output
+    section ran on a single thread.
+
+  - Run outputs that nothing else consumes alongside other passes. mold builds
+    its GDB index concurrently for this reason. For ldoc that means a search
+    index, sitemap or feed can run next to rendering.
+
+** Name resolution without locks
+:PROPERTIES:
+:ID:       324d71b9-4e30-4fb0-8b9a-a072a4cead6e
+:END:
+
+  - Parse every file fully before resolving any names. mold's key decision was
+    to separate these two steps, which older linkers interleave.
+
+  - Intern names without a shared concurrent map: during parsing, bin each name
+    by hash into a thread-local buffer, then deduplicate each bin on its own.
+    This applies to IDs, chunk names, citation keys, glossary terms and tangle
+    paths.
+
+  - Detect duplicates as an ownership claim: each definition tries to install
+    itself as the owner with a compare-and-swap, and the lowest (file index,
+    offset) wins, so the outcome doesn't depend on thread timing. The losers
+    become duplicate-ID diagnostics.
+
+  - Record monotonic facts as relaxed atomic flags that only ever get set:
+    "this heading is linked to", "this chunk is referenced", "this
+    bibliography entry is cited", "this glossary term is used". Then collect the
+    flagged items in one cheap pass, the way mold builds its GOT and PLT.
+
+  - Size hash tables up front. mold estimates the number of distinct strings
+    with HyperLogLog to avoid resizing. ldoc can do better, because each parsed
+    file can report exact counts.
+
+  - Mark reachability with a parallel worklist, like mold's garbage-collection
+    mark phase: chunks reachable from root chunks, and documents reachable from
+    the root index. A named chunk that never reaches a file is dead code in a
+    literate program, so report it. Orphan documents get a warning too, with an
+    explicit opt-out, because Lilac leaves its design docs out of the site tree
+    on purpose.
+
+** Order-insensitive semantics
+:PROPERTIES:
+:ID:       16424c47-34b9-4c09-9184-9d236bcd55ad
+:END:
+
+mold could parallelize symbol resolution only because it made archive order
+irrelevant: it accepts ~-start-group~ and ~-end-group~ but ignores them. The
+paper argues that linkers are hard to parallelize because they inherited
+order-sensitive semantics with no specification, so any change in outcome
+counts as a bug. ldoc has no compatibility to keep, so it can rule this out from
+the start: no document's meaning may depend on the order in which files are
+listed or processed. In practice:
+
+  - One name, one chunk. There is no implicit concatenation of chunks that share
+    a name. Lilac already forbids it, because it also hides the order and leaves
+    pieces unnamed.
+
+  - Two documents that tangle to the same file is an error. Lilac checks for
+    duplicate tangle paths within and across documents.
+
+** No fixed points
+
+lld creates range-extension thunks by rescanning until nothing changes. mold
+does it in one linear scan, arranged so that a later decision can never undo an
+earlier one. ldoc should likewise avoid passes that iterate to converge. For
+example, a link with no text shows the target heading's title, which global
+resolve fills in. If that title itself contains a link without text, filling it
+in would need a fixed point and could cycle. Lilac's rule avoids this: strip the
+links out of any title used as link text. It does this for backlinks, so that
+HTML never gets nested ~<a>~ tags.
+
+** Determinism
+
+Each parallel step either uses commutative operations (atomic flags) or is
+followed by a sort into a canonical order. Apply this to everything that has an
+order: diagnostics, backlink lists, glossaries, the named-cells index, the list
+of tangled files and the search index. The same inputs and the same version
+give a bit-identical site.
+
+** System-level
+:PROPERTIES:
+:ID:       cfcf2fc2-3b64-408f-a7b5-63673491eb93
+:END:
+
+  - Allocator: mimalloc made mold 1.3 times faster than glibc malloc. mold's own
+    bump allocator, which never frees, was *slower* than mimalloc and used 2%
+    more memory. So start with mimalloc as the global allocator, use arenas only
+    where they make lifetimes simpler, and measure both.
+
+  - Compact references: mold uses 32-bit offsets instead of 64-bit pointers,
+    which halves the size of every cross-reference. The ~u32~ indices in the
+    [[id:27223b5e-c290-4388-935b-b67ac28126a0][data layout and memory]] section already do this.
+
+  - Exit cost: mold drops its file mappings in parallel before exiting. It also
+    forks, so that the parent process can return to the build system as soon as
+    the outputs are closed, while the child tears down in the background. That
+    saved 10%. With ~std::process::exit~ after leaking, little teardown is left,
+    so measure before adding a fork.
+
+  - Writing outputs: mold overwrites outputs in place to reuse their inodes.
+    ldoc writes many small files, where atomic visibility matters more: write to
+    a temporary file and rename it, so that a reader (live-reload server,
+    browser) never sees half a page. Lilac's ~serve~ has to poll each HTML file
+    until it stops changing because ~weave~ doesn't do this. Combine this with
+    skipping files whose bytes didn't change.
+
+  - Content hashes: mold computes its build ID as a BLAKE3 Merkle tree over 4
+    MiB blocks, in parallel. ldoc can use BLAKE3 to fingerprint asset names
+    (CSS, JS) for cache busting.
+
+  - Thread count: mold stops getting faster at 32 threads, because DRAM random
+    access saturates, so it caps itself there. For a small site, starting a
+    thread pool may cost more than it saves, so choose the thread count from
+    the input size and allow overriding it.
+
+** Measurement
+:PROPERTIES:
+:ID:       b4f3e9a9-c353-4ec5-a12e-03c69e5fd5e2
+:END:
+
+Copy mold's evaluation method from day one, alongside the [[id:de231490-9e72-46e0-9484-519db307ca87][Performance budget]]:
+
+  - built-in timers for each pass (mold and lld both have them, and the paper's
+    per-pass comparison comes from them)
+
+  - an ablation flag that forces any single pass to run serially, to show what
+    each parallelization buys
+
+  - a scaling curve from 1 thread up, with both wall time and CPU time (mold
+    uses 73% more CPU time at 32 threads for a 13.5 times speedup)
+
+  - peak memory (maximum resident set size)
+
+  - the median of 5 runs after 1 warmup run, with inputs in the page cache
+
+  - a real corpus besides the synthetic one: Lilac's own documents (about 36k
+    lines of Org in 13 files), converted to ldoc, with Lilac's run time as the
+    baseline
+
+* Feature inventory from Lilac *[proposed]*
+:PROPERTIES:
+:ID:       2652baa3-52dd-4581-8cf0-581176909edb
+:END:
+
+This is what Lilac (the Haskell tool that reads Org) supports today, gathered
+from its own Org sources. The syntax will differ; this is the feature set ldoc
+should either cover or consciously drop.
+
+** Documents, IDs and links
+
+  - Every document has an ID. A heading gets one only when something needs to
+    link to it. Named blocks, figures, tables and equations are addressed by
+    their name under the ID of the nearest heading that has one, or else under
+    the document's ID.
+
+  - Link targets: documents, headings, named blocks, figures, tables, equations,
+    line labels, footnotes, URLs, and local files (which must exist). Bare URLs
+    in prose become links too.
+
+  - A broken link fails the build wherever prose can occur, including footnotes,
+    glossary definitions and captions. Lilac once missed these places, so test
+    every container.
+
+  - Every link gets a sequential number, so that it has a unique HTML ID and a
+    backlink can point at the exact link instead of the whole paragraph
+    ("precise backlinks"). Lilac added this late, and its release notes call its
+    link representation a design flaw that touched every part of the pipeline.
+    ldoc should have a global link table (source document, cell, link number,
+    target) from day one, and derive the backlink graph from it.
+
+  - Anchors are readable: a heading's anchor combines its section number and
+    title, and a paragraph's anchor uses its cell number.
+
+** Content
+
+  - Headings: numbered sections (1.2.3), a maximum depth set per document, and
+    no skipped levels.
+
+  - Lists: ordered and unordered, strict indentation, limited depth (can be
+    raised), and mistakes are errors.
+
+  - Glossary terms: a definition can span several cells; terms don't nest; a
+    list level is either all terms or none; terms are unique per document. A
+    command prints a sorted glossary of one document or the whole site, with
+    links back to where each term is defined.
+
+  - Footnotes: defined in a single group per document, numbered and ordered by
+    first reference, matched one-to-one with their references, and linked back
+    to where they are referenced.
+
+  - Admonitions (Lilac's "rich blocks"): note and warning get their own styles,
+    and unknown kinds are drawn plainly. They can hold any cell except
+    headings, and don't nest.
+
+  - Figures: numbered, with a caption that allows inline markup, optional width
+    and height, and an image file that must exist.
+
+  - Tables: numbered, with a caption, column groups drawn with thick and thin
+    rules, alignment per column, numeric cells aligned right, hidden rows, and a
+    header that stays in view while scrolling.
+
+  - Math: numbered and unnumbered display equations, inline math, and named
+    equations as link targets. Lilac uses MathJax; ldoc plans MathML (see
+    [[id:d83bee37-e573-4cf9-8698-025030e58e4a][Heavy dependencies]]).
+
+  - Citations: a CSL style per document with a project default, several
+    bibliography files plus a project default, a prefix, suffix and locator for
+    each cite, "author in the text" and "no author" variants, and a
+    bibliography of only the works actually cited. All citations in a document
+    go through the citation processor together, so that numeric styles number
+    them correctly.
+
+  - Plain blocks: example, quote, verse, and comments that aren't rendered.
+
+  - Commands that generate content: print the bibliography, print the glossary.
+
+** Literate programming
+
+  - Named chunks, root chunks that name a tangle path, and references across
+    documents.
+
+  - Text before a reference on the same line, whether indentation or a prefix
+    such as a comment marker, is repeated on every expanded line, and nested
+    prefixes add up.
+
+  - A blank line goes between consecutive references that each sit on their own
+    line, but not after a reference embedded in a line. Lilac's backlog wants a
+    switch for this per chunk and per document.
+
+  - A shebang header for scripts. Lilac doesn't set the executable bit.
+
+  - Line labels: named lines inside a chunk that prose can link to. They are
+    numbered when rendered, and stripped when tangled unless asked to stay.
+
+  - A per-chunk switch that shows reference syntax literally instead of
+    expanding it.
+
+  - Collapsed chunks that expand on click, for code that shouldn't dominate the
+    page, such as code that draws a figure.
+
+  - Checks: cycles (found with strongly connected components, each cycle
+    reported once), undefined references, duplicate tangle paths within and
+    across documents, and unique names and line labels per document.
+
+  - Tangling only writes files that changed, and trims trailing spaces.
+
+  - Lint: list the files tracked by Git that no chunk produces, minus configured
+    exceptions.
+
+  - Each rendered chunk shows its name and tangle path, "used in" links that
+    land on the exact reference, and its other metadata behind a button.
+
+  - Syntax highlighting keeps references and line labels as links. Lilac swaps
+    them for NUL bytes, highlights the text, then splices the links back in. An
+    unknown language falls back to escaped plain text.
+
+** Site
+
+  - One HTML page per document, mirroring the source paths. The output directory
+    and a root-relative prefix are configurable.
+
+  - The CSS and JS are built into the binary, which writes them out. An option
+    makes every asset local (no CDN), and raw HTML can be injected into
+    ~<head>~.
+
+  - Project settings: name, homepage, repository link and version.
+
+  - A navbar with breadcrumbs, which link to parent index pages and truncate on
+    narrow screens.
+
+  - A site-contents tree built from per-directory index files, with the root
+    shown as the introduction and only the current branch expanded. A
+    page-contents list that highlights the visible section and its ancestors as
+    the reader scrolls.
+
+  - At the bottom of each page: backlinks from other documents (grouped by
+    document, most links first), the files tangled from this page, and an index
+    of named things.
+
+  - Self-link anchors on headings, chunks and glossary terms, and an icon on
+    external links.
+
+  - A mobile layout with a sidebar toggle, and a print stylesheet.
+
+  - Script behaviors: in-page links go into the browser history, the page only
+    scrolls if the target isn't already visible, and backlinks open in popups.
+
+** Tooling
+
+  - ~serve~ with live reload: each open page tells the server its path over a
+    WebSocket, file events are debounced per path, and the scroll position
+    survives the reload.
+
+  - ~init~ generates a starter project.
+
+  - Parser settings per document (maximum heading and list depth).
+
+  - A version string derived from Git.
+
+** Lilac's backlog
+
+Ideas that Lilac has listed but not built:
+
+  - a copy button on chunks, and tabs that group alternative chunks (for
+    example one per platform)
+
+  - user CSS, color themes and fonts
+
+  - collapsible sidebars, and a configurable content width
+
+  - keyboard navigation between cells
+
+  - a "raw view" of a chunk that shows whitespace and code points
+
+  - expiring claims: mark statements such as "as of 2026" with a date, and warn
+    once they go stale
+
+  - inline comments attached to a cell, shown on hover
+
+  - source maps as a separate location file, simple enough for a shell script
+    to apply, because compiler errors must still be translatable when the tool
+    itself is broken
+
+  - turning commit hashes written in Git's reference format into links
+
+  - stricter options for the site-contents tree (an index file in every
+    directory)
+
+  - performance benchmarks
+
+** Lessons from Lilac's design
+
+  - Cells form a flat list with explicit start and end markers for lists and
+    glossaries, instead of a tree, so rendering is a stateless linear walk.
+    Lilac rejected designs that needed state while weaving. This fits the flat
+    arrays in [[id:27223b5e-c290-4388-935b-b67ac28126a0][Data layout and memory]].
+
+  - Lilac's JSON archives were also meant for other viewers to read. ldoc has
+    no intermediate files, but a debug command that dumps the resolved model
+    would serve the same purpose.
+
+  - Lilac builds itself, so it needs a way back when a change breaks its own
+    build: tangle with a known-good binary, and restore the tangled files from
+    Git. If ldoc is written in ldoc, it needs the same.
 
 * Settle first
 
