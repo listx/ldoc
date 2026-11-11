@@ -151,8 +151,7 @@ output.
   - *[proposed]* Prefix IDs in HTML (~id="h-…"~) so CSS selectors and
     ~querySelector~ never see an ID that starts with a digit.
 
-  - *[open]* Does the formatter add IDs to every heading, or only when a heading
-    is first linked to?
+  - *[decided]* The formatter adds IDs to every heading.
 
   - Alternatives considered: 64-bit IDs (11 characters) would be enough for one
     site. Crockford base32 (26 characters, case-insensitive) would avoid
@@ -172,6 +171,8 @@ output.
   - One lossless parser, shared by the compiler and the formatter. The formatter
     is parse, then print the canonical form. Fuzz it for round-trip and
     idempotency.
+
+  - *[decided]* The formatter reflows paragraphs.
 
 ** Draft
 
@@ -225,24 +226,25 @@ The first byte of a line decides what kind of line it is, as listed in
 
 #+name: tbl:ldoc-line-starts
 #+caption: Meaning of each line start.
-| Start                 | Meaning                                              |
-|-----------------------+------------------------------------------------------|
-| ~=~                     | Heading; the number of ~=~ is the level                |
-| ~:~                     | Document metadata at the top of the file             |
-| ~-~ or ~+~             | Unordered or ordered list item                       |
-| ~>~                     | Quote                                                |
-| \vert{}               | Table row                                            |
-| ~;~                     | Comment                                              |
-| ~\begin~ or ~\end~      | Environment delimiters (only at the start of a line) |
-| backslash             | Escape: the rest of the line is paragraph text       |
-| anything else         | Paragraph text                                       |
+| Start          | Meaning                                                |
+|----------------+--------------------------------------------------------|
+| ~=~              | Heading; the number of ~=~ is the level                  |
+| ~^~              | Heading ID for the heading immediately above this line |
+| ~:~              | Document metadata at the top of the file               |
+| ~-~ or ~+~         | Unordered or ordered list item                         |
+| ~>~              | Quote                                                  |
+| \vert{}        | Table row                                              |
+| ~;~              | Comment                                                |
+| ~\begin~ or ~\end~ | Environment delimiters (only at the start of a line)   |
+| backslash      | Escape: the rest of the line is paragraph text         |
+| anything else  | Paragraph text                                         |
 
 ** Headings and document identity
 
   - The single ~=~ heading is the document title. Its ID is the document's ID.
 
-  - An ID sits at the end of a heading line as ~ ^~ plus 22 characters, so the
-    parser finds it by checking the last 24 bytes of the line.
+  - An ID sits at its own line immediately after the end of a heading line. It
+    starts with ~^~ plus 22 characters.
 
   - IDs are globally unique, so links need no document prefix.
 
@@ -288,14 +290,6 @@ The first byte of a line decides what kind of line it is, as listed in
       - no emphasis inside words
 
       - do not copy Markdown's "flanking" rules
-
-** Open syntax questions
-
-  - *[open]* Does the formatter reflow paragraphs, or leave line breaks alone (or
-    use one sentence per line)? Leaving them alone gives cleaner diffs and a
-    simpler formatter.
-
-  - *[open]* Final heading marker and ID marker characters.
 
 * Technical-documentation features
 
@@ -348,17 +342,16 @@ These are borrowed from AsciiDoc.
     before the build (make, just, CI) and write files that ldoc reads. The
     build is a pure function of files on disk.
 
-  - *[open]* Reusing ldoc content in several places. If added at all:
+  - *[decided in principle]* Reusing ldoc content in several places:
 
-      - a separate fragment file type (for example ~.ldocf~)
+      - uses the same block structure as for code snippets, but with ~ldoc~ as the syntax
 
       - no IDs inside fragments, since including one twice would duplicate IDs
 
-      - fragments can't include other fragments
+      - fragments can include other fragments, as long as they don't form a
+        cycle, just like for code chunks (Noweb-style)
 
       - simple parameters only, no conditionals
-
-      - or skip the feature and link to one canonical page instead
 
 ** Tabbed alternatives *[proposed]*
 :PROPERTIES:
@@ -442,7 +435,7 @@ cargo install ldoc
   - Accessibility: render the standard tab pattern (a tab list with arrow-key
     navigation), not a set of buttons.
 
-  - *[open]* Inline variants: short phrases in the shared prose that change
+  - *[decided]* Nod inline variants: short phrases in the shared prose that change
     with the selected tab, such as a file extension or a command name. They
     are still a render-time choice, but they make the prose harder to read in
     source. Leave them out until a real document needs them.
@@ -478,11 +471,9 @@ cargo install ldoc
   - *[proposed]* Chunk attributes that hide or collapse a chunk in the HTML
     (tests, imports, ~mod~ boilerplate) while still tangling it.
 
-  - *[open]* How a chunk declares its target file path. What happens when two
-    documents target the same file: an error, or an explicit, ordered append.
-
-      - proposed answer for the second question: an error; see
-        [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]]
+  - *[decided]* A chunk declares its target file path by simply stating the
+    relative path from the root of the repo (just like existing lilac). When two
+    documents target the same file, this causes an error.
 
 * Heavy dependencies
 :PROPERTIES:
@@ -499,9 +490,9 @@ cargo install ldoc
   - *Syntax highlighting*: syntect's startup cost and per-line regex matching
     are a risk. Evaluate tree-sitter or a simpler highlighter.
 
-  - *[open]* Allow a cache keyed only on content, for expensive dependency
-    output only? It conflicts with "from scratch every time". Default: no cache;
-    measure first.
+  - *[decided]* No caching (keyed only on content), even for expensive
+    dependencies, because it conflicts with "from scratch every time". If heavy
+    dependencies become problematic in practice, we can think about caching.
 
 * Tooling
 
