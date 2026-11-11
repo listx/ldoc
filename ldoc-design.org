@@ -3,8 +3,10 @@
 :END:
 #+title: ldoc: design notes
 
-This is the next generation of [[https://lilac.funloop.org][lilac.funloop.org]]. It is a static site
-generator for ~.ldoc~ ("lilac document") files, written in Rust.
+This is the next generation of [[https://lilac.funloop.org][lilac.funloop.org]]. It is a literate programming
+tool and a static site generator for ~.ldoc~ ("lilac document") files, written
+in Rust. From one set of documents it produces two things: source files
+(/tangling/) and a website (/weaving/).
 
 Each point below carries a status:
 
@@ -14,13 +16,120 @@ Each point below carries a status:
 
   - *[open]* :: undecided
 
+  - *[challenged]* :: settled earlier, but the design review recommends
+    revisiting it; the reasons are given where the tag appears
+
+This is the second revision of these notes. The first revision was reviewed from
+the point of view of a compiler engineer, and the findings are listed in
+[[id:b084c62f-b12a-41e5-9263-1f4761fa355e][Review of the first draft]]. The decisions that are still needed are gathered
+in [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][Key choices]], the speed estimates are in [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]], and the
+order of work is in the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
+
+* Terms used in this document
+:PROPERTIES:
+:ID:       be4bdb3e-18ef-48b2-bc36-43c33d58e720
+:END:
+
+The rest of the document uses some compiler and operating-system vocabulary.
+Each term is explained here once, in plain words.
+
+  - tangle :: To copy the code chunks out of the documents and assemble them
+    into real source files that a compiler can read.
+
+  - weave :: To turn the documents into pages for people to read. For ldoc that
+    means HTML.
+
+  - chunk :: A named piece of code inside a document. A chunk can mention other
+    chunks by name, and tangling replaces each mention with that chunk's text.
+
+  - transclusion :: Showing the same piece of content in more than one place
+    without copying it by hand. The content is written once, and other places
+    refer to it.
+
+  - pass :: One complete sweep over the data that does one job, such as "parse
+    every file" or "resolve every link". A compiler is a list of passes that run
+    one after another.
+
+  - barrier :: The point between two passes where the first one has completely
+    finished. After a barrier, the results of the earlier pass are never changed
+    again, so the next pass can read them from many threads without any locking.
+
+  - parse :: To read text and work out its structure: this line is a heading,
+    these lines form a paragraph, this part of the paragraph is a link.
+
+  - intermediate representation (IR) :: The data structure the parser produces
+    and later passes work on. It holds the same information as the text, in a
+    form that is fast for a program to walk over.
+
+  - span :: A way to point at a piece of source text without copying it: which
+    file, the offset where the piece starts, and its length.
+
+  - hash table :: A data structure that finds a value by its key (for example a
+    heading by its ID) in roughly constant time, however many keys there are.
+
+  - intern :: To replace each distinct name with a small number, so that two
+    names can be compared by comparing two numbers instead of two strings.
+
+  - arena :: A large block of memory from which many small objects are handed
+    out one after another. Nothing is freed until the whole block is thrown away
+    at once.
+
+  - core and thread :: A core is a part of the processor that can run one
+    stream of instructions. A thread is one such stream. A machine with 8 cores
+    can do 8 things at the same moment, but only if the program splits its work
+    into at least 8 independent pieces.
+
+  - parallel-for :: A loop whose iterations are handed out to several threads.
+    It only works if the iterations don't interfere with each other.
+
+  - compare-and-swap (CAS) :: A processor instruction that changes a value only
+    if it still has the value you expect. Threads use it to coordinate without
+    locks. It is powerful, and easy to get subtly wrong.
+
+  - Amdahl's law :: If part of a job can't be split across cores, that part
+    limits the total speedup. A job that is 10% serial can never be more than 10
+    times faster, however many cores it gets.
+
+  - serial tail :: The stretch at the end of a parallel pass where one thread is
+    still busy with the largest item and all the other threads have nothing left
+    to do.
+
+  - directed acyclic graph (DAG) :: Things with arrows between them (chunk A
+    uses chunk B) where following the arrows never leads back to where you
+    started.
+
+  - topological order :: An order of the things in a DAG such that everything a
+    thing points to comes before it. Processing chunks in this order means that
+    when you reach a chunk, everything it uses has already been handled.
+
+  - prefix sum :: A running total. Given the sizes of the pieces, the running
+    total says where each piece starts in the output. Once every piece knows its
+    position, the pieces can be written in any order, or all at once.
+
+  - memoization :: Remembering the result of a function for a given input, so
+    that the same input never has to be computed twice.
+
+  - fingerprint :: A short number (a hash, here 16 or 32 bytes) computed from
+    some data, such that different data practically never gives the same
+    number. Comparing two fingerprints is a cheap way to ask whether two large
+    things are identical.
+
+  - page cache :: The operating system's in-memory copy of recently used files.
+    Reading a file that is in the page cache doesn't touch the disk.
+
+  - system call :: A request from a program to the operating system, such as
+    "open this file". Each one costs on the order of a microsecond or more,
+    which is thousands of times the cost of an ordinary instruction.
+
 * Goals and non-goals
 
   - *[decided]* Extreme performance is the primary design constraint. The
     inspiration is the mold linker (phase-parallel design, minimal serial work).
 
-  - *[decided]* No incremental compilation. Rebuild everything from scratch on
-    every run, in the spirit of Jai. Speed must come from design, not caching.
+  - *[decided]* *[challenged]* No incremental compilation. Rebuild everything
+    from scratch on every run, in the spirit of Jai. Speed must come from
+    design, not caching. The review agrees with this for the core of the tool
+    and disagrees at the edges; see [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]].
 
   - *[decided]* No Orgmode compatibility.
 
@@ -45,104 +154,722 @@ Each point below carries a status:
 :ID:       de231490-9e72-46e0-9484-519db307ca87
 :END:
 
-  - Set a concrete target early, for example 10k docs (50 MB) of text in under
-    100 ms with a warm cache.
+The first draft had a single target: 10k documents (50 MB) in under 100 ms "with
+a warm cache". That sentence needs three corrections. "Warm cache" has to mean
+the operating system's page cache, because ldoc has no cache of its own. The
+target has to name a machine, because "100 ms" means different things on 4 cores
+and on 64. And one target isn't enough, because the corpus that exists today is
+40 times smaller than the synthetic one and has a very different shape.
 
-  - The expected bottlenecks are process startup, filesystem I/O and heavy
-    dependencies (math, citations, highlighting), not parsing.
+So there are three workloads, all measured with the inputs in the page cache:
 
-  - Build a synthetic corpus generator on day one. Track wall time per phase in
-    CI.
+  1) *Lilac's own documents*, converted to ldoc: 17 files, 1.2 MB, with one file
+     (~parse.org~) holding about 40% of the text. Target: a full build (tangle
+     and weave) in under 20 ms on one thread. For comparison, Lilac 0.3 takes
+     5.2 seconds for the same job on the author's 12-thread machine (measured
+     in November 2026: ~compile~ 1.5 s, ~archive~ 0.3 s, ~tangle~ 0.25 s,
+     ~weave~ 3.1 s).
 
-* Build pipeline *[proposed]*
+  2) *Synthetic large site*: 10k documents, 50 MB. Target: under 100 ms on 8
+     cores when nothing changed since the last build, and under 300 ms when
+     every output file has to be written.
+
+  3) *Worst-shaped site*: the same 50 MB in 10 files of 5 MB each. This
+     workload exists to catch the serial tail. Target: within 1.5 times of
+     workload 2.
+
+Build a synthetic corpus generator on day one, and track the wall time of each
+pass in CI.
+
+** Where the time goes
+:PROPERTIES:
+:ID:       1e771eae-f65c-4264-b96a-eed1077625bb
+:END:
+
+The first draft said that the expected bottlenecks are process startup,
+filesystem I/O and heavy dependencies, not parsing. That is right, and it
+deserves numbers, because the numbers decide most of the open questions in this
+document. [[tbl:cost-model]] is a back-of-the-envelope model for workload 2 with no
+changes since the last build.
+
+#+begin_warning
+Every unit cost in this table is an assumption taken from experience with
+similar programs, not a measurement of ldoc, which doesn't exist yet. The
+figures are good to within a factor of two or three. Replacing them with
+measurements is the first job in the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
+#+end_warning
+
+#+name: tbl:cost-model
+#+caption: Estimated cost of each step for 10k documents (50 MB of text, of which 20 MB is code), on 8 cores. "Core time" is the work summed over all cores, and "wall time" is what the user waits.
+| Step                                          | Assumed unit cost            | Core time | Wall time |
+|-----------------------------------------------+------------------------------+-----------+-----------|
+| Find and read 10k files                       | 15 µs per file               | 150 ms    | 20 ms     |
+| Check encoding and parse 50 MB                | 300 MB/s per core            | 170 ms    | 21 ms     |
+| Resolve names, number things, lay out chunks  | 20 ns per table operation    | 30 ms     | 5 ms      |
+| Highlight 20 MB of code with simple lexers    | 200 MB/s per core            | 100 ms    | 13 ms     |
+| Render 150 MB of HTML                         | 1 GB/s per core              | 150 ms    | 19 ms     |
+| Compare with the 10k files already on disk    | 15 µs per file, plus 5 GB/s  | 180 ms    | 23 ms     |
+|-----------------------------------------------+------------------------------+-----------+-----------|
+| Total                                         |                              | 780 ms    | 101 ms    |
+
+Three things stand out.
+
+  1) *The budget has no slack.* The total lands on the 100 ms target with
+     nothing to spare, and that is with the cheapest possible syntax
+     highlighter.
+
+  2) *The highlighter can sink the budget on its own.* The same 20 MB of code
+     takes roughly 4 seconds of core time with tree-sitter (assuming 5 MB/s) and
+     roughly 40 seconds with syntect (assuming 0.5 MB/s). On 8 cores that is 0.5
+     s and 5 s of waiting, which is 5 and 50 times the whole budget.
+
+  3) *Half of the time is spent talking to the filesystem.* Reading the inputs
+     and comparing against the old outputs together cost more than parsing and
+     rendering. Opening a file is a system call that costs about as much as
+     parsing 5 kB of text.
+
+Name resolution, which the first draft spent the most design effort on, is the
+smallest row in the table.
+
+* Review of the first draft
+:PROPERTIES:
+:ID:       b084c62f-b12a-41e5-9263-1f4761fa355e
+:END:
+
+The first draft took the right lessons from mold: run passes one at a time,
+parallelize inside each pass, keep the data flat, make the results independent
+of file order, and measure everything. Those all stay. What follows are the
+problems it overlooked. Each one says what the problem is, why it matters, and
+where this revision deals with it.
+
+** The effort went to the cheap passes
+
+mold's world is tens of millions of symbols inside a few thousand large files,
+so mold's hard problems are in memory: hash tables, atomics, memory bandwidth.
+ldoc's world is tens of thousands of small files, so its hard problems are at
+the edges: system calls on the way in, system calls on the way out, and
+third-party libraries in the middle. The first draft designed a lock-free symbol
+table for a pass that costs 5 ms, and had one sentence each for reading files,
+writing files and highlighting, which together cost 5 to 500 times as much. See
+[[id:1e771eae-f65c-4264-b96a-eed1077625bb][Where the time goes]].
+
+** "Only write files that changed" is already a cache
+:PROPERTIES:
+:ID:       dc1b9212-7bec-4660-b1d7-ab50142fd894
+:END:
+
+The first draft forbids caches, and also says to write only the files whose
+bytes changed. To know whether a file changed, ldoc has to open and read the old
+copy of every output file. So the output directory /is/ a cache of the last
+build. It is just being consulted in the most expensive way possible: 10k opens
+and 150 MB of reading to learn that nothing changed.
+
+The same blind spot hides two bugs that have nothing to do with speed:
+
+  - *Stale files are never deleted.* Delete or rename a document, and its old
+    HTML page stays on the site forever. Rename a tangle target, and the old
+    source file stays in the repository, where the compiler may still pick it
+    up.
+
+  - *Hand edits are silently destroyed.* Someone opens the tangled ~src/foo.rs~
+    in their editor (because that is where the compiler error pointed), fixes
+    the bug there, and the next build overwrites the fix without a word. This is
+    the single most common accident in literate programming.
+
+All three are solved by one small file that records what the last build wrote.
+See [[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][The output manifest]].
+
+** Syntax highlighting was treated as a detail
+
+The first draft says to "evaluate tree-sitter or a simpler highlighter". As
+[[id:1e771eae-f65c-4264-b96a-eed1077625bb][Where the time goes]] shows, this one choice moves the total build time by a
+factor of 50, which is more than every other decision in the document put
+together. There is also a correctness problem that is specific to literate
+programming: a chunk is usually a /fragment/ of a program, such as half a
+function with a hole where another chunk goes. Highlighters that need to parse
+a whole program do badly on fragments. See [[id:d1acb200-cc18-4b56-9f31-2ea781b2da9f][Syntax highlighting]].
+
+** Transclusion contradicts the pipeline
+
+The first draft's pipeline assumes that after name resolution, every document
+can be numbered and rendered on its own. The same draft allows a document to
+include a fragment of ldoc markup from another document. Those two don't fit
+together until some questions are answered:
+
+  - A fragment contains a footnote, a figure and a link. In the host document,
+    which footnote number does it get? Which figure number? That depends on
+    what comes before it in each host, so numbering must run /after/
+    fragments are placed, and the pipeline had no such step.
+
+  - The same fragment appears twice on one page. Every HTML ~id~ inside it is
+    now duplicated, which is invalid HTML and breaks precise backlinks.
+
+  - A fragment includes two fragments, each of which includes two more, 30
+    levels deep. That is a billion copies from 60 lines of input. The same
+    attack works on code chunks. Nothing in the draft bounds it.
+
+  - If parameters are filled in as text before parsing, each use of a fragment
+    must be parsed again, and an error inside it has no single source location.
+
+See [[id:9377af18-6415-4ea8-b5b1-16dfc1566e2f][Transclusion]].
+
+** The literate-programming half was not designed
+
+ldoc is a literate programming tool first, yet the draft syntax has no way to
+name a chunk, no way to say which file a chunk tangles into, and no syntax for
+one chunk to refer to another. The draft says "give each chunk an ID", which
+would make code read like ~<<3fK9aLm2QxZ8vR1tB7nYc0>>~. It doesn't say whether
+chunk names are visible across documents. And it has no tangling algorithm,
+although tangling is the part of the tool where a mistake produces a program
+that doesn't compile. See [[id:8fdf8a3c-8e59-420c-9024-2121d7e166b0][Chunk syntax]] and [[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]].
+
+** The grammar and the formatter fight each other
+
+  - *Reflow can change meaning.* The first byte of a line decides what kind of
+    line it is, and the formatter re-wraps paragraphs. Take the sentence "the
+    result is a - b" and wrap it so that ~- b~ starts a line: the paragraph
+    has just grown a list item. Markdown has this bug, and ldoc should not
+    inherit it. See [[id:74bf73de-916c-4fb1-be14-40a151099881][Where a block can start]].
+
+  - *"First byte" is not quite true.* Nested list items start with spaces, so
+    the kind of a line is decided by its indentation plus its first non-space
+    byte.
+
+  - *The draft disagrees with itself about heading IDs.* The sample showed the
+    ID at the end of the heading line, and the text said it goes on its own
+    line below the heading. This revision picks the second.
+
+  - *Braces and backslashes interact.* Braces are matched by counting, which
+    breaks on TeX such as ~\{~ unless the counter also understands the
+    backslash.
+
+  - *The table syntax can't express the tables Lilac already has* (column
+    groups, alignment, hidden rows).
+
+** Name resolution was over-engineered
+
+The first draft copies two separate mechanisms from mold for the same job:
+sorting names into bins that are then processed independently, and a
+compare-and-swap race to claim ownership of each name. ldoc only needs the
+first. Its global names are a few hundred thousand IDs, not tens of millions of
+symbols, and the binning approach needs no atomics and no ~unsafe~ code, and is
+deterministic by construction. Most other names (chunk names, footnotes,
+glossary terms, citation keys) are local to one document and never need a
+global table. See [[id:324d71b9-4e30-4fb0-8b9a-a072a4cead6e][Name resolution without locks]].
+
+The draft also proposed using the low 64 bits of an ID directly as its hash,
+because IDs are random. IDs are only random if the formatter made them. A
+person can type any 22 characters, and a set of hand-made IDs such as
+~0000000000000000000001~, ~0000000000000000000002~ would pile up in one corner
+of the table. One multiplication to mix the bits costs a nanosecond and removes
+the problem.
+
+** Memory-mapping is the wrong way to read small files
+
+The first draft says "mmap or read each file". For files of a few kilobytes,
+~mmap~ is slower than ~read~: it costs two system calls plus a page fault, and
+unmapping takes a process-wide lock that makes threads queue up (the mold paper
+mentions this lock). It is also unsafe in exactly the mode where ldoc will be
+used most: if an editor truncates a file while ldoc has it mapped, ldoc gets
+killed by a ~SIGBUS~ signal. See [[id:57b8d371-03a7-47ff-a30e-c67018ccca78][Reading and writing files]].
+
+** One large file defeats per-file parallelism
+
+The first draft noticed that ~parse.org~ is 40% of Lilac's text, and proposed to
+split the work after parsing. But parsing itself is still one thread per file,
+so on that corpus the parse pass can never be more than 2.5 times faster than
+serial, however many cores there are. The fix is a rule in the language, not a
+trick in the code: nothing may span a heading. Then every section can be parsed
+on its own. See [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]].
+
+** Some features grow with the square of the site
+:PROPERTIES:
+:ID:       a44bbbe3-0e55-4046-beda-a77d91f96602
+:END:
+
+Lilac puts the site-contents tree on every page. With 10k documents that is 10k
+entries on each of 10k pages: 100 million entries, gigabytes of HTML. And adding
+one document changes every page on the site, which defeats "only write files
+that changed". The Git version string in the footer has the same effect on a
+smaller scale: every commit changes every page, so every deploy uploads the
+whole site. See [[id:8f32a54d-fb6d-4b2a-828f-4720da0d942e][Pages must not depend on the whole site]].
+
+** A site generator needs more than pages
+
+The first draft gives documents permanent IDs and then names each page after
+its source path, so moving a file breaks every link to it from the outside
+world. It also has no story for images and other assets, a 404 page, a sitemap,
+feeds, search, or drafts. See [[id:215165b4-8177-4d87-9e78-8095c09d660d][Addresses]].
+
+** Hostile and sloppy input was not considered
+
+A build tool gets run on repositories that the user didn't write. The first
+draft doesn't say what happens with a tangle path of ~../../.bashrc~, a link to
+~javascript:~, a file that isn't valid UTF-8, Windows line endings, or two
+chunk names that look identical on screen and differ in their bytes. See
+[[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][Input rules]].
+
+** There was no policy for errors
+
+The draft says which mistakes are errors, but not what the tool does once it
+has found one. Does it stop at the first, or report all? Does it still write
+the outputs that are fine? Can a broken link in the prose stop the code from
+being tangled? In Lilac it can, which is frustrating in the middle of a coding
+session. See [[id:81830483-368a-4916-8577-a93aff0c2e3f][Diagnostics and failure policy]].
+
+** The tool must be a library before it is a command
+
+The language server needs to build from text that is in the editor and not yet
+saved. Tests want to build from strings without touching the disk. Both need
+the build to be a function of "a map from paths to bytes", with the real
+filesystem as just one provider of that map. The draft's advice to keep strings
+as slices into the source buffer also gets in the way here: in Rust, slices tie
+the lifetime of the whole IR to the buffers, which is painful in a long-running
+process. Spans do the same job without that tie. See [[id:27223b5e-c290-4388-935b-b67ac28126a0][Data layout and memory]].
+
+** "One parser for the compiler and the formatter" needs a design
+
+The formatter must keep every comment and blank line. The compiler wants none
+of them, and wants a compact IR. One parser can serve both, but only if it is
+built for that from the start. See [[id:b1ef2dce-d4b0-4950-b444-abb784b8ed9b][Parser design]].
+
+** IDs are hard on humans
+
+A source line such as ~{link 7Hq2pXw9LmA4cE6tR0zK1s}~ tells a reader nothing
+about where it goes, and a reviewer can't tell a correct link from a wrong one
+in a diff. Copying a section to use it as a template copies its IDs, and the
+build then fails with duplicates. And a formatter that invents random IDs gives
+a different result each time it runs on the same file. See [[id:912d2044-dbf4-4001-bccb-96ee1e2afccd][IDs]].
+
+** There was no way to get from here to there
+
+The plan uses Lilac's documents as the real-world benchmark, "converted to
+ldoc", but nothing was said about the converter. And if ldoc is to be written
+in ldoc, something else has to tangle it until it can tangle itself. Both are
+addressed in the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
+
+** Not everything in the mold paper applies
+
+Huge pages, preallocating the output file and reusing the old output file all
+exist because mold writes one file of several gigabytes. ldoc writes many small
+files, and none of the three helps. The list of what does and doesn't carry
+over is in [[id:cfcf2fc2-3b64-408f-a7b5-63673491eb93][System-level]].
+
+* Key choices
+:PROPERTIES:
+:ID:       c030758b-2eb9-4f64-bddc-b62e9fa55cf3
+:END:
+
+These are the decisions that shape the rest of the work. They are ordered by
+how expensive they are to change later. Each has a recommendation, but they are
+the author's to make.
+
+  1) *What may be remembered between builds?* Nothing at all; a record of what
+     was written ([[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][the output manifest]]); fingerprints that let unchanged pages be
+     skipped; or parsed files kept in memory by a long-running process.
+     Recommendation: always parse and resolve from scratch, keep the manifest,
+     and add the others only when a measurement asks for them. The trade-offs
+     and the numbers are in [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]].
+
+  2) *Where can a block start?* On any line, decided by its first byte (the
+     first draft), or only on the first line after a blank line.
+     Recommendation: the second, because it makes reflow safe. See
+     [[id:74bf73de-916c-4fb1-be14-40a151099881][Where a block can start]].
+
+  3) *How are chunks named and referenced?* Random IDs, names unique across the
+     site, or names local to a document with a qualified form for other
+     documents. Recommendation: local names, as in Lilac. See [[id:8fdf8a3c-8e59-420c-9024-2121d7e166b0][Chunk syntax]].
+
+  4) *What is a transcluded fragment allowed to contain?* Anything except
+     headings, numbered in the context of each host; or only content that looks
+     the same everywhere, so that it can be rendered once. Recommendation: the
+     first. See [[id:9377af18-6415-4ea8-b5b1-16dfc1566e2f][Transclusion]].
+
+  5) *Which highlighter?* Simple lexers written for ldoc, tree-sitter, syntect,
+     or highlighting in the browser. Recommendation: simple lexers. See
+     [[id:d1acb200-cc18-4b56-9f31-2ea781b2da9f][Syntax highlighting]].
+
+  6) *How do people read and write links?* Raw IDs with editor support only, IDs
+     with a title hint kept up to date by the formatter, or optional readable
+     aliases. Recommendation: raw IDs plus editor support at first. See [[id:912d2044-dbf4-4001-bccb-96ee1e2afccd][IDs]].
+
+  7) *Must every heading have an ID before a build succeeds?* Recommendation:
+     no. A heading without an ID can't be linked to, and a strict mode for CI
+     rejects it. Otherwise nobody can build a file they have just typed.
+
+  8) *What is a page's address?* The source path, the ID, or the source path
+     with a permanent ID-based redirect. Recommendation: the third. See
+     [[id:215165b4-8177-4d87-9e78-8095c09d660d][Addresses]].
+
+  9) *Can prose errors block tangling?* Recommendation: no. See [[id:81830483-368a-4916-8577-a93aff0c2e3f][Diagnostics and
+     failure policy]].
+
+  10) *Is MathML good enough?* MathML needs no JavaScript and costs nothing at
+      build time, but its rendering is not as polished as KaTeX's in every
+      browser. Recommendation: MathML, checked against the formulas Lilac's
+      documents already contain before committing to it.
+
+  11) *Which platforms?* Recommendation: Linux and macOS from the start.
+      Windows is not a target, but the output must not break there, so file
+      names are checked for case collisions on every platform.
+
+  12) *Is ldoc itself written as a literate program, and in what?*
+      Recommendation: yes, in Lilac's Org format until ldoc can tangle itself,
+      and converted afterwards. See the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
+
+* Architecture
+
+** Invariants
+:PROPERTIES:
+:ID:       4cf44550-6e43-4379-8e99-d0bcbe2698d2
+:END:
+
+These rules are what make ldoc fast and simple at the same time. Each one is a
+promise that the language or the code makes, and each one pays for itself in a
+way stated next to it. A feature that would break one of them needs a very good
+reason.
+
+  1) *What a file parses to depends only on the bytes of that file.* It doesn't
+     depend on other files, the configuration, or the order of anything. This
+     is why files can be parsed in parallel, why a long-running process may
+     keep a parsed file until its bytes change, and why the formatter can work
+     on one file alone. It is the real reason to avoid AsciiDoc-style includes
+     and conditionals.
+
+  2) *No meaning depends on the order in which files are found or processed.*
+     See [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]].
+
+  3) *Nothing spans a heading.* Every list, environment and paragraph ends at
+     the next heading at the latest. See [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]].
+
+  4) *Passes are separated by barriers.* A pass may read everything that earlier
+     passes produced, and may write only its own output. No locks are needed
+     because nothing is read and written at the same time.
+
+  5) *Rendering a page is a pure function of one explicit record.* Everything a
+     page needs from the rest of the site (the titles of its link targets, its
+     backlinks, its place in the site tree) is collected into that record
+     before rendering starts. The renderer can't reach into global state. This
+     is what makes pages renderable in parallel, and it is also what would make
+     skipping unchanged pages safe, should that ever be wanted.
+
+  6) *The build is a function of a map from paths to bytes.* The filesystem is
+     one source of that map, an editor's unsaved buffers are another, and a test
+     is a third.
+
+  7) *No pass repeats until nothing changes.* See [[id:3c072f7f-ec75-4321-aa13-b62c452f66dc][No fixed points]].
+
+  8) *The same inputs give the same bytes*, whatever the number of threads. See
+     [[id:462bda15-0a68-428c-ad36-270e9e61b37e][Determinism]].
+
+  9) *ldoc never runs external programs* (decided in the first draft). The build
+     can't be made to execute code by the documents it reads.
+
+** Build pipeline *[proposed]*
 :PROPERTIES:
 :ID:       ee484328-482e-42a4-af5d-edfd97464a1b
 :END:
 
-The phases are separated by barriers. Every phase except global resolve runs in
-parallel, one file at a time.
+The passes run one at a time, and each one is a parallel loop. The order below
+differs from the first draft in four ways: transclusion and numbering have
+their own places, tangling and weaving are separate products that share a front
+end, the expensive leaf work (highlighting, math, citations) is its own pass so
+that it can be timed and swapped out, and the last pass "commits" all outputs
+together.
 
-  1) *Discover*: walk directories in parallel.
+#+name: ldoc-pipeline
+#+caption: The passes. Everything above the split is shared, and each product can fail without blocking the other.
+#+begin_src txt
+  discover -> read -> parse -> index -> graphs
+                                           |
+                    +----------------------+----------------------+
+                    |                                             |
+              (tangle product)                             (weave product)
+              lay out -> copy                 number -> resolve links -> leaf work -> render
+                    |                                             |
+                    +----------------------+----------------------+
+                                           |
+                                         commit
+#+end_src
 
-  2) *Read*: mmap or read each file.
+  1) *Discover*: read the project file, then walk only the source directories it
+     names. Never walk the output directory, hidden directories, or anything
+     ignored by Git: wandering into a ~target/~ directory with a hundred
+     thousand files is the classic way for a tool like this to become slow.
 
-  3) *Parse*: one linear scan per file, files in parallel. Each thread gets its
-     own arena.
+  2) *Read*: read each file fully into memory. See [[id:57b8d371-03a7-47ff-a30e-c67018ccca78][Reading and writing files]].
 
-  4) *Global resolve*: the only serial-ish phase, so keep it tiny. It does the
-     following:
+  3) *Parse*: one linear scan per section, sections in parallel. See
+     [[id:b1ef2dce-d4b0-4950-b444-abb784b8ed9b][Parser design]]. Each file also produces its local tables here: chunk names,
+     footnotes, glossary terms and citation keys never leave the document, so
+     duplicates among them are found without any global step.
 
-       - build the ID table and intern IDs to dense ~u32~
+  4) *Index*: build the two tables that really are global. The first maps IDs to
+     their definitions and reports duplicate IDs. The second maps tangle paths
+     and output paths to the documents that claim them, and reports paths
+     claimed twice. See [[id:324d71b9-4e30-4fb0-8b9a-a072a4cead6e][Name resolution without locks]].
 
-       - detect duplicate IDs
+  5) *Graphs*: resolve chunk references and fragment references to their
+     definitions. Find cycles, undefined references and unused chunks. Compute
+     the expanded size of every chunk and fragment, and stop if any exceeds the
+     limit. See [[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]].
 
-       - resolve links and report dangling ones
+  6) *Tangle*: lay out and copy every output source file, and produce the
+     source map.
 
-       - resolve tangle chunk references and detect cycles
+  7) *Number*: walk each document in reading order, stepping into transcluded
+     fragments, and hand out section, figure, table, equation, footnote and
+     link numbers. This is one cheap walk per document, and documents don't
+     affect each other.
 
-       - mold suggests parallelizing this phase too; see [[id:feaeff28-1336-4a9a-bdaf-cce1860d656c][Pass structure]] and
-         [[id:324d71b9-4e30-4fb0-8b9a-a072a4cead6e][Name resolution without locks]]
+  8) *Resolve links*: look up each link's target, and fill in link text that
+     comes from the target ("Figure 3", a heading's title). This needs the
+     numbers from the pass before, which is why it comes after it. Dangling
+     links are reported here. Then build the backlinks by turning the list of
+     (source, target) pairs around, with a parallel counting sort into
+     compressed sparse row (CSR) form: one array of all sources ordered by
+     target, and one array that says where each target's sources begin.
 
-  5) *Graph*: build backlinks by transposing the ~(src, dst)~ edge list into
-     compressed sparse row (CSR) form with a parallel counting sort. Record the
-     span of text around each link during parsing, for backlink previews.
+  9) *Leaf work*: highlight each chunk, convert each formula, and format each
+     document's citations. These are the expensive pure functions. Each chunk
+     is highlighted once, however many times it is shown.
 
-  6) *Render*: one HTML file per document, in parallel.
+  10) *Render*: one HTML page per document, in parallel, each from its own
+      input record.
 
-  7) *Write*: HTML and tangled sources. *Only write files whose bytes changed.*
-     This keeps mtimes stable for rsync and deploys, and stops cargo from
-     rebuilding all tangled code.
+  11) *Commit*: compare the fingerprints of all outputs with the manifest,
+      write what changed, delete what is no longer produced, and write the new
+      manifest. See [[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][The output manifest]].
+
+Outputs that nothing else reads (the search index, the sitemap, feeds) can run
+next to rendering, as mold does with its GDB index.
+
+** Parser design
+:PROPERTIES:
+:ID:       b1ef2dce-d4b0-4950-b444-abb784b8ed9b
+:END:
+
+  - *[proposed]* The parser doesn't build a tree. It reports /events/ in source
+    order: "a list starts here", "text from offset 120 to 180", "a comment",
+    "the list ends". Whoever receives the events decides what to keep. The
+    compiler's receiver drops comments and blank lines and fills the compact
+    arrays described in [[id:27223b5e-c290-4388-935b-b67ac28126a0][Data layout and memory]]. The formatter's receiver keeps
+    everything and prints it back in canonical form. In Rust the receiver is a
+    generic parameter, so each combination is compiled into its own
+    specialized code, and the compiler pays nothing for the formatter's needs.
+    This is how rust-analyzer and ~pulldown-cmark~ are built.
+
+  - The parser never fails. Text it can't make sense of becomes an error event
+    that covers some range, and parsing continues at the next block. The
+    language server depends on this, because the text in an editor is broken
+    most of the time.
+
+  - Per-file scanning should run at hundreds of MB/s. Block kinds are decided
+    without backtracking; see [[id:74bf73de-916c-4fb1-be14-40a151099881][Where a block can start]].
+
+  - Test the parser with three properties, on random input (/fuzzing/) and on
+    the real corpus:
+
+      - it never crashes and never loops forever
+
+      - formatting is stable: formatting an already-formatted file changes
+        nothing
+
+      - formatting preserves meaning: a file and its formatted version compile
+        to the same IR, apart from source positions
+
+    The third is stronger than the "round trip" check in the first draft, and
+    it is the one that catches the reflow bug.
+
+*** Sections are independent
+:PROPERTIES:
+:ID:       158a6f7e-b257-4475-988f-5f7161d27dfb
+:END:
+
+*[proposed]* A heading ends everything that is open: paragraphs, lists, and
+structural environments (an unclosed one is an error, reported at the heading).
+So the text between two headings can be parsed knowing nothing about the text
+before it.
+
+There is one catch. A line that looks like a heading might sit inside a code
+block, where it is just code. So before splitting, one fast scan finds the
+verbatim environments, which are recognized by ~\begin{~ and ~\end{~ at the
+start of a line. That scan is a plain byte search and runs at several GB/s, so
+it takes about 0.1 ms for Lilac's largest file. After it, the file is cut at
+the headings that are outside verbatim environments, and the pieces are parsed
+in parallel.
+
+This one rule pays three times:
+
+  - It removes the serial tail in the parse pass. Lilac's ~parse.org~ becomes
+    several hundred independent pieces instead of one 500 kB piece.
+
+  - It bounds error recovery. One mistake can damage at most one section.
+
+  - It lets the language server re-parse only the section being edited.
 
 ** Data layout and memory
 :PROPERTIES:
 :ID:       27223b5e-c290-4388-935b-b67ac28126a0
 :END:
 
-  - Use per-thread arena or bump allocators (for example ~bumpalo~).
-
-      - mold found its bump allocator slower than mimalloc; see
-        [[id:cfcf2fc2-3b64-408f-a7b5-63673491eb93][System-level]]
-
   - Store nodes in flat arrays with ~u32~ indices; no ~Rc<RefCell<…>>~ trees.
+    Cells form a flat list with explicit start and end markers for containers
+    (as in Lilac), so that later passes are loops, not recursive walks.
 
-  - Keep strings as slices into the source buffer.
+  - *[proposed]* Refer to text by span (file number, offset, length: three
+    ~u32~ values, or two when the file is implied), not by Rust string slice. A
+    span is smaller than a slice, has no lifetime, and can be compared, hashed
+    and saved. The first draft's "slices into the source buffer" would tie the
+    lifetime of every structure to the buffers.
 
-  - At exit, skip freeing memory: ~std::mem::forget~ or ~Box::leak~ the big
-    structures, or ~std::process::exit~ after flushing all writers. Rust's
-    automatic ~Drop~ would otherwise deallocate millions of objects one by one
-    for no benefit. Do this only in the CLI entry point; library code stays
-    idiomatic.
+  - The ~u32~ indices put limits on the input: no file over 4 GiB, and no more
+    than 4 billion nodes in total. Check these limits when reading, and report
+    them as ordinary errors.
 
-  - A long-running mode (LSP, watch) must free memory between rebuilds: drop
-    the arenas after each one.
+  - Start with mimalloc as the global allocator and plain vectors per file.
+    Use arenas only where they make lifetimes simpler. mold found its own bump
+    allocator /slower/ than mimalloc; see [[id:cfcf2fc2-3b64-408f-a7b5-63673491eb93][System-level]].
+
+  - At exit, skip freeing memory: ~std::process::exit~ after flushing all
+    writers. Rust's automatic ~Drop~ would otherwise deallocate millions of
+    objects one by one for no benefit. Do this only in the CLI entry point;
+    library code stays idiomatic.
+
+  - A long-running mode (language server, watch) must free memory between
+    rebuilds.
+
+** Reading and writing files
+:PROPERTIES:
+:ID:       57b8d371-03a7-47ff-a30e-c67018ccca78
+:END:
+
+With many small files, the cost is the number of system calls, not the number
+of bytes.
+
+  - *Reading*: ~open~, ~fstat~ for the size, one ~read~ into a buffer of
+    exactly that size, ~close~. No ~mmap~, for the reasons in the review. If a
+    file's size changes between the ~fstat~ and the ~read~, read again.
+
+  - *Writing*: write to a temporary file in the same directory and rename it
+    over the target, so that a reader (browser, live-reload server, compiler)
+    never sees half a file. Lilac's ~serve~ has to poll each HTML file until it
+    stops changing because ~weave~ doesn't do this.
+
+  - Don't call ~fsync~. It forces the data onto the physical disk and can take
+    milliseconds per file. Everything ldoc writes can be regenerated, so there
+    is nothing to protect.
+
+  - Files in one directory share a lock inside the kernel, so writing 10k files
+    to one directory from 8 threads is not 8 times faster. Measure it, and
+    don't promise more than about 2 to 4 times on the cold-write path.
+
+  - Create each output directory once, up front, from the sorted list of output
+    paths, instead of checking before every file.
 
 ** Determinism
+:PROPERTIES:
+:ID:       462bda15-0a68-428c-ad36-270e9e61b37e
+:END:
 
-Sort diagnostics and outputs by file index so parallel builds give identical
-output.
+Each parallel step either gives a result that doesn't depend on timing, or is
+followed by a sort into a canonical order. Apply this to everything that has an
+order: diagnostics, backlink lists, glossaries, the named-cells index, the list
+of tangled files and the search index. The same inputs and the same version
+give a bit-identical site.
 
-** Rendering
+Two additions to the first draft:
 
-  - Templates are compiled into the binary; there is no runtime template engine.
+  - Nothing in the output may come from the environment: no timestamps, no
+    absolute paths, no host names.
 
-  - Write into pre-sized byte buffers with fast HTML escaping. Avoid ~format!~
-    in hot loops.
+  - Test it. In CI, build the corpus with 1 thread and with many threads, and
+    with the input files listed in shuffled order, and require identical
+    bytes. Without this test, determinism is a hope.
+
+** Diagnostics and failure policy
+:PROPERTIES:
+:ID:       81830483-368a-4916-8577-a93aff0c2e3f
+:END:
+
+*[proposed]*
+
+  - *Report everything.* Every pass collects its errors and carries on with a
+    placeholder where it can. One run shows all the broken links, not the first
+    one.
+
+  - *Each message has* a stable code, a file, line and column, the offending
+    line of source, and, for content that arrived by transclusion or chunk
+    expansion, the chain of places that pulled it in ("included from…", as C
+    compilers print for headers). A JSON output format serves editors and CI.
+
+  - *All or nothing, per product.* If the chunk graph has an error, no source
+    file is written. If any document has an error, no page is written. A
+    half-updated site or source tree is worse than a stale one, because it
+    looks current.
+
+  - *The two products fail separately.* A dangling link in the prose doesn't
+    stop tangling. Only errors that affect the tangled bytes do: chunk cycles,
+    undefined chunk references, conflicting tangle paths, parse errors in a
+    document that contains chunks.
+
+  - In serve mode, an error is shown in the browser on top of the last good
+    page.
+
+** Input rules
+:PROPERTIES:
+:ID:       34599a4e-fca4-44c7-ae5b-e3ceb98823f3
+:END:
+
+*[proposed]* All of these are checked while reading or parsing, and are errors
+unless noted.
+
+  - *Encoding*: files must be valid UTF-8, with no byte-order mark and no NUL
+    bytes. Checking this runs at several GB/s with SIMD instructions.
+
+  - *Line endings*: Unix only. A file with Windows line endings is an error
+    that names the fix (the formatter converts it). Accepting both would mean
+    every byte offset and every verbatim block has two possible forms.
+
+  - *Names*: chunk names, glossary terms and citation keys are compared after
+    Unicode normalization (NFC), so that two names that look the same are the
+    same.
+
+  - *Paths*: a tangle path, an include path or an image path must stay inside
+    the project after symbolic links are followed. Absolute paths and paths
+    that climb out with ~..~ are rejected. Without this, building someone
+    else's repository could overwrite files in your home directory.
+
+  - *Output names*: two outputs whose paths differ only in letter case are
+    rejected on every platform, because they are the same file on macOS and
+    Windows.
+
+  - *Link schemes*: only ~http~, ~https~, ~mailto~ and relative links are
+    allowed, with more by configuration. This keeps ~javascript:~ links out of
+    the site.
+
+  - *Size limits*: nesting depth, expanded chunk size and expanded fragment
+    size are bounded, with limits that can be raised in the project file.
 
 * IDs
+:PROPERTIES:
+:ID:       912d2044-dbf4-4001-bccb-96ee1e2afccd
+:END:
 
   - *[decided]* 128 bits, purely random (not UUIDv4 or UUIDv7: no version bits, no time
     ordering), encoded in base62.
 
   - *[proposed]* Always exactly 22 characters, zero-padded. Fixed width gives
-    one canonical spelling and lets the lexer read an ID without scanning.
-    Reject 22-character strings whose value overflows 128 bits.
+    one canonical spelling. Reject 22-character strings whose value overflows
+    128 bits.
 
   - *[proposed]* Generate IDs in the formatter from the OS CSPRNG (the
     ~getrandom~ crate).
 
-  - *[proposed]* Parse to ~u128~ at once. Because the bits are uniformly random,
-    a hash table can use the low 64 bits as the hash directly (no SipHash).
-    Then intern to a dense ~u32~ for the graph.
+  - *[proposed]* Parse to ~u128~ at once, mix the bits with one multiplication
+    for use as a hash, then intern to a dense ~u32~ for the graph. The first
+    draft used the low 64 bits unmixed; the review explains why that is
+    fragile.
 
   - *[proposed]* Don't use IDs as output filenames: base62 is case-sensitive,
     and macOS and Windows filesystems are not. Name each output file after its
@@ -155,24 +882,49 @@ output.
 
   - Alternatives considered: 64-bit IDs (11 characters) would be enough for one
     site. Crockford base32 (26 characters, case-insensitive) would avoid
-    filesystem case problems.
+    filesystem case problems. Neither changes the build time measurably, so
+    this is purely a question of taste.
+
+** Living with random IDs
+
+These points are new in this revision.
+
+  - *[proposed]* *Existing IDs carry over.* An Org UUID is a 128-bit number, so
+    the converter can write the same number in base62. "No version bits" is a
+    rule about how new IDs are made, not a check on old ones. Links from other
+    sites into Lilac's documents can then keep working through the permanent
+    redirects described in [[id:215165b4-8177-4d87-9e78-8095c09d660d][Addresses]].
+
+  - *[proposed]* *Duplicates from copy and paste.* When two headings have the
+    same ID, the error shows both places, and a formatter option gives a fresh
+    ID to the one the user points at. ldoc can't choose by itself, because it
+    can't know which is the original.
+
+  - *[proposed]* *The formatter is not a pure function.* It invents IDs, so two
+    runs on the same un-formatted file give different files. State the
+    property that does hold, and test that one: formatting an
+    already-formatted file changes nothing. Offer a flag that leaves IDs alone,
+    for use in tests and in editors that format on every save.
+
+  - *[open]* *Readable links.* Three options, from least to most machinery:
+
+      - Keep raw IDs in the source, and let the editor show the target's title
+        next to each one. Nothing in the files changes.
+
+      - Let the formatter keep a title hint inside each link up to date. A
+        reviewer can then read links in a diff. But renaming one heading now
+        edits every file that links to it, and the formatter needs the whole
+        project instead of one file, which breaks the first invariant for the
+        formatter.
+
+      - Let a heading declare a short readable alias that links may use
+        instead of the ID. This is pleasant to write, but an alias is a second
+        name that can go stale, which is the problem IDs were meant to remove.
+
+    The recommendation is to start with the first, because it can be added to
+    later and the others can't be taken away.
 
 * Syntax *[proposed]*
-
-** Parsing model
-
-  - One linear scan per file. Parallelism comes from having many files.
-
-  - Per-file scanning runs at hundreds of MB/s, so splitting single files across
-    threads is not needed for a personal or technical-docs site.
-
-  - Block kind is decided at the start of each line, with no backtracking.
-
-  - One lossless parser, shared by the compiler and the formatter. The formatter
-    is parse, then print the canonical form. Fuzz it for round-trip and
-    idempotency.
-
-  - *[decided]* The formatter reflows paragraphs.
 
 ** Draft
 
@@ -180,8 +932,10 @@ output.
 
 #+name: ldoc-draft-syntax
 #+caption: Draft ~.ldoc~ syntax.
+#+header: :noweb off
 #+begin_src txt
-= Lilac design notes ^3fK9aLm2QxZ8vR1tB7nYc0
+= Lilac design notes
+^3fK9aLm2QxZ8vR1tB7nYc0
 :date 2026-11-03
 :tags design rust
 
@@ -189,7 +943,8 @@ Plain lines form paragraphs. A blank line ends one.
 Links go by ID: {link 7Hq2pXw9LmA4cE6tR0zK1s}, or with text:
 {link 7Hq2pXw9LmA4cE6tR0zK1s the parser section}.
 
-== Parsing ^7Hq2pXw9LmA4cE6tR0zK1s
+== Parsing
+^7Hq2pXw9LmA4cE6tR0zK1s
 
 - unordered item
   continuation, indented to the content column
@@ -199,8 +954,14 @@ Links go by ID: {link 7Hq2pXw9LmA4cE6tR0zK1s}, or with text:
 Inline math {m e^{i\pi} + 1 = 0}, a citation {cite knuth1984},
 *bold*, _italic_, `code`.
 
-\begin{code}[rust]
-fn main() { println!("hi"); }
+\begin{code}[rust name=main file=src/main.rs]
+fn main() {
+    <<greet>>
+}
+\end{code}
+
+\begin{code}[rust name=greet]
+println!("hi");
 \end{code}
 
 \begin{math}
@@ -219,37 +980,73 @@ Normal ldoc markup, *nesting* allowed.
 ; comment, not rendered
 #+end_src
 
-** Line starts
+** Where a block can start
+:PROPERTIES:
+:ID:       74bf73de-916c-4fb1-be14-40a151099881
+:END:
 
-The first byte of a line decides what kind of line it is, as listed in
-[[tbl:ldoc-line-starts]].
+The first draft said: the first byte of every line decides what kind of line it
+is. That is fast and needs no backtracking, but it makes the meaning of a line
+depend on where the paragraph happens to be wrapped, and the formatter re-wraps
+paragraphs.
+
+*[proposed]* A marker only counts on the /first line of a block/, which is the
+first line of the file, or the first line after a blank line, a heading, or the
+end of an environment. Every following line up to the next blank line belongs
+to the same block, whatever it starts with. There are three exceptions, all of
+them things that reflow can never produce by accident:
+
+  - A heading line ends whatever block is open (see [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]).
+    The formatter never wraps a line so that it starts with ~=~.
+
+  - ~\begin{~ and ~\end{~ at the start of a line are always environment
+    delimiters. Backslash is already special in text, so a literal one is
+    always escaped.
+
+  - Inside a list, a line that is indented to a deeper level and starts with a
+    list marker starts a nested item. Indentation tells it apart from a wrapped
+    line, which sits exactly at the item's content column.
+
+The parser still never backtracks. It needs to remember one fact from the
+previous line: whether a block is open.
+
+The price is that a list typed directly under a paragraph, with no blank line
+between them, is read as more paragraph text. Lilac has the same behaviour, and
+its manual lists it first among the things to look out for. So ldoc reports a
+warning whenever a line inside a paragraph starts with something that looks
+like a block marker.
+
+[[tbl:ldoc-line-starts]] lists the markers. A marker is the first byte after the
+block's indentation.
 
 #+name: tbl:ldoc-line-starts
-#+caption: Meaning of each line start.
+#+caption: Meaning of each block start.
 | Start          | Meaning                                                |
 |----------------+--------------------------------------------------------|
 | ~=~              | Heading; the number of ~=~ is the level                  |
-| ~^~              | Heading ID for the heading immediately above this line |
+| ~^~              | ID for the heading or block immediately above this line |
 | ~:~              | Document metadata at the top of the file               |
 | ~-~ or ~+~         | Unordered or ordered list item                         |
 | ~>~              | Quote                                                  |
 | \vert{}        | Table row                                              |
 | ~;~              | Comment                                                |
-| ~\begin~ or ~\end~ | Environment delimiters (only at the start of a line)   |
-| backslash      | Escape: the rest of the line is paragraph text         |
+| ~\begin~ or ~\end~ | Environment delimiters (at the start of any line)      |
+| backslash      | Escape: the block is paragraph text                    |
 | anything else  | Paragraph text                                         |
 
 ** Headings and document identity
 
   - The single ~=~ heading is the document title. Its ID is the document's ID.
 
-  - An ID sits at its own line immediately after the end of a heading line. It
-    starts with ~^~ plus 22 characters.
+  - An ID sits on its own line immediately after the heading line. It starts
+    with ~^~ plus 22 characters. (The first draft's sample put it at the end of
+    the heading line. A separate line keeps titles readable and keeps ~^~ out
+    of the inline grammar.)
 
   - IDs are globally unique, so links need no document prefix.
 
   - A link with no text displays the target heading's title, filled in during
-    global resolve.
+    link resolution.
 
 ** Environments (TeX-style begin and end)
 
@@ -260,14 +1057,19 @@ The first byte of a line decides what kind of line it is, as listed in
     memchr-driven scan.
 
   - *Structural* environments (~aside~, ~quote~, ~figure~, …): they nest and
-    contain ldoc markup. The parser keeps a small stack for them.
+    contain ldoc markup. The parser keeps a small stack for them, with a fixed
+    maximum depth.
+
+  - Options go in one bracket after the name, as space-separated words and
+    ~key=value~ pairs. The same form serves every environment.
 
   - Collision escape: an optional delimiter label, for example
     ~\begin{code}[rust]{x}~ … ~\end{code}{x}~.
 
   - Error recovery: an unclosed structural environment is reported and
-    recovered at the next heading. Verbatim environments can't recover this way,
-    since their content can contain anything.
+    closed at the next heading. An unclosed verbatim environment is reported
+    at its opening line and runs to the end of the file, since its content can
+    contain anything.
 
 ** Inline syntax
 
@@ -278,6 +1080,8 @@ The first byte of a line decides what kind of line it is, as listed in
     (math), ~cite~, and new tags later without new syntax.
 
   - Braces nest by counting balance, which also works for TeX inside ~{m …}~.
+    The counter skips any byte that follows a backslash, so that TeX's ~\{~
+    and ~\}~ don't unbalance it.
 
   - Emphasis rules are strict:
 
@@ -290,6 +1094,353 @@ The first byte of a line decides what kind of line it is, as listed in
       - no emphasis inside words
 
       - do not copy Markdown's "flanking" rules
+
+  - *[open]* Code spans that contain a backtick need an answer: either a longer
+    run of backticks as the delimiter, or a ~{code …}~ form.
+
+** Formatter
+
+  - *[decided]* The formatter reflows paragraphs.
+
+  - The formatter never touches the body of a verbatim environment, not even
+    trailing spaces or tabs. A Makefile chunk depends on its tabs.
+
+  - When reflow would put something that looks like a block marker at the start
+    of a line, nothing breaks, because of the rule in [[id:74bf73de-916c-4fb1-be14-40a151099881][Where a block can start]].
+    The formatter still avoids such breaks where it can, since they trigger the
+    warning.
+
+** Open points in the grammar
+
+  - *[open]* Tables. The draft's rows of cells can't express what Lilac's
+    tables have today: a caption, column groups, alignment and hidden rows.
+    Either the row syntax grows, or rich tables become a structural
+    environment with the simple form kept for small cases.
+
+  - *[open]* How prose links to things that have names but no IDs (chunks,
+    figures, tables, line labels). Lilac addresses them by name under the
+    nearest ID. ldoc needs the equivalent spelled out, for example
+    ~{link 7Hq2pXw9LmA4cE6tR0zK1s::greet}~, with the ID left out for targets
+    in the same document.
+
+* Literate programming and tangling
+
+  - *[decided]* Code chunks in ~.ldoc~ are tangled into real source files,
+    including tests, and compiled and tested by external tooling (cargo, CI).
+
+  - *[decided]* A chunk declares its target file path by simply stating the
+    relative path from the root of the repo (just like existing lilac). When two
+    documents target the same file, this causes an error.
+
+  - *[proposed]* Chunk attributes that hide or collapse a chunk in the HTML
+    (tests, imports, ~mod~ boilerplate) while still tangling it.
+
+  - *[proposed]* Render "defined in" and "used in" links both ways in the HTML.
+
+** Chunk syntax
+:PROPERTIES:
+:ID:       8fdf8a3c-8e59-420c-9024-2121d7e166b0
+:END:
+
+*[proposed]* A chunk is a ~code~ environment with options, as in
+[[ldoc-draft-syntax]]:
+
+  - The first word is the language.
+
+  - ~name=…~ names the chunk. A chunk without a name can be shown but not
+    referenced.
+
+  - ~file=…~ makes it a root chunk that is written to that path.
+
+  - Other options: ~collapsed~, ~hidden~, ~mode=755~ for scripts (Lilac can't
+    set the executable bit today), and ~refs=off~ to show reference syntax
+    literally.
+
+*Names are local to their document.* A reference written as ~<<greet>>~ looks
+for ~greet~ in the same document. A reference to a chunk in another document
+names that document. Three ways to name it were considered:
+
+  - Random IDs for chunks (the first draft). Rejected, because code full of
+    ~<<3fK9aLm2QxZ8vR1tB7nYc0>>~ can't be read, and reading the code is the
+    point of a literate program.
+
+  - Names unique across the whole site. This is simple, but every author has to
+    know every name in the project, and two documents can't both have a chunk
+    called ~imports~.
+
+  - Local names, plus a qualified form for other documents. This is what Lilac
+    does (~<<id:UUID::name>>~). To keep the long ID out of the code, a
+    document can declare a short alias once in its metadata (for example
+    ~:use 7Hq2pXw9LmA4cE6tR0zK1s as parse~) and then write
+    ~<<parse::header>>~. This is how module systems in programming languages
+    work, and it is the recommendation.
+
+*Reference delimiters.* ~<<~ and ~>>~ are familiar from Noweb and Lilac, but
+they also occur in real code (shell here-documents, C++ shifts and templates).
+A reference is recognized only when ~<<~ is followed by a valid name and ~>>~
+on the same line, and ~refs=off~ turns recognition off for one chunk.
+
+*One name, one chunk.* There is no implicit concatenation of chunks that share
+a name; see [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]].
+
+*Expansion rules* are Lilac's, which are listed in the [[id:2652baa3-52dd-4581-8cf0-581176909edb][feature inventory]]: the
+text before a reference on its line is repeated on every expanded line,
+trailing spaces are trimmed, and a blank line separates consecutive references
+that each sit on their own line.
+
+** Tangling: measure first, then copy
+:PROPERTIES:
+:ID:       47786026-fa8f-4988-acb6-b4fd4a4f86ca
+:END:
+
+The obvious way to tangle is recursive: to expand a chunk, expand each chunk it
+mentions, glue the pieces into a new string, add the indentation to every line,
+and return it. This copies the same text once at every level of nesting. It
+also has no idea how big the result will be until it has built it, so a
+malicious or mistaken set of chunks can use up all memory.
+
+*[proposed]* ldoc does what mold does for its output file: work out all the
+sizes first, then copy every byte exactly once into its final position.
+
+  1) *Order.* The chunk references form a graph. Find its cycles with the
+     standard strongly-connected-components algorithm (each cycle is reported
+     once, as in Lilac). If there are none, the graph is a DAG, and it has a
+     topological order.
+
+  2) *Measure.* Going through the chunks in topological order, compute two
+     numbers for each: the bytes it expands to, and the number of non-blank
+     lines it expands to. Both follow from the chunk's own text and the numbers
+     of the chunks it mentions, which have already been computed. The line
+     count is needed because a chunk used at an indentation of 8 spaces grows
+     by 8 bytes per non-blank line. Every chunk is measured once, however many
+     times it is used.
+
+  3) *Check.* If any root expands past the limit (say 256 MB), stop with an
+     error that shows the chain of references responsible. This catches the
+     "billion copies" input after a few microseconds of arithmetic, before any
+     memory is allocated.
+
+  4) *Copy.* For each root, allocate a buffer of exactly the computed size and
+     write the expansion straight into it. Roots are independent, so they are
+     written in parallel. Since the size of every piece is known, the pieces of
+     one very large root could also be written in parallel, but that will
+     hardly ever be needed.
+
+  5) *Map.* While copying, record which source line every output line came
+     from. This is the source map, and it costs almost nothing here because the
+     copy already knows both positions.
+
+Unused chunks fall out of the same walk: any named chunk that no root reaches
+is dead code in a literate program, and gets a warning.
+
+** Source maps
+:PROPERTIES:
+:ID:       406a4e4a-f48d-410e-b797-e453a10c60c0
+:END:
+
+*[proposed]* Rust has no ~#line~ directive, so the compiler will always report
+errors at positions in the tangled files. The source map translates them back.
+
+  - *Format*: plain text, one line per run of consecutive lines: output file,
+    first output line, number of lines, source file, first source line. A
+    tangled file is made of such runs, so the map is short. It must be simple
+    enough for a shell script to apply, because compiler errors still need
+    translating when ldoc itself is the program that fails to build (this
+    requirement comes from Lilac's backlog).
+
+  - *Forward use*: a filter that rewrites positions in compiler output, and an
+    editor integration that jumps to the right place in the ~.ldoc~ file.
+
+  - *Backward use*: a command that answers "where does line 120 of
+    ~src/foo.rs~ come from?", for stack traces, debuggers and coverage
+    reports, which can't be passed through a filter.
+
+  - For languages that do have a line directive (C, Haskell), an option can
+    emit it. This is a convenience, not a replacement for the map.
+
+  - *[open]* *Untangling.* When someone edits a tangled file by mistake, and the
+    edit lies inside a single run of the map, the change can be carried back
+    into the ~.ldoc~ file mechanically. This is a later feature, but the map
+    format should not rule it out.
+
+** The output manifest
+:PROPERTIES:
+:ID:       9551f8c2-283b-4db8-979f-4fdd3d179d95
+:END:
+
+*[proposed]* After each successful build, ldoc writes one small file (for
+example ~.ldoc/manifest~) that lists every file it produced, with the
+fingerprint of its contents. It is a record of outputs. It holds no
+intermediate results, and deleting it is always safe: the next build then
+compares against the files on disk, as the first draft would have every time.
+
+It buys four things:
+
+  1) *Unchanged files are detected without reading them.* The new fingerprint is
+     compared with the recorded one. To guard against files that changed
+     behind ldoc's back, check each file's size and modification time against
+     the manifest, which is one cheap system call per file and no reading.
+
+  2) *Stale outputs are deleted.* Whatever the last build wrote and this build
+     doesn't produce is removed. ldoc only ever deletes files that it wrote
+     itself, which matters because tangling writes into the repository root
+     next to files it doesn't own.
+
+  3) *Hand-edited outputs are noticed.* If a tangled file on disk no longer
+     matches what ldoc last wrote, somebody edited it. ldoc then refuses to
+     overwrite it and says so, with a flag to overwrite anyway, and later
+     perhaps an offer to untangle the change.
+
+  4) *Lint is free.* Lilac's check for "files tracked by Git that no chunk
+     produces" is a comparison between the manifest and Git's file list.
+
+Mtimes stay stable for files that didn't change, which keeps rsync, deploys and
+cargo from redoing work. That was the purpose of the first draft's "only write
+files whose bytes changed", and it is kept.
+
+* Transclusion
+:PROPERTIES:
+:ID:       9377af18-6415-4ea8-b5b1-16dfc1566e2f
+:END:
+
+Transclusion in ldoc comes in three kinds. Chunk references inside code are
+covered in [[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]]. Including files that aren't
+ldoc is covered under [[id:c062fca0-2504-4deb-a7c9-ef96d3c70ce3][Includes]]. This section is about the third kind: reusing
+ldoc markup in several places, which the first draft decided in principle.
+
+*[decided in principle]* The rules from the first draft:
+
+  - a fragment uses the same block structure as a code chunk, but with ~ldoc~ as
+    the language
+
+  - no IDs inside fragments, since including one twice would duplicate IDs
+
+  - fragments can include other fragments, as long as they don't form a cycle
+
+  - simple parameters only, no conditionals
+
+*[proposed]* What this revision adds:
+
+  - *A fragment is parsed once, where it is defined.* Its parsed form is stored
+    once and never copied. A host document holds a single cell that says
+    "fragment F goes here, with these arguments".
+
+  - *Parameters are holes in the parsed fragment, not text substitution.* A
+    parameter can stand where inline content can stand, and an argument is
+    parsed as inline content in the document that supplies it. So a fragment
+    has the same structure everywhere it is used, an argument can never turn
+    into a heading or close an environment, and an error has one location.
+    Textual substitution before parsing, as in the C preprocessor, would break
+    the first invariant and all three of these properties.
+
+  - *Numbering walks through fragments.* The numbering pass steps into the
+    fragment at each place it is used, so a figure inside a fragment is
+    "Figure 2" in one host and "Figure 7" in another, and footnotes and
+    citations inside it join the host's own.
+
+  - *Anchors get an instance prefix.* Everything in a fragment that needs an
+    HTML ~id~ gets the number of the transclusion in front of it, so two uses
+    on one page don't collide.
+
+  - *Links inside a fragment count once per host* in the backlink graph, with
+    the host as the source.
+
+  - *Size is bounded the same way as for chunks.* Fragment references form a
+    DAG, sizes are computed in topological order, and a limit is enforced
+    before anything is expanded.
+
+  - *Errors carry the chain.* A problem that only shows up in one host (for
+    example an argument with a dangling link) is reported at the host, with
+    the fragment's definition as context.
+
+  - *[open]* Whether a fragment is also displayed where it is defined. Code
+    chunks are. For prose, a hidden definition is often wanted (a shared
+    warning box, a boilerplate paragraph).
+
+The alternative design is to forbid everything context-dependent inside
+fragments (no numbered figures, no footnotes, no citations). A fragment would
+then render to the same bytes everywhere, and could be rendered once and pasted
+in. That is faster for the transcluded part, but [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]]
+shows that the gain is too small to pay for the restriction.
+
+* Site generation
+
+** Addresses
+:PROPERTIES:
+:ID:       215165b4-8177-4d87-9e78-8095c09d660d
+:END:
+
+*[proposed]*
+
+  - A page's address mirrors its source path, as in Lilac. Readers can guess
+    such addresses, and they look right in a browser's address bar.
+
+  - A heading's anchor is its ID with a prefix. This is not pretty, but it
+    survives renaming the heading. Lilac's anchors are built from the section
+    number and title, so they break when a section is added above.
+
+  - *Permanent links*: one small generated page takes an ID in its address,
+    looks it up in a generated table, and forwards the browser to wherever
+    that ID lives now. A link of this form survives moving, renaming and
+    splitting documents. It costs one page and one data file for the whole
+    site, not one redirect file per ID.
+
+  - Moving a document changes its address. The permanent link is the remedy.
+    Path-based redirects for moved files can come later.
+
+** Pages must not depend on the whole site
+:PROPERTIES:
+:ID:       8f32a54d-fb6d-4b2a-828f-4720da0d942e
+:END:
+
+*[proposed]* The rule: the size of a page, and the set of changes that force it
+to be rewritten, must not grow with the number of documents. Three features
+would break it as Lilac implements them today:
+
+  - *Site-contents tree.* Put only the current branch into the page: the
+    ancestors of the page and their direct children. The full tree goes into
+    one shared file that a script loads when the reader expands another branch.
+    Without scripts, the links to the parent index pages still work.
+
+  - *Version string.* Write it into one shared file, or only onto the root page,
+    not into every footer.
+
+  - *Asset names.* A stylesheet whose name contains a fingerprint (for cache
+    busting, see [[id:cfcf2fc2-3b64-408f-a7b5-63673491eb93][System-level]]) is referenced from every page, so a CSS change
+    rewrites every page. That is inherent and acceptable, since CSS changes
+    are rare. Just be aware of it.
+
+Pages with a site-wide glossary or bibliography depend on the whole site by
+their nature. They are few, and that is fine.
+
+** Rendering
+
+  - Templates are compiled into the binary; there is no runtime template engine.
+
+  - Write into pre-sized byte buffers with fast HTML escaping. Avoid ~format!~
+    in hot loops.
+
+  - The renderer receives one input record per page, as the fifth [[id:4cf44550-6e43-4379-8e99-d0bcbe2698d2][invariant]]
+    says.
+
+** What a site also needs
+
+*[open]* None of these were in the first draft. Each is small, and each should
+be either planned or consciously left out:
+
+  - copying images and other assets, with a check that every referenced file
+    exists (Lilac has the check)
+
+  - a 404 page
+
+  - a sitemap, and Atom feeds for documents that carry a date
+
+  - a search index, built next to rendering
+
+  - drafts: documents that are built locally and left out of a published build
+
+  - a base address setting for sites served from a subdirectory (Lilac has
+    this as a root-relative prefix)
 
 * Technical-documentation features
 
@@ -316,9 +1467,13 @@ These are borrowed from AsciiDoc.
     parse into a tree.
 
   - *Avoid or restrict*: doc-to-doc includes and conditionals. They create
-    dependencies between documents and branching at build time.
+    dependencies between documents and branching at build time, and they would
+    break the first [[id:4cf44550-6e43-4379-8e99-d0bcbe2698d2][invariant]].
 
 ** Includes
+:PROPERTIES:
+:ID:       c062fca0-2504-4deb-a7c9-ef96d3c70ce3
+:END:
 
   - *[proposed]* Include files that aren't ldoc as verbatim content, selected by
     tag regions (~tag::name[]~ and ~end::name[]~) rather than line ranges, which
@@ -342,16 +1497,12 @@ These are borrowed from AsciiDoc.
     before the build (make, just, CI) and write files that ldoc reads. The
     build is a pure function of files on disk.
 
-  - *[decided in principle]* Reusing ldoc content in several places:
+  - *[decided in principle]* Reusing ldoc content in several places: see
+    [[id:9377af18-6415-4ea8-b5b1-16dfc1566e2f][Transclusion]].
 
-      - uses the same block structure as for code snippets, but with ~ldoc~ as the syntax
-
-      - no IDs inside fragments, since including one twice would duplicate IDs
-
-      - fragments can include other fragments, as long as they don't form a
-        cycle, just like for code chunks (Noweb-style)
-
-      - simple parameters only, no conditionals
+  - Included files are inputs like any other. They go through the same file
+    map, the same path checks ([[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][Input rules]]) and the same read pass, and a file
+    included from several documents is read once.
 
 ** Tabbed alternatives *[proposed]*
 :PROPERTIES:
@@ -435,45 +1586,10 @@ cargo install ldoc
   - Accessibility: render the standard tab pattern (a tab list with arrow-key
     navigation), not a set of buttons.
 
-  - *[decided]* Nod inline variants: short phrases in the shared prose that change
+  - *[decided]* No inline variants: short phrases in the shared prose that change
     with the selected tab, such as a file extension or a command name. They
     are still a render-time choice, but they make the prose harder to read in
     source. Leave them out until a real document needs them.
-
-* Literate programming and tangling
-
-  - *[decided]* Code chunks in ~.ldoc~ are tangled into real source files,
-    including tests, and compiled and tested by external tooling (cargo, CI).
-
-  - *[proposed]* Chunks form a second graph:
-
-      - named chunks reference each other (Noweb-style)
-
-      - give each chunk an ID
-
-      - resolve references in the global resolve phase
-
-      - detect cycles and undefined references
-
-      - define the order when a chunk is defined in several places
-
-          - proposed answer: forbid it; see [[id:16424c47-34b9-4c09-9184-9d236bcd55ad][Order-insensitive semantics]]
-
-      - render "defined in" and "used in" links both ways in the HTML
-
-  - *[proposed]* Source maps: Rust has no ~#line~ directive. Tangle out a map
-    from each generated line to its ~.ldoc~ file and line, plus a tool or editor
-    integration that rewrites compiler diagnostics. Plan this from day one.
-
-  - *[proposed]* Only write tangled files whose bytes changed, so cargo doesn't
-    rebuild everything.
-
-  - *[proposed]* Chunk attributes that hide or collapse a chunk in the HTML
-    (tests, imports, ~mod~ boilerplate) while still tangling it.
-
-  - *[decided]* A chunk declares its target file path by simply stating the
-    relative path from the root of the repo (just like existing lilac). When two
-    documents target the same file, this causes an error.
 
 * Heavy dependencies
 :PROPERTIES:
@@ -482,25 +1598,301 @@ cargo install ldoc
 
   - *Math*: avoid KaTeX through Node, since process startup alone would exceed
     the build budget. Browsers now render MathML natively. Convert TeX to
-    MathML in Rust (candidate crates: ~pulldown-latex~, ~latex2mathml~).
+    MathML in Rust (candidate crates: ~pulldown-latex~, ~latex2mathml~). Check
+    two things before committing: that the chosen crate covers every formula in
+    Lilac's documents, and that the result looks acceptable in the browsers
+    that matter.
 
   - *Citations*: ~hayagriva~ (Typst's crate): BibLaTeX and CSL in Rust. Parse
-    the ~.bib~ file once per build.
+    the ~.bib~ file once per build. All citations of one document go through
+    the processor together and in order, because numeric styles number them by
+    first appearance. Documents are independent of each other, so this runs in
+    parallel across documents. Check its output against what Lilac produces
+    today for the same style.
 
-  - *Syntax highlighting*: syntect's startup cost and per-line regex matching
-    are a risk. Evaluate tree-sitter or a simpler highlighter.
+  - *[decided]* *[challenged]* No caching (keyed only on content), even for
+    expensive dependencies, because it conflicts with "from scratch every
+    time". If heavy dependencies become problematic in practice, we can think
+    about caching. The review's position: choose dependencies that don't need
+    a cache, and then this decision can stand. See below, and
+    [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]].
 
-  - *[decided]* No caching (keyed only on content), even for expensive
-    dependencies, because it conflicts with "from scratch every time". If heavy
-    dependencies become problematic in practice, we can think about caching.
+** Syntax highlighting
+:PROPERTIES:
+:ID:       d1acb200-cc18-4b56-9f31-2ea781b2da9f
+:END:
+
+This is the most important dependency decision, for the reason shown in
+[[id:1e771eae-f65c-4264-b96a-eed1077625bb][Where the time goes]]: the candidates differ in speed by a factor of several
+hundred, and code is a large share of a literate program's text.
+
+There are two families of highlighter:
+
+  - A *lexer* cuts text into tokens (this is a string, this is a comment, this
+    is a keyword, this is a number) by looking at a few characters at a time.
+    It doesn't understand the program's structure. It runs at hundreds of MB/s
+    and it never fails: any text gets some colouring.
+
+  - A *parser-based* highlighter (tree-sitter, or syntect with its Sublime Text
+    grammars) understands more, so it can tell a function name from a variable
+    name. It is 50 to 500 times slower, and it expects a complete, valid
+    program.
+
+Chunks are /fragments/. A chunk may start in the middle of a function, and it
+contains holes where other chunks go. A parser-based highlighter sees a
+fragment as a program full of syntax errors, and its results on broken programs
+are unpredictable. A lexer doesn't care. So for literate programs, the simpler
+tool is also the more robust one.
+
+*[proposed]* Write small lexers for the languages that matter (Rust, shell,
+TOML, Haskell, C, Python, JavaScript, Makefile, and a few more), each a few
+hundred lines, and fall back to plain escaped text for anything else, as Lilac
+does. Chunk references and line labels are found before highlighting and kept
+as links, without Lilac's trick of swapping them for NUL bytes.
+
+Alternatives, in case the plain colouring of a lexer turns out not to be good
+enough:
+
+  - *Highlight the tangled file, not the chunk.* A tangled file is a whole
+    program, so a parser-based highlighter works properly on it. The source map
+    then says which chunk each coloured token belongs to. This gives the best
+    possible result, at the cost of a slow highlighter that would then need
+    one of the measures in [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]].
+
+  - *Highlight in the browser.* The build cost drops to zero and the reader's
+    device does the work. Pages flash unstyled code while loading, and it
+    needs JavaScript.
+
+  - *tree-sitter or syntect on each chunk.* The slowest option and the one that
+    copes worst with fragments. Not recommended.
+
+* How much faster could it be?
+:PROPERTIES:
+:ID:       e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71
+:END:
+
+This section answers one question: if the decisions already made were open
+again, how much time would each change save? The figures come from the model in
+[[id:1e771eae-f65c-4264-b96a-eed1077625bb][Where the time goes]], so they are estimates with the same factor-of-two
+uncertainty.
+
+** Two kinds of remembering
+
+"Incremental compilation" covers two very different techniques, and the
+decision against it was aimed at the first one.
+
+  - *Dependency tracking.* The tool records, for every result, which inputs it
+    was computed from. On the next run it works out which results are affected
+    by what changed, and recomputes only those. rustc and rust-analyzer work
+    this way. It is powerful and it is where the bugs are: if one dependency
+    goes unrecorded, the tool silently produces stale output, and the only cure
+    is "delete the cache and try again". It also forces the whole program into
+    a particular shape. The decision to avoid this is sound.
+
+  - *Memoizing a pure function by content.* A pure function is one whose result
+    depends on nothing but its arguments, such as "highlight this text as
+    Rust". Store each result under a fingerprint of the arguments. There is no
+    dependency graph and nothing to invalidate. A stored result can't be stale,
+    because the same arguments always mean the same result. The only ways to
+    get it wrong are to leave an argument out of the fingerprint, or to call
+    something pure that isn't.
+
+Everything proposed below is of the second kind, or simpler.
+
+** Why remembering parsed files on disk can't win
+
+Lilac compiles each Org file to a ~.lobj~ file so that unchanged files need not
+be parsed again. For ldoc that would be slower than parsing. Lilac's ~.lobj~
+files for its own documents add up to 3.5 MB, against 1.2 MB of Org source.
+Loading a saved parse result means reading and decoding more bytes than the
+source has. When the parser runs at hundreds of MB/s, parsing the source again
+is the cheaper of the two. A cache only pays when the work it saves is much
+slower than reading the cache, and ldoc's parser is designed so that it isn't.
+
+This is the real argument for "no incremental compilation", and it holds for
+parsing, name resolution and numbering. It doesn't hold where the work is
+slower than reading: filesystem calls and slow highlighters. And it doesn't hold
+in memory: a process that stays running can keep parsed files for free.
+
+** The ladder
+
+[[tbl:ladder]] shows what each step up in remembering buys, for the large
+synthetic site when one file or no file has changed. Each level includes the
+ones above it.
+
+#+name: tbl:ladder
+#+caption: Estimated wall time on 8 cores for 10k documents after a small edit, for three choices of highlighter.
+| Level | What is kept between builds           | Simple lexers | tree-sitter | syntect |
+|-------+---------------------------------------+---------------+-------------+---------|
+| 0     | Nothing (the first draft)             | 100 ms        | 590 ms      | 5.1 s   |
+| 1     | The output manifest                   | 85 ms         | 570 ms      | 5.1 s   |
+| 2     | One fingerprint per page              | 50 ms         | 50 ms       | 50 ms   |
+| 3     | Parsed files, in a running process    | 10 ms         | 10 ms       | 10 ms   |
+| 4     | The same, rendering only what is seen | 10 ms         | 10 ms       | 10 ms   |
+
+*Level 0* is the design as decided. With lexers it meets the budget, barely.
+With a parser-based highlighter it misses by 6 to 50 times.
+
+*Level 1* is [[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][the output manifest]]. Fingerprinting the 150 MB of fresh output in
+memory (about 5 ms with BLAKE3 on 8 cores) replaces opening and reading 10k old
+files (about 23 ms). The gain is modest on Linux with a warm page cache, and
+much larger where opening files is slow: macOS, network filesystems, and
+machines with virus scanners. The manifest is worth having for the three
+correctness reasons alone, so this speedup comes for free.
+
+*Level 2* skips the leaf work and the rendering of pages that can't have
+changed. The fifth [[id:4cf44550-6e43-4379-8e99-d0bcbe2698d2][invariant]] says that each page is rendered from one explicit
+input record. Fingerprint that record. If the manifest has the same fingerprint
+for the page from the last build, the page would come out identical, so skip
+it. Reading, parsing, resolving and numbering still run in full every time,
+which is what produces the records. This is safe /by construction/: the
+renderer has no access to anything outside the record, so nothing can be
+missing from the fingerprint. No dependencies are tracked. It is the standard
+"early cutoff" trick from build systems.
+
+Its effect is to make the build time independent of the highlighter for
+everyday edits. It doesn't help the first build, and it doesn't help CI, which
+usually starts from nothing: there the syntect column still says 5 seconds.
+That is why the highlighter choice matters even with level 2.
+
+*Level 3* is for ~serve~ and the language server, which are long-running
+processes. They are told by the operating system which files changed, and keep
+the parsed form of all the others in memory. This is allowed by the first
+invariant: a file's parse depends only on its bytes. What is left per edit is
+parsing one file, the global passes over all 10k documents (about 5 ms), the
+fingerprints, and rendering the affected pages. Nothing is stored on disk, so
+there is nothing to go stale across runs.
+
+*Level 4* applies to ~serve~ only: don't write pages to disk at all, and render
+a page when the browser asks for it. A change to a title that 2000 pages
+display then costs the same as a typo fix, because only the page on screen is
+rendered. The published site is still built by the ordinary full build.
+
+A *level 5*, real dependency tracking for the global passes, would take the 10
+ms to perhaps 2 ms. Nobody can perceive that difference, and it would cost the
+simplicity of the whole design. It is not recommended at any scale ldoc is
+likely to see.
+
+** For the corpus that exists today
+
+The large synthetic site is a stress test. The real corpus is Lilac's own 1.2
+MB. The model gives about 13 ms on a single thread for a full build at level 0
+with lexers: 4 ms to parse, 3 ms to render, 2.5 ms to highlight, and the rest
+for reading, comparing, starting and exiting. Lilac takes 5.2 s for the same
+work today, so that is a speedup of several hundred times *without remembering
+anything*. Levels 2 to 4 would bring 13 ms down to perhaps 5 ms, which no
+person can notice.
+
+So for sites of the size the author actually has, the decision against
+incremental compilation costs nothing, provided the highlighter is a lexer.
+With syntect the same build would take about a second, and almost all of that
+second would be highlighting.
+
+** Transclusion
+
+There are three ways to implement fragments, and they differ in how often the
+transcluded content is processed:
+
+  - *Copy, then render*: copy the fragment's parsed form into every host, then
+    treat it as ordinary content. Each use costs a copy plus a render.
+
+  - *Render in place* (the proposal in [[id:9377af18-6415-4ea8-b5b1-16dfc1566e2f][Transclusion]]): keep one parsed form and
+    render it at each use. Each use costs one render. Compared with copying,
+    this roughly halves the work for transcluded content and saves the memory.
+
+  - *Render once, paste everywhere*: only possible if fragments are forbidden
+    from containing anything that depends on the host. Each use costs a byte
+    copy, which is about 10 times cheaper than a render.
+
+Now the proportion. If 5% of a site's rendered bytes come from fragments, then
+going from the second design to the third saves nine tenths of 5% of the render
+pass. The render pass is about 19 ms, so that is under 1 ms out of 100. Even at
+an implausible 30% it is 5 ms. *Transclusion should be decided on what authors
+need, not on speed.* The one thing that does matter for speed is in all three
+designs already: a chunk's highlighting is computed once and reused wherever
+the chunk is shown.
+
+** Tangling
+
+Recursive expansion copies each byte once per level of nesting. Measuring
+first and copying once ([[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]]) copies each byte
+once in total. Lilac's own sources tangle to about 0.6 MB, so even with chunks
+nested five levels deep, both ways finish in well under a millisecond. The
+absolute saving is nothing. The reasons to do it are the size check
+before allocating and the source map that falls out of it.
+
+** Decisions that make no measurable difference
+
+These were discussed in the first draft with speed in mind. None of them moves
+the total by even 1%, so they should be decided on other grounds.
+
+  - 128-bit against 64-bit IDs, and fixed-width against variable-width
+    spelling. There are a few hundred thousand IDs at most.
+
+  - base62 against base32.
+
+  - A lock-free compare-and-swap table against sorting into bins. The whole
+    pass is 5 ms. Choose the one with no ~unsafe~ code.
+
+  - Arenas against a good general allocator. mold measured its arena as the
+    slower of the two.
+
+  - Forking a second process to hide the exit time, as mold does. With
+    megabytes of memory instead of gigabytes, there is nothing to hide.
+
+** Recommendation
+
+  1) Keep parsing, resolving, numbering and tangling from scratch, always. The
+     decision is right for them, and the design keeps them cheap.
+
+  2) Adopt the output manifest (level 1) from the start. It is needed for
+     correctness.
+
+  3) Use lexers for highlighting, so that level 0 meets the budget and CI
+     builds are fast.
+
+  4) Build ~serve~ and the language server at level 3, since they are
+     long-running processes anyway. Add level 4 if large sites appear.
+
+  5) Shape the renderer for level 2 (one input record per page), and don't
+     implement level 2 until a real site needs it. The shape is free and it is
+     good design regardless.
 
 * Tooling
+:PROPERTIES:
+:ID:       852bc0a1-f390-4ad1-8674-404ce2ddff70
+:END:
 
-  - Writing raw IDs into links by hand is impractical, so an LSP or editor
-    plugin is likely needed (completion, go to definition, backlinks).
+  - Writing raw IDs into links by hand is impractical, so a language server is
+    needed. Its features, in order of value: errors as you type, completion of
+    link targets by title (inserting the ID), jumping from a link or chunk
+    reference to its definition, showing the target's title next to each ID,
+    listing backlinks, renaming a chunk everywhere it is used, and jumping
+    from a compiler error in a tangled file to the ~.ldoc~ source.
 
-  - A full build should take tens of milliseconds, so the LSP can simply rebuild
-    everything on each change. That's a payoff of the no-incremental design.
+  - The language server runs the front half of the pipeline (everything up to
+    link resolution) on every change, using the editor's unsaved text for open
+    files. It doesn't render.
+
+  - The editor protocol counts columns in UTF-16 units, and ldoc counts bytes.
+    Convert at the boundary, per line, and nowhere else.
+
+  - ~serve~ with live reload, as in Lilac: each open page tells the server its
+    path, changes are pushed over a WebSocket, and the scroll position
+    survives. Atomic writes remove the need to poll files until they settle.
+    Editors save in different ways (some write in place, some write a
+    temporary file and rename it), so the watcher must wait a few milliseconds
+    for events to settle before it rebuilds.
+
+  - ~fmt~ formats one file, or all files in parallel.
+
+  - ~init~ generates a starter project.
+
+  - A debug command dumps the resolved model as JSON. Lilac's JSON archives
+    were meant for other viewers to read; ldoc has no intermediate files, and
+    this command serves the same purpose.
+
+  - A converter from Lilac's Org format; see the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
 
 * Lessons from mold *[proposed]*
 :PROPERTIES:
@@ -513,6 +1905,9 @@ them, write many outputs. mold is 2.4 to 16 times faster than lld, and the
 paper's ablation study shows that no single pass explains the gap. The speedup
 comes from leaving no serial work anywhere.
 
+The design review kept the structural lessons and cut back the ones that only
+pay off at mold's scale. Where a point below was changed, it says so.
+
 ** Pass structure
 :PROPERTIES:
 :ID:       feaeff28-1336-4a9a-bdaf-cce1860d656c
@@ -524,13 +1919,14 @@ comes from leaving no serial work anywhere.
     dependency chains, and it ships with threads off by default. The barrier
     design of the [[id:ee484328-482e-42a4-af5d-edfd97464a1b][build pipeline]] already follows this.
 
-  - Parallelize every pass, global resolve included. By Amdahl's law the serial
-    remainder caps the speedup. In mold's ablation, serializing even the build-ID
-    pass, about 2% of the run time, added 62% to the link time.
+  - Parallelize every pass, the global ones included. By Amdahl's law the serial
+    remainder caps the speedup. In mold's ablation, serializing even the
+    build-ID pass, about 2% of the run time, added 62% to the link time.
 
   - Parallelism per file leaves a serial tail, because the biggest file finishes
-    last. Lilac's own ~parse.org~ is about 40% of Lilac's Org text. After
-    parsing, split work per cell or per chunk instead of per file, with a
+    last. Lilac's own ~parse.org~ is about 40% of Lilac's Org text. So split
+    the work below the level of the file: per section while parsing (see
+    [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]), and per cell or per chunk afterwards, with a
     runtime that supports nested parallel-for (rayon's work stealing does).
     lld lost time this way: it can't nest parallel loops, so one large output
     section ran on a single thread.
@@ -547,31 +1943,42 @@ comes from leaving no serial work anywhere.
   - Parse every file fully before resolving any names. mold's key decision was
     to separate these two steps, which older linkers interleave.
 
-  - Intern names without a shared concurrent map: during parsing, bin each name
-    by hash into a thread-local buffer, then deduplicate each bin on its own.
-    This applies to IDs, chunk names, citation keys, glossary terms and tangle
-    paths.
+  - Only two kinds of name are global: IDs and output paths. Chunk names,
+    footnotes, glossary terms and citation keys are local to a document, so
+    each document builds and checks its own small tables while it is parsed,
+    and no global step is involved.
 
-  - Detect duplicates as an ownership claim: each definition tries to install
-    itself as the owner with a compare-and-swap, and the lowest (file index,
-    offset) wins, so the outcome doesn't depend on thread timing. The losers
-    become duplicate-ID diagnostics.
+  - Build the global tables without a shared concurrent map. While parsing,
+    each thread drops every ID definition into one of, say, 256 bins chosen by
+    the ID's hash. After the barrier, each bin is handed to one thread, which
+    sorts it. Equal IDs are then next to each other, so duplicates are found by
+    comparing neighbours, and the earliest definition by (file, offset) is the
+    one that counts. No two threads ever touch the same bin, so there are no
+    locks and no atomics, and the result can't depend on timing.
 
-  - Record monotonic facts as relaxed atomic flags that only ever get set:
-    "this heading is linked to", "this chunk is referenced", "this
-    bibliography entry is cited", "this glossary term is used". Then collect the
-    flagged items in one cheap pass, the way mold builds its GOT and PLT.
+  - *Changed in review*: the first draft also had each definition claim
+    ownership of its name with a compare-and-swap, as mold does. That is a
+    second mechanism for the job the bins already do. mold needs it because it
+    resolves tens of millions of symbols with precedence rules. ldoc has a few
+    hundred thousand IDs and one rule (duplicates are errors).
 
-  - Size hash tables up front. mold estimates the number of distinct strings
-    with HyperLogLog to avoid resizing. ldoc can do better, because each parsed
-    file can report exact counts.
+  - *Changed in review*: the first draft recorded facts such as "this heading is
+    linked to" and "this chunk is referenced" as atomic flags. They fall out
+    of data that is built anyway: a heading is linked to if its row in the
+    backlink table isn't empty, and a chunk is referenced if the chunk graph
+    has an edge into it.
 
-  - Mark reachability with a parallel worklist, like mold's garbage-collection
-    mark phase: chunks reachable from root chunks, and documents reachable from
-    the root index. A named chunk that never reaches a file is dead code in a
+  - Size tables up front. mold estimates the number of distinct strings with
+    HyperLogLog to avoid resizing. ldoc can do better, because each parsed file
+    reports exact counts.
+
+  - Find what is reachable: chunks from root chunks, and documents from the
+    root index. A named chunk that never reaches a file is dead code in a
     literate program, so report it. Orphan documents get a warning too, with an
     explicit opt-out, because Lilac leaves its design docs out of the site tree
-    on purpose.
+    on purpose. mold marks reachable sections with a parallel worklist. For
+    ldoc's graphs, which have thousands of nodes and not millions, a plain
+    serial walk takes microseconds, so start with that.
 
 ** Order-insensitive semantics
 :PROPERTIES:
@@ -594,23 +2001,23 @@ listed or processed. In practice:
     duplicate tangle paths within and across documents.
 
 ** No fixed points
+:PROPERTIES:
+:ID:       3c072f7f-ec75-4321-aa13-b62c452f66dc
+:END:
 
 lld creates range-extension thunks by rescanning until nothing changes. mold
 does it in one linear scan, arranged so that a later decision can never undo an
 earlier one. ldoc should likewise avoid passes that iterate to converge. For
-example, a link with no text shows the target heading's title, which global
-resolve fills in. If that title itself contains a link without text, filling it
-in would need a fixed point and could cycle. Lilac's rule avoids this: strip the
+example, a link with no text shows the target heading's title, which link
+resolution fills in. If that title itself contains a link without text, filling
+it in would need a fixed point and could cycle. Lilac's rule avoids this: strip the
 links out of any title used as link text. It does this for backlinks, so that
 HTML never gets nested ~<a>~ tags.
 
-** Determinism
+Tangling follows the same principle: sizes are computed in one sweep over the
+chunk graph and never revised (see [[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]]).
 
-Each parallel step either uses commutative operations (atomic flags) or is
-followed by a sort into a canonical order. Apply this to everything that has an
-order: diagnostics, backlink lists, glossaries, the named-cells index, the list
-of tangled files and the search index. The same inputs and the same version
-give a bit-identical site.
+mold's rule for deterministic output is in [[id:462bda15-0a68-428c-ad36-270e9e61b37e][Determinism]].
 
 ** System-level
 :PROPERTIES:
@@ -629,15 +2036,20 @@ give a bit-identical site.
   - Exit cost: mold drops its file mappings in parallel before exiting. It also
     forks, so that the parent process can return to the build system as soon as
     the outputs are closed, while the child tears down in the background. That
-    saved 10%. With ~std::process::exit~ after leaking, little teardown is left,
-    so measure before adding a fork.
+    saved 10% for a process holding gigabytes. ldoc holds megabytes and maps no
+    files, so ~std::process::exit~ is enough and a fork isn't worth having.
 
   - Writing outputs: mold overwrites outputs in place to reuse their inodes.
-    ldoc writes many small files, where atomic visibility matters more: write to
-    a temporary file and rename it, so that a reader (live-reload server,
-    browser) never sees half a page. Lilac's ~serve~ has to poll each HTML file
-    until it stops changing because ~weave~ doesn't do this. Combine this with
-    skipping files whose bytes didn't change.
+    ldoc writes many small files, where atomic visibility matters more; see
+    [[id:57b8d371-03a7-47ff-a30e-c67018ccca78][Reading and writing files]].
+
+  - *Does not carry over*: huge pages for the output mapping, preallocating the
+    output file, and reusing the old output file. All three attack the cost of
+    creating one file of several gigabytes through a memory mapping. ldoc's
+    outputs are kilobytes each and are written with plain ~write~ calls.
+
+  - *Does not carry over*: eager parsing as a trade-off. mold pays for parsing
+    archive members it may not need. ldoc needs every document anyway.
 
   - Content hashes: mold computes its build ID as a BLAKE3 Merkle tree over 4
     MiB blocks, in parallel. ldoc can use BLAKE3 to fingerprint asset names
@@ -668,9 +2080,12 @@ Copy mold's evaluation method from day one, alongside the [[id:de231490-9e72-46e
 
   - the median of 5 runs after 1 warmup run, with inputs in the page cache
 
-  - a real corpus besides the synthetic one: Lilac's own documents (about 36k
-    lines of Org in 13 files), converted to ldoc, with Lilac's run time as the
-    baseline
+  - a real corpus besides the synthetic one: Lilac's own documents (about 37k
+    lines of Org in 17 files, counting its design documents), converted to
+    ldoc, with Lilac's run time as the baseline
+
+  - the three workloads of the [[id:de231490-9e72-46e0-9484-519db307ca87][Performance budget]], so that a change that helps
+    many small files and hurts a few large ones is noticed
 
 * Feature inventory from Lilac *[proposed]*
 :PROPERTIES:
@@ -880,11 +2295,265 @@ Ideas that Lilac has listed but not built:
     build: tangle with a known-good binary, and restore the tangled files from
     Git. If ldoc is written in ldoc, it needs the same.
 
-* Settle first
+* Implementation plan
+:PROPERTIES:
+:ID:       2242cb1a-8698-4df5-94b3-dde9c109bcff
+:END:
 
-  1) Grammar and ID syntax, including whether the formatter adds IDs. These are
-     expensive to change later.
+The plan has nine phases. Each one ends with something that runs and with exit
+criteria that can be checked. A phase isn't finished until its criteria hold on
+the real corpus.
 
-  2) Tangle semantics: chunk naming, target files, source maps.
+** Rules for every phase
 
-  3) The cache question for math and highlighting output.
+  - *Parallel from the first commit.* The mold paper's sharpest warning is that
+    parallelism can't be added to a finished design: gold and lld tried for
+    years. So every pass is written as a parallel loop over files, sections or
+    documents from the day it is created, and every pass's output is a value
+    that later passes only read. Tuning comes late (phase 5), but the shape is
+    there from the start.
+
+  - *One thread must also work.* A flag forces any pass, or all of them, to run
+    serially. It is the ablation switch described in [[id:b4f3e9a9-c353-4ec5-a12e-03c69e5fd5e2][Measurement]], and it is
+    also the best debugging tool, because a bug that disappears with one thread
+    is a parallelism bug.
+
+  - *Determinism is tested in CI from phase 1*, as described in [[id:462bda15-0a68-428c-ad36-270e9e61b37e][Determinism]].
+
+  - *Timers in every pass, and a benchmark in CI* that fails when a pass gets
+    more than 10% slower.
+
+  - *Tests are files.* A test case is a small directory of ~.ldoc~ files next to
+    the expected outputs or the expected error messages. Since the build is a
+    function of a map from paths to bytes, the tests never need a real disk
+    layout or a temporary directory.
+
+  - *ldoc is a literate program.* Until ldoc can tangle itself, its documents
+    are written in Lilac's Org format in this repository and tangled by Lilac.
+    The tangled Rust files are committed to Git, as Lilac does with its own, so
+    that ~cargo build~ works on a fresh checkout with neither tool installed.
+    That removes the chicken-and-egg problem for good.
+
+** Phase 0: measure and decide
+:PROPERTIES:
+:ID:       7ef9790d-0dfd-42ae-8e72-12e421456aa4
+:END:
+
+The goal is to replace the assumptions in [[id:1e771eae-f65c-4264-b96a-eed1077625bb][Where the time goes]] with
+measurements, and to settle the [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][Key choices]] that the grammar depends on. No
+ldoc code is written for keeps in this phase. The experiments are small
+throwaway programs.
+
+  1) *Filesystem costs.* A program that creates 10k files of realistic sizes,
+     then times: walking the tree, reading every file with 1, 2, 4 and 8
+     threads, reading and comparing, checking size and modification time only,
+     and writing every file by temporary file and rename. Run it on Linux and
+     on macOS.
+
+  2) *Highlighter comparison.* Take every code block from Lilac's documents
+     (about 0.6 MB, in a dozen languages). Highlight them with syntect, with
+     tree-sitter, and with a quickly written lexer for Rust or Haskell. Record
+     the speed, and look at the results side by side on real fragments.
+
+  3) *Math coverage.* Run every formula in Lilac's documents through the
+     candidate TeX-to-MathML crates, and view the results in Firefox, Chrome
+     and Safari.
+
+  4) *Citation parity.* Format Lilac's bibliography with ~hayagriva~ and compare
+     with what Lilac's citation processor produces for the same style.
+
+  5) *Grammar on paper.* Write the grammar as a specification with numbered
+     examples, each showing input and the expected structure. Rewrite two or
+     three of Lilac's real documents by hand in the draft syntax. This is the
+     cheapest moment to find out that a construct is unpleasant to write.
+
+  6) *Synthetic corpus generator*, with settings for the number of files, the
+     size distribution, the share of code, and the density of links.
+
+Exit criteria: the cost table is filled with measured numbers; key choices 1 to
+7 are decided; the grammar specification exists and has been tried on real
+documents.
+
+** Phase 1: files, parser, formatter
+
+The goal is a tool that can read a project, report syntax errors, and format
+files.
+
+  1) The project file and discovery of sources.
+
+  2) The file map: the interface that hands out bytes for a path, with one
+     implementation backed by the disk and one by memory.
+
+  3) The source database: a number for each file, spans, and conversion from a
+     byte offset to line and column.
+
+  4) The [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]].
+
+  5) The diagnostics machinery: the message type, sorting, the terminal
+     printer with source excerpts, and the JSON printer. This comes early
+     because everything after it reports errors.
+
+  6) The block parser and the inline parser, producing events, with the
+     section-splitting scan in front (see [[id:b1ef2dce-d4b0-4950-b444-abb784b8ed9b][Parser design]]).
+
+  7) The formatter: the receiver that keeps everything, the printer, paragraph
+     reflow, and ID generation.
+
+  8) Fuzzing for the three parser properties.
+
+  9) The converter from Lilac. Lilac's archive file (~.larc~) is JSON that
+     already holds every Org document in parsed form. The converter reads the
+     archive, builds ldoc events, and prints them with the formatter's printer.
+     Org UUIDs become ldoc IDs with the same 128-bit value. This is much less
+     work than parsing Org a second time, and it puts the real corpus in hand
+     for every later phase.
+
+Exit criteria: Lilac's converted documents parse without errors; formatting
+them twice gives the same bytes as formatting them once; the fuzzer has run for
+a day without finding a crash; parse speed on one thread is measured and is
+within a factor of two of the assumed 300 MB/s.
+
+** Phase 2: model and checks
+
+The goal is ~ldoc check~: every error that doesn't need rendering.
+
+  1) The compiler's event receiver, which builds the flat cell arrays and the
+     per-document tables.
+
+  2) The index pass: the global ID table, and the table of claimed paths.
+
+  3) The graphs pass: chunk and fragment references, cycles, undefined and
+     unused names, expanded sizes and their limits.
+
+  4) The numbering pass.
+
+  5) Link resolution, the global link table, and backlinks.
+
+  6) The debug command that dumps the model.
+
+Exit criteria: every check in the "Checks" entries of the [[id:2652baa3-52dd-4581-8cf0-581176909edb][feature inventory]] has
+a passing and a failing test; ~ldoc check~ on the converted corpus is clean;
+breaking a link, duplicating an ID or creating a chunk cycle in the corpus
+gives one clear message each.
+
+** Phase 3: tangle
+
+The goal is the first release that is useful on its own: ldoc can replace
+~lilac tangle~.
+
+  1) Layout and copy, as in [[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][Tangling: measure first, then copy]], with Lilac's
+     rules for prefixes, blank lines, shebangs and line labels.
+
+  2) The source map, a filter that rewrites compiler messages, and the command
+     that looks up a tangled line.
+
+  3) The commit pass and [[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][the output manifest]]: atomic writes, deletion of stale
+     files, refusal to overwrite hand-edited files.
+
+  4) Lint against Git's file list.
+
+Exit criteria: *tangling the converted corpus produces exactly the same bytes
+as Lilac does for the Org originals*, for all 284 files. This is a strong test
+and it needs no hand-written expectations. Also: a second run writes nothing; a
+hand-edited tangled file is detected; removing a root chunk removes its file.
+
+** Phase 4: weave
+
+The goal is a readable site for the converted corpus. Work in this order, so
+that there is always something to look at:
+
+  1) The page skeleton: the HTML writer with escaping, headings, paragraphs,
+     lists, inline markup, links with resolved text, and the stylesheet and
+     scripts written out from the binary.
+
+  2) Chunks: names, tangle paths, references as links, "used in" links, line
+     labels, collapsed chunks, and highlighting.
+
+  3) Numbered things: figures, tables, equations, footnotes.
+
+  4) Math and citations, behind the leaf-work pass.
+
+  5) Per-page navigation: the page-contents list, breadcrumbs, the current
+     branch of the site tree, backlinks, the list of tangled files, and the
+     index of named things.
+
+  6) Glossaries, admonitions, and the remaining block kinds from the inventory.
+
+  7) Transclusion of fragments.
+
+Exit criteria: every item in the [[id:2652baa3-52dd-4581-8cf0-581176909edb][feature inventory]] is implemented or marked as
+dropped on purpose; the converted corpus builds into a site that has been read
+side by side with the Lilac-built one; every page is valid HTML with no
+duplicate ~id~ attributes; all internal links in the output resolve, as checked
+by a separate link checker.
+
+** Phase 5: performance
+
+The passes are already parallel. This phase finds out where the time really
+goes and closes the gap to the [[id:de231490-9e72-46e0-9484-519db307ca87][performance budget]].
+
+  1) Produce the per-pass timings, the scaling curve from 1 thread up, and the
+     ablation table for all three workloads, as in [[id:b4f3e9a9-c353-4ec5-a12e-03c69e5fd5e2][Measurement]].
+
+  2) Fix whatever is at the top of the table, measure again, and repeat. The
+     likely candidates are the read pass, the commit pass, HTML escaping, and
+     any pass that turns out to have a serial stretch.
+
+  3) Choose the thread count from the input size. For Lilac's corpus, starting
+     a pool of threads may cost more than it saves.
+
+  4) Compare allocators (mimalloc, the system allocator, an arena for the
+     parser).
+
+  5) Check the worst-shaped workload for serial tails.
+
+Exit criteria: the three budgets are met, or each miss is explained by a
+measured cost that can't be designed away. The results are written into this
+document in place of the estimates.
+
+** Phase 6: serve and the language server
+
+  1) The resident build: a process that keeps the file map and the parsed files
+     in memory and rebuilds when told what changed (level 3 in
+     [[id:e1d0fb6e-4434-45e5-89bf-2ec63b3c8b71][How much faster could it be?]]).
+
+  2) ~serve~: the file watcher, the web server, live reload, and the error
+     overlay.
+
+  3) The language server, feature by feature in the order given in [[id:852bc0a1-f390-4ad1-8674-404ce2ddff70][Tooling]].
+
+  4) An editor integration for the source map.
+
+Exit criteria: on the large synthetic site, the time from saving a file to the
+browser showing the change is under 50 ms; in the editor, an error appears
+within 20 ms of the keystroke that causes it.
+
+** Phase 7: site and technical-documentation features
+
+These are independent of each other and can be done in any order, by need:
+
+  - [[id:078fa26b-c902-416c-9a23-e8341cdb5aee][Tabbed alternatives]]
+
+  - includes of non-ldoc files by tag, and data tables from CSV and JSON
+
+  - permanent links, the sitemap, feeds, the search index, the 404 page, drafts
+
+  - code callouts, the copy button, user CSS and themes
+
+Exit criteria, per feature: documented in the user manual, with tests, and
+with no effect on the build time of sites that don't use it.
+
+** Phase 8: self-hosting and optional accelerators
+
+  1) Convert ldoc's own documents from Org to ~.ldoc~ and tangle ldoc with
+     ldoc. Keep a released binary as the known-good tangler for the day a
+     change breaks the build, which is the way back that Lilac's design calls
+     for.
+
+  2) Convert Lilac's site and publish it with ldoc.
+
+  3) Only if measurements on real sites ask for it: page fingerprints (level 2),
+     rendering on demand in ~serve~ (level 4), and untangling.
+
+Exit criteria: ldoc builds itself from its own ~.ldoc~ files, and the result is
+byte-identical to the build produced by the previous binary.
