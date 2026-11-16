@@ -10,8 +10,8 @@ a website (/weaving/).
 
 This document states the current design. Everything that still needs a decision
 from the author is gathered in one section, [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][Decisions needed]], and the rest of
-the text points there with a label such as D4 or P2. The order of work is in the
-[[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
+the text points there with a label such as D13 or P12. The order of work is in
+the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][Implementation plan]].
 
 * Terms used in this document
 :PROPERTIES:
@@ -129,7 +129,8 @@ the text points there with a label such as D4 or P2. The order of work is in the
     Emacs. There is no compatibility with Org mode, so none of Org's tooling
     can be relied on.
 
-  - Math and citations are handled by third-party open-source components.
+  - Syntax highlighting, math and citations are handled by third-party
+    open-source components.
 
   - Changes made in tangled files can be carried back into the documents
     (detangling). This comes late in the plan, but the design keeps the door
@@ -141,7 +142,7 @@ the text points there with a label such as D4 or P2. The order of work is in the
   - The implementation language is Rust.
 
 Non-goals: reading Org files, output formats other than HTML, and running
-external programs during a build ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D3]]).
+external programs during a build (see [[id:4cf44550-6e43-4379-8e99-d0bcbe2698d2][Invariants]]).
 
 ** Performance budget
 :PROPERTIES:
@@ -199,11 +200,11 @@ measurements is the first job in the [[id:2242cb1a-8698-4df5-94b3-dde9c109bcff][
 Three things follow from the table.
 
   1) *A cold build is about ten times slower, and almost all of the difference
-     is syntax highlighting.* Highlighting 20 MB of code with a parser-based
-     highlighter (assuming 5 MB/s per core) is 4 seconds of core time, or half
-     a second of waiting on 8 cores. Writing 10k new files adds a few hundred
-     milliseconds more. The cache is what keeps everyday builds inside the
-     budget.
+     is syntax highlighting.* Highlighting 20 MB of code with tree-sitter
+     (assuming 5 MB/s per core) is 4 seconds of core time, or half a second of
+     waiting on 8 cores. Writing 10k new files adds a few hundred milliseconds
+     more. The cache is what keeps everyday builds inside the budget, which is
+     why the budget has a target for each kind of build.
 
   2) *A third of the warm build is spent talking to the filesystem.* Opening a
      file is a system call that costs about as much as parsing 5 kB of text,
@@ -217,273 +218,96 @@ Three things follow from the table.
 :ID:       c030758b-2eb9-4f64-bddc-b62e9fa55cf3
 :END:
 
-This is the only section that asks the author for anything. It has four parts:
-questions that need an answer, proposals that are taken as accepted unless the
-author objects, consequences of earlier decisions that the author should accept
-knowingly, and questions that only a measurement can settle.
+This is the only section that asks the author for anything. The questions of
+the previous revision (D1 to D12 and P1 to P11) are answered, and the answers
+are now part of the text. What is left is what those answers opened up: two
+questions, some details that had to be filled in, and two consequences that the
+author should accept knowingly. The numbering continues from the previous
+revision, so that no label ever means two things.
 
 ** Needs a decision
 
-  - *D1. Which highlighter library?* The decision to highlight tangled files
-    instead of chunks ([[id:d1acb200-cc18-4b56-9f31-2ea781b2da9f][Syntax highlighting]]) leaves the choice of library open.
+  - *D13. Two meanings of ~.use~.* Metadata lines now start with a dot. So the
+    line that declares an alias (~.use 7Hq2pXw9LmA4cE6tR0zK1s as parse~) starts
+    with the same word as the line that uses a fragment (~.use beta~). ldoc can
+    tell the two apart by position, because metadata only stands directly
+    under the title's ID, but a reader has to know that too. The options:
 
-      - /tree-sitter/ is the fastest and the most precise. Each language's
-        grammar is C code that is compiled into ldoc, so ldoc's own build
-        needs a C compiler, the binary grows with every language, and a
-        language that wasn't compiled in gets no colours.
+      - Keep both spellings.
 
-      - /syntect/ is pure Rust, comes with grammars for well over a hundred
-        languages, and can load more from files at run time. It is roughly
-        ten times slower.
+      - Rename the metadata key, for example to
+        ~.alias parse 7Hq2pXw9LmA4cE6tR0zK1s~.
 
-      - /syntect on each chunk/, without going through the tangled files, is
-        what Lilac does today with Skylighting. It is the simplest design, and
-        with the cache its slowness only shows in cold builds.
+    Recommendation: rename the metadata key. The text keeps the old spelling
+    until this is decided.
 
-    Recommendation: tree-sitter on tangled files, confirmed by the comparison
-    in [[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]]. The highlighter sits behind one function (language and
-    bytes in, coloured ranges out), so the choice can be changed later.
+  - *D14. Where does an ~@~ name end?* A link such as ~@greet~ has no closing
+    delimiter, so ldoc needs a rule for where the name stops, as in a sentence
+    that ends with ~@fig:pipeline.~ Names of chunks and figures are usually
+    single words. Glossary terms are named things too, and many of them
+    contain spaces (~root chunk~). The options:
 
-    Decision: Yes, go with tree-sitter.
+      - A bare name is a run of letters, digits and the characters ~-~, ~_~,
+        ~.~, ~:~ and ~/~. It can't end with a full stop or a colon, so that
+        the punctuation of a sentence stays outside. A name that holds
+        anything else goes in braces: ~@{root chunk}~, ~@parse::{root chunk}~.
 
-  - *D2. How far may caching go?* Caching is allowed. The proposal is to limit
-    it to memoized pure functions and never to track dependencies between
-    results, because dependency tracking is where stale-output bugs come
-    from. Concretely: the output manifest and the highlighting cache from
-    the start, a fingerprint per page (to skip rendering unchanged pages) only
-    when a real site needs it, and never a cache of parsed files, which would
-    be slower than parsing. See [[id:188f6af3-6bf9-4191-856f-fd0ffa3aa3d0][The cache]].
-
-    Decision: Yes, limit it to memoized pure functions.
-
-  - *D3. Git, and the rule against running programs.* Two of Lilac's features
-    call ~git~: the version string (~git describe~) and lint (~git ls-files~).
-    ldoc never runs external programs. The options:
-
-      - Take both from outside: a ~--version-string~ flag, and a list of
-        tracked files on standard input (~git ls-files -z | ldoc lint~). The
-        ~Makefile~ that ~ldoc init~ generates does this.
-
-      - Read the ~.git~ directory directly with a library. This adds a large
-        dependency, and ~git describe~ has to walk the commit history.
-
-      - Make ~git~ the one program ldoc may run.
+      - The same rule without braces. Names of chunks, figures, tables and
+        equations can't hold spaces, and glossary terms get an inline tag of
+        their own, such as ~[term root chunk]~.
 
     Recommendation: the first.
 
-    Decision: agree, go with the first.
-
-  - *D4. A verbatim body that contains a line reading ~.end~.* The body of a
-    ~.code~ or ~.math~ environment runs to the next line that reads ~.end~. So
-    a chunk can't contain such a line itself, and the first documents to hit
-    this will be ldoc's own, which show ldoc syntax. Lilac's 1389 code blocks
-    contain no such line today. The options:
-
-      - More dots: an environment opened with ~..code~ is closed by ~..end~,
-        one opened with ~...code~ by ~...end~, and so on. A body that
-        contains ~.end~ goes into a ~..code~ environment.
-
-      - A label: ~.code rust~ with a header line that names the closing line.
-
-      - An escape character inside the body. This is the worst of the three,
-        because a verbatim body would no longer be verbatim.
-
-    Recommendation: more dots.
-
-    Decision: Go with the label which names the closing line (similar to Bash's
-    heredoc syntax which lets you define your own ending label).
-
-  - *D5. Header lines, and bodies that start with a space.* Options of an
-    environment are header lines that start with one space. In a verbatim
-    environment the header ends at the first line that doesn't start with
-    exactly one space, so a body whose first line does (a diff, the
-    continuation of a C comment) would be read as a header line. Of Lilac's
-    1389 code blocks, 3 start that way. The opposite mistake is more likely:
-    forgetting the space turns ~name main~ into the first line of code.
-    Recommendation: an unknown header key is an error; a header line holding
-    only ~-~ ends the header early; and ldoc warns when the first body line
-    of a chunk looks like a known key.
-
-    Decision: Surround the header lines with a single pair of brackets, so just
-    keep reading until you see a closing bracket.
-
-  - *D6. Square brackets.* Inline elements are written ~[tag content]~. Two
-    questions follow.
-
-      - Is every ~[~ in prose special? If a bracket only counts when a known
-        tag follows it, then adding a tag later can change the meaning of
-        existing text. Recommendation: every ~[~ starts an element, an
-        unknown tag is an error, and a literal bracket is written ~\[~.
-        Lilac's prose has about 140 literal brackets in 15k lines, so this is
-        a small cost.
-
-        Decision: Go with recommendation.
-
-      - Brackets in math are not always balanced, as in the interval
-        ~[0,1)~, while the closing bracket of ~[m …]~ is found by counting.
-        Recommendation: inside ~[m …]~ and ~[code …]~, an unbalanced bracket
-        is written with a backslash, which ldoc removes before the content is
-        used.
-
-        Decision: Go with recommendation.
-
-  - *D7. Detangling policy.* See [[id:e6ea14b0-0a57-46e2-99fa-f4f92b5c6d1b][Detangling]].
-
-      - When a change can only partly be carried back: apply nothing
-        (recommended), or apply what can be applied?
-
-      - When one use of a chunk that is used in several places was edited:
-        refuse unless a flag accepts that the other uses change too
-        (recommended), or always accept?
-
-      - When both the tangled file and its documents changed since the last
-        tangle: refuse (recommended at first), or keep a copy of every tangled
-        file as last written, which allows a three-way merge?
-
-        Decision: Go with recommendation.
-
-  - *D8. Language intelligence inside chunks.* Completion, type information
-    and refactoring for the code in a chunk need that language's own server
-    (rust-analyzer), and those servers only understand real files. Org mode
-    doesn't solve this either. The options:
-
-      - Edit the tangled file with full language support, and detangle. This
-        is the long-term answer, and the main reason to want detangling.
-
-      - A command that opens one chunk in its own buffer in the language's
-        major mode, as Org's ~C-c '~ does. This gives indentation and colours,
-        but nothing that needs the whole program.
-
-      - Have the ldoc language server present tangled files to other language
-        servers and translate positions in both directions. This is a large
-        project.
-
-    Recommendation: the second in [[id:6a5d0b4e-4807-4a1b-8e7a-5006ba84ed91][Phase 3.5]], the first when detangling exists,
-    and not the third.
-
-    Decision: Go with recommendation.
-
-  - *D9. When does editor support start?* The first step of the tooling phase
-    (colours, folding, filling and formatting on save in Emacs) needs only the
-    parser and the formatter, and documents have to be written by hand in the
-    new syntax from Phase 0 on. Recommendation: do that one step at the end of
-    Phase 1, and the rest in Phase 3.5 as planned.
-
-    Decision: Go with recommendation.
-
-  - *D10. Table syntax for column groups, alignment and hidden rows.* Either
-    keep Org's conventions inside the rows (a marking column and alignment
-    cells), or move them into header lines of a ~.table~ environment.
-    Recommendation: keep Org's row conventions. Then Emacs's ~orgtbl-mode~
-    works as the table editor unchanged, and the converter has nothing to
-    translate.
-
-    Decision: Go with recommendation. We eventually want more powerful tables,
-    such as those on Wikipedia, but that can come later.
-
-  - *D11. Heading anchors of sites that are already published.* Lilac's heading
-    anchors are made from the section number and the title
-    (~h-2.1-Using-Lilac~). ldoc's are made from the heading's ID, so that they
-    survive renaming. Links from other sites to the old anchors will stop
-    working when a site moves to ldoc. The converter could write a table of
-    old anchors for a script to redirect. Recommendation: accept the break,
-    since Lilac is not at 1.0 and its 0.4 release already changed anchors.
-
-    Decision: Go with recommendation.
-
-  - *D12. A tree-sitter grammar for ldoc itself?* It would give Neovim, Helix
-    and Zed colours for ~.ldoc~ files, and it would colour ldoc examples
-    inside ldoc documents. It is also a second parser that has to agree with
-    the Rust one. Recommendation: not until the syntax has stopped moving.
-
-    Decision: Go with recommendation.
-
 ** Proposed, and taken as accepted unless the author objects
 
-  - *P1.* A closing line may name what it closes (~.end tabs~), and ldoc then
-    checks it. Nested environments can't be indented, so this is what keeps a
-    run of closing lines readable.
+The decisions left these details open, and the text already describes them as
+they are proposed here.
 
-    Decision: OK, but only do this for the outer env of a nested env. And for
-    this situation, require this syntax (it is not optional).
+  - *P12. The closing label of a verbatim environment* is given by the header
+    key ~end~. With ~end SAMPLE~ in the header, the body runs to the line that
+    reads ~.end SAMPLE~, and a line that reads ~.end~ is part of the body. The
+    closing line keeps its ~.end~, so that all closing lines look alike. See
+    [[id:b24096ea-633c-44ae-89c5-703ac6e491a6][Environments]].
 
-  - *P2.* A link to a named thing is written ~[link ::name]~ in the same
-    document, and ~[link alias::name]~ or ~[link ID::name]~ for another
-    document. A line label has its name in parentheses, as in Lilac. See
+  - *P13. The layout of a header.* The opening bracket stands on the line after
+    the opening line, behind one space, as in the author's sample. Each entry
+    starts on a line of its own. A long value continues on lines that are
+    indented two spaces deeper than the entries. The closing bracket is found
+    by counting brackets, as for inline elements, so that a caption can hold a
+    link. A header may be empty, which is what a verbatim body needs in front
+    of it when its own first line starts with a space and a bracket.
+
+  - *P14. Links written with ~@~.* A line label is linked as ~@(next-line)~,
+    with the label in parentheses as in Lilac. ~@~ only starts a link at the
+    start of a word, so e-mail addresses need no escape. And ~@greet~ always
+    shows the title of its target. To show other text, the same target goes
+    into a ~link~ element, as in ~[link @greet the greeter]~. See
     [[id:4272b0f2-b8ea-4157-88ca-50b1d52278fb][Links and names]].
 
-    Decision: No. Use ~@name~, ~@alias::name~, or ~@ID::name~. Users can escape the ~@~
-    with ~\@~, if they want to avoid linking something.
+  - *P15. Detangling policy.* The decision on D7 was written under the last of
+    its three questions. It is taken to cover all three: a change that can
+    only partly be carried back is not applied at all, an edit to one use of a
+    shared chunk is refused unless a flag accepts that the other uses change
+    too, and detangling refuses when the documents changed as well. See
+    [[id:e6ea14b0-0a57-46e2-99fa-f4f92b5c6d1b][Detangling]].
 
-  - *P3.* A fragment is defined in a ~.fragment~ environment and used with a
-    ~.use~ line. It is not shown where it is defined, and nothing inside it
-    may have a name or an ID. See [[id:9377af18-6415-4ea8-b5b1-16dfc1566e2f][Fragments]].
-
-  - *P4.* The caption of a figure is the body of its environment. Every other
-    caption is a ~caption~ header line, whose value can continue on following
-    lines that start with three spaces. Both are reflowed by the formatter.
-
-  - *P5.* Bare URLs in prose are not turned into links, and neither are commit
-    references in Git's format. Both get an explicit element (~[link URL]~,
-    ~[commit HASH]~), because finding them automatically would mean scanning
-    all prose for patterns. The converter wraps the ones in existing
-    documents.
-
-  - *P6.* A citation key that isn't in the bibliography is an error.
-
-  - *P7.* When tangling fails, weaving still runs, and the chunks of the files
-    that couldn't be tangled are highlighted on their own.
-
-  - *P8.* The browser-side code is written in ClojureScript, as in Lilac. The
-    compiled JavaScript is committed, so that ~cargo build~ needs no JVM.
-
-    Decision: Actually no, we'll just use Rust with WASM output.
-
-  - *P9.* Document metadata keeps the form ~:key value~ under the title, as in
-    the sample, while environments use header lines with a leading space.
-
-    Decision: Use a leading period, not colon.
-
-  - *P10.* Lilac's planned "freshness" dates only ever produce warnings, never
-    a difference in the output, and the date they are compared against can be
-    set with a flag. Otherwise the same inputs would give different results
-    on different days.
-
-  - *P11.* The grammar specification in [[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]] fills the gaps this document
-    leaves: where footnotes are defined, the commands that print a glossary
-    or a bibliography, the list of documents that makes up the site tree, and
-    display equations inside list items.
+  - *P16. The compiled WebAssembly is committed*, together with its loader
+    script, as the compiled JavaScript would have been. Then ~cargo build~
+    needs neither the WebAssembly target nor its tools.
 
 ** Consequences to accept
 
-  - *Cold builds are much slower than warm ones.* Without lexers written for
-    ldoc, highlighting is the most expensive step by far, and only the cache
-    hides it. The [[id:de231490-9e72-46e0-9484-519db307ca87][Performance budget]] therefore has separate targets for cold
-    and warm builds.
+  - *~@~ at the start of a word is always a link.* A handle, or a decorator
+    such as ~@Override~, that stands in prose is a broken link, and so an
+    error, until it is escaped (~\@~) or marked as code. The converter escapes
+    the ones in existing documents.
 
-  - *Weaving depends on tangling*, because the colours of a chunk come from the
-    tangled file. The two still fail separately (P7).
-
-  - *A document can't be built until every heading has an ID.* People who
-    don't use an editor with ldoc support must run ~ldoc fmt~ before building,
-    and CI should run ~ldoc fmt --check~.
-
-  - *Outside a verbatim body, every line that starts with a dot is a directive
-    line.* So a line of prose can never start with a dot followed by a letter.
-    The formatter never produces such a line, and an author who really wants
-    one writes ~\.~.
-
-** Settled by measurement in Phase 0
-
-  - whether MathML from the chosen crate covers and renders Lilac's formulas
-    well enough
-
-  - whether ~hayagriva~ formats citations as Lilac's citation processor does
-
-  - the real speed of each highlighter on Lilac's tangled files (D1)
-
-  - filesystem costs on Linux and macOS, which decide how much the cold-build
-    target can promise
+  - *WebAssembly doesn't remove the JavaScript.* A browser can't start a
+    WebAssembly module, or let it change the page, without a script. So a site
+    still carries a small loader script, which is generated and not written by
+    hand. And Chrome won't fetch a module for a page that is opened straight
+    from disk, so such a page behaves as it does without scripts, unless the
+    module is embedded in the loader.
 
 * Architecture
 
@@ -542,7 +366,11 @@ would break one of them needs a very good reason.
 
   9) *ldoc never runs external programs.* Programs that generate content run
      before the build (from make or CI) and write files that ldoc reads. A
-     build can't be made to execute code by the documents it reads.
+     build can't be made to execute code by the documents it reads. The rule
+     covers ~git~ as well, which two of Lilac's features call. The version
+     string comes in through a ~--version-string~ flag, and lint reads the list
+     of tracked files from standard input (~git ls-files -z | ldoc lint~). The
+     ~Makefile~ that ~ldoc init~ generates does both.
 
   10) *Only the results of pure functions are cached*, each under a fingerprint
       of everything the function was given. See [[id:188f6af3-6bf9-4191-856f-fd0ffa3aa3d0][The cache]].
@@ -655,10 +483,12 @@ headings can be parsed knowing nothing about the text before it.
 
 There is one catch. A line that looks like a heading might sit inside a code
 chunk, where it is just code. So before splitting, one fast scan finds the
-verbatim environments, which start and end with a line that begins with a dot.
-That scan is a plain byte search and runs at several GB/s, so it takes about
-0.1 ms for Lilac's largest file. After it, the file is cut at the headings that
-are outside verbatim environments, and the pieces are parsed in parallel.
+verbatim environments. Each starts at a line that begins with ~.code~ or
+~.math~ and runs to its closing line, which is ~.end~ unless the header names
+another one (see [[id:b24096ea-633c-44ae-89c5-703ac6e491a6][Environments]]). That scan is a plain byte search and runs at
+several GB/s, so it takes about 0.1 ms for Lilac's largest file. After it, the
+file is cut at the headings that are outside verbatim environments, and the
+pieces are parsed in parallel.
 
 This one rule pays three times:
 
@@ -781,8 +611,8 @@ It buys four things:
      anyway.
 
   4) *Lint is cheap.* Lilac's check for "files tracked by Git that no chunk
-     produces" is a comparison between the manifest and a list of tracked
-     files ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D3]]).
+     produces" is a comparison between the manifest and the list of tracked
+     files that is piped into ~ldoc lint~.
 
 Files that didn't change keep their modification time, which keeps rsync,
 deploys and cargo from redoing work.
@@ -828,7 +658,7 @@ What is not cached is the result of parsing. Lilac saves each parsed file as a
 of source. Loading a saved result means reading more bytes than the source
 has, so with a fast parser, parsing again is cheaper.
 
-[[tbl:remembering]] shows what each kind of remembering buys ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D2]]).
+[[tbl:remembering]] shows what each kind of remembering buys.
 
 #+name: tbl:remembering
 #+caption: Estimated wall time on 8 cores to rebuild 10k documents after a small edit, by what is kept from the build before.
@@ -888,7 +718,7 @@ the list of tangled files and the search index.
     stop tangling. Only errors that affect the tangled bytes do: chunk cycles,
     undefined chunk references, conflicting tangle paths, and parse errors in
     a document that contains chunks. And an error in the chunk graph doesn't
-    stop weaving (P7).
+    stop weaving.
 
   - In ~serve~, an error is shown in the browser on top of the last good page.
 
@@ -960,8 +790,14 @@ All of these are checked while reading or parsing, and are errors.
     22-character string whose value doesn't fit in 128 bits is rejected.
 
   - Every document and every heading has an ID. A heading without one is an
-    error. Nobody types IDs: the formatter and the language server add them,
-    from the operating system's random number generator.
+    error, so a document can't be built until the formatter has seen it.
+    People who don't use an editor with ldoc support run ~ldoc fmt~ before
+    building, and CI should run ~ldoc fmt --check~.
+
+  - Nobody reads or types IDs. The formatter and the language server create
+    them, from the operating system's random number generator. The source
+    holds raw IDs only, and the editor shows the title of the target next to
+    each one and inserts IDs by title (see [[id:f3709d0e-e8cd-41e4-9d0b-d74595b49673][Language server]]).
 
   - Things other than documents and headings have no IDs. They have names, and
     a name is always addressed under the ID of its document (see
@@ -988,10 +824,6 @@ All of these are checked while reading or parsing, and are errors.
     different files. The property that does hold, and is tested, is that
     formatting a formatted file changes nothing.
 
-  - The source holds raw IDs only. The editor shows the title of the target
-    next to each one and inserts IDs by title, so nobody has to read or type
-    them (see [[id:f3709d0e-e8cd-41e4-9d0b-d74595b49673][Language server]]).
-
 * Syntax
 
 ** Sample
@@ -1009,7 +841,8 @@ All of these are checked while reading or parsing, and are errors.
 
 Plain lines form paragraphs. A blank line ends one.
 Links go by ID: [link 7Hq2pXw9LmA4cE6tR0zK1s], or with text:
-[link 7Hq2pXw9LmA4cE6tR0zK1s the parser section].
+[link 7Hq2pXw9LmA4cE6tR0zK1s the parser section]. A named thing is
+linked by its name: the chunk @greet is defined below.
 
 == Parsing
 ^7Hq2pXw9LmA4cE6tR0zK1s
@@ -1076,12 +909,14 @@ line, as in Lilac.
     text.
 
   - *Directive lines are the one exception.* Outside the body of a verbatim
-    environment, a line that starts with a dot in the first column always
-    opens or closes an environment, wherever it stands. This is what lets a
-    fast scan find the code chunks before anything is parsed (see
-    [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]). Directive lines separate cells by themselves,
-    so no blank line is needed between them and the body they enclose, or
-    between two of them.
+    environment, a line that starts with a dot in the first column is always a
+    directive line, wherever it stands: it opens or closes an environment, uses
+    a fragment, or holds metadata. This is what lets a fast scan find the code
+    chunks before anything is parsed (see [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]).
+    Directive lines separate cells by themselves, so no blank line is needed
+    between them and the body they enclose, or between two of them. The price
+    is that a line of prose can never start with a dot followed by a letter.
+    An author who really wants one writes ~\.~.
 
 #+name: tbl:ldoc-line-starts
 #+caption: What the first line of a cell means.
@@ -1092,13 +927,13 @@ line, as in Lilac.
 | ~>~                         | Quote                                                     |
 | \vert{}                   | Table                                                     |
 | ~;~                         | Comment, not rendered                                     |
-| ~.name~                     | Opens an environment (on any line)                        |
+| ~.name~                     | Opens an environment, or uses a fragment (on any line)    |
 | ~.end~                      | Closes an environment (on any line)                       |
 | backslash                 | The next character is literal, and the cell is a paragraph |
 | anything else             | Paragraph                                                 |
 
-Two kinds of line only occur inside another cell: an ID line (~^~ and 22
-characters) directly under a heading, and metadata lines (~:key value~)
+Two kinds of line only occur inside a heading's cell: an ID line (~^~ and 22
+characters) directly under the heading, and metadata lines (~.key value~)
 directly under the title's ID.
 
 ** Lists
@@ -1136,11 +971,10 @@ most mistakes into errors.
   - The single ~=~ heading is the document's title, and its ID is the
     document's ID.
 
-  - A heading's ID sits on its own line directly under the heading.
-
-  - Metadata lines follow the title's ID. One of them declares a short alias
-    for another document, for use in chunk references and links:
-    ~:use 7Hq2pXw9LmA4cE6tR0zK1s as parse~.
+  - A metadata line holds a dot, a key and a value, as in ~.date 2026-11-03~.
+    One key declares a short alias for another document, for use in chunk
+    references, links and uses of fragments:
+    ~.use 7Hq2pXw9LmA4cE6tR0zK1s as parse~ ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D13]]).
 
   - Heading levels can't be skipped, and their depth is limited per document.
 
@@ -1150,72 +984,132 @@ most mistakes into errors.
 :END:
 
 An environment starts with a line that holds a dot and its name, and ends with
-a line that reads ~.end~. [[ldoc-draft-environments]] shows the parts.
+a line that starts with ~.end~. [[ldoc-draft-environments]] shows the parts.
 
 #+name: ldoc-draft-environments
-#+caption: Header lines, captions, and a closing line that names what it closes.
+#+caption: Headers, captions and closing lines.
 #+begin_src txt
 .figure image/pipeline.svg
- name fig:pipeline
+ [name fig:pipeline]
 The passes, in the order they run. The caption of a figure is ordinary
 text, so it can be as long as it needs to be.
-.end figure
+.end
 
 .table
- name tbl:cost
- caption Estimated cost of each step. A long value continues on lines
-   that start with three spaces.
+ [name tbl:cost
+  caption Estimated cost of each step. A long value continues on lines
+    that are indented two spaces deeper.]
 | Step  | Wall time |
 |-------+-----------|
 | Read  | 20 ms     |
 | Parse | 21 ms     |
 .end
 
+.aside
+The installer is a short script.
+
 .code sh
- name install
- file bin/install
- mode 755
- collapsed
+ [name install
+  file bin/install
+  mode 755
+  collapsed]
 #!/usr/bin/env bash
 cargo install ldoc
 .end
+.end aside
+
+.code txt
+ [end SAMPLE]
+.math
+e^{i\pi} + 1 = 0
+.end
+.end SAMPLE
 #+end_src
 
   - *The opening line* holds the name and, for some environments, one argument:
     the language of a chunk, the image of a figure, the label of a tab.
 
-  - *Header lines* follow the opening line. Each starts with one space and
+  - *The header* is optional. It follows the opening line as a list of entries
+    inside one pair of square brackets, and it starts with one space and the
+    opening bracket. ldoc reads on until the bracket closes, so the body can
+    start with any line, including one that starts with a space (a diff, the
+    continuation of a C comment). Each entry stands on a line of its own and
     holds a key and its value. A key that is a switch, such as ~collapsed~,
-    needs no value. A long value continues on lines that start with three
-    spaces. See [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D5]] for the one ambiguity this creates.
+    needs no value. A long value continues on lines that are indented two
+    spaces deeper than the entries. The closing bracket is found by counting
+    brackets, as for inline elements, so a value can hold a link. One kind of
+    body needs care: a verbatim body whose own first line starts with a space
+    and a bracket must have a header in front of it, which may be empty (P13).
+
+  - *Captions*: the caption of a figure is the body of its environment. Every
+    other caption is a ~caption~ entry in the header. The formatter reflows
+    both.
 
   - *Verbatim environments* (~code~ and ~math~): the body is raw text up to the
     closing line. Nothing in it is interpreted, and the formatter never
-    touches it, not even trailing spaces or tabs. See [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D4]] for a body that
-    contains a closing line.
+    touches it, not even trailing spaces or tabs. The closing line is ~.end~,
+    so a body can't hold such a line itself. A body that has to, which mostly
+    means ldoc syntax shown in an ldoc document, names another closing line in
+    its header, as a shell here-document does. With the entry ~end SAMPLE~,
+    only the line ~.end SAMPLE~ closes the environment (P12).
 
   - *Structural environments* (~aside~, ~quote~, ~figure~, ~table~, ~tabs~,
     ~fragment~, and the admonitions ~note~, ~tip~, ~important~, ~warning~ and
     ~caution~): the body is ldoc markup, and they nest up to a fixed depth.
 
-  - *The closing line* may name what it closes (P1).
+  - *The closing line* of an environment that holds another environment must
+    name what it closes, as in ~.end aside~, and ldoc checks the name. Nested
+    environments can't be indented, so this is what keeps a run of closing
+    lines readable. An environment that holds no other one is closed by a
+    plain ~.end~, and naming it there is an error.
 
   - *Error recovery*: an unclosed structural environment is reported and closed
     at the next heading. An unclosed verbatim environment is reported at its
     opening line and runs to the end of the file, since its body can contain
     anything.
 
+** Tables
+:PROPERTIES:
+:ID:       c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e
+:END:
+
+  - A table is a cell whose lines start with a vertical bar. Its rows are
+    written as in Org.
+
+  - Column groups, alignment and hidden rows keep Org's conventions as well,
+    which live inside the rows: a marking column and alignment cells. So
+    Emacs's ~orgtbl-mode~ works as the table editor unchanged, and the
+    converter has nothing to translate.
+
+  - A table that has a name or a caption stands in a ~table~ environment, whose
+    header holds them.
+
+  - More powerful tables, such as Wikipedia's, are wanted eventually. They are
+    not designed yet.
+
 ** Inline markup
 
-  - There are five special characters: ~[~, ~*~, ~_~, the backtick and the
+  - There are six special characters: ~[~, ~@~, ~*~, ~_~, the backtick and the
     backslash. The parser finds them with a fast byte search.
 
   - Rich inline elements share one form, ~[tag content]~. The tags are ~link~,
-    ~m~ (math), ~cite~, ~code~ (for code that contains a backtick) and ~fn~
-    (a footnote reference). New tags need no new syntax.
+    ~m~ (math), ~cite~, ~code~ (for code that contains a backtick), ~fn~ (a
+    footnote reference), ~commit~ and, inside a fragment, ~param~. New tags
+    need no new syntax.
+
+  - Every ~[~ in prose starts an element, and an unknown tag is an error. If a
+    bracket only counted when a known tag followed it, adding a tag later
+    could change the meaning of existing text. A literal bracket is written
+    ~\[~. Lilac's prose has about 140 of them in 15k lines, which the
+    converter escapes.
 
   - The closing bracket is found by counting brackets, skipping any character
-    that follows a backslash. See [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D6]] for literal and unbalanced brackets.
+    that follows a backslash. Brackets in math and code are not always
+    balanced, as in the interval ~[0,1)~. So inside ~[m …]~ and ~[code …]~ an
+    unbalanced bracket is written with a backslash, which ldoc removes before
+    the content is used.
+
+  - ~@~ starts a link to a named thing (see [[id:4272b0f2-b8ea-4157-88ca-50b1d52278fb][Links and names]]).
 
   - Emphasis rules are strict: an opener must be followed by a non-space, the
     closer must be in the same paragraph, the same kind of emphasis doesn't
@@ -1229,23 +1123,39 @@ cargo install ldoc
 [[tbl:link-targets]] lists what a link can point at.
 
 #+name: tbl:link-targets
-#+caption: Link targets. Each can be followed by the text to show.
+#+caption: Link targets.
 | Written as                      | Points at                                              |
 |---------------------------------+--------------------------------------------------------|
 | ~[link 7Hq2pXw9LmA4cE6tR0zK1s]~   | A document or a heading, by its ID                     |
-| ~[link ::greet]~                  | A named thing in this document                         |
-| ~[link parse::greet]~             | A named thing in the document with the alias ~parse~     |
-| ~[link 7Hq2…K1s::greet]~          | A named thing in the document with that ID             |
-| ~[link ::(next-line)]~            | A line label in this document                          |
+| ~@greet~                          | A named thing in this document                         |
+| ~@parse::greet~                   | A named thing in the document with the alias ~parse~     |
+| ~@7Hq2…K1s::greet~                | A named thing in the document with that ID             |
+| ~@(next-line)~                    | A line label in this document                          |
 | ~[link https://example.org]~      | A URL                                                  |
 | ~[link file:LICENSE]~             | A file in the project, which must exist                |
 
   - Named things are chunks, figures, tables, equations, glossary terms and
     footnotes. A name is unique within its document, so a name is always
-    addressed under the document's ID, never under a heading's.
+    addressed under the document's ID, never under a heading's. A line label
+    is addressed the same way, with its name in parentheses.
+
+  - ~@~ only starts a link at the start of a word, so an e-mail address is left
+    alone. Where the name ends is [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D14]]. An ~@~ that should not start a link is
+    written ~\@~.
 
   - A link with no text shows the title of its target: a heading's title,
-    "Figure 3", or the name of a chunk.
+    "Figure 3", or the name of a chunk. A ~link~ element can hold the text to
+    show after its target, as in
+    ~[link 7Hq2pXw9LmA4cE6tR0zK1s the parser section]~. A link written with
+    ~@~ can't, so to give it other text the same target goes into a ~link~
+    element: ~[link @greet the greeter]~ (P14).
+
+  - Bare URLs in prose are not turned into links, and neither are commit
+    references in Git's format, because finding them would mean scanning all
+    prose for patterns. Each gets an explicit element: ~[link URL]~ or
+    ~[commit HASH]~. A commit link needs no lookup, only the address of the
+    repository from the project file. The converter wraps the ones in
+    existing documents.
 
   - A broken link is an error wherever prose can occur, including footnotes,
     glossary definitions and captions.
@@ -1277,7 +1187,7 @@ cargo install ldoc
 :END:
 
 A chunk is a ~code~ environment. Its opening line names the language, and its
-header lines can hold:
+header can hold:
 
   - ~name~: the chunk's name. A chunk without one can be shown but not
     referenced.
@@ -1295,6 +1205,9 @@ header lines can hold:
     document can set this for all of its chunks.
 
   - ~caption~
+
+  - ~end~: the label of the closing line, for a body that holds a line reading
+    ~.end~ (see [[id:b24096ea-633c-44ae-89c5-703ac6e491a6][Environments]]).
 
 *References.* ~<<greet>>~ refers to the chunk named ~greet~ in the same
 document. ~<<parse::header>>~ refers to the chunk ~header~ in the document
@@ -1508,13 +1421,25 @@ Two alternatives are not used:
 Detangling carries a change made in a tangled file back into the chunks. There
 are two reasons to want it. Some tools only work on real source files:
 rust-analyzer, rustfmt, automatic fixes from the compiler, a debugger. And
-people fix things in the file that the compiler pointed at. The policy
-questions are in [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D7]].
+people fix things in the file that the compiler pointed at.
 
 The principle is that detangling never guesses. It proposes edits to the
 documents and then /proves/ them: it tangles the edited documents in memory
 and compares the result with the edited file. Only if they are identical, byte
-for byte, is anything written.
+for byte, is anything written. Where it would have to guess, it refuses (P15):
+
+  - *All or nothing.* If any part of a change can't be carried back, none of it
+    is applied.
+
+  - *A shared chunk changes everywhere.* An edit to one use of a chunk that is
+    used in several places is refused, unless a flag accepts that the other
+    uses change too.
+
+  - *One side at a time.* If the documents changed since the last tangle as
+    well, detangling refuses. Merging the two would take a copy of every
+    tangled file as it was last written, which can be added later.
+
+The steps are these.
 
   1) *Base.* Tangle the current documents in memory. This gives the file as
      ldoc would write it now, and the segment table. If its fingerprint
@@ -1591,22 +1516,23 @@ What this means for the rest of the design:
 :END:
 
 A fragment is ldoc markup that is written once and shown in several places: a
-shared warning, a boilerplate paragraph. [[ldoc-draft-fragment]] shows the
-proposed syntax (P3).
+shared warning, a boilerplate paragraph. It is defined in a ~fragment~
+environment, which shows nothing where it stands, and it is used with a ~.use~
+line, as in [[ldoc-draft-fragment]].
 
 #+name: ldoc-draft-fragment
 #+caption: A fragment with one parameter, and a use of it.
 #+begin_src txt
 .fragment
- name beta
- param feature
+ [name beta
+  param feature]
 .warning
 [param feature] is in beta, and its syntax may still change.
 .end
 .end fragment
 
 .use beta
- feature The tab syntax
+ [feature The tab syntax]
 #+end_src
 
   - *No nesting.* A fragment can't use another fragment. So there is no graph
@@ -1654,7 +1580,11 @@ A fragment in another document is used through an alias, like a chunk:
   - A page's address mirrors its source path, as in Lilac.
 
   - A heading's anchor is its ID with a prefix. It survives renaming the
-    heading and adding sections above it ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D11]]).
+    heading and adding sections above it. Lilac makes heading anchors from the
+    section number and the title (~h-2.1-Using-Lilac~), so links from other
+    sites to the headings of a site stop working when it moves to ldoc. This
+    break is accepted: Lilac is not at 1.0, and its 0.4 release already
+    changed anchors.
 
   - The anchor of a named thing is made from its name, with a short prefix for
     its kind, exactly as Lilac 0.4 does it. Links to names on existing sites
@@ -1700,9 +1630,23 @@ So ldoc highlights the tangled files and carries the colours back.
 
   - The highlighter is one pure function: given a language and a text, it
     returns a list of ranges, each with a kind (keyword, string, comment and so
-    on). Its results are [[id:188f6af3-6bf9-4191-856f-fd0ffa3aa3d0][cached]]. The library behind it is [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D1]].
+    on). Its results are [[id:188f6af3-6bf9-4191-856f-fd0ffa3aa3d0][cached]].
+
+  - The library behind that function is tree-sitter, the fastest and most
+    precise of the candidates. Each language's grammar is C code that is
+    compiled into ldoc. So ldoc's own build needs a C compiler, the binary
+    grows with every language, and a language that wasn't compiled in gets no
+    colours. Since the library sits behind one function, it can be replaced
+    later.
+
+  - There is no tree-sitter grammar for ldoc itself until the syntax has
+    stopped moving, because it would be a second parser that has to agree
+    with the one in Rust. Until then, ldoc examples inside ldoc documents get
+    no colours.
 
   - Each tangled file is highlighted whole, in the language of its root chunk.
+    So weaving needs the tangled files, and runs the tangling passes even
+    when it writes only the site.
 
   - The [[id:406a4e4a-f48d-410e-b797-e453a10c60c0][segment table]] says which bytes of the tangled file came from which
     bytes of which chunk, so each range is carried back to the chunk it lies
@@ -1733,7 +1677,8 @@ So ldoc highlights the tangled files and carries the colours back.
   - *Citations*: ~hayagriva~ (the crate behind Typst) reads BibLaTeX files and
     CSL styles. All citations of one document go through it together and in
     order, because numeric styles number them by first appearance. Documents
-    are independent of each other, so this runs in parallel.
+    are independent of each other, so this runs in parallel. A citation key
+    that isn't in the bibliography is an error.
 
 Both are checked against Lilac's documents in [[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]] before the design
 commits to them.
@@ -1746,11 +1691,14 @@ commits to them.
   - Pages are written into byte buffers of a size known in advance, with fast
     HTML escaping.
 
-  - The stylesheet and the script are built into the binary, which writes them
-    out. Their file names contain a fingerprint of their contents, so that
-    browsers never use an old copy.
+  - All browser-side behaviour is written in Rust and compiled to WebAssembly.
+    Lilac's is written in ClojureScript. A small generated script loads the
+    module. Both are committed in compiled form, so that building ldoc needs
+    only the host's Rust toolchain (P16).
 
-  - All browser-side behaviour is written in ClojureScript, as in Lilac (P8).
+  - The stylesheet, the module and its loader are built into the binary, which
+    writes them out. Their file names contain a fingerprint of their contents,
+    so that browsers never use an old copy.
 
 ** Tabbed alternatives
 :PROPERTIES:
@@ -1834,14 +1782,13 @@ cargo install ldoc
     line numbers, which silently go wrong when the file changes. A missing
     tag is an error.
 
-  - A CSV or JSON file can be included as a table. This suits generated
-    reference material such as command-line help or lists of error codes.
+  - A CSV or JSON file can be included as a table. This suits reference
+    material that a program generates before the build, such as command-line
+    help or lists of error codes.
 
   - Included files are inputs like any other. They go through the same file
     map and the same path checks, and they add no dependencies between
     documents.
-
-  - Programs that generate such files run before the build, never from it.
 
 ** Other things a site needs
 
@@ -1946,6 +1893,28 @@ title. The first three rows replace what Org's ID links do in Emacs today: the
 server knows which file holds which ID, so following a link opens the right
 file at the right heading.
 
+** Language intelligence inside chunks
+:PROPERTIES:
+:ID:       c93d7834-d909-4be7-9bed-5cb562e834b2
+:END:
+
+The server knows ldoc, not the languages inside the chunks. Completion, type
+information and refactoring for the code in a chunk need that language's own
+server (rust-analyzer), and those servers only understand real files. Org mode
+doesn't solve this either.
+
+  - *At first*, a command of the Emacs mode opens one chunk in its own buffer,
+    in the major mode of its language, as Org's ~C-c '~ does. This gives
+    indentation and colours, but nothing that needs the whole program.
+
+  - *Later*, once [[id:e6ea14b0-0a57-46e2-99fa-f4f92b5c6d1b][detangling]] exists, the answer is to edit the tangled file
+    with full language support and carry the changes back. This is the main
+    reason to want detangling.
+
+  - *Not planned*: an ldoc server that presents tangled files to other language
+    servers and translates positions in both directions. That is a large
+    project.
+
 ** Emacs major mode
 :PROPERTIES:
 :ID:       92f300ce-3896-49a3-803c-641ff5721ca6
@@ -1988,11 +1957,10 @@ answers.
      document. All three are thin layers over the server's project search and
      outline, shown through Emacs's standard selection interface.
 
-  9) *Editing a chunk in its own buffer*, in the major mode of its language, as
-     ~C-c '~ does in Org ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D8]]).
+  9) *Editing a chunk in its own buffer* (see
+     [[id:c93d7834-d909-4be7-9bed-5cb562e834b2][Language intelligence inside chunks]]).
 
-  10) *Tables.* If the row syntax stays compatible with Org's ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D10]]), Emacs's
-      ~orgtbl-mode~ edits ldoc tables as it is.
+  10) *Tables.* Emacs's ~orgtbl-mode~ edits ldoc [[id:c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e][tables]] as it is.
 
   11) *Compiling.* Emacs learns the format of ldoc's own messages. Output from
       other compilers runs through ~ldoc map~, so that jumping to an error
@@ -2131,7 +2099,14 @@ Changed on purpose:
     under the nearest heading that has an ID. The converter rewrites such
     links, and Lilac already requires names to be unique per document.
 
-  - *Every heading has an ID*, and heading anchors are made from IDs ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D11]]).
+  - *Every heading has an ID*, and heading anchors are made from IDs, which
+    breaks links from other sites to headings (see [[id:215165b4-8177-4d87-9e78-8095c09d660d][Addresses and anchors]]).
+
+  - *Git is never called.* The version string and the list of tracked files
+    for lint are handed in from outside (see [[id:4cf44550-6e43-4379-8e99-d0bcbe2698d2][Invariants]]).
+
+  - *URLs and commit references in prose are only links when they are marked
+    up* (see [[id:4272b0f2-b8ea-4157-88ca-50b1d52278fb][Links and names]]).
 
   - *Numbers of ordered lists are generated.* Lilac requires them to be written
     out and checks them.
@@ -2153,21 +2128,16 @@ Hard, or at risk:
     chunks, references in the middle of a line, prefixes and inserted blank
     lines all limit what can be carried back; see [[tbl:detangle-cases]].
 
-  - *Everything that calls Git*: the version string, lint, and the planned
-    links for commit references. These collide with the rule that ldoc runs no
-    programs ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D3]]). Commit links need no lookup, only a repository address
-    from the project file (P5).
-
   - *Editor support.* Lilac gets it from Org mode for nothing. For ldoc it is a
-    project of its own ([[id:6a5d0b4e-4807-4a1b-8e7a-5006ba84ed91][Phase 3.5]]), and language intelligence inside chunks
-    stays unsolved until detangling exists ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D8]]).
+    project of its own ([[id:6a5d0b4e-4807-4a1b-8e7a-5006ba84ed91][Phase 3.5]]), and [[id:c93d7834-d909-4be7-9bed-5cb562e834b2][language intelligence inside chunks]]
+    stays unsolved until detangling exists.
 
   - *Highlighting.* Lilac colours each block on its own with Skylighting, which
     knows many languages. ldoc's route through the tangled files gives better
-    colours for chunks that are tangled, but examples that are never tangled
-    are coloured as pieces, a language without a compiled-in grammar gets no
-    colours ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D1]]), and ldoc examples inside ldoc documents need a grammar for
-    ldoc ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D12]]).
+    colours for chunks that are tangled. But examples that are never tangled
+    are coloured as pieces, and tree-sitter colours only the languages that
+    were compiled in, which don't include ldoc itself (see
+    [[id:d1acb200-cc18-4b56-9f31-2ea781b2da9f][Syntax highlighting]]).
 
   - *Citations.* ~hayagriva~ is not Lilac's citation processor. The same style
     can come out slightly differently, and prefixes, suffixes and the "author
@@ -2183,18 +2153,15 @@ Hard, or at risk:
     citations and footnotes inside the definition must be numbered on the page
     that shows them. Lilac loses such citations today.
 
-  - *Tables.* Column groups, alignment and hidden rows have no syntax yet
-    ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D10]]).
-
   - *Byte-identical tangling.* The plan uses "ldoc tangles Lilac's documents to
     the same bytes as Lilac" as a test. Where Lilac has a known bug (its audit
     lists a few in tangling), the converter or the test has to make an
     exception.
 
   - *Freshness dates* (planned in Lilac) make a result depend on today's date,
-    which goes against [[id:462bda15-0a68-428c-ad36-270e9e61b37e][Determinism]] unless they are limited to warnings (P10).
-
-  - *Anchors of published pages* change for headings ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D11]]).
+    which goes against [[id:462bda15-0a68-428c-ad36-270e9e61b37e][Determinism]]. So in ldoc they only ever produce
+    warnings, never a difference in the output, and the date they are
+    compared against can be set with a flag.
 
 * Implementation plan
 :PROPERTIES:
@@ -2242,10 +2209,9 @@ throwaway programs.
      and modification time only, and writing every file by temporary file and
      rename. On Linux and on macOS.
 
-  2) *Highlighters.* Take the 284 files that Lilac tangles today. Highlight
-     them with tree-sitter and with syntect. Record the speed, the size each
-     adds to a binary, and which of Lilac's languages each covers, and look at
-     the results side by side ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D1]]).
+  2) *Highlighting.* Take the 284 files that Lilac tangles today and highlight
+     them with tree-sitter. Record the speed, the size that each grammar adds
+     to the binary, and which of Lilac's languages have a grammar.
 
   3) *Math.* Run every formula in Lilac's documents through the candidate
      crates, and look at the results in Firefox, Chrome and Safari.
@@ -2254,16 +2220,20 @@ throwaway programs.
      what Lilac produces for the same style.
 
   5) *The grammar, on paper.* Write the grammar as a specification with
-     numbered examples, each showing input and the expected structure,
-     including the points listed under P11. Rewrite two or three of Lilac's
-     documents by hand in it. This is the cheapest moment to find out that a
-     construct is unpleasant to write.
+     numbered examples, each showing input and the expected structure. It
+     also fills the gaps that this document leaves: where footnotes are
+     defined, the commands that print a glossary or a bibliography, the list
+     of documents that makes up the site tree, and display equations inside
+     list items. Rewrite two or three of Lilac's documents by hand in it. This
+     is the cheapest moment to find out that a construct is unpleasant to
+     write.
 
   6) *A generator for synthetic sites*, with settings for the number of files,
      their sizes, the share of code, and the density of links.
 
-Exit criteria: the cost table holds measured numbers; D1 to D6 and D10 are
-decided; the grammar specification exists and has been tried on real documents.
+Exit criteria: the cost table holds measured numbers; nothing is left under
+[[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][Decisions needed]]; the grammar specification exists and has been tried on real
+documents.
 
 ** Phase 1: files, parser, formatter
 
@@ -2297,7 +2267,9 @@ files.
      less work than parsing Org a second time, and it puts the real corpus in
      hand for every later phase.
 
-If [[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D9]] is accepted, the first step of Phase 3.5 is done here as well.
+  10) The first step of [[id:6a5d0b4e-4807-4a1b-8e7a-5006ba84ed91][Phase 3.5]], the Emacs mode that needs no server.
+      Documents are written by hand in the new syntax from Phase 0 on, so
+      editor support can't wait for the server.
 
 Exit criteria: Lilac's converted documents parse without errors; formatting
 them twice gives the same bytes as formatting them once; the fuzzer has run for
@@ -2357,7 +2329,8 @@ Emacs without Org mode. The features are listed in [[id:f3709d0e-e8cd-41e4-9d0b-
 
   1) *A mode that needs no server.* Colours for markup and for code, folding,
      structure editing, filling and formatting through ~ldoc fmt~, and errors
-     from ~ldoc check --json~. This needs only Phase 1 ([[id:c030758b-2eb9-4f64-bddc-b62e9fa55cf3][D9]]).
+     from ~ldoc check --json~. This needs only the parser and the formatter,
+     so it is done at the end of Phase 1.
 
   2) *The server's skeleton.* The process that stays up, the file map with
      unsaved text on top, re-parsing one section per change, position
@@ -2411,7 +2384,8 @@ to look at throughout.
 
   8) Fragments.
 
-  9) The browser-side code, ported from Lilac's ClojureScript.
+  9) The browser-side code, rewritten in Rust for WebAssembly from Lilac's
+     ClojureScript.
 
 Exit criteria: every item under [[id:2652baa3-52dd-4581-8cf0-581176909edb][Carried over]] is implemented or dropped on
 purpose; the site built from the converted corpus has been read side by side
@@ -2478,6 +2452,10 @@ These are independent of each other:
   - permanent links, the sitemap, feeds, the search index, the 404 page, drafts
 
   - the items from Lilac's backlog
+
+  - more powerful [[id:c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e][tables]]
+
+  - a tree-sitter grammar for ldoc, once the syntax has stopped moving
 
   - a fingerprint per page, and rendering on demand in ~serve~, if a real site
     turns out to need them
