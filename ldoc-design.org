@@ -748,7 +748,7 @@ All of these are checked while reading or parsing, and are errors.
 #+header: :noweb off
 #+begin_src txt
 = Lilac design notes
-^3fK9aLm2QxZ8vR1tB7nYc0
+.id 3fK9aLm2QxZ8vR1tB7nYc0
 .date 2026-11-03
 .tags design rust
 
@@ -758,7 +758,7 @@ Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
 linked by its name: the chunk @::greet is defined below.
 
 == Parsing
-^7Hq2pXw9LmA4cE6tR0zK1s
+.id 7Hq2pXw9LmA4cE6tR0zK1s
 
   - unordered item
     continuation, indented to the content column
@@ -791,10 +791,14 @@ println!("hi");
 Normal ldoc markup, *nesting* allowed.
 .end
 
-> quoted text
+.quote
+quoted text
+.end
 
+.table
 | col a | col b |
 | 1     | 2     |
+.end
 
 ; comment, not rendered
 #+end_src
@@ -824,12 +828,13 @@ line, as in Lilac.
   - *Directive lines are the one exception.* Outside the body of a verbatim
     environment, a line that starts with a dot in the first column is always a
     directive line, wherever it stands: it opens or closes an environment, uses
-    a fragment, or holds metadata. This is what lets a fast scan find the code
-    chunks before anything is parsed (see [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]).
-    Directive lines separate cells by themselves, so no blank line is needed
-    between them and the body they enclose, or between two of them. The price
-    is that a line of prose can never start with a dot followed by a letter.
-    An author who really wants one writes ~\.~.
+    a fragment, or holds an ID or metadata. This is what lets a fast scan find
+    the code chunks before anything is parsed (see
+    [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]). Directive lines separate cells by themselves,
+    so no blank line is needed between them and the body they enclose, or
+    between two of them. The price is that a line of prose can never start
+    with a dot followed by a letter. An author who really wants one writes
+    ~\.~.
 
 #+name: tbl:ldoc-line-starts
 #+caption: What the first line of a cell means.
@@ -837,17 +842,17 @@ line, as in Lilac.
 |---------------------------+-----------------------------------------------------------|
 | ~=~                         | Heading; the number of ~=~ is the level                     |
 | ~-~ or ~+~, indented        | Unordered or ordered list item                            |
-| ~>~                         | Quote                                                     |
-| \vert{}                   | Table                                                     |
 | ~;~                         | Comment, not rendered                                     |
 | ~.name~                     | Opens an environment, or uses a fragment (on any line)    |
 | ~.end~                      | Closes an environment (on any line)                       |
 | backslash                 | The next character is literal, and the cell is a paragraph |
 | anything else             | Paragraph                                                 |
 
-Two kinds of line only occur inside a heading's cell: an ID line (~^~ and 22
-characters) directly under the heading, and metadata lines (~.key value~)
-directly under the title's ID.
+Everything else is an environment, quotes and tables included, so few
+characters are special at the start of a line. A heading's cell also holds the
+directive lines that belong to the heading: its ID line (~.id~ and 22
+characters) directly under it, and for the title, metadata lines (~.key value~)
+under the ID.
 
 ** Lists
 :PROPERTIES:
@@ -877,14 +882,19 @@ most mistakes into errors.
   - The nesting depth is limited, and the limit can be raised per document.
 
   - Environments can't be put inside a list item, because directive lines
-    start in the first column.
+    start in the first column. So a list item can't hold a chunk, a quote or
+    a table.
 
 ** Headings, IDs and metadata
+
+  - A heading's ID stands on the line directly under it, as
+    ~.id 7Hq2pXw9LmA4cE6tR0zK1s~.
 
   - The single ~=~ heading is the document's title, and its ID is the
     document's ID.
 
-  - A metadata line holds a dot, a key and a value, as in ~.date 2026-11-03~.
+  - Metadata lines follow the title's ID. Each holds a dot, a key and a value,
+    as in ~.date 2026-11-03~.
     One key declares a short alias for another document, for use in chunk
     references, links and uses of fragments:
     ~.alias parse 7Hq2pXw9LmA4cE6tR0zK1s~.
@@ -969,6 +979,8 @@ e^{i\pi} + 1 = 0
   - *Structural environments* (~aside~, ~quote~, ~figure~, ~table~, ~tabs~,
     ~fragment~, and the admonitions ~note~, ~tip~, ~important~, ~warning~ and
     ~caution~): the body is ldoc markup, and they nest up to a fixed depth.
+    Two of them limit what the body holds: a figure's is its caption, and a
+    table's is its rows (see [[id:c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e][Tables]]).
 
   - *The closing line* of an environment that holds another environment must
     name what it closes, as in ~.end aside~, and ldoc checks the name. Nested
@@ -986,16 +998,14 @@ e^{i\pi} + 1 = 0
 :ID:       c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e
 :END:
 
-  - A table is a cell whose lines start with a vertical bar. Its rows are
-    written as in Org.
+  - A table is a ~table~ environment. Its body holds the rows, which are
+    written as in Org: each starts with a vertical bar. A header is only
+    needed for a name or a caption.
 
   - Column groups, alignment and hidden rows keep Org's conventions as well,
     which live inside the rows: a marking column and alignment cells. So
     Emacs's ~orgtbl-mode~ works as the table editor unchanged, and the
     converter has nothing to translate.
-
-  - A table that has a name or a caption stands in a ~table~ environment, whose
-    header holds them.
 
   - Eventually ldoc should have a table syntax that can express any table
     found on Wikipedia. It is not designed yet.
@@ -1109,7 +1119,7 @@ A link is an ~@~ and a target. [[tbl:link-targets]] lists the forms.
   - It reflows paragraphs, list items and captions, lines up table columns,
     and puts exactly one blank line between cells.
 
-  - It adds an ID under every heading that lacks one.
+  - It adds an ~.id~ line under every heading that lacks one.
 
   - It never changes the body of a verbatim environment.
 
