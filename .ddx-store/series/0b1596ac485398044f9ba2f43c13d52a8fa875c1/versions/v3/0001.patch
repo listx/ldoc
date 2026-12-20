@@ -1,0 +1,249 @@
+From c22918fd63c09f904fe3a6d00fbd97dffede7b36 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Sun, 20 Dec 2026 23:11:40 +1100
+Subject: [PATCH] ldoc-design-cinch: design ldoc in Cinch
+
+Linus wants to try writing ldoc in Cinch instead of Rust. The cinch-5b
+session, which owns ~/prog/cinch, surveyed Cinch's standard library
+against the Rust design and wrote up the result.
+
+Add that write-up as a design of its own, parallel to ldoc-design.org.
+It keeps everything from the Rust design except the implementation
+language, and lists what Cinch lacks compared with Rust. Linus has
+decided how to handle each of those, mostly by leaving something out of
+the first release: syntax highlighting, math, citations, detangling and
+the language server. A Phase 0 measures Cinch's speed first, and we
+reconsider Cinch if it misses by a wide margin.
+
+Note that the survey only checked that Cinch modules exist, not how good
+they are, and the doc says so.
+
+Also list the new doc in the index block and in org_files, so that
+it gets compiled, woven and linted.
+
+Co-Authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Makefile              |   3 +-
+ index.org             |   4 +-
+ ldoc-design-cinch.org | 162 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 167 insertions(+), 2 deletions(-)
+ create mode 100644 ldoc-design-cinch.org
+
+diff --git a/Makefile b/Makefile
+index a6a8784..5db011a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,8 +1,9 @@
+ org_files = \
+ 	index.org \
+-	ldoc-design.org
++	ldoc-design.org \
++	ldoc-design-cinch.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/index.org b/index.org
+index 080ed50..e6caf4c 100644
+--- a/index.org
++++ b/index.org
+@@ -6,10 +6,11 @@
+ Modify this file to suit your project's needs.
+ 
+ #+name: index
+ #+begin_src txt
+ ldoc-design.org
++ldoc-design-cinch.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+ #+header: :tangle Lilac.toml
+@@ -40,11 +41,12 @@ Lilac.
+ #+name: Makefile
+ #+header: :tangle Makefile
+ #+begin_src makefile
+ org_files = \
+ 	index.org \
+-	ldoc-design.org
++	ldoc-design.org \
++	ldoc-design-cinch.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/ldoc-design-cinch.org b/ldoc-design-cinch.org
+new file mode 100644
+index 0000000..3a363f0
+--- /dev/null
++++ b/ldoc-design-cinch.org
+@@ -0,0 +1,162 @@
++:PROPERTIES:
++:ID:       4b1d560d-486e-40b7-b341-576a1c8adf91
++:END:
++#+title: ldoc in Cinch
++
++ldoc is written in Cinch. This is an experiment. The Rust design
++([[id:7ccd9926-cd0d-4940-b984-e266ea5c65bb][ldoc: design notes]]) stays as a separate, parallel design, on hiatus while we
++try Cinch. Everything that design says about goals, syntax, the build pipeline,
++IDs, tangling, weaving and the performance budget holds here too, except where
++this document leaves something out of the first release. This document covers
++only what changes with the implementation language.
++
++The survey behind this document was done on 2026-12-20 against the Cinch
++repository (=~/prog/cinch=). It checked that modules *exist*, not how good they
++are. Every "available" below means "there is a module with that name and
++purpose", and each still needs a small trial before the design depends on it.
++
++* What Cinch already has
++:PROPERTIES:
++:ID:       8b4a4452-357b-4b4b-ba33-150054b9e682
++:END:
++
++Most of what the Rust design takes from crates is in Cinch's standard library.
++
++| ldoc needs                            | Cinch module                                      |
++|---------------------------------------+---------------------------------------------------|
++| Read, write, stat, atomic rename      | ~effect/fs~, ~effect/file~ (mtime in ns)          |
++| Walk a source tree                    | ~effect/find~                                     |
++| Parallel passes                       | ~effect/concurrent~ (~par-map-scope~, OS threads) |
++| Bump allocation for a pass            | ~effect/arena~                                    |
++| Hashing for the cache and manifest    | ~text/xx-hash~, ~text/sha256~, ~text/fnv~         |
++| UTF-8 checks, Unicode tables          | ~text/utf8~, ~data/unicode~ (Unicode 17)          |
++| The project file                      | ~text/toml~                                       |
++| The Lilac converter (~.larc~ is JSON) | ~text/json~                                       |
++| HTML output                           | ~text/html~                                       |
++| Command line                          | ~text/args~, ~text/option-parser~, ~packages/cli~ |
++| Terminal diagnostics                  | ~packages/terminal-ui~, ~text/tab-writer~         |
++| ~serve~: file watching                | ~effect/watch~ (inotify, kqueue)                  |
++| ~serve~: HTTP                         | ~net/http/server~                                 |
++| Language server transport             | ~text/rpc~, ~effect/rpc~ (JSON-RPC), ~text/json~  |
++| Calling C                             | ~foreign import ccall~                            |
++| Browser-side code                     | the ~browser~ and ~wasm32~ targets                |
++
++Two things come for free that Rust doesn't give:
++
++  - *Linear types* (~%1~) can make "every output file is written exactly once"
++    and "every opened handle is closed" compile-time facts instead of tests.
++
++  - *Proofs over real code.* Invariants such as "tangling is a pure function
++    of the inputs" or "the formatter is idempotent" could become checked
++    properties rather than only fuzz targets.
++
++* What Cinch lacks
++:PROPERTIES:
++:ID:       17ada4bf-d1ed-404f-b1cc-1af5063dfaaf
++:END:
++
++Ordered by how much they threaten the design. Most of them are handled by
++leaving something out of the first release, or by waiting for Cinch.
++
++  1) *Performance is unproven.* The whole design is shaped by a mold-style
++     budget (a 20 ms warm build). Rust's speed is a known quantity; Cinch's
++     is not. Nobody has measured Cinch on byte scanning at 300 MB/s per core,
++     on reading 10k files across 8 threads, or on the cost of its reference
++     counting in a hot parser loop. This is the risk that decides everything
++     else, so it is measured first, in [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]].
++
++  2) *Syntax highlighting.* The Rust design uses tree-sitter through its
++     crate. Cinch has no tree-sitter bindings. tree-sitter is a C library, so
++     it can be reached with ~foreign import ccall~, but ldoc would have to
++     write and maintain the bindings. Freeing C-owned trees automatically
++     (~Managed~, ~ForeignPtr~) and scoped cleanup (~using~, ~bracket~) are
++     marked "coming soon" in Cinch, so for now cleanup would be by hand,
++     helped by linear types.
++
++     So the first release has no syntax highlighting, and chunks are woven as
++     plain code. The bindings wait until we want highlighting back. A
++     tree-sitter grammar for Cinch already exists (~tooling/tree-sitter-cinch~),
++     so Cinch chunks can be highlighted then too.
++
++  3) *Math.* The Rust design picks a LaTeX-to-MathML crate. Cinch has none.
++     Because a build may not run external programs, ldoc would have to write
++     its own converter, limited to the subset Lilac's documents use.
++
++     So the first release has no math, but the ~m~ tag stays reserved, as in
++     item 4. If we want math before writing a converter, ldoc can hand it to
++     MathJax, as Lilac does now. That gives up the Rust design's "no scripts
++     for math", in exchange for much less work.
++
++  4) *Citations.* The Rust design uses ~hayagriva~. Cinch has no bibliography
++     parser or citation formatter, so ldoc would have to write a small one,
++     for one style, sized to Lilac's bibliography.
++
++     So the first release has no citations, but the ~cite~ tag stays
++     reserved. An unknown inline tag is already an error, so the first
++     release rejects ~[cite …]~ with "citations are not supported yet". No
++     document can then give that syntax another meaning before ldoc supports
++     it.
++
++  5) *Getting the compiler.* The Rust design commits the tangled sources so
++     that ~cargo build~ works anywhere. With Cinch, a user also needs a Cinch
++     compiler, and today that means building Cinch from source (a Rust seed
++     compiler, plus clang). Cinch also changes fast.
++
++     So ldoc pins a Cinch commit, builds it in CI, and expects library
++     changes when it moves the pin. This is acceptable, because lilac-ng v1
++     is released only once Cinch is more widely adopted.
++
++  6) *Fuzzing.* The parser's exit criteria include a day of fuzzing. Cinch has
++     property tests (~#[property]~) but no coverage-guided fuzzer like
++     ~cargo fuzz~.
++
++     So property tests stand in for the day of fuzzing until Cinch gains a
++     fuzzing library.
++
++  7) *Browser-side code.* The Rust design compiles it to WebAssembly. Cinch
++     has a ~browser~ target and runs ~wasm32~ under Node.js, but nothing in
++     this survey shows how mature its DOM access is.
++
++     ldoc's browser-side code is still Cinch compiled to WebAssembly, and
++     [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]] checks that the ~browser~ target can do what the pages
++     need. Hand-written JavaScript is the fallback only if it can't.
++
++  8) *The detangling test bed.* Phase 8 tests detangling by editing ldoc's own
++     sources with rust-analyzer and reformatting them with rustfmt. Cinch's
++     language server doesn't yet do rename, references or formatting, and
++     there is no ~cinch fmt~.
++
++     So detangling is out of scope for now, and Phase 8 and its test bed are
++     deferred.
++
++  9) *The ldoc language server.* Cinch has JSON-RPC and JSON, but its own
++     language server is part of the compiler, not a library. The protocol
++     types for LSP would have to be written. (The Rust design would use a
++     crate for these.) The ldoc language server is out of scope for now.
++
++  10) *Debugging.* The Cinch repository says not to trust ~lldb~ on its
++      programs. Debugging is by printing, by looking at the generated IR, and
++      by small reproducers.
++
++* Phase 0 in Cinch
++:PROPERTIES:
++:ID:       5f004efb-7614-4ec3-b2cf-a9cb936c6631
++:END:
++
++The Rust design's Phase 0 replaces guessed costs with measured ones. In Cinch
++it does one more job: it checks that Cinch is fast enough for ldoc. Each item
++is a small throwaway program.
++
++  1) *Scanning speed.* Split a 5 MB file into sections and lines in Cinch, on
++     one thread. Compare with the 300 MB/s per core in the cost table.
++
++  2) *Filesystem and threads.* The Rust design's filesystem experiment
++     (walk, read with 1, 2, 4 and 8 threads, stat, write by temporary file and
++     rename), written in Cinch.
++
++  3) *A page in the browser.* One small piece of browser-side behaviour
++     through Cinch's ~browser~ target, to check that it can do what the pages
++     need.
++
++If 1) or 2) misses its target by a wide margin, stop and reconsider Cinch
++before going further.
+
+base-commit: 4f7561585ffa209c2c3ff08cb40e2389c15ef9d4
+-- 
+2.56.1
+
