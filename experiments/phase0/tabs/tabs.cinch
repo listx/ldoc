@@ -1,0 +1,69 @@
+-- Phase 0, experiment 3: synced tab selection, as ldoc's pages need it.
+--
+-- Clicking a tab selects it in its own group, and selects the tab with
+-- the same label in every other group on the page that has one. The
+-- choice is remembered for later pages. The host (tabs.mjs) owns the
+-- DOM and the storage. It hands out small integers for groups, tabs
+-- and labels, so only integers cross the boundary.
+
+import data/machine
+
+foreign import ccall "dom_group_count" dom-group-count: Unit -> [Foreign, IO] I32
+foreign import ccall "dom_tab_count" dom-tab-count: I32 -> [Foreign, IO] I32
+foreign import ccall "dom_tab_label" dom-tab-label: I32 -> I32 -> [Foreign, IO] I32
+foreign import ccall "dom_set_selected" dom-set-selected: I32 -> I32 -> I32 -> [Foreign, IO] Unit
+foreign import ccall "store_get_label" store-get-label: Unit -> [Foreign, IO] I32
+foreign import ccall "store_set_label" store-set-label: I32 -> [Foreign, IO] Unit
+
+inc: I32 -> I32
+inc i = wrapping-add-i32 i 1
+
+-- The index of the tab with this label in group g, or -1.
+#[diverges]
+find-label: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] I32
+find-label g label t n =
+  if lt-i32 t n then do
+    l <- dom-tab-label g t
+    if eq-i32 l label then t else find-label g label (inc t) n
+  else -1
+
+-- Mark tab `sel` selected in group g, and every other tab not selected.
+#[diverges]
+select-in: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
+select-in g sel t n =
+  if lt-i32 t n then do
+    _ <- dom-set-selected g t (if eq-i32 t sel then 1 else 0)
+    select-in g sel (inc t) n
+  else ()
+
+-- In every group that has the label, select it. A group without it
+-- keeps its selection, or gets its first tab if `fallback` is set.
+#[diverges]
+sync-groups: I32 -> Bool -> I32 -> I32 -> [Foreign, IO] Unit
+sync-groups label fallback g groups =
+  if lt-i32 g groups then do
+    n <- dom-tab-count g
+    t <- find-label g label 0 n
+    _ <- if le-i32 0 t then select-in g t 0 n
+         else if fallback then select-in g 0 0 n
+         else ()
+    sync-groups label fallback (inc g) groups
+  else ()
+
+-- On load: apply the remembered label, else select each group's first tab.
+tabs-init: Unit -> [Foreign, IO] Unit
+tabs-init _ = do
+  groups <- dom-group-count ()
+  label <- store-get-label ()
+  sync-groups label True 0 groups
+
+-- On a click on tab t of group g.
+tabs-click: I32 -> I32 -> [Foreign, IO] Unit
+tabs-click g t = do
+  label <- dom-tab-label g t
+  groups <- dom-group-count ()
+  _ <- store-set-label label
+  sync-groups label False 0 groups
+
+foreign export ccall "tabs_init" tabs-init: Unit -> [Foreign, IO] Unit
+foreign export ccall "tabs_click" tabs-click: I32 -> I32 -> [Foreign, IO] Unit

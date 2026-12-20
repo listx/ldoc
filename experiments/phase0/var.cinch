@@ -1,0 +1,72 @@
+-- Attribution variants of the scan loop.
+import data/bytes
+import data/machine
+import data/path
+import effect/clock
+import effect/fs
+import effect/process
+
+-- A: only find newlines.
+#[diverges]
+lines-a: Bytes -> I64 -> I64 -> I64 -> I64
+lines-a bs n pos lines =
+  if pos < n && 0 <= pos then
+    let nl = bytes-find-byte-from bs pos n 10 in
+    let eol = if lt-i64 nl 0 then n else nl in
+    lines-a bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1)
+  else lines
+
+-- B: A plus reading the first byte of each line and counting "=".
+#[diverges]
+lines-b: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
+lines-b bs n pos lines eqs =
+  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
+    let nl = bytes-find-byte-from bs pos n 10 in
+    let eol = if lt-i64 nl 0 then n else nl in
+    let b0 = bytes-get-u8-at bs pos in
+    lines-b bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1) (if eq-u8 b0 61 then wrapping-add-i64 eqs 1 else eqs)
+  else wrapping-add-i64 lines eqs
+
+-- C: byte at a time, no find: count newlines.
+#[diverges]
+lines-c: Bytes -> I64 -> I64 -> I64
+lines-c bs pos lines =
+  if 0 <= pos && pos < bytes-len-i64 bs then
+    lines-c bs (wrapping-add-i64 pos 1) (if eq-u8 (bytes-get-u8-at bs pos) 10 then wrapping-add-i64 lines 1 else lines)
+  else lines
+
+u64-str: U64 -> String
+u64-str w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+  None -> "?"
+
+min-u64: U64 -> U64 -> U64
+min-u64 a b = if lt-u64 a b then a else b
+
+#[diverges]
+bench: Bytes -> Nat -> U64 -> U64 -> U64 -> I64 -> [IO] (U64, U64, U64, I64)
+bench bs rounds ba bb bc acc =
+  if rounds == 0 then (ba, bb, bc, acc)
+  else do
+    let n = bytes-len-i64 bs
+    t0 <- clock-monotonic-ns
+    let a = lines-a bs n 0 0
+    t1 <- if lt-i64 0 a then clock-monotonic-ns else clock-monotonic-ns
+    let b = lines-b bs n 0 0 0
+    t2 <- if lt-i64 0 b then clock-monotonic-ns else clock-monotonic-ns
+    let c = lines-c bs 0 0
+    t3 <- if lt-i64 0 c then clock-monotonic-ns else clock-monotonic-ns
+    bench bs (rounds - 1) (min-u64 ba (wrapping-sub-u64 t1 t0)) (min-u64 bb (wrapping-sub-u64 t2 t1)) (min-u64 bc (wrapping-sub-u64 t3 t2)) (wrapping-add-i64 a (wrapping-add-i64 b c))
+
+main: [IO r] Int
+main = case process-args of
+  Err _ -> 2
+  Ok args -> case args of
+    Cons file Nil -> case fs-read (path-from-string file) of
+      Err _ -> 3
+      Ok bs -> do
+        let big = 18446744073709551615
+        (a, b, c, acc) <- bench bs 20 big big big 0
+        _ <- ioWrite (string-to-bytes (string-concat-all ["find_only_ns ", u64-str a, " find_plus_first_byte_ns ", u64-str b, " bytewise_ns ", u64-str c, " acc ", int-to-string (int-from-i64 acc), "\n"]))
+        0
+    _ -> 1

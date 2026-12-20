@@ -1,0 +1,74 @@
+-- Phase 0, experiment 1, written the idiomatic way: the same scan as
+-- scan.cinch, but with text/scan's string-lines and string-starts-with
+-- instead of a hand-written loop over byte offsets. string-lines copies
+-- every line into a new String, which scan.cinch avoids.
+--
+-- Usage: scan-lines FILE ROUNDS
+
+import data/bytes
+import data/machine
+import data/path
+import effect/clock
+import effect/fs
+import effect/process
+import text/scan (string-lines, string-starts-with)
+
+data Scan = { lines: I64, sections: I64 }
+
+scan-from: List String -> Bool -> I64 -> I64 -> Scan
+scan-from ls verb lines sections = case ls of
+  Nil -> Scan { lines = lines, sections = sections }
+  Cons l rest ->
+    let n = wrapping-add-i64 lines 1 in
+    if verb then scan-from rest (not (string-starts-with ".end" l)) n sections
+    else if string-starts-with "=" l then scan-from rest False n (wrapping-add-i64 sections 1)
+    else if string-starts-with ".code" l || string-starts-with ".math" l then scan-from rest True n sections
+    else scan-from rest False n sections
+
+scan: String -> Scan
+scan s = scan-from (string-lines s) False 0 0
+
+u64-str: U64 -> String
+u64-str w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+  None -> "?"
+
+i64-str: I64 -> String
+i64-str i = int-to-string (int-from-i64 i)
+
+min-u64: U64 -> U64 -> U64
+min-u64 a b = if lt-u64 a b then a else b
+
+-- Best of 20 timings. The decode from Bytes to String is timed
+-- separately: it validates UTF-8 and copies the file.
+#[diverges]
+bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
+bench bs rounds best-d best-s last =
+  if rounds == 0 then (best-d, best-s, last)
+  else do
+    t0 <- clock-monotonic-ns
+    case string-from-bytes bs of
+      None -> (best-d, best-s, last)
+      Some s -> do
+        t1 <- clock-monotonic-ns
+        let r = scan s
+        t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
+        bench bs (rounds - 1) (min-u64 best-d (wrapping-sub-u64 t1 t0)) (min-u64 best-s (wrapping-sub-u64 t2 t1)) r
+
+say: String -> [IO] Unit
+say s = ioWrite (string-to-bytes s)
+
+main: [IO r] Int
+main = case process-args of
+  Err _ -> 2
+  Ok args -> case args of
+    Cons file (Cons _ Nil) -> case fs-read (path-from-string file) of
+      Err _ -> 3
+      Ok bs -> do
+        let big = 18446744073709551615
+            empty = Scan { lines = 0, sections = 0 }
+        (d, s, r) <- bench bs 20 big big empty
+        _ <- say (string-concat-all ["decode_ns ", u64-str d, " scan_lines_ns ", u64-str s, "\n"])
+        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, "\n"])
+        0
+    _ -> 1

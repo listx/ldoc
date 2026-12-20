@@ -1,0 +1,211 @@
+-- Phase 0, experiment 2: filesystem costs, with 1 to N threads.
+--
+-- Usage: fsbench ROOT TASKS
+-- ROOT holds src/dNN/*.ldoc (the inputs) and out/dNN/ (for writes).
+-- Run with CINCH_THREADS=TASKS. Prints one line of timings in ns.
+
+import data/bytes
+import data/list
+import data/machine
+import data/path
+import effect/clock
+import effect/concurrent
+import effect/file
+import effect/find (find-files)
+import effect/fs
+import effect/process
+import prim/sys (sys-rename)
+
+-- Deal the paths round-robin into k lists.
+deal: Nat -> List a -> List (List a)
+deal k xs = deal-go xs (replicate k Nil) Nil
+
+#[diverges]
+deal-go: List a -> List (List a) -> List (List a) -> List (List a)
+deal-go xs todo done = case xs of
+  Nil -> append-lists (reverse done) todo
+  Cons x rest -> case todo of
+    Nil -> deal-go xs (reverse done) Nil
+    Cons bucket more -> deal-go rest more (Cons (Cons x bucket) done)
+
+append-lists: List a -> List a -> List a
+append-lists a b = case a of
+  Nil -> b
+  Cons x rest -> Cons x (append-lists rest b)
+
+-- Read one file: its size from stat, then one read of that size. This
+-- avoids fs-read, whose internal loop a spawned task may not run.
+read-one: Path -> [IO] Result FsError Bytes
+read-one p = case fs-stat p of
+  Err e -> Err e
+  Ok st -> case file-open p of
+    Err e -> Err e
+    Ok f -> case file-read f (file-stat-size st) of
+      Err e -> Err e
+      Ok b -> case file-close f of
+        Err e -> Err e
+        Ok _ -> Ok b
+
+-- Write one file, without fs-write's internal loop.
+write-one: Path -> Bytes -> [IO] Result FsError Unit
+write-one p b = case file-create p of
+  Err e -> Err e
+  Ok f -> case file-write f b of
+    Err e -> Err e
+    Ok _ -> file-close f
+
+-- Read every file of one list; return the files and the byte count.
+#[diverges]
+read-chunk: List Path -> List (Path, Bytes) -> I64 -> [IO, Cancel r] Result FsError (List (Path, Bytes), I64)
+read-chunk ps acc total = case ps of
+  Nil -> Ok (acc, total)
+  Cons p rest -> do
+    stop <- poll-cancel ()
+    case stop of
+      True -> Err IoError
+      False -> case read-one p of
+        Err e -> Err e
+        Ok b -> read-chunk rest (Cons (p, b) acc) (wrapping-add-i64 total (bytes-len-i64 b))
+
+par-read: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError (List (List (Path, Bytes)), I64)
+par-read cs = case cs of
+  Nil -> Ok (Nil, 0)
+  Cons c rest -> case withScope (\s -> do
+      h1 <- spawn s (read-chunk c Nil 0)
+      h2 <- spawn s (par-read rest)
+      joinAllOrCancel s h1 h2) of
+    Err e -> Err e
+    Ok ((files, n), (more, m)) -> Ok (Cons files more, wrapping-add-i64 n m)
+
+-- Stat every file of one list: size and modification time.
+#[diverges]
+stat-chunk: List Path -> I64 -> [IO, Cancel r] Result FsError I64
+stat-chunk ps acc = case ps of
+  Nil -> Ok acc
+  Cons p rest -> do
+    stop <- poll-cancel ()
+    case stop of
+      True -> Err IoError
+      False -> case fs-stat p of
+        Err e -> Err e
+        Ok st -> stat-chunk rest (wrapping-add-i64 acc (bit-and-i64 (file-stat-mtime-ns st) 1))
+
+par-stat: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError I64
+par-stat cs = case cs of
+  Nil -> Ok 0
+  Cons c rest -> case withScope (\s -> do
+      h1 <- spawn s (stat-chunk c 0)
+      h2 <- spawn s (par-stat rest)
+      joinAllOrCancel s h1 h2) of
+    Err e -> Err e
+    Ok (n, m) -> Ok (wrapping-add-i64 n m)
+
+-- src/dNN/fNNNNN.ldoc -> out/dNN/fNNNNN.html
+out-path: Path -> Path -> Path
+out-path root p =
+  let dir = path-basename (path-from-string (path-dirname p)) in
+  path-join root (path-from-string (string-concat-all ["out/", dir, "/", path-stem p, ".html"]))
+
+-- Pair every file with its output path and temporary path (not timed).
+plan-writes: Path -> List (Path, Bytes) -> List (Path, Path, Nat) -> List (Path, Path, Nat)
+plan-writes root ps acc = case ps of
+  Nil -> acc
+  Cons (p, b) rest ->
+    let dst = out-path root p in
+    plan-writes root rest (Cons (dst, path-from-string (string-concat (path-to-string dst) ".tmp"), bytes-len b) acc)
+
+plan-all: Path -> List (List (Path, Bytes)) -> List (List (Path, Path, Nat))
+plan-all root cs = case cs of
+  Nil -> Nil
+  Cons c rest -> Cons (plan-writes root c Nil) (plan-all root rest)
+
+-- Write every file of one list through a temporary file and a rename.
+#[diverges]
+write-chunk: List (Path, Path, Nat) -> I64 -> [IO, Cancel r] Result FsError I64
+write-chunk ps n = case ps of
+  Nil -> Ok n
+  Cons (dst, tmp, size) rest -> do
+    stop <- poll-cancel ()
+    case stop of
+      True -> Err IoError
+      False -> case write-one tmp (bytes-new size) of
+        Err e -> Err e
+        Ok _ -> case sys-rename (path-to-string tmp) (path-to-string dst) of
+          Err _ -> Err IoError
+          Ok _ -> write-chunk rest (wrapping-add-i64 n 1)
+
+par-write: List (List (Path, Path, Nat)) %1 -> [Async r, IO, Cancel r] Result FsError I64
+par-write cs = case cs of
+  Nil -> Ok 0
+  Cons c rest -> case withScope (\s -> do
+      h1 <- spawn s (write-chunk c 0)
+      h2 <- spawn s (par-write rest)
+      joinAllOrCancel s h1 h2) of
+    Err e -> Err e
+    Ok (n, m) -> Ok (wrapping-add-i64 n m)
+
+u64-str: U64 -> String
+u64-str w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+  None -> "?"
+
+i64-str: I64 -> String
+i64-str i = int-to-string (int-from-i64 i)
+
+say: String -> [IO] Unit
+say s = ioWrite (string-to-bytes s)
+
+parse-nat: String -> Nat
+parse-nat s =
+  if s == "2" then 2 else if s == "4" then 4 else if s == "6" then 6
+  else if s == "8" then 8 else if s == "12" then 12 else 1
+
+run: Path -> Nat -> [Async r, IO, Cancel r] Int
+run root tasks = do
+  t0 <- clock-monotonic-ns
+  case find-files (path-join root (path-from-string "src")) of
+    Err _ -> 4
+    Ok paths -> do
+      t1 <- clock-monotonic-ns
+      let pre-chunks = deal tasks paths
+      tp0 <- clock-monotonic-ns
+      pre <- par-stat pre-chunks
+      tp1 <- clock-monotonic-ns
+      let chunks = deal tasks paths
+      t2 <- clock-monotonic-ns
+      case par-read chunks of
+        Err _ -> 5
+        Ok (files, total) -> do
+          t3 <- clock-monotonic-ns
+          let stat-chunks = deal tasks paths
+          t3b <- clock-monotonic-ns
+          case par-stat stat-chunks of
+            Err _ -> 6
+            Ok odd -> do
+              t4a <- clock-monotonic-ns
+              let plan = plan-all root files
+              t4 <- clock-monotonic-ns
+              case par-write plan of
+                Err _ -> 7
+                Ok written -> do
+                  t5 <- clock-monotonic-ns
+                  _ <- say (string-concat-all [
+                    "tasks ", nat-to-string tasks,
+                    " files ", nat-to-string (list-length paths),
+                    " bytes ", i64-str total,
+                    " written ", i64-str written,
+                    " walk_ns ", u64-str (wrapping-sub-u64 t1 t0),
+                    " stat_before_read_ns ", u64-str (wrapping-sub-u64 tp1 tp0),
+                    " read_ns ", u64-str (wrapping-sub-u64 t3 t2),
+                    " stat_ns ", u64-str (wrapping-sub-u64 t4a t3b),
+                    " plan_ns ", u64-str (wrapping-sub-u64 t4 t4a),
+                    " write_ns ", u64-str (wrapping-sub-u64 t5 t4),
+                    " odd ", i64-str odd, "\n"])
+                  0
+
+main: [Async r, IO, Cancel r] Int
+main = case process-args of
+  Err _ -> 2
+  Ok args -> case args of
+    Cons root (Cons tasks Nil) -> run (path-from-string root) (parse-nat tasks)
+    _ -> 1
