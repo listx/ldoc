@@ -1,0 +1,104 @@
+From 43a94c271589464454d3e294501da4824312c710 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Mon, 21 Dec 2026 00:39:36 +1100
+Subject: [PATCH] index: load the Cinch toolchain with direnv
+
+The Phase 0 experiments in ldoc-design-cinch.org are Cinch programs, and
+"cinch run" needs more than the compiler. It builds Cinch's runtime
+library on demand, so it also needs cargo and a C compiler. Until now we
+got these by running "nix develop" in ~/prog/cinch by hand.
+
+Tangle an .envrc that loads the development shell from Cinch's flake,
+and that puts the compiler from the Cinch checkout on the PATH. It
+follows whatever ~/prog/cinch has checked out. We don't pin a commit
+yet, because the experiments are throwaway programs.
+
+An earlier session needed a shim around rustc and cc to build the
+runtime. The flake's shell builds it fine now, so we don't need one.
+
+Also stop ignoring .envrc in .gitignore.
+
+Co-Authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ .envrc     |  2 ++
+ .gitignore |  1 +
+ index.org  | 23 +++++++++++++++++++++++
+ 3 files changed, 26 insertions(+)
+ create mode 100644 .envrc
+
+diff --git a/.envrc b/.envrc
+new file mode 100644
+index 0000000..679ed28
+--- /dev/null
++++ b/.envrc
+@@ -0,0 +1,2 @@
++use flake "$HOME/prog/cinch"
++PATH_add "$HOME/prog/cinch/seed/target/debug"
+diff --git a/.gitignore b/.gitignore
+index 0ac563e..77ba447 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,7 +1,8 @@
+ **/.*
+ 
++!**.envrc
+ !**.gitattributes
+ !**.gitignore
+ !**.git-orderfile
+ *.lobj
+ *.larc
+diff --git a/index.org b/index.org
+index e6caf4c..5689700 100644
+--- a/index.org
++++ b/index.org
+@@ -79,10 +79,32 @@ clean:
+ .PHONY: clean
+ 
+ <<git-orderfile-gitconfig>>
+ #+end_src
+ 
++* direnv
++
++ldoc is written in Cinch (see [[id:4b1d560d-486e-40b7-b341-576a1c8adf91][ldoc in Cinch]]), so working on it needs the
++Cinch toolchain. This ~.envrc~ lets direnv load it whenever you enter the
++repository.
++
++#+header: :tangle .envrc
++#+begin_src sh
++use flake "$HOME/prog/cinch"
++PATH_add "$HOME/prog/cinch/seed/target/debug"
++#+end_src
++
++The first line loads the development shell from Cinch's own flake. That shell
++has the ~cargo~, ~rustc~ and ~clang~ that ~cinch run~ and ~cinch build~ need,
++because they build Cinch's runtime library on demand. The second line puts the
++Cinch compiler itself on the ~PATH~. The flake doesn't provide the compiler, so
++we use the one that is built in the Cinch repository.
++
++Both lines expect a Cinch checkout at ~\~/prog/cinch~, and they use whatever
++is checked out there. This is fine while we only write throwaway experiments.
++ldoc itself will pin a Cinch commit.
++
+ * Git
+ 
+ ** ~.gitignore~
+ 
+ Ignore hidden files, but don't ignore some that we explicitly
+@@ -90,10 +112,11 @@ tangle such as ~.gitattributes~.
+ 
+ #+header: :tangle .gitignore
+ #+begin_src gitignore
+ ,**/.*
+ 
++!**.envrc
+ !**.gitattributes
+ !**.gitignore
+ !**.git-orderfile
+ ,*.lobj
+ ,*.larc
+
+base-commit: 2e71ddf1f3060daf5fba50f97485050923e6b176
+-- 
+2.56.1
+
