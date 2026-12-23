@@ -1,0 +1,98 @@
+-- Phase 0, experiment 1: split an ldoc file into sections and lines.
+--
+-- Usage: scan FILE ROUNDS
+-- Prints the best time over ROUNDS for UTF-8 validation and for the
+-- section scan, and the counts that the scan found.
+
+import data/bytes
+import data/bytes/utf8
+import data/machine
+import data/path
+import effect/clock
+import effect/fs
+import effect/process
+
+data Scan = { lines: I64, sections: I64, checksum: I64 }
+
+-- The literals live in a record that "scan" builds, not in top-level
+-- constants. With the prebuilt base artifact, passing a top-level Bytes
+-- constant to a function twice is a use after free (a Cinch codegen bug,
+-- reported 2026-12-21). run.bb builds with CINCH_BASE_ARTIFACT=0, which
+-- avoids it, but the record keeps the program correct either way.
+data Lits = { code: Bytes, math: Bytes, end: Bytes }
+
+starts: Bytes -> I64 -> I64 -> Bytes -> Bool
+starts bs pos eol lit =
+  let n = bytes-len-i64 lit in
+  le-i64 n (wrapping-sub-i64 eol pos) && bytes-match-range bs pos lit 0 n
+
+-- One line per step. A line that starts with "=" outside a verbatim
+-- environment starts a section; ".code" and ".math" open one, ".end"
+-- closes it.
+#[diverges]
+scan-from: Lits -> Bytes -> I64 -> I64 -> Bool -> I64 -> I64 -> I64 -> Scan
+scan-from lits bs n pos verb lines sections sum =
+  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
+    let nl = bytes-find-byte-from bs pos n 10 in
+    let eol = if lt-i64 nl 0 then n else nl in
+    let next = wrapping-add-i64 eol 1 in
+    let lines2 = wrapping-add-i64 lines 1 in
+    let b0 = bytes-get-u8-at bs pos in
+    if verb then
+      if eq-u8 b0 46 && starts bs pos eol lits.end
+        then scan-from lits bs n next False lines2 sections sum
+        else scan-from lits bs n next True lines2 sections sum
+    else if eq-u8 b0 61
+      then scan-from lits bs n next False lines2 (wrapping-add-i64 sections 1) (wrapping-add-i64 sum pos)
+    else if eq-u8 b0 46 && (starts bs pos eol lits.code || starts bs pos eol lits.math)
+      then scan-from lits bs n next True lines2 sections sum
+    else scan-from lits bs n next False lines2 sections sum
+  else Scan { lines = lines, sections = sections, checksum = sum }
+
+scan: Bytes -> Scan
+scan bs = scan-from (Lits { code = string-to-bytes ".code", math = string-to-bytes ".math", end = string-to-bytes ".end" }) bs (bytes-len-i64 bs) 0 False 0 0 0
+
+u64-str: U64 -> String
+u64-str w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+  None -> "?"
+
+i64-str: I64 -> String
+i64-str i = int-to-string (int-from-i64 i)
+
+min-u64: U64 -> U64 -> U64
+min-u64 a b = if lt-u64 a b then a else b
+
+-- Best of ROUNDS timings for validation and for the scan.
+#[diverges]
+bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
+bench bs rounds best-v best-s last =
+  if rounds == 0 then (best-v, best-s, last)
+  else do
+    t0 <- clock-monotonic-ns
+    let ok = utf8-valid bs
+    t1 <- if ok then clock-monotonic-ns else clock-monotonic-ns
+    let r = scan bs
+    t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
+    let v = wrapping-sub-u64 t1 t0
+        s = wrapping-sub-u64 t2 t1
+    bench bs (rounds - 1) (min-u64 best-v v) (min-u64 best-s s) r
+
+say: String -> [IO] Unit
+say s = ioWrite (string-to-bytes s)
+
+main: [IO r] Int
+main = case process-args of
+  Err _ -> 2
+  Ok args -> case args of
+    Cons file (Cons rounds-s Nil) -> case fs-read (path-from-string file) of
+      Err _ -> 3
+      Ok bs -> do
+        let rounds = 20
+            empty = Scan { lines = 0, sections = 0, checksum = 0 }
+        (v, s, r) <- bench bs rounds 18446744073709551615 18446744073709551615 empty
+        _ <- say (string-concat-all ["bytes ", nat-to-string (bytes-len bs), " valid ", if utf8-valid bs then "yes" else "no", "\n"])
+        _ <- say (string-concat-all ["utf8_ns ", u64-str v, " scan_ns ", u64-str s, "\n"])
+        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, " checksum ", i64-str r.checksum, "\n"])
+        0
+    _ -> 1
