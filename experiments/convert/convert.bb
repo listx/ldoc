@@ -73,7 +73,7 @@
 (defn element [tag content]
   (let [signs (first (for [n (rest (range))
                            :let [signs (apply str (repeat n "#"))]
-                           :when (not (str/includes? (str content " ") (str " " signs ">")))]
+                           :when (not (str/includes? (str " " content " ") (str " " signs ">")))]
                        signs))]
     (str "<" signs tag " " content " " signs ">")))
 
