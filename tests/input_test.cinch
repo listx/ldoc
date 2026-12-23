@@ -1,0 +1,30 @@
+import data/bytes
+import data/list
+import data/machine
+import data/string
+import ldoc/diagnostic
+import ldoc/input
+import ldoc/testing
+
+main: [IO] Int
+main = run-checks (concat [t-input-rules, [t-conversion]])
+
+found: Bytes -> String
+found bs = string-join
+  (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) (input-problems bs))
+      ", "
+
+t-input-rules: List Check
+t-input-rules =
+  [ expect "a good file" (found (string-to-bytes "one\ntwo \u{e9}\n")) ""
+  , expect "a byte-order mark" (found (bytes-from-u8s [239, 187, 191, 97])) "byte-order-mark 0"
+  , expect "a stray byte" (found (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "invalid-utf-8 3"
+  , expect "a character cut short" (found (bytes-from-u8s [97, 195])) "invalid-utf-8 1"
+  , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
+      "nul-byte 3, carriage-return 1"
+  ]
+
+t-conversion: Check
+t-conversion = expect "Windows line endings are converted"
+  (from-option "" (string-from-bytes (unix-line-endings (string-to-bytes "a\r\nb\r\n\r\nc"))))
+  "a\nb\n\nc"
