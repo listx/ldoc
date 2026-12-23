@@ -99,7 +99,6 @@ data Event
   | Raw Span
   | Ref Span
   | Label Span
-  | EndRaw
   | Separator
   | Entry Span
 #+end_src
@@ -113,8 +112,10 @@ Most of them carry a span, and no text is copied. A few of them need an explanat
   - ~Break~ is the place where a line of a paragraph ends and the next one starts. On
     the page it is a space. The formatter keeps these line breaks.
 
-  - ~Raw~, ~Ref~ and ~Label~ are the pieces of a line of code: plain text, a
-    reference to a chunk, and a line label. ~EndRaw~ ends the line.
+  - ~Raw~, ~Ref~ and ~Label~ are the pieces of a verbatim body: plain text, a reference to
+    a chunk, and a line label. A ~Raw~ can hold many lines, line breaks included.
+    Half of the lines in a literate program are code, so one event for each of
+    them would make the list twice as long.
 
   - ~Setting~ is one word of a directive, with its name if it has one.
 
@@ -191,7 +192,8 @@ export outline, line-of
 <<f:on-heading>>
 <<f:add-kid>>
 <<f:meta-tree>>
-<<f:raw-line>>
+<<f:raw-body>>
+<<f:raw-pieces>>
 <<f:raw-tree>>
 <<f:only-text>>
 <<f:plain-text>>
@@ -311,8 +313,8 @@ trees bs es texts acc caption = case es of
                   Some c | takes -> Tree { ..t, kids = Cons c t.kids }
                   _ -> t
             in trees bs after Nil (Cons t2 (flush texts acc)) None
-      _ -> case raw-line bs es Nil of
-        (t, after) -> trees bs after Nil (Cons t (flush texts acc)) caption
+      _ -> case raw-body bs es Nil (flush texts acc) of
+        (acc2, after) -> trees bs after Nil acc2 caption
 #+end_src
 
 ~trees~ goes through the events until it meets the ~Close~ of the node that it is in,
@@ -363,17 +365,33 @@ meta-tree key value =
        (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
 #+end_src
 
-#+name: f:raw-line
+#+name: f:raw-body
 #+begin_src haskell
-raw-line: Bytes -> List Event -> List String -> (Tree, List Event)
-raw-line bs es parts = case es of
-  Cons (Raw s) rest -> raw-line bs rest (Cons (quoted (slice-string bs s)) parts)
+#[diverges]
+raw-body: Bytes -> List Event -> List String -> List Tree -> (List Tree, List Event)
+raw-body bs es parts acc = case es of
+  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+    (parts2, acc2) -> raw-body bs rest parts2 acc2
   Cons (Ref s) rest ->
-      raw-line bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts)
+      raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
   Cons (Label s) rest ->
-      raw-line bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts)
-  Cons _ rest -> (raw-tree parts, rest)
-  Nil -> (raw-tree parts, Nil)
+      raw-body bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts) acc
+  _ -> (if is-empty parts then acc else Cons (raw-tree parts) acc, es)
+#+end_src
+
+The outline shows a body line by line. So we split the text of a ~Raw~ at its line breaks, and
+~parts~ collects what stands on the current line.
+
+#+name: f:raw-pieces
+#+begin_src haskell
+#[diverges]
+raw-pieces: Bytes -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
+raw-pieces bs from to parts acc =
+  let eol = line-end bs from to
+      parts2 = if from < eol then Cons (quoted (slice-string bs (span-of from eol))) parts else parts
+  in if eol < to
+       then raw-pieces bs (wrapping-add-i64 eol 1) to Nil (Cons (raw-tree parts2) acc)
+     else (parts2, acc)
 #+end_src
 
 #+name: f:raw-tree
@@ -1387,12 +1405,11 @@ export parse, parse-document, sections
 <<f:close-to>>
 <<f:closed>>
 <<f:verbatim>>
-<<f:body>>
 <<f:raw>>
-<<f:code-line>>
+<<f:code>>
 <<f:code-end>>
 <<f:reference>>
-<<f:is-not-angle>>
+<<f:is-name-byte>>
 <<f:label>>
 <<f:closes-comment>>
 #+end_src
@@ -2313,25 +2330,14 @@ closed e pos eol st =
 verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
 verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
   let refs = name == "code" && is-none (setting bs "refs" line.words)
+      body = \from to log -> if refs then code bs from from to log else raw from to log
       stop = find-close bs (eol + 1) end (closer-name bs line)
       body-end = from-option end stop
-      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+      filled = tell (\log -> emit Close (body (eol + 1) body-end log)) st
   in case stop of
     Some at -> cells bs (line-end bs at end + 1) end filled
     None -> complain "unclosed-environment" pos eol
         (string-concat-all ["\"", name, "\" is not closed"]) filled
-#+end_src
-
-#+name: f:body
-#+begin_src haskell
-#[diverges]
-body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
-body bs refs pos end log = with (add = WrappingAddI64) in
-  if end <= pos then log
-  else
-    let eol = line-end bs pos end in
-    body bs refs (eol + 1) end
-        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
 #+end_src
 
 #+name: f:raw
@@ -2340,26 +2346,27 @@ raw: I64 -> I64 -> Log -> Log
 raw from to log = if from < to then emit (Raw (span-of from to)) log else log
 #+end_src
 
-#+name: f:code-line
+#+name: f:code
 #+header: :line-label off
 #+begin_src haskell
 #[diverges]
-code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
-code-line bs from at eol log = with (add = WrappingAddI64) in
-  let pos = code-end bs at eol in
-  if eol <= pos then raw from eol log
+code: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+code bs from at end log = with (add = WrappingAddI64) in
+  let pos = code-end bs at end in
+  if end <= pos then raw from end log
   else
     let b = byte-at bs pos in
     if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
-        then case reference bs (pos + 2) eol of
-      Some close -> code-line bs (close + 2) (close + 2) eol
+        then case reference bs (pos + 2) end of
+      Some close -> code bs (close + 2) (close + 2) end
         (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
-      None -> code-line bs from (pos + 1) eol log
-    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
-        then case label bs (pos + 5) eol of
-      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
-      None -> code-line bs from (pos + 1) eol log
-    else code-line bs from (pos + 1) eol log
+      None -> code bs from (pos + 1) end log
+    else if eq-u8 b ascii-open-paren && starts-with bs pos end (string-to-bytes "(ref:")
+        then case label bs (pos + 5) (line-end bs pos end) of
+      Some close -> code bs (close + 1) (line-end bs close end) end
+        (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+      None -> code bs from (pos + 1) end log
+    else code bs from (pos + 1) end log
 #+end_src
 
 #+name: f:code-end
@@ -2373,14 +2380,16 @@ code-end bs pos end =
   else end
 #+end_src
 
-This is the other loop that looks at every byte, next to [[f:plain-end]].
+This is the other loop that looks at every byte, next to [[f:plain-end]]. It doesn't stop at line
+breaks. A reference and a label must each end on the line that they start on, but
+their own functions see to that.
 
 #+name: f:reference
 #+begin_src haskell
 reference: Bytes -> I64 -> I64 -> Option I64
-reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let close = skip-while is-not-angle bs start eol in
-  if start < close && starts-with bs close eol (string-to-bytes ">>")
+reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let close = skip-while is-name-byte bs start end in
+  if start < close && starts-with bs close end (string-to-bytes ">>")
     && not (eq-u8 (byte-at bs start) ascii-space)
         && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
   else None
@@ -2398,10 +2407,11 @@ label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol 
   _ -> None
 #+end_src
 
-#+name: f:is-not-angle
+#+name: f:is-name-byte
 #+begin_src haskell
-is-not-angle: U8 -> Bool
-is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+is-name-byte: U8 -> Bool
+is-name-byte b =
+  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
 #+end_src
 
 #+name: f:closes-comment
