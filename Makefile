@@ -8,7 +8,8 @@ org_files = \
 	ldoc-source.org \
 	ldoc-parser.org \
 	ldoc-format.org \
-	ldoc-project.org
+	ldoc-project.org \
+	ldoc-random.org
 
 obj_files = $(org_files:%.org=%.lobj)
 
