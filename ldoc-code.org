@@ -54,6 +54,7 @@ modules = [
   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+  { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
@@ -65,23 +66,37 @@ modules = [
 :ID:       a2826d89-481b-4500-8719-19e7708b6b25
 :END:
 
-The program has no commands yet, so all it can do is say so.
+The program looks at its first argument, and calls the function for that command.
 
-#+name: main
+#+name: module:main
 #+header: :tangle src/main.cinch
 #+begin_src haskell
+import data/bytes
+import data/list
+import data/path
+import data/result
 import data/string
+import effect/fs
+import effect/process
+import ldoc/outline
+import ldoc/parser
 
 <<f:main>>
 <<f:usage>>
+<<f:say>>
+<<f:outlines>>
+<<f:unreadable>>
 #+end_src
 
 #+name: f:main
 #+begin_src haskell
+#[diverges]
 main: [IO r] Int
-main = do
-  _ <- ioWrite (string-to-bytes usage)
-  2
+main = case process-args of
+  Ok (Cons "outline" files) -> outlines files
+  _ -> do
+    _ <- say usage
+    2
 #+end_src
 
 What ~main~ returns is the exit status of the program. We use 2 for a command
@@ -92,7 +107,48 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc COMMAND [ARGUMENT...]\n"
+usage = "usage: ldoc outline FILE...\n"
+#+end_src
+
+#+name: f:say
+#+begin_src haskell
+say: String -> [IO] Unit
+say s = ioWrite (string-to-bytes s)
+#+end_src
+
+Everything goes to the standard output, error messages included, because the
+Cinch runtime can't write to the standard error stream yet.
+
+** ~ldoc outline~
+:PROPERTIES:
+:ID:       e18f409a-0b56-4733-a631-1d94974150bd
+:END:
+
+#+name: f:outlines
+#+begin_src haskell
+#[diverges]
+outlines: List String -> [IO] Int
+outlines files = case files of
+  Nil -> 0
+  Cons path rest -> case fs-read (path-from-string path) of
+    Err _ -> do
+      _ <- unreadable path
+      1
+    Ok bs -> do
+      _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
+      outlines rest
+#+end_src
+
+This command is for testing and for the curious. It prints the [[id:88a58bd4-fef9-4b6e-b32e-d8c45e8df0ef][outline]] of each
+file, with the name of the file above it. It takes any piece of ldoc, so it doesn't
+complain if there is no title.
+
+#+name: f:unreadable
+#+begin_src haskell
+unreadable: String -> [IO] Bool
+unreadable path = do
+  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+  False
 #+end_src
 
 * Building

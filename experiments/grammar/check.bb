@@ -4,6 +4,7 @@
 ;;
 ;;   bb check.bb ldoc-grammar.org   compare every example with its outline
 ;;   bb check.bb foo.ldoc ...       print the errors in ldoc files
+;;   bb check.bb --outline foo.ldoc print the outline, for tests/documents_test.bb
 ;;
 ;; It exits with 1 if an example differs or a file has an error.
 (require '[clojure.string :as str])
@@ -218,5 +219,9 @@
     (println path (count (outline root 0)) "outline lines," (count @errs) "errors")
     (doseq [[ln msg] @errs] (println (str "  " path ":" ln ": " msg)))
     (empty? @errs)))
+(when (= "--outline" (first *command-line-args*))
+  (run! println (outline (parse (str/replace (slurp (second *command-line-args*)) #"\n$" "")) 0))
+  (doseq [[ln msg] @errs] (println (str "error " ln ": " msg)))
+  (System/exit 0))
 (let [ok (mapv #(if (str/ends-with? % ".org") (check-examples %) (check-file %)) *command-line-args*)]
   (System/exit (if (every? true? ok) 0 1)))
