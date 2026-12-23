@@ -1,0 +1,337 @@
+= List items in Lilac (from parse.org)
+.id 56H3zPlYegxzK1F4NAEmwy
+.alias weave 6xjV9u0rUATrOcBffO0FAV
+
+== List items
+.id 2hs1JfZLmuNMaVo9HGsrGi
+
+Lists are similar to <# 0gjwJYo2PkxSpTor1BO7fN headings #>, because they give you a way to structure your paragraphs.
+
+Lists are made up of list items.
+A <#i list item #> is made up of a <#i list head #> and <#i list body #>.
+List heads encode the structure of cells that sit in the list bodies.
+So list items encode both structure (with list heads) and content (with list bodies).
+However unlike headings, a list item can have multiple other cells (typically paragraphs) in its body, whereas a heading can only have a single line of prose.
+Consider the following list:
+
+.code org
+  1) a
+
+     b
+
+       - c
+
+     d
+
+  2) e
+.end code
+
+Here the `1)` and `2)` are list heads for an <#i ordered #> list.
+The single dash `-` before "c" is also a list head, but for an <#i unordered #> list.
+The list body for `1)` includes the paragraphs `a`, `b`, the nested list item `c`, <#i and the paragraph #> `d`.
+This is another difference versus headings.
+That is, a list item can have content for it <#i after #> backing out of a nested list item.
+To reiterate, in the list shown above the `d` paragraph is part of the ordered list item `1)` even though the nested item `c` is just above it; this sort of structure is not allowed for headings.
+For example, in the following situation
+
+.code org
+* a
+** b
+.end code
+
+anything that comes after `** b` will be part of the `** b` heading; there is no way to make it belong to `* a` (any such content must be placed <#i before #> `** b`).
+List items are not restricted like this, because they always have meaningful indentation (a list head must be preceded by indentation), and this meaning of each indentation level is tracked during the parse.
+
+List bodies may have cells of the following type:
+
+  - <# 1BrnHSiE7h3sLvnTdYJ7HU Paragraphs #>
+
+    Example paragraph.
+
+  - <# 6MIpuu1jZUNjhgPVkpBlvP Tables #>, such as <# ::tbl:example #>
+
+  - <# 6MQGEjAuiUCwcmO073tfkV Standalone math fragments #>
+
+    <#eq 2 + 2 = 4 #>
+
+  - and of course, more list items (nesting)
+
+      - Example nested item.
+
+.table name=tbl:example
+| Example | Table |
+|-
+| 1 | 2 |
+.end table
+
+Vanilla Org allows more cell types like blocks inside list bodies, but Lilac does not.
+List items should be simple, and things like blocks just makes list items more complicated.
+The fact that we support tables and standalone math fragments in list bodies is an accident, not a product of design.
+Indeed, for typical use cases, you shouldn't need anything more than paragraphs and other list items inside a list.
+
+Below we have a look at some more detailed rules around how lists may be written in an Org file.
+They are somewhat numerous because of all the edge cases we have to account for.
+
+=== Ordered list items
+.id 1XuAM6IGXilCgt3xCv0rUK
+
+Below are some detailed rules around <#i ordered #> list items, themselves expressed as ordered list items with links to test cases as examples.
+The discussions around space characters and indentation only make sense when viewed in the raw Org file, not the woven HTML format.
+
+  + List items start out with exactly 2 spaces of indentation.
+    This makes them easier to read from the raw Org file.
+    The amount of additional indentation (in order to have nested list items) depends on where the text began in the parent item.
+
+      - <# ::ti:0009-list-indentation-no-indent #>
+
+      - <# ::ti:0009-list-indentation-proper-indent #>
+
+      - <# ::ti:0009-list-indentation-top-level-too-deep #>
+
+  + List items must be separated from each other with an empty blank line.
+    This makes them easier to read when reading the Org file in plain text.
+
+      - <# ::ti:0009-list-items-need-blank-line-separator #>
+
+  + Additional hard-wrapped lines for a list item must be aligned with the text of the first line.
+
+      - <# ::ti:0005-paragraph-indentation-mismatch-over-list-body #>
+
+      - <# ::ti:0005-paragraph-indentation-mismatch-over #>
+
+      - <# ::ti:0005-paragraph-indentation-mismatch-under-list-body #>
+
+      - <# ::ti:0005-paragraph-indentation-mismatch-initial-indent-invalid #>
+
+      - <# ::ti:0005-paragraph-indentation-mismatch-initial-indent-invalid-between-levels #>
+
+  + List items can have more than one paragraph associated with them.
+
+    This is an example of another paragraph which is still part of same list item, and has 5 spaces of indentation.
+
+      - <# ::ti:0009-list-content-simple #>
+
+  + List items can be nested.
+
+      + This is a nested item, underneath "5)".
+        It has 7 spaces of initial indentation (5 needed to line up with the column where the "L" is in "5) List" in the parent item, plus another 2 to indent one more level beyond that).
+        Subsequent lines of this paragraph have 10 spaces of indentation to line up with the text above it.
+
+    See:
+
+      - <# ::ti:0009-list-indentation-nested #>
+
+      - <# ::ti:0009-list-indentation-nested-with-text #>
+
+      - <# ::ti:0009-paragraph-can-close-deeper-levels #>
+
+  + Unlike Markdown, the numbers of the list item must increase by one if there are additional items at the same level.
+    And the first number of a level must start from 1.
+
+      - <# ::ti:0009-ordered-lists-require-increment #>
+
+      - <# ::ti:0009-ordered-lists-start-from-1 #>
+
+  + The format for ordered list items requires a closing parenthesis immediately after the number.
+    So `1)` is valid, but `1.` is invalid.
+
+      - <# ::ti:0009-ordered-list-head-needs-parenthesis #>
+
+  + Only numbers may be used to denote item position.
+    You cannot use letters or Roman numerals like `a)` or `i)`.
+
+      - <# ::ti:0009-ordered-list-head-cannot-use-letters #>
+
+  + There is no limit to the number of consecutive list items at the same level (technically, we use an `Int` type to encode the number, so it will eventually max out, but you'd need billions of items to hit this limit).
+
+  + The indentation of text changes slightly depending on the number of the item.
+    For example, this line has 6 spaces of indentation, unlike the paragraphs in item "4)" above, which uses 5 spaces.
+
+      + Similarly, this child item has text which has 11 spaces of indentation, unlike the 10 spaces of indentation in the ordered child item under item "5)" above.
+
+    See:
+
+      - <# ::ti:0009-lists-require-precise-indentation #>
+
+  + There can only be up to 2 additional levels of nesting (for a total of 3 levels of items).
+    This is because excessive nesting is an anti-pattern.
+    See the `lilac_maxListLevel` <# 42pfl674aJsS4iMZ3KPxXH Lilac extension #> for customizing this behavior.
+
+      - <# ::ti:0009-list-nesting-max #>
+
+      - <# ::ti:0009-list-nesting-max-8 #>
+
+      - <# ::ti:0009-lists-prohibited #>
+
+  + Ordered list items may have unordered list items as children, and vice versa.
+    However you may not mix the two types of items at the same level.
+
+      - <# ::ti:0009-paragraph-can-separate-mixed-lists #>
+
+      - <# ::ti:0009-lists-cannot-be-mixed-on-their-own #>
+
+      - <# ::ti:0009-lists-cannot-be-mixed-on-their-own-ordered #>
+
+  + A list item may include a table.
+    However the table cannot be on the same line as the list item head.
+    See <# ::tbl:in-list-item #> for an example of such a table.
+
+      - <# ::ti:0012-tables-inside-lists #>
+
+      - <# ::ti:0012-table-on-list-head-line #>
+
+  + Similarly, a list item may include mathematical equations.
+    However, such an equation must be on a separate line from the list item head, just like for tables (see Rule 13 above).
+
+    <#eq a + b = c #>
+
+    The equation above (and this paragraph) are still part of Rule 14.
+
+      - <# ::ti:0010-standalone-math-inside-lists #>
+
+  + Lists may be empty.
+    For example, the child list in <# ::ti:empty-items #> is valid even though it does not have any content.
+
+      - <# ::ti:0009-list-indentation-nested #>
+
+.table name=tbl:in-list-item
+| foo | bar |
+|-
+| x | y |
+.end table
+
+.code org name=ti:empty-items
+  1) An item
+
+       1)
+
+       2)
+
+       3)
+.end code
+
+=== Unordered list items
+.id 1A39nvqeBYj2NV2GElrDvC
+
+Unordered list items use a single dash character `-`, and always use 2-space indentation (if you are only using unordered list items for nesting).
+Below is an example:
+
+.code org
+  - one
+
+  - two
+
+      - foo
+
+      - bar
+
+  - three
+.end code
+
+Here's an example of mixing ordered and unordered lists:
+
+.code org
+  - foo
+
+  - bar
+
+      1) one
+
+      2) two
+
+           - baz
+
+           - quux
+
+         Note how this paragraph is under item "2", because it is indented the
+         same way as "two", not "quux", above.
+
+      3) three
+
+  - dog
+.end code
+
+You may mix ordered and unordered lists at the same indentation level, as long as they are not consecutive (you need some intervening cells, such as the "quux" paragraph below):
+
+.code org
+  - foo
+
+      1) one
+
+      2) two
+
+    quux
+
+      - a
+
+      - b
+.end code
+
+=== Indentation and `ListMarker`
+.id 552E5gOViPBGIfti7Ugfbn
+
+Parsing list items is tricky because of meaningful indentation (whitespace).
+Keeping track of the current level of indentation requires additional state during parsing, which we encode with `Level` (used by `listLevels` <# ::data:OrgParserState-listLevels #> in <# ::data:OrgParserState #>).
+
+.code haskell name=data:Level
+type Level :: Type
+data Level = Level
+  { indent :: Int,
+    number :: Maybe Int,
+    onlyGlossaryTerms :: Maybe Bool
+  }
+  deriving stock (Eq, Show)
+.end code
+
+This keeps track of the indentations and the last seen number (only for ordered lists) of each (nested) level of indentation thus far during parsing.
+Whenever we see a list head like `1)` or `-`, we record the number used as well as the indentations we expect for the list head and list body.
+The main point of `listLevels` is to ensure that the input is correctly formatted, as well as to detect whenever we start nesting an additional level, or if we back out (finish) one or more levels of nesting (when we see dedented text).
+
+As we observe how these `listLevels` change during parsing, we create "start" and "end" markers for list items at a particular level, which are the values of the <# ::data:ListMarker #> type.
+The `ListMarker` objects are parsed as their own cell as a `CListItem` (see <# ::data:Cell #>).
+
+.code haskell name=data:ListMarker
+type ListMarker :: Type
+data ListMarker
+  = LOrderedStart
+  | LOrderedEnd
+  | LUnorderedStart
+  | LUnorderedEnd
+  | LItemStart
+  | LItemEnd
+  | LGlossaryGroupStart
+  | LGlossaryGroupEnd
+  | LGlossaryItemStart
+  | LGlossaryItemEnd
+  deriving stock (Eq, Ord, Generic, Show)
+  deriving anyclass (FromJSON, ToJSON)
+.end code
+
+We take this model from HTML, which uses `<ol>` and `</ol>` to encode the start and end of ordered lists (`<ul>` and `</ul>` for unordered lists), and `<li>` and `</li>` to mark the start and end of a single list item.
+<# 3WH9nncgcxjTYXMWu0uQaW Glossary terms #> get their own markers, which become a description list (`<dl>` and `</dl>`) instead.
+
+.caption
+`ListMarker` values and their HTML equivalents.
+.end caption
+.table name="tbl:List markers"
+| ListMarker | HTML equivalent |
+|-
+| `LOrderedStart` | `<ol>` |
+| `LOrderedEnd` | `</ol>` |
+| `LUnorderedStart` | `<ul>` |
+| `LUnorderedEnd` | `</ul>` |
+| `LItemStart` | `<li>` |
+| `LItemEnd` | `</li>` |
+| `LGlossaryGroupStart` | `<dl>` |
+| `LGlossaryGroupEnd` | `</dl>` |
+| `LGlossaryItemStart` | Nothing (see below) |
+| `LGlossaryItemEnd` | `</dd>`, then two closing `</div>` tags |
+.end table
+
+The glossary item markers don't map one to one to HTML tags.
+Instead, <# weave::f:weaveGlossaryTerm #> weaves the term, the opening `<dd>`, and two wrapping `<div>` elements, because only it knows the link anchor of the term.
+The end marker then closes all three.
+See <# weave::f:weaveListMarker #> for the exact output.
+
+In summary when we parse a list item, we parse it as a combination of `CListItem` and other cell types for the list structure and content, respectively.
+This lets us parse things into a single global list of cells in <# ::f:cellParser #>, without a need to nest them inside a recursive data structure (such as in https://markkarpov.com/tutorial/megaparsec.html#nested-indented-list).
