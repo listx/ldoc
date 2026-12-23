@@ -335,3 +335,64 @@ session that owns the Cinch repository, which made no changes.
   - Nix's ~clang~ wrapper adds hardening flags that ~wasm32~ rejects. This is
     a problem of our environment, not of Cinch.
 
+
+* Phase 1 in Cinch
+:PROPERTIES:
+:ID:       c13bb611-72cd-440f-b1a0-1d6a871890ac
+:END:
+
+Phase 1 turns [[id:9dfb96d3-2683-40e0-a365-1a89685c3898][the grammar]] into a program: ~ldoc check~ reports syntax errors, and
+~ldoc fmt~ formats files. The design's Phase 1 has ten items. This is the order
+in which we build them here, and what we do differently:
+
+  1) *A package with a build and tests.* See [[id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf][The ldoc program]].
+
+  2) *Sources and errors.* Spans, the input rules, and messages for the terminal
+     and as JSON. There is no numbering of files yet, because nothing in this
+     phase looks at two files at once.
+
+  3) *The parser.* It splits a file into sections first, and parses each of them
+     on its own. That is what later lets several threads work on one file, but
+     this phase stays on one thread. The parser is done when it agrees with
+     every example in the grammar.
+
+  4) *The formatter*, with ~ldoc fmt~ and the IDs that it adds. It can only
+     change files that have no other errors.
+
+  5) *The project file*, and ~ldoc check~.
+
+  6) *The converter from Lilac.* This one is a Babashka script, not a part of
+     ldoc. It runs once for each document that we convert, so its speed doesn't
+     matter, and it can be thrown away afterwards.
+
+  7) *Random tests.* The design wants a fuzzer that runs for a day. We start
+     with one that takes a few seconds, so that it runs along with all the other
+     tests.
+
+  8) *Speed.* We measure the parser on one thread, against the 300 MB/s in the
+     cost table.
+
+We leave out the Emacs mode, because an editor is up to the people who build on
+ldoc. We also leave out the interface that hands out a file's bytes from the disk
+or from memory. It serves the language server, and can come with it.
+
+** How we write the code
+:PROPERTIES:
+:ID:       a0cf7e4e-df59-4ece-8415-26ded6322a11
+:END:
+
+Phase 0 showed that style matters more for speed than the language does. So the
+code follows these rules:
+
+  - A position is a byte offset into the file, as an ~I64~. Text stays in the
+    file's own buffer until it is printed, and a /span/ (two offsets) stands for
+    it until then.
+
+  - A loop that looks at every byte is a function of its own, which takes only
+    offsets. Everything that allocates stays outside of it.
+
+  - A module that isn't about files or output has no effects, so that its tests
+    are plain calls.
+
+  - An error never stops the parser. It writes the error down and goes on with
+    something harmless in place of the bad part.
