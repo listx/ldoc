@@ -1338,6 +1338,7 @@ export parse, parse-document, sections
 <<f:child>>
 <<f:parse>>
 <<f:parse-document>>
+<<f:headings>>
 <<f:check-levels>>
 <<f:skipped-level>>
 <<f:check-title>>
@@ -1402,7 +1403,7 @@ export parse, parse-document, sections
 parse: Bytes -> Log
 parse bs =
   let log = parse-sections bs (sections bs) empty-log in
-  check-levels bs (reverse log.events) 0 log
+  check-levels bs (headings log.events Nil) 0 log
 #+end_src
 
 #+name: f:parse-document
@@ -2421,17 +2422,28 @@ follow. This allows the end of a C comment, as in ~/* (ref:x) */~.
 Two rules are about the headings of the whole file, so we check them after all the
 sections are parsed.
 
+#+name: f:headings
+#+begin_src haskell
+headings: List Event -> List (I64, I64) -> List (I64, I64)
+headings es acc = case es of
+  Nil -> acc
+  Cons (Open (Heading level pos)) rest -> headings rest (Cons (level, pos) acc)
+  Cons _ rest -> headings rest acc
+#+end_src
+
+The events are in the log backwards, and this function adds to the front of a list. So we get
+the headings in the order of the file, each with its level and its position.
+
 #+name: f:check-levels
 #+begin_src haskell
-check-levels: Bytes -> List Event -> I64 -> Log -> Log
-check-levels bs es above log = case es of
+check-levels: Bytes -> List (I64, I64) -> I64 -> Log -> Log
+check-levels bs hs above log = case hs of
   Nil -> log
-  Cons (Open (Heading level pos)) rest ->
+  Cons (level, pos) rest ->
     let checked = if 0 < above && wrapping-add-i64 above 1 < level
           then report (skipped-level bs level above pos) log
           else log
     in check-levels bs rest level checked
-  Cons _ rest -> check-levels bs rest above log
 #+end_src
 
 #+name: f:skipped-level
@@ -2454,7 +2466,7 @@ check-title bs log =
           && is-heading bs at eol then log
         else report (problem "missing-title" at eol
             "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
-  in second-title bs (reverse log.events) False named
+  in second-title bs (headings log.events Nil) False named
 #+end_src
 
 #+name: f:first-cell
@@ -2473,16 +2485,15 @@ first-cell bs pos end = with (add = WrappingAddI64) in
 
 #+name: f:second-title
 #+begin_src haskell
-second-title: Bytes -> List Event -> Bool -> Log -> Log
-second-title bs es seen log = case es of
+second-title: Bytes -> List (I64, I64) -> Bool -> Log -> Log
+second-title bs hs seen log = case hs of
   Nil -> log
-  Cons (Open (Heading level pos)) rest ->
+  Cons (level, pos) rest ->
     let checked = if seen && level == 1
           then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
               "a document has only one level-1 heading, its title") log
           else log
     in second-title bs rest (seen || level == 1) checked
-  Cons _ rest -> second-title bs rest seen log
 #+end_src
 
 ** Tests
