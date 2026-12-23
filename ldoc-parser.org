@@ -518,3 +518,405 @@ t-outline = expect "a paragraph with bold text" (outline ti-text ti-log)
     , ""
     ] "\n")
 #+end_src
+
+* Inline markup
+:PROPERTIES:
+:ID:       3f94bc95-d3e1-47ee-97a3-e31f8c3818ac
+:END:
+
+Everything inline starts and ends on one line. So this module works on the part of
+one line that holds prose, and it doesn't know about blocks at all.
+
+#+name: module:inline
+#+header: :tangle src/ldoc/inline.cinch
+#+begin_src haskell
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/text
+
+export inline, find-outside
+
+<<f:emit-text>>
+<<f:inline>>
+<<f:walk>>
+<<f:plain-end>>
+<<f:starts-element>>
+<<data:Frame>>
+<<data:Shape>>
+<<f:shape>>
+<<f:find-closer>>
+<<f:element>>
+<<f:tagged>>
+<<f:link>>
+<<f:unbraced>>
+<<f:is-not-space>>
+<<f:link-text>>
+<<f:find-outside>>
+<<f:inline/unclosed>>
+#+end_src
+
+#+name: f:inline
+#+begin_src haskell
+#[diverges]
+inline: Bytes -> I64 -> I64 -> Log -> Log
+inline bs pos end log = walk bs "" pos pos end log
+#+end_src
+
+#+name: f:walk
+#+begin_src haskell
+#[diverges]
+walk: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+walk bs outer from at end log = with (add = WrappingAddI64) in
+  let pos = plain-end bs at end in
+  if end <= pos then emit-text from end log
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-backslash then
+      if pos + 1 < end && is-punctuation (byte-at bs (pos + 1)) then
+        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (pos + 1)) (emit-text from pos log))
+      else walk bs outer from (pos + 1) end
+        (report (problem "backslash" pos (pos + 1)
+            "a backslash must stand in front of a punctuation character (write \"\\\\\" for a backslash)") log)
+    else if eq-u8 b ascii-backtick then case find-byte bs (pos + 1) end ascii-backtick of
+      None -> emit-text from end
+        (report (problem "unclosed-code-span" pos end
+            "this code span is not closed on its line") log)
+      Some close -> walk bs outer (close + 1) (close + 1) end
+        (emit (Code (span-of (pos + 1) close)) (emit-text from pos log))
+    else if starts-element bs pos end then element bs outer from pos end log
+    else walk bs outer from (pos + 1) end log
+#+end_src
+
+~walk~ goes from one interesting character to the next. The text between ~from~ and
+the current position is plain, and we haven't written it down yet. So the text only
+turns into an event when something else comes, or at the end of the line.
+
+After an error we carry on. A wrong backslash counts as plain text. If a code span or
+an element isn't closed, we can't know where it was meant to end, so we take the
+rest of the line as plain text and report nothing else on it.
+
+#+name: f:plain-end
+#+begin_src haskell
+plain-end: Bytes -> I64 -> I64 -> I64
+plain-end bs pos end =
+  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
+    let b = bytes-get-u8-at bs pos in
+    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
+    else plain-end bs (wrapping-add-i64 pos 1) end
+  else end
+#+end_src
+
+This loop looks at every byte of prose in the file. That is why it is a function
+of its own that takes nothing but offsets, as
+[[id:a0cf7e4e-df59-4ece-8415-26ded6322a11][our coding rules]] say.
+
+#+name: f:emit-text
+#+begin_src haskell
+emit-text: I64 -> I64 -> Log -> Log
+emit-text from to log = if from < to then emit (Text (span-of from to)) log else log
+#+end_src
+
+** Elements
+:PROPERTIES:
+:ID:       2b5b07a9-f61d-4b2e-8fe4-f8d82bc46ff7
+:END:
+
+An element looks like ~<#b bold #>~. It can have more ~#~ signs, and then it ends only
+at a closing sign with as many of them.
+
+#+name: f:starts-element
+#+begin_src haskell
+starts-element: Bytes -> I64 -> I64 -> Bool
+starts-element bs pos end = with (add = WrappingAddI64) in
+  pos + 1 < end && eq-u8 (byte-at bs pos) ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-hash
+#+end_src
+
+#+name: data:Shape
+#+begin_src haskell
+data Shape
+  | Whole Frame
+  | Hollow I64
+  | Unclosed
+#+end_src
+
+Before we look at what is in an element, we find out where it ends. There are three
+cases: it is whole, it is closed but holds nothing, or it isn't closed on this line.
+
+#+name: data:Frame
+#+begin_src haskell
+data Frame = { tag: Span, content: Span, after: I64 }
+#+end_src
+
+#+name: f:shape
+#+begin_src haskell
+shape: Bytes -> I64 -> I64 -> Shape
+shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let signs-end = skip-byte bs (pos + 1) end ascii-hash
+      tag-end = skip-while is-lower bs signs-end end
+      signs = signs-end - (pos + 1)
+  in if tag-end < end && eq-u8 (byte-at bs tag-end) ascii-space then
+    case find-closer bs tag-end tag-end end signs of
+      None -> Unclosed
+      Some at ->
+        let after = at + signs + 2 in
+        if at <= tag-end then Hollow after
+        else Whole (Frame
+            { tag = span-of signs-end tag-end, content = span-of (tag-end + 1) at, after = after })
+  else Unclosed
+#+end_src
+
+#+name: f:find-closer
+#+begin_src haskell
+#[diverges]
+find-closer: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I64
+find-closer bs low pos end signs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  case find-byte bs pos end ascii-greater-than of
+    None -> None
+    Some at ->
+      let from = at - signs - 1 in
+      if low <= from && eq-u8 (byte-at bs from) ascii-space
+          && eq-i64 (skip-byte bs (from + 1) at ascii-hash) at then Some from
+      else find-closer bs low (at + 1) end signs
+#+end_src
+
+The closing sign is a space, the same number of ~#~ signs, and ~>~. We look for the
+~>~, because it is the rarest of the three, and check what is in front of it. We must
+count the signs exactly. In ~<#b a ##> b #>~, the ~##>~ doesn't end the bold text.
+
+#+name: f:element
+#+begin_src haskell
+#[diverges]
+element: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+element bs outer from pos end log = case shape bs pos end of
+  Unclosed -> emit-text from end
+    (report (problem "unclosed-element" pos end (unclosed bs outer pos end)) log)
+  Hollow after -> walk bs outer after after end
+    (report (problem "empty-element" pos after "this element has no content")
+        (emit-text from pos log))
+  Whole f -> case tagged bs f (emit-text from pos log) of
+    Some done -> walk bs outer f.after f.after end done
+    None -> walk bs outer f.after f.after end
+      (emit (Text (span-of pos f.after))
+        (report (problem "unknown-tag" pos f.after
+            (string-concat-all ["unknown tag \"", slice-string bs f.tag, "\""]))
+                (emit-text from pos log)))
+#+end_src
+
+#+name: f:tagged
+#+begin_src haskell
+#[diverges]
+tagged: Bytes -> Frame -> Log -> Option Log
+tagged bs f log = case slice-string bs f.tag of
+  "" -> Some (link bs f.content log)
+  "b" -> Some (emit Close
+      (walk bs "the bold text" f.content.start f.content.start f.content.end
+          (emit (Open Bold) log)))
+  "i" -> Some (emit Close
+      (walk bs "the italic text" f.content.start f.content.start f.content.end
+          (emit (Open Italic) log)))
+  "code" -> Some (emit (Code f.content) log)
+  "m" -> Some (emit (Math f.content) log)
+  "eq" -> Some (emit (Equation f.content) log)
+  "fn" -> Some (emit (FootnoteRef f.content) log)
+  "param" -> Some (emit (Parameter f.content) log)
+  "cite" -> Some (emit (Text f.content)
+    (report (problem "citation" f.content.start f.content.end "citations are not supported yet")
+        log))
+  _ -> None
+#+end_src
+
+The content of a link and of bold or italic text is markup again. The content of the
+others is taken as it is.
+
+#+name: f:inline/unclosed
+#+begin_src haskell
+unclosed: Bytes -> String -> I64 -> I64 -> String
+unclosed bs outer pos end =
+  let signs-end = skip-byte bs (wrapping-add-i64 pos 1) end ascii-hash
+      tag = slice-string bs (span-of signs-end (skip-while is-lower bs signs-end end))
+      name = case tag of
+        "" -> "link"
+        "b" -> "bold text"
+        "i" -> "italic text"
+        _ -> "element"
+  in if outer == "" then "this element is not closed on its line"
+    else string-concat-all
+        ["this ", name, " is not closed inside ", outer,
+            " (give the outer element more \"#\" signs)"]
+#+end_src
+
+If the element is inside of another one, the likely mistake is that both have the
+same number of signs. The outer element then ended too early, at the closing sign of the
+inner one. The message says what to do about it.
+
+** Links
+:PROPERTIES:
+:ID:       3481862c-719d-4b8e-b366-93fed3b94094
+:END:
+
+#+name: f:link
+#+begin_src haskell
+#[diverges]
+link: Bytes -> Span -> Log -> Log
+link bs s log = with (add = WrappingAddI64) in
+  if eq-u8 (byte-at bs s.start) ascii-open-brace then
+    case find-byte bs s.start s.end ascii-close-brace of
+      None -> unbraced bs s log
+      Some close ->
+        if s.start + 1 < close
+            && (eq-i64 (close + 1) s.end || eq-u8 (byte-at bs (close + 1)) ascii-space)
+        then link-text bs (span-of (s.start + 1) close) (close + 1) s.end log
+        else unbraced bs s log
+  else
+    let target-end = skip-while is-not-space bs s.start s.end in
+    if eq-i64 target-end s.start then
+      emit (Text s)
+          (report (problem "bad-target" s.start s.end
+              "a link's target must follow its opening signs after one space") log)
+    else link-text bs (span-of s.start target-end) target-end s.end log
+#+end_src
+
+#+name: f:unbraced
+#+begin_src haskell
+unbraced: Bytes -> Span -> Log -> Log
+unbraced bs s log =
+  emit (Text s)
+      (report (problem "bad-target" s.start s.end
+          "a target in braces ends with a brace, followed by a space or the end of the link") log)
+#+end_src
+
+#+name: f:is-not-space
+#+begin_src haskell
+is-not-space: U8 -> Bool
+is-not-space b = not (eq-u8 b ascii-space)
+#+end_src
+
+#+name: f:link-text
+#+begin_src haskell
+#[diverges]
+link-text: Bytes -> Span -> I64 -> I64 -> Log -> Log
+link-text bs target pos end log = with (add = WrappingAddI64) in
+  emit Close (walk bs "the link" (pos + 1) (pos + 1) end (emit (Open (Link target)) log))
+#+end_src
+
+** Finding a separator
+:PROPERTIES:
+:ID:       203aa910-b836-4711-8d71-e71c7efdf0c2
+:END:
+
+#+name: f:find-outside
+#+begin_src haskell
+#[diverges]
+find-outside: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-outside bs pos end needle = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-backslash then find-outside bs (pos + 2) end needle
+    else if eq-u8 b ascii-backtick then case find-byte bs (pos + 1) end ascii-backtick of
+      None -> None
+      Some close -> find-outside bs (close + 1) end needle
+    else if starts-element bs pos end then case shape bs pos end of
+      Unclosed -> None
+      Hollow after -> find-outside bs after end needle
+      Whole f -> find-outside bs f.after end needle
+    else if starts-with bs pos end needle then Some pos
+    else find-outside bs (pos + 1) end needle
+#+end_src
+
+Two parts of the grammar split a line before its inline markup is parsed: a glossary
+item at ~::~, and a table row at ~|~. A separator doesn't count when it is in a code
+span or an element, or when it is escaped. This function finds the first one that
+does count. It goes through the line in the same way as [[f:walk]], but it writes
+nothing down.
+
+If something on the line isn't closed, no separator counts after that point. This fits
+what ~walk~ does with the rest of such a line.
+
+** Tests
+:PROPERTIES:
+:ID:       a2e24d53-90dd-473e-8da7-6b3e9395fafe
+:END:
+
+#+name: module:inline_test
+#+header: :tangle tests/inline_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/inline
+import ldoc/testing
+
+<<t:inline-tests>>
+<<f:inline-codes>>
+<<t:inline-errors>>
+<<t:find-outside>>
+<<f:separator>>
+#+end_src
+
+#+name: t:inline-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks (concat [t-inline-errors, t-find-outside])
+#+end_src
+
+#+name: f:inline-codes
+#+begin_src haskell
+inline-codes: String -> String
+inline-codes text =
+  let bs = string-to-bytes text
+      log = inline bs 0 (bytes-len-i64 bs) empty-log
+  in string-join (map (\d -> d.code) (reverse log.problems)) ", "
+#+end_src
+
+The grammar's examples say which outline to expect. These tests are about the codes of
+the errors, which the outline doesn't show.
+
+#+name: t:inline-errors
+#+begin_src haskell
+t-inline-errors: List Check
+t-inline-errors = map (\c -> case c of (text, want) -> expect text (inline-codes text) want)
+  [ ("a <#b c #> `d` \\. e", "")
+  , ("a < b, a <b> and # c", "")
+  , ("a <#b c", "unclosed-element")
+  , ("a <#b #> c", "empty-element")
+  , ("a <#bold c #>", "unknown-tag")
+  , ("a <#b <#i c #> #>", "unclosed-element")
+  , ("a <##b <#i c #> ##>", "")
+  , ("a `b", "unclosed-code-span")
+  , ("a \\b", "backslash")
+  , ("a \\", "backslash")
+  , ("<# {a b #>", "bad-target")
+  , ("<# {a}b #>", "bad-target")
+  , ("<# {a b} c #>", "")
+  , ("<#cite knuth84 #>", "citation")
+  ]
+#+end_src
+
+#+name: t:find-outside
+#+begin_src haskell
+t-find-outside: List Check
+t-find-outside = map (\c -> case c of (text, want) -> expect text (separator text) want)
+  [ ("a :: b", "1")
+  , ("`a :: b` :: c", "8")
+  , ("<#b a :: b #> :: c", "13")
+  , ("a \\:: b", "none")
+  , ("a:: b", "none")
+  ]
+#+end_src
+
+#+name: f:separator
+#+begin_src haskell
+separator: String -> String
+separator text =
+  let bs = string-to-bytes text in
+  case find-outside bs 0 (bytes-len-i64 bs) (string-to-bytes " :: ") of
+    None -> "none"
+    Some at -> string-from-i64 at
+#+end_src
