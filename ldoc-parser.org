@@ -920,3 +920,354 @@ separator text =
     None -> "none"
     Some at -> string-from-i64 at
 #+end_src
+
+* Directives
+:PROPERTIES:
+:ID:       33af941b-0ad8-4f32-87c9-7d44216d4f5f
+:END:
+
+A line that starts with a dot and a lowercase letter is a directive. This module takes
+such a line apart, and knows which directives exist.
+
+#+name: module:directive
+#+header: :tangle src/ldoc/directive.cinch
+#+begin_src haskell
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/text
+
+export Word (..), Line (..), Spec (..), Body (..)
+export is-directive, directive-line, setting, spec-of, is-switch, closer-name, closes
+
+<<data:Word>>
+<<data:Line>>
+<<data:Body>>
+<<data:Spec>>
+<<f:is-directive>>
+<<f:directive-line>>
+<<f:words>>
+<<f:is-bare>>
+<<f:value>>
+<<f:quoted-end>>
+<<f:setting>>
+<<f:is-switch>>
+<<f:closer-name>>
+<<f:closes>>
+<<f:environment>>
+<<f:code-settings>>
+<<f:spec-of>>
+#+end_src
+
+#+name: f:is-directive
+#+begin_src haskell
+is-directive: Bytes -> I64 -> Bool
+is-directive bs pos = with (add = WrappingAddI64) in
+  eq-u8 (byte-at bs pos) ascii-dot && is-lower (byte-at bs (pos + 1))
+#+end_src
+
+** The words of a line
+:PROPERTIES:
+:ID:       4ddd4314-6726-48d6-8661-51cafd1b4034
+:END:
+
+#+name: data:Line
+#+begin_src haskell
+data Line = { name: Span, words: List Word, problems: List Diagnostic }
+#+end_src
+
+#+name: data:Word
+#+begin_src haskell
+data Word = { whole: Span, key: Option Span, value: Span, quoted: Bool }
+#+end_src
+
+A word is either a value, such as the language of a chunk, or a setting such as
+~name=main~, which has a ~key~. ~whole~ is all of it, as it stands in the file, and
+~value~ is the part that counts, without the quotes.
+
+#+name: f:directive-line
+#+begin_src haskell
+directive-line: Bytes -> I64 -> I64 -> Line
+directive-line bs pos end = with (add = WrappingAddI64) in
+  let name-end = skip-while is-name-byte bs (pos + 1) end
+      stop = trimmed-end bs name-end end
+  in case words bs name-end stop Nil of
+    (ws, ps) -> Line { name = span-of (pos + 1) name-end, words = ws, problems = ps }
+#+end_src
+
+#+name: f:words
+#+begin_src haskell
+#[diverges]
+words: Bytes -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+words bs pos end acc = with (add = WrappingAddI64) in
+  if end <= pos then (reverse acc, Nil)
+  else if not (eq-u8 (byte-at bs pos) ascii-space) then
+    (reverse acc, [problem "malformed-directive" pos end "expected a space here"])
+  else if is-blank-byte (byte-at bs (pos + 1)) then
+    (reverse acc, [problem "malformed-directive" pos end "words are separated by a single space"])
+  else
+    let start = pos + 1
+        bare-end = skip-while is-bare bs start end
+    in if eq-u8 (byte-at bs bare-end) ascii-equals-sign && start < bare-end && bare-end < end then
+      let key = span-of start bare-end in
+      if eq-i64 (skip-while is-name-byte bs start bare-end) bare-end && is-lower (byte-at bs start)
+        then value bs start (Some key) (bare-end + 1) end acc
+        else (reverse acc,
+            [problem "malformed-directive" start end
+                "a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")"])
+    else value bs start None start end acc
+#+end_src
+
+#+name: f:value
+#+begin_src haskell
+#[diverges]
+value: Bytes -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+value bs start key pos end acc = with (add = WrappingAddI64) in
+  if eq-u8 (byte-at bs pos) ascii-double-quote then case quoted-end bs (pos + 1) end of
+    None -> (reverse acc,
+        [problem "malformed-directive" pos end
+            "this quoted value is not closed, or holds a backslash that isn't \"\\\\\" or \"\\\"\""])
+    Some close -> words bs (close + 1) end
+      (Cons (Word { whole = span-of start (close + 1), key = key
+          , value = span-of (pos + 1) close, quoted = True }) acc)
+  else
+    let stop = skip-while is-bare bs pos end in
+    if eq-i64 stop pos
+        then (reverse acc, [problem "malformed-directive" pos end "expected a value here"])
+    else words bs stop end
+      (Cons (Word { whole = span-of start stop, key = key, value = span-of pos stop
+          , quoted = False }) acc)
+#+end_src
+
+#+name: f:quoted-end
+#+begin_src haskell
+#[diverges]
+quoted-end: Bytes -> I64 -> I64 -> Option I64
+quoted-end bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-double-quote then Some pos
+    else if eq-u8 b ascii-backslash then
+      let c = byte-at bs (pos + 1) in
+      if eq-u8 c ascii-double-quote || eq-u8 c ascii-backslash then quoted-end bs (pos + 2) end
+          else None
+    else quoted-end bs (pos + 1) end
+#+end_src
+
+We don't unescape a quoted value here. Nothing in this phase needs that, and the span
+would no longer match the file.
+
+#+name: f:is-bare
+#+begin_src haskell
+is-bare: U8 -> Bool
+is-bare b = not (eq-u8 b ascii-space || eq-u8 b ascii-double-quote || eq-u8 b ascii-equals-sign)
+#+end_src
+
+If something is wrong, we stop reading the line, but we keep the words in front of the
+mistake. The environment still opens. Otherwise a wrong setting would lead to a second
+error at the ~.end~ line, about a mistake that isn't there.
+
+** What each directive allows
+:PROPERTIES:
+:ID:       133f94b6-8b97-4262-923a-3aa096343324
+:END:
+
+#+name: data:Spec
+#+begin_src haskell
+data Spec = { argument: Bool, settings: List String, body: Body }
+#+end_src
+
+#+name: data:Body
+#+begin_src haskell
+data Body
+  | Verbatim
+  | Cells
+  | Rows
+  | Paths
+  | NoBody
+#+end_src
+
+The ~argument~ is the word that a directive needs right after its name, such as the
+language of ~code~. The ~body~ says what comes after the line:
+
+  - ~Verbatim~ is taken as it is, up to the closing line.
+
+  - ~Cells~ are paragraphs, lists and other environments.
+
+  - ~Rows~ are the rows of a table.
+
+  - ~Paths~ are the lines of a table of contents.
+
+  - ~NoBody~ means that the directive is complete, and has no ~.end~.
+
+#+name: f:spec-of
+#+begin_src haskell
+spec-of: String -> Option Spec
+spec-of name = case name of
+  "code" -> Some (Spec { argument = True, settings = code-settings, body = Verbatim })
+  "math" -> Some (Spec { argument = False, settings = ["name", "end"], body = Verbatim })
+  "table" -> Some (Spec { argument = False, settings = ["name"], body = Rows })
+  "quote" -> Some environment
+  "aside" -> Some environment
+  "note" -> Some environment
+  "tip" -> Some environment
+  "important" -> Some environment
+  "warning" -> Some environment
+  "caution" -> Some environment
+  "tabs" -> Some environment
+  "tab" -> Some (Spec { ..environment, settings = ["label"] })
+  "caption" -> Some environment
+  "fragment" -> Some (Spec { ..environment, settings = ["name", "params"] })
+  "footnote" -> Some (Spec { ..environment, argument = True })
+  "contents" -> Some (Spec { ..environment, body = Paths })
+  "figure" -> Some (Spec { argument = True, settings = ["name", "width", "height"], body = NoBody })
+  "use" -> Some (Spec { argument = True, settings = Nil, body = NoBody })
+  "print" -> Some (Spec { argument = True, settings = ["site"], body = NoBody })
+  _ -> None
+#+end_src
+
+#+name: f:environment
+#+begin_src haskell
+environment: Spec
+environment = Spec { argument = False, settings = Nil, body = Cells }
+#+end_src
+
+#+name: f:code-settings
+#+begin_src haskell
+code-settings: List String
+code-settings = ["name", "file", "mode", "collapsed", "hidden", "refs", "pad", "end"]
+#+end_src
+
+#+name: f:is-switch
+#+begin_src haskell
+is-switch: String -> Bool
+is-switch name = name == "collapsed" || name == "hidden" || name == "site"
+#+end_src
+
+These settings have no value. They are on if they are there.
+
+#+name: f:setting
+#+begin_src haskell
+setting: Bytes -> String -> List Word -> Option Word
+setting bs name ws = case ws of
+  Nil -> None
+  Cons w rest -> case w.key of
+    Some k | slice-string bs k == name -> Some w
+    _ -> setting bs name rest
+#+end_src
+
+** Closing lines
+:PROPERTIES:
+:ID:       e472ae27-e7d9-4183-b3dd-c35857c9d7d8
+:END:
+
+#+name: f:closer-name
+#+begin_src haskell
+closer-name: Bytes -> Line -> Span
+closer-name bs l = case setting bs "end" l.words of
+  Some w -> w.value
+  None -> l.name
+#+end_src
+
+#+name: f:closes
+#+begin_src haskell
+closes: Bytes -> I64 -> I64 -> Span -> Bool
+closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let n = name.end - name.start
+      from = pos + 5
+  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end (string-to-bytes ".end ")
+    && from + n <= end && bytes-match-range bs from bs name.start n
+    && is-blank bs (from + n) end
+#+end_src
+
+In a verbatim body, we ask for every line whether it is the closing line. So ~closes~
+compares bytes, and doesn't take the line apart like the other directives.
+
+** Tests
+:PROPERTIES:
+:ID:       b7b63192-8493-4b11-b280-6586cdfc8e6d
+:END:
+
+#+name: module:directive_test
+#+header: :tangle tests/directive_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/directive
+import ldoc/testing
+import ldoc/text
+
+<<t:directive-tests>>
+<<f:described>>
+<<t:directive-lines>>
+<<t:closing-lines>>
+<<f:closes-code>>
+<<f:length-of>>
+#+end_src
+
+#+name: t:directive-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks (concat [t-directive-lines, t-closing-lines])
+#+end_src
+
+#+name: f:described
+#+begin_src haskell
+described: String -> String
+described text =
+  let bs = string-to-bytes text
+      l = directive-line bs 0 (bytes-len-i64 bs)
+      word = \w -> string-concat-all
+        [ case w.key of
+            Some k -> string-concat (slice-string bs k) "="
+            None -> ""
+        , "[", slice-string bs w.value, "]" ]
+  in string-join (concat
+       [[slice-string bs l.name], map word l.words, map (\d -> d.message) l.problems]) " "
+#+end_src
+
+#+name: t:directive-lines
+#+begin_src haskell
+t-directive-lines: List Check
+t-directive-lines = map (\c -> case c of (text, want) -> expect text (described text) want)
+  [ (".end aside  ", "end [aside]")
+  , (".code c name=a::b file=\"x y.c\"", "code [c] name=[a::b] file=[x y.c]")
+  , (".heading-depth 3", "heading-depth [3]")
+  , (".use f a=\"say \\\"hi\\\"\"", "use [f] a=[say \\\"hi\\\"]")
+  , (".code c  name=a", "code [c] words are separated by a single space")
+  , (".code c name=", "code [c] expected a value here")
+  , (".code c Name=a"
+    , "code [c] a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")")
+  ]
+#+end_src
+
+#+name: t:closing-lines
+#+begin_src haskell
+t-closing-lines: List Check
+t-closing-lines =
+  [ expect-that "a closing line" (closes-code ".end code")
+  , expect-that "blanks after it" (closes-code ".end code \t")
+  , expect-that "a longer name" (not (closes-code ".end codes"))
+  , expect-that "a line cut short" (not (closes-code ".end cod"))
+  , expect-that "blanks before it" (not (closes-code " .end code"))
+  ]
+#+end_src
+
+#+name: f:closes-code
+#+begin_src haskell
+closes-code: String -> Bool
+closes-code text =
+  let bs = string-to-bytes (string-concat text "\ncode") in
+  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (bytes-len-i64 bs))
+#+end_src
+
+#+name: f:length-of
+#+begin_src haskell
+length-of: String -> I64
+length-of s = bytes-len-i64 (string-to-bytes s)
+#+end_src

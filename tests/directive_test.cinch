@@ -1,0 +1,50 @@
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/directive
+import ldoc/testing
+import ldoc/text
+
+main: [IO] Int
+main = run-checks (concat [t-directive-lines, t-closing-lines])
+
+described: String -> String
+described text =
+  let bs = string-to-bytes text
+      l = directive-line bs 0 (bytes-len-i64 bs)
+      word = \w -> string-concat-all
+        [ case w.key of
+            Some k -> string-concat (slice-string bs k) "="
+            None -> ""
+        , "[", slice-string bs w.value, "]" ]
+  in string-join (concat
+       [[slice-string bs l.name], map word l.words, map (\d -> d.message) l.problems]) " "
+
+t-directive-lines: List Check
+t-directive-lines = map (\c -> case c of (text, want) -> expect text (described text) want)
+  [ (".end aside  ", "end [aside]")
+  , (".code c name=a::b file=\"x y.c\"", "code [c] name=[a::b] file=[x y.c]")
+  , (".heading-depth 3", "heading-depth [3]")
+  , (".use f a=\"say \\\"hi\\\"\"", "use [f] a=[say \\\"hi\\\"]")
+  , (".code c  name=a", "code [c] words are separated by a single space")
+  , (".code c name=", "code [c] expected a value here")
+  , (".code c Name=a"
+    , "code [c] a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")")
+  ]
+
+t-closing-lines: List Check
+t-closing-lines =
+  [ expect-that "a closing line" (closes-code ".end code")
+  , expect-that "blanks after it" (closes-code ".end code \t")
+  , expect-that "a longer name" (not (closes-code ".end codes"))
+  , expect-that "a line cut short" (not (closes-code ".end cod"))
+  , expect-that "blanks before it" (not (closes-code " .end code"))
+  ]
+
+closes-code: String -> Bool
+closes-code text =
+  let bs = string-to-bytes (string-concat text "\ncode") in
+  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (bytes-len-i64 bs))
+
+length-of: String -> I64
+length-of s = bytes-len-i64 (string-to-bytes s)
