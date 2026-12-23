@@ -1,0 +1,1182 @@
+From 9fcd12214c5e7897ccfd418d57325b2f20ed8ea1 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Wed, 23 Dec 2026 23:52:45 +1100
+Subject: [PATCH] ldoc-grammar: specify the ldoc grammar
+
+Phase 0 asks for the grammar as a specification with numbered examples.
+We held off until the syntax was settled, which happened in d05158fc
+(ldoc-syntax: propose a syntax that the editor hides, 2026-12-21). The
+parser and the converter from Lilac both need the rules in one place,
+because they are currently spread over two design docs, and the older
+one describes syntax that we have replaced.
+
+Add the specification. Each of its 45 examples shows an input and the
+outline that the parser reports for it, including the lines where it
+reports errors. They are meant to become the parser's tests in Phase 1.
+
+It also proposes syntax for what the design notes left open: footnotes,
+printing a glossary, the site tree, equations in list items, and which
+equations get a number. These five are marked as questions.
+
+Phase 0 also wants two or three of Lilac's documents rewritten in the new
+syntax. We will do that once the questions are answered.
+
+Also list the new document in index.org and the Makefile.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile         |    3 +-
+ index.org        |    4 +-
+ ldoc-grammar.org | 1090 ++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 1095 insertions(+), 2 deletions(-)
+ create mode 100644 ldoc-grammar.org
+
+diff --git a/Makefile b/Makefile
+index 3470c08..28dfc53 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,10 +1,11 @@
+ org_files = \
+ 	index.org \
+ 	ldoc-design.org \
+ 	ldoc-design-cinch.org \
+-	ldoc-syntax.org
++	ldoc-syntax.org \
++	ldoc-grammar.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/index.org b/index.org
+index 689acfd..4ef40c6 100644
+--- a/index.org
++++ b/index.org
+@@ -8,10 +8,11 @@ Modify this file to suit your project's needs.
+ #+name: index
+ #+begin_src txt
+ ldoc-design.org
+ ldoc-design-cinch.org
+ ldoc-syntax.org
++ldoc-grammar.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+ #+header: :tangle Lilac.toml
+@@ -50,11 +51,12 @@ part of ldoc.
+ #+begin_src makefile
+ org_files = \
+ 	index.org \
+ 	ldoc-design.org \
+ 	ldoc-design-cinch.org \
+-	ldoc-syntax.org
++	ldoc-syntax.org \
++	ldoc-grammar.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/ldoc-grammar.org b/ldoc-grammar.org
+new file mode 100644
+index 0000000..12e181d
+--- /dev/null
++++ b/ldoc-grammar.org
+@@ -0,0 +1,1090 @@
++:PROPERTIES:
++:ID:       9dfb96d3-2683-40e0-a365-1a89685c3898
++:END:
++#+title: The ldoc grammar
++
++* Introduction
++
++This document says exactly what an ~.ldoc~ file may hold, and what each part of
++it means to the parser. It is the specification that [[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]] asks for. The
++parser, the formatter and the converter from Lilac follow it, and so do coding
++agents and editors that write ldoc.
++
++It only covers syntax. Whether a link has a target, or a file exists, is checked
++later and isn't decided here. The reasons behind the syntax are in
++[[id:3a9c7076-c16c-4b1b-b8a8-813265686210][Settling the ldoc syntax]]. If the two disagree, this document is right.
++
++A few things were still open when this was written. Each one is marked with a
++question, and the text around it describes what we propose.
++
++** How to read the examples
++
++Every rule has examples. Each example has a name, such as [[ex:line-1]], so that
++tests and error messages can refer to it. The part above the line ~--->~ is the
++input, and the part below it is what the parser reports.
++
++#+name: ex:line-1
++#+begin_src txt
++One sentence.
++Another one.
++--->
++paragraph
++  text "One sentence. Another one."
++#+end_src
++
++The output is an outline. A line that is indented belongs to the line above it
++that is indented less. If a title is plain text, it stands on the heading's own
++line. A mistake is shown as ~error~, with the line of the input
++where it is reported:
++
++#+name: ex:line-2
++#+begin_src txt
++.nonsense
++--->
++error 1: unknown directive "nonsense"
++#+end_src
++
++The wording of the messages is only a suggestion. The line number and the
++outline are part of the specification.
++
++Most examples show a piece from the middle of a document, so they leave out the
++title that a whole document needs.
++
++** A whole document
++
++#+name: ex:document-1
++#+header: :noweb off
++#+begin_src txt
++= Greeting people
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.date 2026-12-23
++
++This program greets people.
++It has <#b one #> job, and the chunk <# ::greet #> does it.
++
++== The program
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code rust name=main file=src/main.rs
++fn main() {
++    <<greet>>
++}
++.end code
++
++.code rust name=greet
++println!("hi");
++.end code
++--->
++heading 1 "Greeting people" id=3fK9aLm2QxZ8vR1tB7nYc0
++  meta date "2026-12-23"
++paragraph
++  text "This program greets people. It has "
++  bold
++    text "one"
++  text " job, and the chunk "
++  link "::greet"
++  text " does it."
++heading 2 "The program" id=7Hq2pXw9LmA4cE6tR0zK1s
++code rust name=main file=src/main.rs
++  raw "fn main() {"
++  raw "    " ref "greet"
++  raw "}"
++code rust name=greet
++  raw "println!(\"hi\");"
++#+end_src
++
++* Files and lines
++:PROPERTIES:
++:ID:       9847ef96-c748-4ff6-8a2d-8a539b45e20b
++:END:
++
++A file is UTF-8 text with Unix line endings. The other rules for bytes are under
++[[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][Input rules]].
++
++The parser reads a file line by line. Outside the body of a verbatim environment,
++every line is one of three kinds:
++
++  1) A /blank line/ is empty, or holds only spaces and tabs.
++
++  2) A /directive line/ starts with a dot in the first column, followed by a
++     lowercase letter.
++
++  3) Every other line is a /text line/.
++
++Text lines that follow each other form a /cell/. A blank line or a directive line
++ends the cell. The first line of a cell decides what the cell is:
++
++#+name: tbl:cell-kinds
++#+caption: The kinds of cells.
++| The first line starts with                | Cell                             |
++|-------------------------------------------+----------------------------------|
++| one or more ~=~ and a space               | Heading                          |
++| ~;~                                       | Comment                          |
++| spaces, ~-~ or ~+~, and a space           | List item                        |
++| spaces, and anything else                 | A further paragraph of a list item |
++| a vertical bar, inside a ~table~          | Table rows                       |
++| anything else                             | Paragraph                        |
++
++The lines after the first one are never looked at for markers, so a sentence
++that starts with a dash stays a sentence:
++
++#+name: ex:line-3
++#+begin_src txt
++The range is 1
++- 2, not more.
++--->
++paragraph
++  text "The range is 1 - 2, not more."
++#+end_src
++
++A directive line is the exception. It is a directive wherever it stands, even
++directly under a line of prose:
++
++#+name: ex:line-4
++#+begin_src txt
++Here is a rule:
++.quote
++Measure first.
++.end quote
++--->
++paragraph
++  text "Here is a rule:"
++quote
++  paragraph
++    text "Measure first."
++#+end_src
++
++A dot followed by anything other than a lowercase letter is ordinary text:
++
++#+name: ex:line-5
++#+begin_src txt
++.5 seconds is too long.
++--->
++paragraph
++  text ".5 seconds is too long."
++#+end_src
++
++A backslash takes away the special meaning of the character after it. A line of
++prose that has to start with a dot and a letter therefore starts with a
++backslash:
++
++#+name: ex:line-6
++#+begin_src txt
++\.gitignore lists the files to skip.
++--->
++paragraph
++  text ".gitignore lists the files to skip."
++#+end_src
++
++The lines of a paragraph are joined with a single space. So line breaks never
++change what a document means. By convention each sentence gets a line of its own,
++but the parser doesn't check that.
++
++** Comments
++
++A comment cell starts with ~;~ and ends like any other cell. Nothing in it is
++interpreted, and it doesn't appear on the page:
++
++#+name: ex:comment-1
++#+begin_src txt
++; TODO: say why <# this is unclosed.
++This line still belongs to the comment.
++--->
++comment "TODO: say why <# this is unclosed. This line still belongs to the comment."
++#+end_src
++
++* Headings
++:PROPERTIES:
++:ID:       0c9828d2-91f9-468e-9389-300d3bacfefb
++:END:
++
++A heading is a single line: some number of ~=~, one space, and the title. The
++number of ~=~ is the level. The title is inline markup.
++
++The line under it holds the ID. It is ~.id~, a space, and 22 characters from the
++set ~0-9A-Za-z~:
++
++#+name: ex:heading-1
++#+begin_src txt
++== Parsing <#i fast #>
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++--->
++heading 2 id=7Hq2pXw9LmA4cE6tR0zK1s
++  text "Parsing "
++  italic
++    text "fast"
++#+end_src
++
++A heading without an ID is an error, which the formatter repairs:
++
++#+name: ex:heading-2
++#+begin_src txt
++== Parsing
++--->
++heading 2 "Parsing"
++error 1: this heading has no ID (run "ldoc fmt" to add one)
++#+end_src
++
++A heading takes one line only, so a second line of text is an error:
++
++#+name: ex:heading-3
++#+begin_src txt
++== Parsing
++and formatting
++--->
++heading 2 "Parsing"
++error 2: a heading takes one line
++#+end_src
++
++A document starts with exactly one level-1 heading, which is its title. Only
++comments may stand in front of it. Each heading after that is at most one level
++deeper than the one before it:
++
++#+name: ex:heading-4
++#+begin_src txt
++= Title
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++=== Too deep
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++--->
++heading 1 "Title" id=3fK9aLm2QxZ8vR1tB7nYc0
++heading 3 "Too deep" id=7Hq2pXw9LmA4cE6tR0zK1s
++error 4: level 3 can't follow level 1
++#+end_src
++
++A heading closes everything that is open, because sections are parsed
++independently of each other (see [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]). An environment that
++is still open at that point is an error. [[ex:env-5]] shows one.
++
++** Metadata
++
++Metadata lines stand under the ID of the title, and nowhere else. Each holds a
++dot, a key, a space and a value that runs to the end of the line:
++
++#+name: tbl:metadata
++#+caption: The metadata keys.
++| Key             | Value                                                      |
++|-----------------+------------------------------------------------------------|
++| ~date~          | A date, as in ~2026-12-23~                                 |
++| ~tags~          | Words, separated by spaces                                 |
++| ~alias~         | A short name and the ID of another document                |
++| ~draft~         | Nothing. The document is left out of a published build     |
++| ~heading-depth~ | The deepest heading level that this document allows        |
++| ~list-depth~    | The deepest list level that this document allows           |
++| ~pad~           | ~off~: no blank lines between consecutive chunk references |
++
++Every key may be given once, except ~alias~. An unknown key is an error:
++
++#+name: ex:meta-1
++#+begin_src txt
++= Title
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias parse 7Hq2pXw9LmA4cE6tR0zK1s
++.autor Ann
++--->
++heading 1 "Title" id=3fK9aLm2QxZ8vR1tB7nYc0
++  meta alias "parse" 7Hq2pXw9LmA4cE6tR0zK1s
++error 4: unknown metadata key "autor"
++#+end_src
++
++* Lists
++:PROPERTIES:
++:ID:       5e035062-e833-44e6-af55-0e1552ca3ee1
++:END:
++
++A list item is a cell that starts with spaces, a marker, and one space. The
++marker is ~-~ for an unordered list and ~+~ for an ordered one. The marker of a
++top-level item stands after exactly two spaces.
++
++The item's text starts right after the marker's space. We call that its /text
++column/. Every other line of the item starts in the same column:
++
++#+name: ex:list-1
++#+begin_src txt
++  - The first item.
++    It has two sentences.
++
++  - The second item.
++
++    It has two paragraphs.
++--->
++list unordered
++  item
++    paragraph
++      text "The first item. It has two sentences."
++  item
++    paragraph
++      text "The second item."
++    paragraph
++      text "It has two paragraphs."
++#+end_src
++
++The marker of a nested item stands two spaces to the right of its parent's text
++column:
++
++#+name: ex:list-2
++#+begin_src txt
++  + Build it.
++
++      - With the default settings.
++
++  + Run it.
++--->
++list ordered
++  item
++    paragraph
++      text "Build it."
++    list unordered
++      item
++        paragraph
++          text "With the default settings."
++  item
++    paragraph
++      text "Run it."
++#+end_src
++
++No other indentation is allowed. A cell whose indentation fits nothing that is
++open is reported, and is read as a paragraph:
++
++#+name: ex:list-3
++#+begin_src txt
++  - An item.
++
++   One space too few.
++--->
++list unordered
++  item
++    paragraph
++      text "An item."
++paragraph
++  text "One space too few."
++error 3: this indentation fits no open list item
++#+end_src
++
++A line inside a cell that doesn't start in the right column is an error too. Its
++text still belongs to the cell:
++
++#+name: ex:list-4
++#+begin_src txt
++  - An item.
++  Its second line.
++--->
++list unordered
++  item
++    paragraph
++      text "An item. Its second line."
++error 2: this line must start in column 5
++#+end_src
++
++A list ends at the first cell that is indented less than its items, at a heading,
++and at a directive line. All the items of one list have the same marker.
++
++Because directive lines start in the first column, a list item can't hold an
++environment. That rules out chunks, tables and quotes inside a list. Equations
++are the exception that we propose to allow, in
++[[id:90642037-a9e6-4996-9769-ef628a575acf][Equations in list items]].
++
++** Glossaries
++
++An unordered list is a glossary if its items hold ~::~ with a space on each side.
++The text in front of the first such ~::~ is the term, and the rest of the item is
++the definition:
++
++#+name: ex:glossary-1
++#+begin_src txt
++  - tangle :: To assemble the chunks into source files.
++
++  - weave :: To turn the documents into pages.
++
++    The pages are HTML.
++--->
++glossary
++  term "tangle"
++    paragraph
++      text "To assemble the chunks into source files."
++  term "weave"
++    paragraph
++      text "To turn the documents into pages."
++    paragraph
++      text "The pages are HTML."
++#+end_src
++
++The separator has to be on the first line of the item, outside any inline
++element. Either all items of a list are terms, or none is:
++
++#+name: ex:glossary-2
++#+begin_src txt
++  - tangle :: To assemble the chunks.
++
++  - Another item.
++--->
++glossary
++  term "tangle"
++    paragraph
++      text "To assemble the chunks."
++  item
++    paragraph
++      text "Another item."
++error 3: this item needs a term, because the list is a glossary
++#+end_src
++
++A term can't be nested under another term.
++
++* Directives
++:PROPERTIES:
++:ID:       79e4ef4c-ff96-48be-8aa4-ba3b3cbc3d05
++:END:
++
++A directive line holds a dot, a name, and then, separated by single spaces, an
++optional /argument/ and any number of /settings/:
++
++#+name: directive-grammar
++#+begin_src txt
++directive = "." name [ " " argument ] { " " setting }
++name      = lowercase letter { lowercase letter | "-" }
++argument  = value
++setting   = key "=" value | switch
++key       = name
++switch    = name
++value     = bare | quoted
++bare      = one or more characters other than space, quote and "="
++quoted    = '"' { character other than quote and backslash | '\"' | '\\' } '"'
++#+end_src
++
++Some directives need an argument, and the others don't take one. So the first
++word after ~.code~ is always the language, and the first word after ~.table~ is
++always a setting. [[tbl:directives]] lists them all.
++
++#+name: tbl:directives
++#+caption: The directives, other than ~.id~, ~.end~ and metadata.
++| Name                                                  | Argument        | Settings                                                              | Body        |
++|-------------------------------------------------------+-----------------+-----------------------------------------------------------------------+-------------|
++| ~code~                                                | the language    | ~name~, ~file~, ~mode~, ~collapsed~, ~hidden~, ~refs~, ~pad~, ~end~ | verbatim    |
++| ~math~                                                |                 | ~name~, ~end~                                                         | verbatim    |
++| ~table~                                               |                 | ~name~                                                                | table rows  |
++| ~quote~                                               |                 |                                                                       | cells       |
++| ~aside~                                               |                 |                                                                       | cells       |
++| ~note~, ~tip~, ~important~, ~warning~, ~caution~      |                 |                                                                       | cells       |
++| ~tabs~                                                |                 |                                                                       | ~tab~ and ~code~ |
++| ~tab~                                                 |                 | ~label~                                                               | cells       |
++| ~caption~                                             |                 |                                                                       | a paragraph |
++| ~fragment~                                            |                 | ~name~, ~params~                                                      | cells       |
++| ~footnote~                                            | the name        |                                                                       | cells       |
++| ~contents~                                            |                 |                                                                       | paths       |
++| ~figure~                                              | the image       | ~name~, ~width~, ~height~                                             | none        |
++| ~use~                                                 | the fragment    | one for each parameter                                                | none        |
++| ~print~                                               | what to print   | ~site~                                                                | none        |
++
++#+name: ex:directive-1
++#+begin_src txt
++.code sh name="install script" file=bin/install mode=755 collapsed
++cargo install ldoc
++.end code
++--->
++code sh name="install script" file=bin/install mode=755 collapsed
++  raw "cargo install ldoc"
++#+end_src
++
++An unknown setting is an error, and so is a setting that is given twice. The
++environment still opens, so that its closing line fits:
++
++#+name: ex:directive-2
++#+begin_src txt
++.quote author=Ann
++Measure first.
++.end quote
++--->
++quote
++  paragraph
++    text "Measure first."
++error 1: "quote" has no setting "author"
++#+end_src
++
++* Environments
++:PROPERTIES:
++:ID:       ee045ea7-597a-41c0-8270-2c19baecec42
++:END:
++
++A directive that has a body opens an /environment/. The body starts on the next
++line. The environment ends at a line that holds ~.end~, a space, and the name of
++the environment:
++
++#+name: ex:env-1
++#+begin_src txt
++.aside
++The installer is a short script.
++.code sh
++cargo install ldoc
++.end code
++.end aside
++--->
++aside
++  paragraph
++    text "The installer is a short script."
++  code sh
++    raw "cargo install ldoc"
++#+end_src
++
++Spaces and tabs at the end of a closing line are ignored, and the formatter
++removes them. The parser has to accept them, because otherwise an invisible
++character would leave a verbatim environment open to the end of the file.
++
++** Verbatim environments
++
++The bodies of ~code~ and ~math~ are /verbatim/. Every line up to the closing line
++is content, whatever it holds:
++
++#+name: ex:env-2
++#+begin_src txt
++.code make
++.PHONY: all
++
++== not a heading
++.end
++.end code
++--->
++code make
++  raw ".PHONY: all"
++  raw ""
++  raw "== not a heading"
++  raw ".end"
++#+end_src
++
++A body that has to hold its own closing line picks another one with ~end~:
++
++#+name: ex:env-3
++#+begin_src txt
++.code txt end=SAMPLE
++.code sh
++ls
++.end code
++.end SAMPLE
++--->
++code txt end=SAMPLE
++  raw ".code sh"
++  raw "ls"
++  raw ".end code"
++#+end_src
++
++A verbatim environment that is never closed runs to the end of the file. The
++error is reported where it opens.
++
++In a ~code~ body, ~<<name>>~ is a reference to a chunk, and ~(ref:name)~ in a
++comment at the end of a line is a line label. ~refs=off~ turns both off:
++
++#+name: ex:env-4
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src txt
++.code c
++<<parse::header>>
++x = 1 << 2; // (ref:shift)
++.end code
++.code c refs=off
++<<header>>
++.end code
++--->
++code c
++  raw ref "parse::header"
++  raw "x = 1 << 2; // " label "shift"
++code c refs=off
++  raw "<<header>>"
++#+end_src
++
++** Structural environments
++
++The body of every other environment is ldoc markup. Such environments nest, and
++each closing line is checked against the environment that was opened last. A
++closing line that names an outer environment closes everything inside it as well,
++with an error for each:
++
++#+name: ex:env-5
++#+begin_src txt
++.aside
++.quote
++Measure first.
++.end aside
++
++== Next
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++.end quote
++--->
++aside
++  quote
++    paragraph
++      text "Measure first."
++error 2: "quote" is not closed
++heading 2 "Next" id=7Hq2pXw9LmA4cE6tR0zK1s
++error 8: there is no open "quote"
++#+end_src
++
++Headings can't stand inside an environment. A heading there closes the
++environment, and the error is reported where the environment opens.
++
++** Captions
++
++A ~caption~ stands directly in front of the ~code~, ~figure~ or ~table~ that it
++describes. Blank lines between the two are allowed, and the formatter removes
++them. A caption holds a single paragraph:
++
++#+name: ex:caption-1
++#+begin_src txt
++.caption
++The passes, in the order they run.
++.end caption
++.figure image/pipeline.svg name=fig:pipeline
++--->
++figure image/pipeline.svg name=fig:pipeline
++  caption
++    text "The passes, in the order they run."
++#+end_src
++
++#+name: ex:caption-2
++#+begin_src txt
++.caption
++A caption for nothing.
++.end caption
++
++A paragraph.
++--->
++error 1: a caption must stand in front of a code, figure or table directive
++paragraph
++  text "A paragraph."
++#+end_src
++
++** Tables
++
++Every line in the body of a ~table~ is a row. It starts and ends with a vertical
++bar, and vertical bars separate its cells. A row that starts with ~|-~ is a
++separator:
++
++#+name: ex:table-1
++#+begin_src txt
++.table name=tbl:cost
++| Step | Time |
++|-
++| <#b Read #> | 20 ms |
++.end table
++--->
++table name=tbl:cost
++  row
++    cell
++      text "Step"
++    cell
++      text "Time"
++  separator
++  row
++    cell
++      bold
++        text "Read"
++    cell
++      text "20 ms"
++#+end_src
++
++A cell holds inline markup. A bar inside an inline element or a code span doesn't
++end the cell, and elsewhere a literal bar is written with a backslash:
++
++#+name: ex:table-2
++#+begin_src txt
++.table
++| `a | b` | a \| b |
++.end table
++--->
++table
++  row
++    cell
++      code "a | b"
++    cell
++      text "a | b"
++#+end_src
++
++All rows of a table have the same number of cells. Rows that hold alignment
++(~<l>~, ~<c>~, ~<r>~) or column groups (~/~) keep their meaning from Org.
++
++** Tabs
++
++The body of ~tabs~ holds only ~code~ and ~tab~ environments, and at least two of
++them. A ~code~ environment is labelled by its language, and a ~tab~ by its
++~label~:
++
++#+name: ex:tabs-1
++#+begin_src txt
++.tabs
++.tab label="Apple silicon"
++Use Homebrew.
++.end tab
++.code sh
++cargo install ldoc
++.end code
++.end tabs
++--->
++tabs
++  tab label="Apple silicon"
++    paragraph
++      text "Use Homebrew."
++  code sh
++    raw "cargo install ldoc"
++#+end_src
++
++A ~tab~ can't hold another ~tabs~.
++
++** Fragments
++
++A ~fragment~ defines markup that ~use~ shows somewhere else. ~params~ names its
++parameters, separated by spaces. Inside the body, ~<#param name #>~ stands for a
++parameter. The value of each setting on a ~use~ line is inline markup:
++
++#+name: ex:fragment-1
++#+begin_src txt
++.fragment name=beta params="feature"
++.warning
++<#param feature #> is in beta.
++.end warning
++.end fragment
++.use beta feature="The <#i tab #> syntax"
++--->
++fragment name=beta params="feature"
++  warning
++    paragraph
++      param "feature"
++      text " is in beta."
++use beta
++  argument feature
++    text "The "
++    italic
++      text "tab"
++    text " syntax"
++#+end_src
++
++A fragment can't hold a heading, a name, a ~use~ or another ~fragment~. A
++fragment of another document is used through its alias or ID, as in
++~.use parse::beta~.
++
++* Inline markup
++:PROPERTIES:
++:ID:       5462a97d-0b87-4e02-a57c-7e8e86141de2
++:END:
++
++Inline markup is read one line at a time. Three things are special: ~<#~, the
++backtick, and the backslash.
++
++** Code spans
++
++A backtick starts a code span, which ends at the next backtick on the same line.
++Nothing in between is special, not even a backslash:
++
++#+name: ex:code-1
++#+begin_src txt
++Write `<# ID #>` or `\n`.
++--->
++paragraph
++  text "Write "
++  code "<# ID #>"
++  text " or "
++  code "\\n"
++  text "."
++#+end_src
++
++#+name: ex:code-2
++#+begin_src txt
++An `unclosed span.
++The next line is fine.
++--->
++paragraph
++  text "An `unclosed span. The next line is fine."
++error 1: this code span is not closed on its line
++#+end_src
++
++** Elements
++:PROPERTIES:
++:ID:       705cc262-257a-4e35-9902-226c6aa262d0
++:END:
++
++Every other element has one form:
++
++#+name: element-grammar
++#+begin_src txt
++element = "<" signs [ tag ] " " content " " signs ">"
++signs   = one or more "#", the same number on both sides
++tag     = "b" | "i" | "code" | "m" | "cite" | "fn" | "param"
++#+end_src
++
++An element without a tag is a link. To find the end of an element, the parser
++searches the rest of the line for one fixed string: a space, the same number of
++~#~ signs, and ~>~. It takes the first match, and it pays no attention to
++backticks, backslashes or other elements on the way.
++
++#+name: tbl:tags
++#+caption: What the content of each element is.
++| Tag     | Element                       | Content                      |
++|---------+-------------------------------+------------------------------|
++| none    | Link                          | A target, then optional text |
++| ~b~     | Bold                          | Inline markup                |
++| ~i~     | Italic                        | Inline markup                |
++| ~code~  | Code                          | Raw text                     |
++| ~m~     | Math                          | Raw text                     |
++| ~cite~  | Citation (not supported yet)  | Raw text                     |
++| ~fn~    | Reference to a footnote       | A name                       |
++| ~param~ | Parameter, only in a fragment | A name                       |
++
++#+name: ex:element-1
++#+begin_src txt
++In <#code C# #>, <#m [0,1) #> is <##code a #> b ##>.
++--->
++paragraph
++  text "In "
++  code "C#"
++  text ", "
++  math "[0,1)"
++  text " is "
++  code "a #> b"
++  text "."
++#+end_src
++
++An element that holds another one needs a different number of signs, because
++otherwise it would end where the inner one ends. The formatter gives the outer
++one more signs than the inner one:
++
++#+name: ex:element-2
++#+begin_src txt
++<##b see <# ::greet #> ##>
++--->
++paragraph
++  bold
++    text "see "
++    link "::greet"
++#+end_src
++
++#+name: ex:element-3
++#+begin_src txt
++<#b see <# ::greet #> #>
++--->
++paragraph
++  bold
++    text "see <# ::greet"
++  text " #>"
++error 1: this link is not closed inside the bold text (give the outer element more "#" signs)
++#+end_src
++
++An element that isn't closed on its line is an error. The rest of the line is
++read as plain text, and the next line starts afresh:
++
++#+name: ex:element-4
++#+begin_src txt
++This is <#b not closed.
++This is <#b closed #>.
++--->
++paragraph
++  text "This is <#b not closed. This is "
++  bold
++    text "closed"
++  text "."
++error 1: this element is not closed on its line
++#+end_src
++
++~<#~ always starts an element. So an unknown tag is an error, and a literal ~<#~
++in prose needs a backslash:
++
++#+name: ex:element-5
++#+begin_src txt
++<#bold x #> and \<#b x #>
++--->
++paragraph
++  text "<#bold x #> and <#b x #>"
++error 1: unknown tag "bold"
++#+end_src
++
++An element with no content, such as ~<#b #>~, is an error.
++
++** Links
++
++A link's content is a target. If a space and more text follow the target, that
++text is what the page shows, and it is inline markup. A target that holds a space
++stands in braces:
++
++#+name: ex:link-1
++#+begin_src txt
++See <# 7Hq2pXw9LmA4cE6tR0zK1s #>, <# parse::greet the greeter #> and <# {::root chunk} #>.
++--->
++paragraph
++  text "See "
++  link "7Hq2pXw9LmA4cE6tR0zK1s"
++  text ", "
++  link "parse::greet"
++    text "the greeter"
++  text " and "
++  link "::root chunk"
++  text "."
++#+end_src
++
++[[id:7ccd9926-cd0d-4940-b984-e266ea5c65bb::tbl:link-targets][Link targets]] lists what a target can be. The parser tells the kinds apart like
++this, in this order:
++
++  1) A target that starts with ~http:~, ~https:~, ~mailto:~, ~file:~ or
++     ~commit:~, followed by anything but another colon, points outside the
++     documents.
++
++  2) A target that holds ~::~ is a document and a name. The document may be
++     left out.
++
++  3) A target of 22 characters from ~0-9A-Za-z~ is an ID.
++
++  4) Anything else is an alias.
++
++A URL in prose that isn't inside a link is plain text.
++
++** Backslashes
++
++A backslash in front of an ASCII punctuation character makes that character
++plain text. In front of anything else it is an error, because the backslash
++would otherwise vanish without a word, for example from a path:
++
++#+name: ex:backslash-1
++#+begin_src txt
++Open C:\temp now.
++--->
++paragraph
++  text "Open C:\\temp now."
++error 1: a backslash must stand in front of a punctuation character (write "\\" for a backslash)
++#+end_src
++
++* Names
++
++Chunks, figures, tables, equations, glossary terms, footnotes, fragments and line
++labels have names. A name
++
++  - holds at least one character, and doesn't start or end with a space,
++
++  - doesn't hold ~::~, ~>>~, braces, or a line break, and
++
++  - is compared after Unicode normalization (NFC).
++
++All the names in one document share one namespace.
++
++* Filling the gaps
++
++The design notes leave four things for this document to settle, and writing it
++turned up a fifth. For each, we describe a proposal and then ask.
++
++** Footnotes
++
++A footnote is an environment of its own, and its argument is its name. ~<#fn n #>~
++refers to it. It shows nothing where it stands, so it can stand anywhere between
++other cells, such as right after the paragraph that refers to it:
++
++#+name: ex:footnote-1
++#+begin_src txt
++Lilac is written in Haskell.<#fn haskell #>
++
++.footnote haskell
++It started as a set of Emacs Lisp functions.
++.end footnote
++--->
++paragraph
++  text "Lilac is written in Haskell."
++  footnote-reference "haskell"
++footnote haskell
++  paragraph
++    text "It started as a set of Emacs Lisp functions."
++#+end_src
++
++*Q1:* May footnotes stand anywhere? Lilac wants all of them in one group per
++document. We propose to drop that rule, because a footnote next to its reference
++shows up in the same hunk of a diff. The page still lists them all at the end.
++
++*A1:*
++
++** Printing a glossary or a bibliography
++
++The ~print~ directive puts generated content on the page. Its argument is
++~glossary~ or ~bibliography~. The switch ~site~ asks for the glossary of the
++whole site instead of this document's:
++
++#+name: ex:print-1
++#+begin_src txt
++.print glossary site
++--->
++print glossary site
++#+end_src
++
++*Q2:* Is ~.print glossary~ right, with ~site~ for the whole site? It replaces
++Lilac's ~#+print_glossary: local~ and ~global~. ~.print bibliography~ stays
++reserved until ldoc supports citations.
++
++*A2:*
++
++** The site tree
++
++A ~contents~ environment lists the documents of the site, one path per line,
++relative to the file that holds it. A path that ends in a slash stands for the
++~index.ldoc~ in that directory, which has a list of its own:
++
++#+name: ex:contents-1
++#+begin_src txt
++.contents
++parse.ldoc
++weave.ldoc
++design/
++.end contents
++--->
++contents
++  path "parse.ldoc"
++  path "weave.ldoc"
++  path "design/"
++#+end_src
++
++It may stand only in a file named ~index.ldoc~, and only once. This is what
++Lilac does with its block named ~index~, apart from the slash.
++
++*Q3:* Should the site tree list paths, or IDs? We propose paths, because the list
++is about files, and a reviewer can read it in a diff. The cost is that renaming a
++file means changing the list as well. ldoc reports that right away, because the
++old path no longer exists.
++
++*A3:*
++
++** Equations in list items
++:PROPERTIES:
++:ID:       90642037-a9e6-4996-9769-ef628a575acf
++:END:
++
++A list item can't hold a ~math~ environment. We propose one more tag, ~eq~, for
++an equation that is shown on a line of its own. It works in every paragraph, but
++lists are what it is for:
++
++#+name: ex:equation-1
++#+begin_src txt
++  - The sum has a closed form:
++    <#eq \sum_{k=1}^{n} k = \frac{n(n+1)}{2} #>
++--->
++list unordered
++  item
++    paragraph
++      text "The sum has a closed form: "
++      equation "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}"
++#+end_src
++
++Such an equation has no name and no number, and it has to fit on one line. A
++longer one belongs in a ~math~ environment outside the list.
++
++*Q4:* Is ~<#eq x #>~ enough for equations in lists?
++
++*A4:*
++
++** Numbered equations
++
++*Q5:* Which equations get a number? Lilac numbers those that are written as a
++LaTeX ~equation~ environment, and not the others. We propose that a ~math~
++environment with a ~name~ gets a number, and one without a name doesn't, because
++a number is only useful if something refers to it.
++
++*A5:*
++
++* Not covered yet
++
++  - Citations. ~<#cite x #>~ is reserved, and using it is an error for now.
++
++  - Including part of another file, or a data file as a table (see [[id:c062fca0-2504-4deb-a7c9-ef96d3c70ce3][Includes]]).
++
++  - Tables with cells that span rows or columns.
+
+base-commit: 2e90a51a9d2c26cbc5ef93601ae533abc0b0ccab
+-- 
+2.56.1
+
