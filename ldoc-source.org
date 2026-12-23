@@ -1,0 +1,424 @@
+:PROPERTIES:
+:ID:       d060071f-2f57-4d7e-a322-5c6a6505ec65
+:END:
+#+title: Sources and errors
+
+Every command of ldoc starts by reading files, and most runs of it end by telling
+someone what is wrong in them. This document covers what both need: how we point
+at a part of a file, how we report an error there, and which files we refuse to
+read at all.
+
+* Text as offsets
+:PROPERTIES:
+:ID:       72f14349-1abb-40ff-abd0-96a1c596717d
+:END:
+
+We never cut a file into strings to parse it. A file stays in the one buffer that
+we read it into, and everything else refers to a part of that buffer by its byte
+offsets. The Phase 0 [[id:34eaeca8-dfee-404c-99d6-47d32b65b940][scanning experiment]] showed that copying each line into a
+string is twelve times slower.
+
+#+name: module:text
+#+header: :tangle src/ldoc/text.cinch
+#+begin_src haskell
+import data/bytes
+import data/machine
+import ldoc/ascii
+
+export Span (..), span-of, span-length, byte-at, slice, slice-string
+export starts-with, find-byte, find-text, skip-byte, skip-while
+export line-end, trimmed-end, is-blank
+export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+
+<<data:Span>>
+<<f:span-of>>
+<<f:span-length>>
+<<f:byte-at>>
+<<f:slice>>
+<<f:cut>>
+<<f:slice-string>>
+<<f:starts-with>>
+<<f:find-byte>>
+<<f:find-text>>
+<<f:skip-byte>>
+<<f:skip-while>>
+<<f:line-end>>
+<<f:trimmed-end>>
+<<f:is-blank-byte>>
+<<f:is-lower>>
+<<f:is-name-byte>>
+<<f:is-digit>>
+<<f:is-upper>>
+<<f:is-base62>>
+<<f:is-punctuation>>
+<<f:is-blank>>
+#+end_src
+
+** Spans
+:PROPERTIES:
+:ID:       c4d16126-c10a-4234-a87f-1ca6999126e3
+:END:
+
+#+name: data:Span
+#+begin_src haskell
+data Span = { start: I64, end: I64 }
+#+end_src
+
+A /span/ is a part of a file. It runs from ~start~ up to, but not including, ~end~.
+
+#+name: f:span-of
+#+begin_src haskell
+span-of: I64 -> I64 -> Span
+span-of start end = Span { start = start, end = end }
+#+end_src
+
+#+name: f:span-length
+#+begin_src haskell
+span-length: Span -> I64
+span-length s = wrapping-sub-i64 s.end s.start
+#+end_src
+
+A span doesn't say which file it belongs to. The caller always has the file's
+bytes at hand, and passes both.
+
+** Reading bytes
+:PROPERTIES:
+:ID:       4976bff5-018f-4805-827c-2c57e1420d8b
+:END:
+
+#+name: f:byte-at
+#+begin_src haskell
+byte-at: Bytes -> I64 -> U8
+byte-at bs i = if 0 <= i && i < bytes-len-i64 bs then bytes-get-u8-at bs i else 0
+#+end_src
+
+Cinch only lets us read a byte after we've shown that the offset is inside of the
+buffer, and the ~if~ is what shows it. For any other offset, the answer is a NUL
+byte. This is a useful answer, because the [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]] keep NUL bytes out of the
+files that we parse. So the parser can look one byte ahead at the end of a file,
+and what it finds there is never a character that it is looking for.
+
+#+name: f:slice
+#+begin_src haskell
+slice: Bytes -> Span -> Bytes
+slice bs s = case (checked-nat-from-i64 s.start, checked-nat-from-i64 (span-length s)) of
+  (Some from, Some n) -> cut bs from n
+  _ -> bytes-new 0
+#+end_src
+
+#+name: f:cut
+#+begin_src haskell
+cut: Bytes -> Nat -> Nat -> Bytes
+cut bs from n =
+  if from + n <= bytes-len bs then
+    let out = bytes-new n
+        done = bytes-copy-range out bs 0 from n
+    in out
+  else bytes-new 0
+#+end_src
+
+#+name: f:slice-string
+#+begin_src haskell
+slice-string: Bytes -> Span -> String
+slice-string bs s = from-option "" (string-from-bytes (slice bs s))
+#+end_src
+
+These two do copy. We only call them for the few things that need a string, such
+as the name of a directive, or for output. ~slice-string~ gives an empty string if
+the span isn't valid UTF-8. That can only happen if the span cuts a character in
+half, or if the file isn't valid in the first place.
+
+** Searching
+:PROPERTIES:
+:ID:       d7607934-d05f-4a6e-a66a-db0396692941
+:END:
+
+All of these functions look at the bytes from ~pos~ up to ~end~, and nothing after
+~end~. This is what keeps an inline element from closing on the next line.
+
+#+name: f:starts-with
+#+begin_src haskell
+starts-with: Bytes -> I64 -> I64 -> Bytes -> Bool
+starts-with bs pos end prefix =
+  let n = bytes-len-i64 prefix in
+  le-i64 n (wrapping-sub-i64 end pos) && bytes-match-range bs pos prefix 0 n
+#+end_src
+
+#+name: f:find-byte
+#+begin_src haskell
+find-byte: Bytes -> I64 -> I64 -> U8 -> Option I64
+find-byte bs pos end b =
+  let at = bytes-find-byte-from bs pos end b in
+  if at < 0 || end <= at then None else Some at
+#+end_src
+
+The function from the standard library compares many bytes at once, but it returns
+a negative number if there is no such byte. An ~Option~ is harder to misuse.
+
+#+name: f:find-text
+#+begin_src haskell
+#[diverges]
+find-text: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
+  None -> None
+  Some at ->
+    if starts-with bs at end needle then Some at
+    else find-text bs (wrapping-add-i64 at 1) end needle
+#+end_src
+
+#+name: f:skip-byte
+#+begin_src haskell
+skip-byte: Bytes -> I64 -> I64 -> U8 -> I64
+skip-byte bs pos end b = skip-while (\x -> eq-u8 x b) bs pos end
+#+end_src
+
+#+name: f:skip-while
+#+begin_src haskell
+skip-while: (U8 -> Bool) -> Bytes -> I64 -> I64 -> I64
+skip-while p bs pos end =
+  if pos < end && p (byte-at bs pos) then skip-while p bs (wrapping-add-i64 pos 1) end
+  else pos
+#+end_src
+
+Both return the offset of the first byte that doesn't match, or ~end~.
+
+#+name: f:line-end
+#+begin_src haskell
+line-end: Bytes -> I64 -> I64 -> I64
+line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
+#+end_src
+
+~line-end~ gives the offset of the newline that ends the line, and not of the byte
+after it. The last line of a file may lack a newline, and then it ends where the
+file does.
+
+#+name: f:trimmed-end
+#+begin_src haskell
+#[diverges]
+trimmed-end: Bytes -> I64 -> I64 -> I64
+trimmed-end bs pos end = with (sub = WrappingSubI64) in
+  if pos < end && is-blank-byte (byte-at bs (end - 1)) then trimmed-end bs pos (end - 1) else end
+#+end_src
+
+#+name: f:is-blank
+#+begin_src haskell
+is-blank: Bytes -> I64 -> I64 -> Bool
+is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
+#+end_src
+
+A line that holds only spaces and tabs is as blank as an empty one.
+
+** Kinds of bytes
+:PROPERTIES:
+:ID:       0cc83004-0589-4225-a3de-f98586f112d3
+:END:
+
+The syntax is made of ASCII characters only. In UTF-8, no byte of any other
+character looks like an ASCII character, so we can look for these byte by byte
+without decoding anything.
+
+#+name: f:is-blank-byte
+#+begin_src haskell
+is-blank-byte: U8 -> Bool
+is-blank-byte b = eq-u8 b ascii-space || eq-u8 b ascii-tab
+#+end_src
+
+#+name: f:is-lower
+#+begin_src haskell
+is-lower: U8 -> Bool
+is-lower b = 97 <= b && b <= 122
+#+end_src
+
+#+name: f:is-upper
+#+begin_src haskell
+is-upper: U8 -> Bool
+is-upper b = 65 <= b && b <= 90
+#+end_src
+
+#+name: f:is-digit
+#+begin_src haskell
+is-digit: U8 -> Bool
+is-digit b = 48 <= b && b <= 57
+#+end_src
+
+#+name: f:is-name-byte
+#+begin_src haskell
+is-name-byte: U8 -> Bool
+is-name-byte b = is-lower b || eq-u8 b ascii-dash
+#+end_src
+
+These are the bytes in the name of a directive or of a setting.
+
+#+name: f:is-base62
+#+begin_src haskell
+is-base62: U8 -> Bool
+is-base62 b = is-lower b || is-digit b || is-upper b
+#+end_src
+
+#+name: f:is-punctuation
+#+begin_src haskell
+is-punctuation: U8 -> Bool
+is-punctuation b = 33 <= b && b <= 126 && not (is-base62 b)
+#+end_src
+
+A backslash can stand in front of these. They are all the visible ASCII characters
+other than letters and digits.
+
+The rest of the code calls the characters by these names, because a bare ~96~ says
+nothing to a reader. They are all alike, so this is one block.
+
+#+name: module:ascii
+#+header: :tangle src/ldoc/ascii.cinch
+#+begin_src haskell
+import data/machine
+
+export ascii-tab, ascii-newline, ascii-carriage-return, ascii-space, ascii-double-quote
+export ascii-hash, ascii-open-paren, ascii-close-paren, ascii-plus, ascii-dash
+export ascii-dot, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
+export ascii-backslash, ascii-backtick, ascii-open-brace, ascii-bar, ascii-close-brace
+
+ascii-tab: U8
+ascii-tab = 9
+
+ascii-newline: U8
+ascii-newline = 10
+
+ascii-carriage-return: U8
+ascii-carriage-return = 13
+
+ascii-space: U8
+ascii-space = 32
+
+ascii-double-quote: U8
+ascii-double-quote = 34
+
+ascii-hash: U8
+ascii-hash = 35
+
+ascii-open-paren: U8
+ascii-open-paren = 40
+
+ascii-close-paren: U8
+ascii-close-paren = 41
+
+ascii-plus: U8
+ascii-plus = 43
+
+ascii-dash: U8
+ascii-dash = 45
+
+ascii-dot: U8
+ascii-dot = 46
+
+ascii-semicolon: U8
+ascii-semicolon = 59
+
+ascii-less-than: U8
+ascii-less-than = 60
+
+ascii-equals-sign: U8
+ascii-equals-sign = 61
+
+ascii-greater-than: U8
+ascii-greater-than = 62
+
+ascii-backslash: U8
+ascii-backslash = 92
+
+ascii-backtick: U8
+ascii-backtick = 96
+
+ascii-open-brace: U8
+ascii-open-brace = 123
+
+ascii-bar: U8
+ascii-bar = 124
+
+ascii-close-brace: U8
+ascii-close-brace = 125
+#+end_src
+
+** Tests
+:PROPERTIES:
+:ID:       9a4a36a3-8086-4e16-bac1-80434cd0775a
+:END:
+
+#+name: module:text_test
+#+header: :tangle tests/text_test.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/string
+import ldoc/testing
+import ldoc/text
+
+<<t:text-tests>>
+<<ti:line>>
+<<t:slices>>
+<<t:searches>>
+<<f:place>>
+<<t:classes>>
+#+end_src
+
+#+name: t:text-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks (concat [t-slices, t-searches, t-classes])
+#+end_src
+
+#+name: ti:line
+#+header: :noweb off
+#+begin_src haskell
+ti-line: Bytes
+ti-line = string-to-bytes "a <b> <<c>>"
+#+end_src
+
+#+name: t:slices
+#+begin_src haskell
+t-slices: List Check
+t-slices =
+  [ expect "a slice" (slice-string ti-line (span-of 2 5)) "<b>"
+  , expect "a slice past the end" (slice-string ti-line (span-of 9 40)) ""
+  , expect "a slice that ends before it starts" (slice-string ti-line (span-of 5 2)) ""
+  , expect-that "a byte before the start" (eq-u8 (byte-at ti-line (-1)) 0)
+  , expect-that "a byte past the end" (eq-u8 (byte-at ti-line 11) 0)
+  ]
+#+end_src
+
+#+name: t:searches
+#+header: :noweb off
+#+begin_src haskell
+t-searches: List Check
+t-searches =
+  [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
+  , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
+  , expect "a text" (place (find-text ti-line 0 11 (string-to-bytes "<<"))) "6"
+  , expect "a text cut off by the range" (place (find-text ti-line 0 7 (string-to-bytes "<<")))
+      "none"
+  , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
+  ]
+#+end_src
+
+A search must also stop at the end of its range when the text it looks for is only
+half inside. The check for "a text cut off by the range" covers that.
+
+#+name: f:place
+#+begin_src haskell
+place: Option I64 -> String
+place found = case found of
+  None -> "none"
+  Some at -> string-from-i64 at
+#+end_src
+
+#+name: t:classes
+#+begin_src haskell
+t-classes: List Check
+t-classes =
+  [ expect-that "a dash belongs to a name" (is-name-byte 45)
+  , expect-that "a capital letter doesn't" (not (is-name-byte 65))
+  , expect-that "a dot is punctuation" (is-punctuation 46)
+  , expect-that "a space isn't" (not (is-punctuation 32))
+  , expect-that "a line of blanks" (is-blank (string-to-bytes " \t ") 0 3)
+  ]
+#+end_src
