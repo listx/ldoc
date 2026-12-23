@@ -311,8 +311,10 @@ session that owns the Cinch repository, which made no changes.
   - A spawned task may not call ~bytes-find-byte-from~, directly or through
     ~fs-rename~, nor ~fs-read~ or ~fs-write~. Their loops are marked as
     possibly endless, and a task must then reach a cancellation checkpoint.
-    The loops do end, so termination proofs would fix this. ldoc's parallel
-    parse needs exactly this search, so this has to be fixed before Phase 1.
+    The loops do end, so termination proofs would fix this. Until then, a task
+    can wrap such a call in ~run-blocking-with-cancel~. ldoc's parallel parse
+    needs this search, but the parser can start out on one thread, so this
+    doesn't hold up Phase 1.
 
   - A ~Bytes~ buffer can't be handed to a task, even to a single one. The
     tasks in experiment 2 allocate their output themselves instead.
@@ -321,13 +323,14 @@ session that owns the Cinch repository, which made no changes.
     command that runs tasks, such as a parallel build, can't be one of its
     commands.
 
-  - Importing ~cinch/cli~ makes byte loops twelve times slower, even when
-    nothing from it is used. The loop in ~var.cinch~ then calls the runtime
-    for every byte, as it does without ~CINCH_BASE_ARTIFACT=0~. A package by
-    itself doesn't do this, so it seems to come from importing a vendored
-    package. ldoc will depend on packages, so this has to be fixed before
-    Phase 1 as well. Until then, the Phase 0 programs read their arguments by
-    hand.
+  - One call of a primitive with a computed argument, anywhere in the program,
+    makes byte loops twelve times slower. The compiler then stops lending
+    arguments to that primitive in the whole program, so the loop in
+    ~var.cinch~ counts references for every byte. ~string-byte-length-i64~
+    contains such a call. We first saw this when importing ~cinch/cli~, which
+    reaches that function even when nothing from it is used. ldoc could hit it
+    by accident at any time, so this should be fixed in Cinch early in Phase 1.
+    Until then, the Phase 0 programs read their arguments by hand.
 
   - Nix's ~clang~ wrapper adds hardening flags that ~wasm32~ rejects. This is
     a problem of our environment, not of Cinch.
