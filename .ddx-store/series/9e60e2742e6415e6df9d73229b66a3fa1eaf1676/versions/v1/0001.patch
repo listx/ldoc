@@ -1,0 +1,641 @@
+From dd01dc3aeffa2a91bf8e7d52a88b3016842e69fe Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Mon, 21 Dec 2026 01:20:29 +1100
+Subject: [PATCH] ldoc-syntax: propose a syntax for documents that programs
+ write
+
+We decided that people won't write ldoc documents by hand. The
+converter from Lilac, coding agents and editor commands will, and people
+will mostly read the documents as diffs. The syntax in ldoc-design.org
+was designed for typing, so some of its rules now cost more than they
+give. Reflowed paragraphs make small edits into large diffs, and
+emphasis, "@" links and bracketed headers all need context to parse.
+
+Add a design doc that proposes one sentence per line, inline markup in
+brackets that closes on its own line, environments that open with one
+line, closing lines that always name what they close, and tables
+without padding. It grounds these in counts of what the prose of
+Lilac's documents uses. Four questions are left open for review.
+
+Also list the new document in index.org and the Makefile.
+
+Co-Authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile        |   3 +-
+ index.org       |   4 +-
+ ldoc-syntax.org | 554 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 559 insertions(+), 2 deletions(-)
+ create mode 100644 ldoc-syntax.org
+
+diff --git a/Makefile b/Makefile
+index 5db011a..3470c08 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,9 +1,10 @@
+ org_files = \
+ 	index.org \
+ 	ldoc-design.org \
+-	ldoc-design-cinch.org
++	ldoc-design-cinch.org \
++	ldoc-syntax.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/index.org b/index.org
+index 5689700..a1e50e2 100644
+--- a/index.org
++++ b/index.org
+@@ -7,10 +7,11 @@ Modify this file to suit your project's needs.
+ 
+ #+name: index
+ #+begin_src txt
+ ldoc-design.org
+ ldoc-design-cinch.org
++ldoc-syntax.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+ #+header: :tangle Lilac.toml
+@@ -42,11 +43,12 @@ Lilac.
+ #+header: :tangle Makefile
+ #+begin_src makefile
+ org_files = \
+ 	index.org \
+ 	ldoc-design.org \
+-	ldoc-design-cinch.org
++	ldoc-design-cinch.org \
++	ldoc-syntax.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/ldoc-syntax.org b/ldoc-syntax.org
+new file mode 100644
+index 0000000..a251a8b
+--- /dev/null
++++ b/ldoc-syntax.org
+@@ -0,0 +1,554 @@
++:PROPERTIES:
++:ID:       3a9c7076-c16c-4b1b-b8a8-813265686210
++:END:
++#+title: Settling the ldoc syntax
++
++  - Status: Draft
++
++  - Started: 2026-12-21
++
++  - Base: ~d7813834f8ac902c71846b3baf07401c91fd76a4~
++
++  - ADRs: none
++
++* Objective
++:PROPERTIES:
++:ID:       cca9b70d-b21c-4928-b81e-8b66a194020d
++:END:
++
++The syntax in [[id:7ccd9926-cd0d-4940-b984-e266ea5c65bb][ldoc: design notes]] was designed for people who type ~.ldoc~
++files by hand. We have since decided that people won't write ldoc documents by
++hand. Programs will: the converter from Lilac, coding agents, and the editor's
++own commands. People still read the documents, and above all they read
++/diffs/ of them, in review and in the history.
++
++This document settles the syntax for that situation. It answers three
++questions:
++
++  1) Where do lines break, so that a small change in meaning gives a small
++     diff?
++
++  2) Which conveniences for typing can we drop, now that nobody types?
++
++  3) What should we make explicit instead, so that parsing becomes simpler and
++     a mistake stays local?
++
++The answer is a list of changes to the Syntax chapter of the design notes. That
++chapter is shared by the Cinch design ([[id:4b1d560d-486e-40b7-b341-576a1c8adf91][ldoc in Cinch]]), so the changes apply
++to both. Writing the grammar down as a full specification is still the job of
++Phase 0 (see [[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0: measure and specify]]). This document decides what goes
++into it.
++
++* Background
++:PROPERTIES:
++:ID:       7e82c7a8-e14f-4461-8df7-120221d7ed33
++:END:
++
++** The syntax as designed
++
++[[id:7ccd9926-cd0d-4940-b984-e266ea5c65bb::ldoc-draft-syntax][The draft sample]] shows the current syntax. Here is a smaller piece of it, a
++paragraph and a chunk:
++
++#+name: background-current
++#+header: :noweb off
++#+begin_src txt
++Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
++@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
++linked by its name: the chunk @::greet is defined below.
++
++.code rust
++ [name main
++  file src/main.rs]
++fn main() {
++    <<greet>>
++}
++.end
++#+end_src
++
++Several of its rules exist to make typing comfortable:
++
++  - Paragraphs are wrapped at a fixed width, and the formatter reflows them
++    (see the Formatter section of the design notes).
++
++  - Bold, italic and code are written with ~*~, ~_~ and backticks, as in
++    Markdown. Strict rules decide when such a character opens or closes
++    emphasis.
++
++  - A link is an ~@~ at the start of a word, so it needs no brackets.
++
++  - An environment's settings go in a header in square brackets under the
++    opening line, one entry per line, with long values continued on indented
++    lines (see [[id:7ccd9926-cd0d-4940-b984-e266ea5c65bb::ldoc-draft-environments][the environments sample]]).
++
++  - Tables are written as in Org, with padded columns, so that Emacs's
++    ~orgtbl-mode~ can edit them (see [[id:c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e][Tables]]).
++
++** What Lilac's documents use
++
++Lilac's own documents are the first real corpus, so we counted what their
++prose uses. [[tbl:lilac-prose]] shows the counts. They come from a quick
++script with regular expressions, so they are approximate.
++
++#+name: tbl:lilac-prose
++#+caption: Markup in the prose of Lilac's 13 Org documents (about 10,000 lines of prose, outside code blocks).
++| Construct                                   | Count |
++|---------------------------------------------+-------|
++| Inline code (~\~x\~~)                       |  4124 |
++| Links                                       |  3958 |
++| Italic (~/x/~)                              |   147 |
++| Verbatim (~=x=~)                            |   111 |
++| Bold (~*x*~)                                |    17 |
++| Tables                                      |    17 |
++| Lines with a sentence break inside the line |  2348 |
++
++Code and links are everywhere: about four of each in every ten lines of prose.
++Emphasis of any kind is rare. And almost a quarter of all prose lines hold the
++end of one sentence and the start of the next, because Org fills paragraphs to
++a fixed width.
++
++* Problem
++:PROPERTIES:
++:ID:       6effb6d0-1b3b-48dd-a9dd-203c6f37ae99
++:END:
++
++** Diffs show reflowing, not the change
++
++Say an agent changes "is defined below" to "is defined further below" in the
++paragraph above. The formatter reflows the paragraph, and the diff looks like
++this:
++
++#+name: problem-reflow-diff
++#+begin_src diff
++-Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
++-@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
++-linked by its name: the chunk @::greet is defined below.
+++Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
+++@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
+++linked by its name: the chunk @::greet is defined further
+++below.
++#+end_src
++
++In this case, only the last line really changed. But in a long paragraph, a
++word added in the first line moves every line after it. The reviewer then has
++to compare the old and new paragraphs word by word, to find the one change
++that matters. Tables have the same problem: one cell that grows wider pads
++every other cell in its column.
++
++** Comfort for typing costs robustness
++
++The rules that make typing comfortable all need context to be read correctly:
++
++  - Whether a ~*~ or ~_~ opens emphasis depends on the characters around it.
++    The same characters occur in prose without meaning emphasis: a glob such
++    as ~*.org~, or a name such as ~max_depth~. A writer has to know the rules
++    to tell which case applies.
++
++  - Every ~@~ at the start of a word starts a link. So ~@Override~ in prose is
++    a broken link until someone escapes it.
++
++  - The header of an environment ends where its brackets balance, and a
++    value continues on lines that are indented deeper. A header that a writer
++    forgets to close swallows the body. And a verbatim body whose first line
++    starts with a space and a bracket needs an empty header in front of it.
++
++  - A caption is the body of a figure, but a header entry everywhere else.
++
++  - A closing line names what it closes only if the environment holds another
++    one.
++
++None of these is hard to implement. But each is a rule that a program writing
++ldoc can get wrong, and each turns a small mistake into a confusing one. An
++inline element that never closes, for example, runs to the end of its
++paragraph, so the error is reported far from the mistake.
++
++* Constraints
++:PROPERTIES:
++:ID:       15e1f628-625d-4601-ab1b-aa321b3e7e9c
++:END:
++
++** Keep diffs small
++
++A change in meaning should change as few lines as possible, and no line whose
++meaning didn't change.
++
++** Keep diffs readable
++
++A reviewer reads a hunk as text, without rendering it. So the markup must stay
++light enough that the prose can be read through it.
++
++** Decide everything locally
++
++The parser should decide what a line means from that line, plus the stack of
++open environments and list items. An inline element should be read from its
++own line alone.
++
++** Keep the fast scan
++
++Directive lines still start with a dot in the first column. So one byte search
++still finds every verbatim environment before parsing, and sections stay
++independent (see [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]]).
++
++** Allow a quick fix by hand
++
++Nobody writes whole documents by hand, but a person should still be able to
++fix a typo in a text editor, without tools.
++
++** Non-goals
++
++  - Comfort for typing, such as filling paragraphs or lining up tables as you
++    type.
++
++  - Compatibility with Org mode or ~orgtbl-mode~.
++
++  - A table syntax for complex tables, with cells that span rows or columns.
++    That is still undesigned, as [[id:c9d54dc9-f034-4c6c-86ff-eabbb3d36a6e][Tables]] says.
++
++  - The syntax inside math and citations, which the first release leaves out
++    anyway (see [[id:17ada4bf-d1ed-404f-b1cc-1af5063dfaaf][What Cinch lacks]]).
++
++* Solution Design
++:PROPERTIES:
++:ID:       57ebf388-7082-48fb-bf12-a924c8abacda
++:END:
++
++[[syntax-proposed]] shows the piece of the sample from [[background-current]]
++again, in the proposed syntax.
++
++#+name: syntax-proposed
++#+header: :noweb off
++#+begin_src txt
++Links go by ID: [@7Hq2pXw9LmA4cE6tR0zK1s], or with text: [@7Hq2pXw9LmA4cE6tR0zK1s the parser section].
++A named thing is linked by its name: the chunk [@::greet] is defined below.
++
++.code rust name=main file=src/main.rs
++fn main() {
++    <<greet>>
++}
++.end code
++#+end_src
++
++The rest of this section explains each change.
++
++** One sentence per line
++:PROPERTIES:
++:ID:       a5597f06-c6ea-434b-b585-88d72494339f
++:END:
++
++Prose is never wrapped at a fixed width. Instead, each sentence starts on a
++new line, and a line holds one sentence. Let's call this the
++/sentence-per-line/ rule. It applies to paragraphs, list items, glossary
++definitions and captions alike.
++
++With this rule, the change from [[problem-reflow-diff]] becomes a one-line diff:
++
++#+name: solution-sentence-diff
++#+begin_src diff
++-A named thing is linked by its name: the chunk [@::greet] is defined below.
+++A named thing is linked by its name: the chunk [@::greet] is defined further below.
++#+end_src
++
++Lines get long, but that costs little. Diff tools can highlight the changed
++words within a line, and nobody has to edit these lines by hand. A writer may
++still break a very long sentence after a clause, if that reads better in a
++diff.
++
++The parser doesn't know about sentences. It joins the lines of a paragraph
++with a space, exactly as it does now. So a line break in the wrong place can
++never change what a document means, only how its diffs look. This matters for
++the converter from Lilac. It has to split Lilac's filled paragraphs into
++sentences, and it will sometimes guess wrong (after "e.g.", for example).
++Those mistakes are harmless, and can be fixed whenever someone notices them.
++
++The formatter changes to match. It no longer reflows anything. It removes
++trailing spaces, and it puts exactly one blank line between cells, but it
++never joins or splits the lines of prose.
++
++*Q1:* Should ldoc check the rule? A lint could warn about a line that holds a
++full stop, a space and a capital letter. It would have false alarms ("Fig. 2",
++"e.g. Rust"), so it could only ever be a warning. Or the rule could stay a
++convention for writers, which costs nothing.
++
++*A1:*
++
++** Inline elements are brackets, and end on their line
++:PROPERTIES:
++:ID:       fd8b59b7-6d68-41a7-9b96-183770631260
++:END:
++
++Every inline element takes the form that the design already uses for math and
++citations: ~[tag content]~. There is one exception, inline code in backticks.
++[[tbl:inline-old-new]] maps the old forms onto the new ones.
++
++#+name: tbl:inline-old-new
++#+caption: Inline markup, before and after. The rows marked "same" need no change.
++| What                      | Before                    | After                     |
++|---------------------------+---------------------------+---------------------------|
++| Code                      | ~`x`~                     | same                      |
++| Code holding a backtick   | ~[code x]~                | same                      |
++| Bold                      | ~*x*~                     | ~[b x]~                   |
++| Italic                    | ~_x_~                     | ~[i x]~                   |
++| Link                      | ~@ID~                     | ~[@ID]~                   |
++| Link with text            | ~@ID[text]~               | ~[@ID text]~              |
++| Link with a long target   | ~@{::root chunk}~         | ~[@{::root chunk}]~       |
++| Math, citation, footnote  | ~[m x]~, ~[cite k]~, ~[fn n]~ | same                  |
++| Parameter of a fragment   | ~[param p]~               | same                      |
++
++The point of this change is that only three characters are special in prose:
++the opening bracket, the backtick and the backslash. ~*~, ~_~ and ~@~ become
++ordinary characters. So a glob, a name with underscores, an e-mail address or
++a decorator needs no escaping, and there are no rules about which side of a
++word a character stands on.
++
++The cost lands where it hurts least. Emphasis is rare in Lilac's documents
++(see [[tbl:lilac-prose]]), so the longer form of bold and italic hardly
++matters. Links are common, and they get two more characters each. Code is the
++most common of all, and it keeps its backticks. A code span ends at the next
++backtick, and nothing inside it is special, so it needs no rules about
++flanking either.
++
++The second part of the change is that *an inline element must end on the line
++where it starts*. Under the sentence-per-line rule, no element ever needs to
++cross a line, because no sentence does. In return, an element that a writer
++forgets to close is reported on its own line, and the parser carries on with
++the next line as if nothing happened. Inline parsing no longer needs any state
++from one line to the next, so lines can even be parsed in any order.
++
++A link's text is everything after the first space inside its brackets, as in
++~[@7Hq2pXw9LmA4cE6tR0zK1s the parser section]~. A target that holds a space
++still goes in braces, as now.
++
++*Q2:* Should every link to an ID carry its text? A diff that shows
++~[@7Hq2pXw9LmA4cE6tR0zK1s]~ says nothing to a reviewer about where the link
++goes. If the writer always adds the text, the diff says it. The cost is that
++the text can go stale when a heading is renamed, so ldoc would have to warn
++when the text and the target's title differ. The alternative is to leave this
++to the editor, which already shows titles next to IDs (see the Emacs mode's
++item 12 in [[id:92f300ce-3896-49a3-803c-641ff5721ca6][Emacs major mode]]). But that doesn't help in a diff.
++
++*A2:*
++
++** Environments open with one line
++:PROPERTIES:
++:ID:       40df9477-3aad-46ef-8db4-5fc59ab2a11d
++:END:
++
++The header in square brackets goes away. An environment's settings move onto
++its opening line, as ~key=value~ pairs and bare switches:
++
++#+name: solution-openers
++#+begin_src txt
++.code sh name=install file=bin/install mode=755 collapsed
++.tab label="Apple silicon"
++.code txt end=SAMPLE
++#+end_src
++
++The opening line has a small grammar of its own. It holds the environment's
++name, then an optional argument (the language of a chunk, the image of a
++figure), and then the settings. A value that holds a space goes in double
++quotes, with a backslash in front of any quote inside it. The body of the
++environment always starts on the next line.
++
++Captions move out of the environment, onto ~.caption~ lines in front of it:
++
++#+name: solution-caption
++#+begin_src txt
++.caption Estimated cost of each step.
++.caption A long caption takes one line per sentence.
++.table name=tbl:cost
++| Step | Wall time |
++|-
++| Read | 20 ms |
++| Parse | 21 ms |
++.end table
++#+end_src
++
++Consecutive caption lines form one caption, and a caption must be followed by
++an environment that takes one. With this, captions work the same way
++everywhere. A figure no longer needs a body at all, so it becomes a single
++line, as ~.use~ already is:
++
++#+name: solution-figure
++#+begin_src txt
++.caption The passes, in the order they run.
++.figure image/pipeline.svg name=fig:pipeline
++#+end_src
++
++All of this removes several rules at once. There is no bracket counting in
++headers, no continuation indent, and no empty header in front of a body that
++starts with a bracket. A mistake on the opening line is reported on that line
++and stays there. It also helps diffs: changing a chunk's file path changes the
++one line that holds it.
++
++** Closing lines always name what they close
++:PROPERTIES:
++:ID:       31eebae8-0b92-4588-8217-073a1d64493e
++:END:
++
++Every closing line names its environment: ~.end code~, ~.end table~,
++~.end aside~. An environment with an ~end~ setting is closed by that label
++instead, as now (~.end SAMPLE~).
++
++Currently only an environment that holds another one has a named closing line,
++and naming it anywhere else is an error. So a writer has to look inside an
++environment before closing it, and adding a nested environment later means
++changing the outer closing line as well. With one rule for all, a closing line
++can be checked against the stack of open environments wherever it stands, and
++a mismatch is reported where it happens.
++
++Note that a verbatim body still can't hold the line that closes it. But that
++line is now ~.end code~ rather than ~.end~, so ldoc syntax shown inside a code
++chunk needs an ~end~ label less often: only when the sample itself holds a
++code chunk.
++
++*Q3:* Is the extra word on every closing line worth it? It adds five or six
++characters to each environment. The alternative is to keep the current rule,
++which is shorter for the common case of an environment with nothing nested
++inside.
++
++*A3:*
++
++** Tables without padding
++
++Table rows keep their vertical bars, but cells are no longer padded to line up
++in columns. One space goes on each side of a cell's content, and a separator
++row is just ~|-~, as in [[solution-caption]]. The formatter enforces this
++spacing.
++
++So changing a cell changes one row, and nothing else. The price is that the
++source of a table is harder to read as a grid, and that ~orgtbl-mode~ no
++longer works as an editor. Neither matters much now that nobody edits tables
++by hand. Column groups, alignment and hidden rows keep their Org conventions,
++which live inside the rows.
++
++*Q4:* Do we want to give up aligned columns? Lilac's documents have only 17
++tables (see [[tbl:lilac-prose]]), so the noise from padding has been small so
++far. But generated reference tables, such as lists of options, can be much
++larger and change often.
++
++*A4:*
++
++** What stays the same
++
++Most of the syntax already suits writers that are programs, and stays as it
++is:
++
++  - Cells are separated by blank lines, and the first line of a cell decides its
++    kind (see [[id:74bf73de-916c-4fb1-be14-40a151099881][Cells and blank lines]]).
++
++  - Headings are runs of ~=~, each with its ~.id~ line under it, and metadata
++    lines follow the title's ID.
++
++  - Lists keep their markers, their indentation and their strict rules (see
++    [[id:c3aad5a9-1dc4-4b7e-876d-b526c1b036bb][Lists]]). Under the sentence-per-line rule, each sentence of an item starts
++    on a new line in the column of the item's text.
++
++  - Glossary items keep the ~::~ separator.
++
++  - Chunk references (~<<name>>~), line labels, ~.use~ lines, comments
++    (~;~) and the escape for a line that starts with a dot (~\.~) don't change.
++
++** What this changes elsewhere
++
++  - The parser gets simpler. Inline parsing is one pass over one line, with
++    a stack only for brackets. Opening lines have a grammar of their own, but
++    it is a small one, and it never reaches past its line.
++
++  - The formatter no longer reflows prose or lines up tables. It still adds
++    missing IDs and normalizes blank lines and spacing.
++
++  - The converter from Lilac has new work to do. It splits paragraphs into
++    sentences, rewrites emphasis and links into brackets, moves captions onto
++    ~.caption~ lines, and names every closing line.
++
++  - The Emacs mode loses some of its reasons to exist. Filling (item 3 in
++    [[id:92f300ce-3896-49a3-803c-641ff5721ca6][Emacs major mode]]) goes away, and structure editing (item 6) matters less.
++    Reading and navigating stay important: colours, folding, following links
++    and showing titles next to IDs.
++
++  - The grammar specification from Phase 0 becomes the main thing that the
++    writing programs follow. Its numbered examples, and error messages that
++    say how to fix the input, matter more than editor support.
++
++* Alternatives considered
++:PROPERTIES:
++:ID:       5a01b9e0-8460-4efe-be95-75ed8d9acd18
++:END:
++
++** Keep the syntax as designed
++
++The current syntax is already worked out in detail, it reads well, and it is
++close to Lilac's. A formatter that reflows paragraphs gives tidy source, and
++light markup such as ~*bold*~ is pleasant to type.
++
++However, none of that comfort helps a program, and the reflowing costs every
++reviewer on every diff, as [[problem-reflow-diff]] shows. So we don't keep it
++as it is.
++
++** Keep ~*~ and ~_~ for emphasis
++
++Markdown made ~*bold*~ and ~_italic_~ familiar to everyone, and the programs
++that will write ldoc produce them naturally. They are also shorter than
++~[b x]~.
++
++However, they bring back exactly the rules about flanking that the bracket
++form removes, and they make ~*~ and ~_~ special again in all prose. Globs and
++names with underscores are far more common in technical prose than emphasis
++is. For these reasons, we use brackets for emphasis too.
++
++** Use Markdown
++
++Markdown is what most people and programs already know, and there are
++mature parsers and editors for it.
++
++However, CommonMark's rules for emphasis and links depend on context in all the
++ways that [[id:6effb6d0-1b3b-48dd-a9dd-203c6f37ae99][Problem]] describes. And ldoc would still need extensions for IDs,
++chunks, environments and fragments. We would end up with a Markdown dialect that
++no other tool reads correctly, so this has been rejected.
++
++** Use a data format such as JSON
++
++Programs write the documents, so they could write a data format, such as
++JSON or S-expressions. Parsing would be trivial.
++
++However, prose then lives in quoted strings, with every quote and newline
++escaped. A paragraph becomes one long string on one line, and a diff of it is
++hard to read. That breaks [[id:15e1f628-625d-4601-ab1b-aa321b3e7e9c][Keep diffs readable]], so this has been rejected.
++
++** Put each header entry on a directive line
++
++Instead of putting the settings on the opening line, each could stand on a
++line of its own under it, such as ~.name main~ and ~.file src/main.rs~. Each
++entry would then be its own line in a diff.
++
++However, the body of a verbatim environment can start with a dot. A Makefile
++chunk that starts with ~.PHONY:~ would be read as a header entry. To avoid
++that, the body would need a line of its own to mark where it starts, which
++costs more than it saves. So this has been rejected.
++
++** Wrap at a fixed width, and keep diffs small some other way
++
++A formatter could wrap paragraphs at a fixed width but try to keep line breaks
++where they were, so that an edit moves as few of them as possible. Lines would
++stay short and easy to read in a terminal.
++
++However, an insertion that makes one line too long must push a word onto the
++next line, and so on until the paragraph ends. Any such scheme leaves
++some diffs as large as before, and it makes the formatter depend on the
++previous version of the file. So this has been rejected.
++
++* Future work
++:PROPERTIES:
++:ID:       cee357f5-2dcb-4685-91ba-54eb57f8d671
++:END:
++
++** A table syntax for complex tables
++
++Removing the padding makes it easier to move away from Org's table syntax
++later. A syntax that can express any table on Wikipedia, with cells that span
++rows and columns, is still to be designed.
++
++** A guide for programs that write ldoc
++
++Once the specification exists, a short guide could be generated from it, for
++coding agents to read before they edit ldoc documents. It would hold the
++examples and the rules that agents most often get wrong.
+
+base-commit: d7813834f8ac902c71846b3baf07401c91fd76a4
+-- 
+2.56.1
+
