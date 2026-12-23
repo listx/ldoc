@@ -1,0 +1,127 @@
+import data/list
+import data/path
+import data/result
+import data/string
+import effect/file
+import effect/fs
+import text/toml
+
+export Project (..), read-settings, find-project, find-documents, normal-path
+
+data Project = { root: String, sources: List String }
+
+settings-file: String
+settings-file = "ldoc.toml"
+
+read-settings: String -> Result String (List String)
+read-settings text = case toml-decode text of
+  Err e -> Err (toml-problem e)
+  Ok (TTable entries) -> sources-of entries ["."]
+  Ok _ -> Err "the project file is not a table"
+
+sources-of: List (String, TomlValue) -> List String -> Result String (List String)
+sources-of entries sources = case entries of
+  Nil -> Ok sources
+  Cons ("sources", TArray values) rest -> case source-paths values of
+    Err e -> Err e
+    Ok found -> sources-of rest found
+  Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+  Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+
+source-paths: List TomlValue -> Result String (List String)
+source-paths values = case values of
+  Nil -> Ok Nil
+  Cons (TString s) rest -> case normal-path s of
+    None -> Err (string-concat-all ["the source \"", s, "\" is outside of the project"])
+    Some path -> case source-paths rest of
+      Err e -> Err e
+      Ok paths -> Ok (Cons path paths)
+  Cons _ _ -> Err "\"sources\" must hold only strings"
+
+normal-path: String -> Option String
+normal-path s =
+  let p = path-to-string (path-normalize (path-from-string s)) in
+  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
+  else Some p
+
+toml-problem: TomlError -> String
+toml-problem e = case e of
+  TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
+  TomlDuplicateKey key -> string-concat-all ["\"", key, "\" is given twice"]
+  TomlDateTime line ->
+      string-concat-all ["line ", string-from-nat line, ": this is not a valid date or time"]
+  TomlNotRepresentable what -> what
+
+#[diverges]
+find-project: String -> [IO] Result String Project
+find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+  Ok bs -> case string-from-bytes bs of
+    None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
+    Some text -> case read-settings text of
+      Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
+      Ok sources -> Ok (Project { root = dir, sources = sources })
+  Err NotFound -> case fs-canonicalize (path-from-string dir) of
+    Ok here | path-to-string here == "/" ->
+        Err "there is no ldoc.toml in this directory or in one above it"
+    Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
+    Err _ -> Err (string-concat "can't read the directory " dir)
+  Err _ -> Err (string-concat "can't read " (join dir settings-file))
+
+join: String -> String -> String
+join dir name =
+  if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
+
+data Search = { found: List String, failed: List String }
+
+#[diverges]
+find-documents: Project -> [IO] Result String (List String)
+find-documents project = do
+  search <- in-sources project project.sources (Search { found = Nil, failed = Nil })
+  case search.failed of
+    Nil -> Ok (without-repeats (sort-by by-name search.found))
+    Cons path _ -> Err (string-concat "can't read " path)
+
+in-sources: Project -> List String -> Search -> [IO] Search
+in-sources project sources search = case sources of
+  Nil -> search
+  Cons s rest -> do
+    next <- visit-source (join project.root s) search
+    in-sources project rest next
+
+#[diverges]
+visit-source: String -> Search -> [IO] Search
+visit-source path search = case fs-lstat (path-from-string path) of
+  Ok stat | not (file-stat-is-symlink stat) -> visit path search
+  _ -> Search { ..search, failed = Cons path search.failed }
+
+#[diverges]
+visit: String -> Search -> [IO] Search
+visit path search = case fs-lstat (path-from-string path) of
+  Err _ -> Search { ..search, failed = Cons path search.failed }
+  Ok stat -> case file-stat-kind stat of
+    StatDir -> case fs-list (path-from-string path) of
+      Err _ -> Search { ..search, failed = Cons path search.failed }
+      Ok names -> visit-all path names search
+    StatFile -> if string-has-suffix ".ldoc" path
+        then Search { ..search, found = Cons path search.found } else search
+    _ -> search
+
+#[diverges]
+visit-all: String -> List String -> Search -> [IO] Search
+visit-all dir names search = case names of
+  Nil -> search
+  Cons name rest ->
+    if string-has-prefix "." name then visit-all dir rest search
+    else do
+      next <- visit (join dir name) search
+      visit-all dir rest next
+
+by-name: String -> String -> Ordering
+by-name a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+
+without-repeats: List String -> List String
+without-repeats xs = case xs of
+  Nil -> Nil
+  Cons x rest -> case without-repeats rest of
+    Cons y more | x == y -> Cons y more
+    kept -> Cons x kept
