@@ -1,0 +1,32 @@
+import data/list
+import data/string
+
+export Check (..), expect, expect-that, run-checks
+
+data Check = { name: String, failure: Option String }
+
+expect: String -> String -> String -> Check
+expect name got want =
+  if got == want then Check { name = name, failure = None }
+  else Check { name = name, failure = Some
+    (string-concat-all ["wanted:\n", want, "\ngot:\n", got]) }
+
+expect-that: String -> Bool -> Check
+expect-that name holds =
+  Check { name = name, failure = if holds then None else Some "this doesn't hold" }
+
+run-checks: List Check -> [IO] Int
+run-checks checks = do
+  failed <- report-failures checks 0
+  _ <- ioWrite (string-to-bytes (string-concat-all
+    [string-from-nat (list-length checks), " checks, ", string-from-nat failed, " failed\n"]))
+  if failed == 0 then 0 else 1
+
+report-failures: List Check -> Nat -> [IO] Nat
+report-failures checks failed = case checks of
+  Nil -> failed
+  Cons c rest -> case c.failure of
+    None -> report-failures rest failed
+    Some why -> do
+      _ <- ioWrite (string-to-bytes (string-concat-all ["FAILED: ", c.name, "\n", why, "\n"]))
+      report-failures rest (failed + 1)

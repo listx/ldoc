@@ -3,7 +3,8 @@ org_files = \
 	ldoc-design.org \
 	ldoc-design-cinch.org \
 	ldoc-syntax.org \
-	ldoc-grammar.org
+	ldoc-grammar.org \
+	ldoc-code.org
 
 obj_files = $(org_files:%.org=%.lobj)
 
@@ -36,6 +37,22 @@ clean:
 		$(archive_file) \
 		$(obj_files)
 .PHONY: clean
+
+CINCH ?= cinch
+
+cinch_files = $(shell find src -name '*.cinch')
+
+build: tangle
+	$(MAKE) build/ldoc
+.PHONY: build
+
+build/ldoc: package.toml $(cinch_files)
+	mkdir -p build
+	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
+
+test: build
+	CINCH=$(CINCH) bb tests/run.bb
+.PHONY: test
 
 gitconfig:
 	git config diff.orderfile .git-orderfile
