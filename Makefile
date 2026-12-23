@@ -2,7 +2,8 @@ org_files = \
 	index.org \
 	ldoc-design.org \
 	ldoc-design-cinch.org \
-	ldoc-syntax.org
+	ldoc-syntax.org \
+	ldoc-grammar.org
 
 obj_files = $(org_files:%.org=%.lobj)
 
