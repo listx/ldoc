@@ -422,3 +422,349 @@ t-classes =
   , expect-that "a line of blanks" (is-blank (string-to-bytes " \t ") 0 3)
   ]
 #+end_src
+
+* Errors
+:PROPERTIES:
+:ID:       3c428fac-a2e3-4796-80e7-9682ae201b72
+:END:
+
+The design's section on [[id:81830483-368a-4916-8577-a93aff0c2e3f][diagnostics]] asks for a message that has a stable code, a
+position, and the line of source that it is about.
+
+#+name: module:diagnostic
+#+header: :tangle src/ldoc/diagnostic.cinch
+#+begin_src haskell
+import data/machine
+import ldoc/text
+
+export Diagnostic (..), problem
+
+<<data:Diagnostic>>
+<<f:problem>>
+#+end_src
+
+#+name: data:Diagnostic
+#+begin_src haskell
+data Diagnostic = { code: String, span: Span, message: String }
+#+end_src
+
+The ~code~ is a short name in kebab case, such as ~unclosed-element~. It stays the
+same when we find better words for the ~message~, so that a script can look for
+it, and so can a person with a search engine.
+
+#+name: f:problem
+#+begin_src haskell
+problem: String -> I64 -> I64 -> String -> Diagnostic
+problem code start end message =
+  Diagnostic { code = code, span = span-of start end, message = message }
+#+end_src
+
+** Finding the line
+:PROPERTIES:
+:ID:       5e98cc91-8b46-459b-a5cd-9267accb85d6
+:END:
+
+A person needs a line and a column, but the parser only knows offsets. We could
+build a table of all the line starts while we parse. We don't, because most
+files have no errors, and then the table would be made for nothing. Instead we
+count lines when we print.
+
+#+name: module:report
+#+header: :tangle src/ldoc/report.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/string
+import data/json
+import text/json
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/text
+
+export terminal-report, json-report
+
+<<f:by-place>>
+<<data:Place>>
+<<f:place-of>>
+<<f:characters>>
+<<f:is-continuation>>
+<<f:each-place>>
+<<f:placed>>
+<<f:terminal-report>>
+<<f:show-terminal>>
+<<f:excerpt>>
+<<f:nat-from-i64-or-one>>
+<<f:padding>>
+<<f:json-report>>
+<<f:show-json>>
+#+end_src
+
+#+name: data:Place
+#+begin_src haskell
+data Place = { line: I64, start: I64 }
+#+end_src
+
+A ~Place~ is a line together with its number. The lines are counted from 1.
+
+#+name: f:place-of
+#+begin_src haskell
+#[diverges]
+place-of: Bytes -> I64 -> Place -> Place
+place-of bs at from = case find-byte bs from.start at ascii-newline of
+  None -> from
+  Some eol -> place-of bs at
+      (Place { line = wrapping-add-i64 from.line 1, start = wrapping-add-i64 eol 1 })
+#+end_src
+
+This counts the newlines from a place that we know already up to the offset ~at~.
+If we did this from the top of the file for every message, a file with thousands of
+errors would take very long. So we sort the messages first, and count on from the
+line of the message before.
+
+#+name: f:each-place
+#+begin_src haskell
+#[diverges]
+each-place: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> List String
+each-place f bs ds = placed f bs (sort-by by-place ds) (Place { line = 1, start = 0 }) Nil
+#+end_src
+
+#+name: f:placed
+#+begin_src haskell
+#[diverges]
+placed: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> Place -> List String ->
+    List String
+placed f bs ds from acc = case ds of
+  Nil -> reverse acc
+  Cons d rest ->
+    let place = place-of bs d.span.start from in
+    placed f bs rest place (Cons (f d place) acc)
+#+end_src
+
+#+name: f:by-place
+#+begin_src haskell
+by-place: Diagnostic -> Diagnostic -> Ordering
+by-place a b =
+  if a.span.start < b.span.start then LT
+  else if b.span.start < a.span.start then GT
+  else if a.span.end < b.span.end then LT
+  else if b.span.end < a.span.end then GT
+  else
+    let c = string-compare a.code b.code in
+    if c < 0 then LT else if 0 < c then GT else EQ
+#+end_src
+
+Two messages can be about the same span. We go by the code then, so that the
+output never depends on the order in which the parser found them.
+
+#+name: f:characters
+#+begin_src haskell
+characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters bs pos end n =
+  if end <= pos then n
+  else characters bs (wrapping-add-i64 pos 1) end
+    (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+#+end_src
+
+#+name: f:is-continuation
+#+begin_src haskell
+is-continuation: U8 -> Bool
+is-continuation b = 128 <= b && b < 192
+#+end_src
+
+A column counts characters, not bytes. In UTF-8, the first byte of a character is
+the only one that isn't a continuation byte, so we count those.
+
+** In the terminal
+:PROPERTIES:
+:ID:       e9f70e01-7e38-44e2-80c9-6a4428eac774
+:END:
+
+#+name: f:terminal-report
+#+begin_src haskell
+#[diverges]
+terminal-report: String -> Bytes -> List Diagnostic -> String
+terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
+#+end_src
+
+#+name: f:show-terminal
+#+begin_src haskell
+show-terminal: String -> Bytes -> Diagnostic -> Place -> String
+show-terminal path bs d place =
+  let shown = excerpt bs place.start d.span.start
+      eol = shown.end
+      column = wrapping-add-i64 (characters bs place.start d.span.start 0) 1
+      stop = if eol < d.span.end then eol else d.span.end
+      width = characters bs d.span.start stop 0
+      number = string-from-i64 place.line
+      margin = string-repeat (string-length number) " "
+      source = slice-string bs shown
+      before = padding (slice-string bs (span-of shown.start d.span.start))
+  in string-concat-all
+    [ path, ":", number, ":", string-from-i64 column, ": error[", d.code, "]: ", d.message, "\n"
+    , margin, " |\n"
+    , number, " | ", source, "\n"
+    , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+    ]
+#+end_src
+
+The first line has the form ~path:line:column:~, which editors and terminals know
+how to follow. Then come the line of source and a row of carets below it.
+
+If the error runs over several lines, we only show the part on the first line. If
+it covers no characters, there is still one caret.
+
+#+name: f:nat-from-i64-or-one
+#+begin_src haskell
+nat-from-i64-or-one: I64 -> Nat
+nat-from-i64-or-one n = if 1 <= n then nat-from-i64 n else 1
+#+end_src
+
+#+name: f:padding
+#+begin_src haskell
+padding: String -> String
+padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
+#+end_src
+
+The spaces that push the carets to the right place must be as wide as the text
+above them. A tab has no fixed width, so we keep the tabs as they are.
+
+#+name: f:excerpt
+#+begin_src haskell
+excerpt: Bytes -> I64 -> I64 -> Span
+excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let eol = line-end bs line (bytes-len-i64 bs)
+      start = if line + 100 < at then skip-while is-continuation bs (at - 60) at else line
+      end = if start + 160 < eol then skip-while is-continuation bs (start + 160) eol else eol
+  in span-of start end
+#+end_src
+
+Lines in ldoc can be very long, because prose isn't wrapped. For an error far to
+the right we show a window that starts 60 bytes before it, and no line is shown for
+more than 160 bytes. We move both ends to the next full character.
+
+** As JSON
+:PROPERTIES:
+:ID:       7472ebf4-1d5c-45ed-ba6f-8d151064bcc5
+:END:
+
+#+name: f:json-report
+#+begin_src haskell
+#[diverges]
+json-report: String -> Bytes -> List Diagnostic -> String
+json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
+#+end_src
+
+#+name: f:show-json
+#+begin_src haskell
+#[diverges]
+show-json: String -> Bytes -> Diagnostic -> Place -> String
+show-json path bs d place =
+  let last = place-of bs d.span.end place
+      column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+      number = \key n rest -> JObj key (JNum n) rest
+  in string-concat (print-json
+    (JObj "path" (JStr path)
+    (JObj "code" (JStr d.code)
+    (JObj "message" (JStr d.message)
+    (number "line" (int-from-i64 place.line)
+    (number "column" (column place d.span.start)
+    (number "end_line" (int-from-i64 last.line)
+    (number "end_column" (column last d.span.end)
+    (number "start" (int-from-i64 d.span.start)
+    (number "end" (int-from-i64 d.span.end) JObjEnd)))))))))) "\n"
+#+end_src
+
+For tools, there is one JSON object on each line. Tools want the end of the error
+too, and many of them want offsets instead of columns, so there are both. A reader
+that sees a key it doesn't know should ignore it, so that we can add more later.
+
+** Tests
+:PROPERTIES:
+:ID:       bb8bd3d4-629d-48de-bb65-6e33db5a67da
+:END:
+
+#+name: module:report_test
+#+header: :tangle tests/report_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/report
+import ldoc/testing
+
+<<t:report-tests>>
+<<ti:file>>
+<<t:terminal>>
+<<t:order>>
+<<f:early>>
+<<f:late>>
+<<t:json>>
+<<t:long-line>>
+#+end_src
+
+#+name: t:report-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks [t-terminal, t-order, t-json, t-long-line]
+#+end_src
+
+#+name: ti:file
+#+begin_src haskell
+ti-file: Bytes
+ti-file = string-to-bytes "first line\nna\u{ef}ve <#b text\n"
+#+end_src
+
+The second line has a letter that takes two bytes. If we counted bytes, the column
+in the next two tests would be 8, and the carets would be one place too far to the
+right.
+
+#+name: t:terminal
+#+begin_src haskell
+t-terminal: Check
+t-terminal = expect "a problem in the terminal"
+  (terminal-report "a.ldoc" ti-file [problem "unclosed-element" 18 27 "not closed"])
+  (string-join
+    [ "a.ldoc:2:7: error[unclosed-element]: not closed"
+    , "  |"
+    , "2 | na\u{ef}ve <#b text"
+    , "  |       ^^^^^^^^"
+    , ""
+    , ""
+    ] "\n")
+#+end_src
+
+#+name: t:json
+#+begin_src haskell
+t-json: Check
+t-json = expect "a problem as JSON"
+  (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
+  "{\"path\":\"a.ldoc\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
+#+end_src
+
+#+name: t:order
+#+begin_src haskell
+t-order: Check
+t-order = expect-that "problems are sorted by position"
+  (terminal-report "a" ti-file [late, early] == terminal-report "a" ti-file [early, late])
+#+end_src
+
+#+name: f:early
+#+begin_src haskell
+early: Diagnostic
+early = problem "early" 0 5 "x"
+#+end_src
+
+#+name: f:late
+#+begin_src haskell
+late: Diagnostic
+late = problem "late" 18 20 "x"
+#+end_src
+
+#+name: t:long-line
+#+begin_src haskell
+t-long-line: Check
+t-long-line = expect-that "the source of a long line is cut"
+  (string-length (terminal-report "a" (string-to-bytes (string-repeat 5000 "word "))
+    [problem "x" 20000 20004 "x"]) < 500)
+#+end_src
