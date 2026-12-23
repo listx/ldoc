@@ -1,0 +1,154 @@
+From 67387b1ae0ed628c22f46569ca0165c17019f358 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 00:17:27 +1100
+Subject: [PATCH] ldoc-grammar: record what rewriting Lilac's documents showed
+
+Rewriting some of Lilac's documents turned up three cases that the
+grammar and the syntax design leave open: markup in glossary terms,
+links to line labels, and empty list items. Ask about each one, with a
+recommendation.
+
+Also list what was awkward but seems fine as it is, and what the
+converter from Lilac will have to do.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-grammar.org | 106 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 106 insertions(+)
+
+diff --git a/ldoc-grammar.org b/ldoc-grammar.org
+index c866a87..2bf57b4 100644
+--- a/ldoc-grammar.org
++++ b/ldoc-grammar.org
+@@ -381,10 +381,13 @@ Because directive lines start in the first column, a list item can't hold an
+ environment. That rules out chunks, tables and quotes inside a list. Equations
+ are the exception, and they are written as an element. See
+ [[id:90642037-a9e6-4996-9769-ef628a575acf][Equations in list items]].
+ 
+ ** Glossaries
++:PROPERTIES:
++:ID:       5ebd2e19-c159-4aa5-80c0-bd932c3c081c
++:END:
+ 
+ An unordered list is a glossary if its items hold ~::~ with a space on each side.
+ The text in front of the first such ~::~ is the term, and the rest of the item is
+ the definition:
+ 
+@@ -1052,10 +1055,113 @@ labels have names. A name
+ 
+   - is compared after Unicode normalization (NFC).
+ 
+ All the names in one document share one namespace.
+ 
++* Trying it on Lilac's documents
++:PROPERTIES:
++:ID:       6de347e9-f7b9-49a8-9da8-3d7db162addc
++:END:
++
++[[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]] ends with rewriting some of Lilac's documents in this syntax. The
++results are in [[file:experiments/grammar/fe.ldoc][experiments/grammar]]. They cover all of Lilac's ~fe.org~, and two
++sections of its ~parse.org~: the ones on lists and on standalone equations. We
++picked those two because they have tables and equations in unusual places.
++
++A throwaway script made the first draft, and we fixed the rest by hand.
++[[file:experiments/grammar/check.bb][check.bb]] parses the results. It also compares the examples in this document with
++their outlines.
++
++Most of it went well. The code in ~fe.ldoc~ is the same as in ~fe.org~, and every
++link inside that document still has a target. We also ran the script over 16 of
++Lilac's documents. It doesn't convert quotes, examples and figures, but
++everything else in them parses, apart from the points below.
++
++** Glossary terms with markup
++
++In Lilac's documents, 41 of the 83 glossary terms hold markup. ~fe.org~ has this
++one, for example:
++
++#+begin_src txt
++  - <# https://clojurescript.org/ ClojureScript #> (CLJS) :: Clojure library which is able to convert Clojure code into JavaScript.
++#+end_src
++
++[[id:5ebd2e19-c159-4aa5-80c0-bd932c3c081c][Glossaries]] only says that the text in front of ~::~ is the term. But a term is also
++a name, and a name is plain text.
++
++*Q6:* May a term hold inline markup? We recommend that it may. The name is then
++the term's text without the markup, so the one above is called
++~ClojureScript (CLJS)~. A link inside a term needs a text of its own, because the
++parser can't look up a title. The rewritten documents already assume this.
++
++*A6:*
++
++** Links to line labels
++
++[[id:3a9c7076-c16c-4b1b-b8a8-813265686210][Settling the ldoc syntax]] says that a link without text shows the title of its
++target. A line label has no title, but 57 of the 121 links inside ~fe.ldoc~ go to
++one. Such a link often follows a link to the chunk that holds the line:
++
++#+begin_src txt
++<# ::f:href->id #> <# ::f:maybe-scroll-by-hash-get-anchor #> just drops the leading `#` from the anchor.
++#+end_src
++
++In Lilac the two are easy to tell apart, because a link to a line shows the
++line's number.
++
++*Q7:* What does a link to a line label show? We recommend the same as in Lilac:
++the number of the line in its chunk. If the line is in another document, the
++name of the chunk comes first. This doesn't change the grammar.
++
++*A7:*
++
++** Empty list items
++
++The section on lists has a list whose items are empty. Here, an item starts with
++a marker and one space, so an empty item would be a line that ends in a space.
++Editors often remove such a space, and nobody can see it.
++
++*Q8:* Is an empty item an error? We recommend that it is. That was the only list
++of its kind in the 16 documents, and it is there to show that Lilac allows it.
++
++*A8:*
++
++** What we would leave as it is
++
++  - *Tables in list items.* ~parse.org~ has two, and both are there to show that
++    Lilac allows them. We moved them below their lists and linked to them. They
++    can't stay between two items, because a table ends the list, and an ordered
++    list would then start again at 1.
++
++  - *Items without numbers.* An ordered item starts with ~+~, so the source
++    doesn't show which one is "Rule 13". Lilac's documents refer to such a rule
++    by its number five times. The number on the page is still right, but a
++    writer has to count.
++
++  - *Long lines.* With one sentence per line, half of the prose lines in
++    ~fe.ldoc~ have 87 characters or fewer. But 23 of them have more than 200, and
++    the longest has 344. Those sentences are long in ~fe.org~ too, where the
++    wrapping hides it.
++
++  - *Numbered equations.* Only an equation with a name gets a number. One
++    equation in ~parse.org~ had a number but no name, so we gave it one.
++
++** What the converter has to do
++
++  - It drops a link's text if it only repeats the target's name. Lilac's
++    documents have to write that text for a block in another document, and 375
++    links do. In ldoc, ~<# weave::f:weaveHeading #>~ is enough.
++
++  - It gives an ID to each heading that has none. ~fe.org~ had eight of those.
++
++  - It replaces the ID of a heading by the ID of its document in a link to a
++    name.
++
++  - It makes an alias for each document that is linked to by name. An alias made
++    from the file name alone isn't enough: ~design/index.org~ and ~index.org~
++    would both become ~index~.
++
+ * Not covered yet
+ 
+   - Citations. ~<#cite x #>~ is reserved, and using it is an error for now.
+ 
+   - Including part of another file, or a data file as a table (see [[id:c062fca0-2504-4deb-a7c9-ef96d3c70ce3][Includes]]).
+-- 
+2.56.1
+
