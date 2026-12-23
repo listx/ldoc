@@ -50,6 +50,10 @@ build/ldoc: package.toml $(cinch_files)
 	mkdir -p build
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
 
+test: build
+	CINCH=$(CINCH) bb tests/run.bb
+.PHONY: test
+
 gitconfig:
 	git config diff.orderfile .git-orderfile
 .PHONY: gitconfig

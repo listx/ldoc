@@ -4,7 +4,7 @@
 #+title: The ldoc program
 
 This document holds the parts of ldoc's source that belong to no single
-feature: the package, the build, and the command line. ldoc is
+feature: the package, the build, the test setup, and the command line. ldoc is
 written in Cinch. [[id:4b1d560d-486e-40b7-b341-576a1c8adf91][ldoc in Cinch]] says why, and holds the plan that the code follows.
 
 * Layout
@@ -21,6 +21,9 @@ to the places that a Cinch package expects:
 
   - ~src/ldoc/~ holds the modules, one file for each. Almost all of them are pure
     functions, so that a test can call them without any files.
+
+  - ~tests/~ holds the test programs, and the Babashka scripts that test ldoc
+    from the outside.
 
   - ~build/~ holds what the build makes. Git ignores it.
 
@@ -43,7 +46,9 @@ schema = 2
 name = "ldoc/ldoc"
 version = "0.1.0"
 
-modules = []
+modules = [
+  { name = "ldoc/testing", path = "tests/testing.cinch" },
+]
 #+end_src
 
 * Command line
@@ -117,3 +122,313 @@ didn't change, so a change to the prose leaves ~build/ldoc~ up to date.
 change to a document, and most of those don't touch the code. ~CINCH~ can name
 another compiler. The default is the ~cinch~ on your ~PATH~, which
 direnv puts there (see [[id:eb2a37ce-dc01-4555-b740-ca1fa78ed6f7][Introduction]]).
+
+* Testing
+:PROPERTIES:
+:ID:       8914cdd2-ccf0-4875-9098-d4d953cbc730
+:END:
+
+There are two kinds of tests. A file ~tests/*_test.cinch~ is a Cinch program that
+calls ldoc's modules, and a file ~tests/*_test.bb~ is a Babashka script that runs
+~build/ldoc~ and looks at what it prints. Either kind passes if it exits with 0.
+The last line it prints should be a summary.
+
+** Checks in Cinch
+:PROPERTIES:
+:ID:       704d68a1-6f90-46a7-bc57-80df8f94f32d
+:END:
+
+Cinch has its own test runner, ~cinch test~. We don't use it, because it
+compiles and runs one file after the other, and compiling a program takes most
+of a minute with the compiler that we have. Plain programs can be compiled in
+parallel by the runner below. This small module is all that they
+need.
+
+#+name: module:testing
+#+header: :tangle tests/testing.cinch
+#+begin_src haskell
+import data/list
+import data/string
+
+export Check (..), expect, expect-that, run-checks
+
+<<data:Check>>
+<<f:expect>>
+<<f:expect-that>>
+<<f:run-checks>>
+<<f:report-failures>>
+#+end_src
+
+#+name: data:Check
+#+begin_src haskell
+data Check = { name: String, failure: Option String }
+#+end_src
+
+A /check/ is one thing that a test looked at, together with what was wrong with
+it, if anything.
+
+#+name: f:expect
+#+begin_src haskell
+expect: String -> String -> String -> Check
+expect name got want =
+  if got == want then Check { name = name, failure = None }
+  else Check { name = name, failure = Some
+    (string-concat-all ["wanted:\n", want, "\ngot:\n", got]) }
+#+end_src
+
+Most of our checks compare two strings, even where the values compared are not
+strings to begin with. This way a failure can always show both. For everything
+else there is ~expect-that~, which can only say that a condition doesn't hold.
+
+#+name: f:expect-that
+#+begin_src haskell
+expect-that: String -> Bool -> Check
+expect-that name holds =
+  Check { name = name, failure = if holds then None else Some "this doesn't hold" }
+#+end_src
+
+#+name: f:run-checks
+#+begin_src haskell
+run-checks: List Check -> [IO] Int
+run-checks checks = do
+  failed <- report-failures checks 0
+  _ <- ioWrite (string-to-bytes (string-concat-all
+    [string-from-nat (list-length checks), " checks, ", string-from-nat failed, " failed\n"]))
+  if failed == 0 then 0 else 1
+#+end_src
+
+~run-checks~ returns the exit status of the program, so the ~main~ of a test
+program is one call of it. It runs all the checks, even after one has failed.
+
+#+name: f:report-failures
+#+begin_src haskell
+report-failures: List Check -> Nat -> [IO] Nat
+report-failures checks failed = case checks of
+  Nil -> failed
+  Cons c rest -> case c.failure of
+    None -> report-failures rest failed
+    Some why -> do
+      _ <- ioWrite (string-to-bytes (string-concat-all ["FAILED: ", c.name, "\n", why, "\n"]))
+      report-failures rest (failed + 1)
+#+end_src
+
+Here is the test of the checks themselves. A failing check can't be tested by
+running it, because its message would look like a real failure, so we look at
+the ~Check~ instead.
+
+#+name: module:testing_test
+#+header: :tangle tests/testing_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/testing
+
+<<t:testing-tests>>
+<<f:passes>>
+#+end_src
+
+#+name: t:testing-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks
+  [ expect-that "equal strings pass" (passes (expect "x" "a" "a"))
+  , expect-that "different strings fail" (not (passes (expect "x" "a" "b")))
+  , expect-that "a condition that doesn't hold fails" (not (passes (expect-that "x" False)))
+  ]
+#+end_src
+
+#+name: f:passes
+#+begin_src haskell
+passes: Check -> Bool
+passes c = case c.failure of
+  None -> True
+  Some _ -> False
+#+end_src
+
+** The test runner
+:PROPERTIES:
+:ID:       f588d52b-5f8e-4295-89d9-4f18262173fd
+:END:
+
+~make test~ builds the program and runs every test. To run only some of
+them, call the runner yourself, with a part of the name of each one:
+~tests/run.bb parser format~.
+
+#+name: make:test
+#+begin_src makefile
+test: build
+	CINCH=$(CINCH) bb tests/run.bb
+.PHONY: test
+#+end_src
+
+The runner is a Babashka script, like all of our scripts.
+
+#+name: tests/run.bb
+#+header: :tangle tests/run.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+<<runner:settings>>
+<<runner:fresh>>
+<<runner:sh>>
+<<runner:compile-test>>
+<<runner:run-test>>
+<<runner:report>>
+<<runner:in-parallel>>
+<<runner:main>>
+#+end_src
+
+#+name: runner:settings
+#+begin_src clojure
+(def out-dir "build/tests")
+
+(def compiler (or (System/getenv "CINCH") "cinch"))
+
+(def jobs (max 1 (quot (.availableProcessors (Runtime/getRuntime)) 3)))
+#+end_src
+
+The Cinch compiler keeps more than one core busy, and needs a good deal of
+memory. So we run one job for every three processors, not one for each.
+
+#+name: runner:fresh
+#+begin_src clojure
+(defn sources []
+  (concat ["package.toml"] (fs/glob "src" "**.cinch") (fs/glob "tests" "**.cinch")))
+
+(defn fresh? [binary]
+  (and (fs/exists? binary)
+       (every? #(neg? (compare (fs/last-modified-time %) (fs/last-modified-time binary)))
+               (cons (fs/which compiler) (sources)))))
+#+end_src
+
+A test program is compiled again only if something is newer than it: any Cinch
+file, the package file, or the compiler. We don't work out which modules a test
+imports. That would save time after some changes, but a mistake in it would let
+a test pass on old code.
+
+#+name: runner:sh
+#+begin_src clojure
+(defn sh [& args]
+  (p/sh args {:err :out :extra-env {"CINCH_BASE_ARTIFACT" "0"}}))
+#+end_src
+
+#+name: runner:compile-test
+#+begin_src clojure
+(defn compile-test [source]
+  (let [binary (str out-dir "/" (fs/strip-ext (fs/file-name source)))]
+    (if (fresh? binary)
+      {:command [binary]}
+      (let [result (sh "timeout" "300" compiler "build" source "-o" binary)]
+        (if (zero? (:exit result))
+          {:command [binary]}
+          {:failure (:out result)})))))
+#+end_src
+
+#+name: runner:run-test
+#+begin_src clojure
+(defn run-test [source]
+  (let [{:keys [command failure]} (if (str/ends-with? source ".bb")
+                                    {:command ["bb" source]}
+                                    (compile-test source))
+        result (if failure
+                 {:exit 1 :out failure}
+                 (apply sh "timeout" "120" command))]
+    (assoc result :source source)))
+#+end_src
+
+Everything runs under ~timeout~, because a parser that doesn't move forward is a
+likely bug here, and it would hang the tests.
+
+#+name: runner:report
+#+begin_src clojure
+(defn report [{:keys [source exit out]}]
+  (println (if (zero? exit) "ok    " "FAILED") source "-" (last (str/split-lines out)))
+  (when-not (zero? exit)
+    (println out)))
+#+end_src
+
+#+name: runner:in-parallel
+#+begin_src clojure
+(defn in-parallel [f xs]
+  (let [pool (java.util.concurrent.Executors/newFixedThreadPool jobs)
+        futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
+    (.shutdown pool)
+    (mapv deref futures)))
+#+end_src
+
+The results come back in the order of the tests, whichever finishes first. That
+is why we print them only at the end.
+
+#+name: runner:main
+#+begin_src clojure
+(let [wanted *command-line-args*
+      tests (->> (concat (fs/glob "tests" "*_test.cinch") (fs/glob "tests" "*_test.bb"))
+                 (map str)
+                 (filter (fn [t] (or (empty? wanted) (some #(str/includes? t %) wanted))))
+                 sort)]
+  (fs/create-dirs out-dir)
+  (let [results (in-parallel run-test tests)]
+    (run! report results)
+    (System/exit (if (and (seq results) (every? (comp zero? :exit) results)) 0 1))))
+#+end_src
+
+If no test matches, that counts as a failure. Otherwise a misspelled name would
+look like success.
+
+** Testing the program
+:PROPERTIES:
+:ID:       6df092e6-95bc-4891-8fbd-5b9117a63505
+:END:
+
+This script runs the program the way a user would. It checks the exit status
+and the output of each command.
+
+#+name: tests/cli_test.bb
+#+header: :tangle tests/cli_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+<<cli:helpers>>
+<<t:cli-usage>>
+<<cli:summary>>
+#+end_src
+
+#+name: cli:helpers
+#+begin_src clojure
+(def program (str (fs/absolutize "build/ldoc")))
+
+(def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+
+(def failures (atom 0))
+
+(defn ldoc [& args]
+  (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
+
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+#+end_src
+
+The program runs in an empty temporary directory, so that a test can't touch the
+repository.
+
+#+name: t:cli-usage
+#+begin_src clojure
+(let [{:keys [exit out]} (ldoc)]
+  (check "without a command, the exit status is 2" 2 exit)
+  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+#+end_src
+
+#+name: cli:summary
+#+begin_src clojure
+(fs/delete-tree workspace)
+(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+(System/exit (if (zero? @failures) 0 1))
+#+end_src
