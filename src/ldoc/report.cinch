@@ -1,0 +1,108 @@
+import data/bytes
+import data/list
+import data/machine
+import data/string
+import data/json
+import text/json
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/text
+
+export terminal-report, json-report
+
+by-place: Diagnostic -> Diagnostic -> Ordering
+by-place a b =
+  if a.span.start < b.span.start then LT
+  else if b.span.start < a.span.start then GT
+  else if a.span.end < b.span.end then LT
+  else if b.span.end < a.span.end then GT
+  else
+    let c = string-compare a.code b.code in
+    if c < 0 then LT else if 0 < c then GT else EQ
+
+data Place = { line: I64, start: I64 }
+
+#[diverges]
+place-of: Bytes -> I64 -> Place -> Place
+place-of bs at from = case find-byte bs from.start at ascii-newline of
+  None -> from
+  Some eol -> place-of bs at
+      (Place { line = wrapping-add-i64 from.line 1, start = wrapping-add-i64 eol 1 })
+
+characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters bs pos end n =
+  if end <= pos then n
+  else characters bs (wrapping-add-i64 pos 1) end
+    (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+
+is-continuation: U8 -> Bool
+is-continuation b = 128 <= b && b < 192
+
+#[diverges]
+each-place: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> List String
+each-place f bs ds = placed f bs (sort-by by-place ds) (Place { line = 1, start = 0 }) Nil
+
+#[diverges]
+placed: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> Place -> List String ->
+    List String
+placed f bs ds from acc = case ds of
+  Nil -> reverse acc
+  Cons d rest ->
+    let place = place-of bs d.span.start from in
+    placed f bs rest place (Cons (f d place) acc)
+
+#[diverges]
+terminal-report: String -> Bytes -> List Diagnostic -> String
+terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
+
+show-terminal: String -> Bytes -> Diagnostic -> Place -> String
+show-terminal path bs d place =
+  let shown = excerpt bs place.start d.span.start
+      eol = shown.end
+      column = wrapping-add-i64 (characters bs place.start d.span.start 0) 1
+      stop = if eol < d.span.end then eol else d.span.end
+      width = characters bs d.span.start stop 0
+      number = string-from-i64 place.line
+      margin = string-repeat (string-length number) " "
+      source = slice-string bs shown
+      before = padding (slice-string bs (span-of shown.start d.span.start))
+  in string-concat-all
+    [ path, ":", number, ":", string-from-i64 column, ": error[", d.code, "]: ", d.message, "\n"
+    , margin, " |\n"
+    , number, " | ", source, "\n"
+    , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+    ]
+
+excerpt: Bytes -> I64 -> I64 -> Span
+excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let eol = line-end bs line (bytes-len-i64 bs)
+      start = if line + 100 < at then skip-while is-continuation bs (at - 60) at else line
+      end = if start + 160 < eol then skip-while is-continuation bs (start + 160) eol else eol
+  in span-of start end
+
+nat-from-i64-or-one: I64 -> Nat
+nat-from-i64-or-one n = if 1 <= n then nat-from-i64 n else 1
+
+padding: String -> String
+padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
+
+#[diverges]
+json-report: String -> Bytes -> List Diagnostic -> String
+json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
+
+#[diverges]
+show-json: String -> Bytes -> Diagnostic -> Place -> String
+show-json path bs d place =
+  let last = place-of bs d.span.end place
+      column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+      number = \key n rest -> JObj key (JNum n) rest
+  in string-concat (print-json
+    (JObj "path" (JStr path)
+    (JObj "code" (JStr d.code)
+    (JObj "message" (JStr d.message)
+    (number "line" (int-from-i64 place.line)
+    (number "column" (column place d.span.start)
+    (number "end_line" (int-from-i64 last.line)
+    (number "end_column" (column last d.span.end)
+    (number "start" (int-from-i64 d.span.start)
+    (number "end" (int-from-i64 d.span.end) JObjEnd)))))))))) "\n"
