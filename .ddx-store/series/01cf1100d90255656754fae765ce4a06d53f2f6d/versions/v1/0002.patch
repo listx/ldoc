@@ -1,0 +1,238 @@
+From 18de570b6515d2ec476ae254c91d93d6b47f84ae Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Mon, 21 Dec 2026 02:31:08 +1100
+Subject: [PATCH] ldoc-design-cinch: record the results of Phase 0
+
+Phase 0 in Cinch asked whether Cinch is fast enough for ldoc, and said
+to stop and reconsider Cinch if the scan or the filesystem experiment
+missed its target by a wide margin. The programs from the previous
+commit have now been run.
+
+Record the results under a new heading, and count Phase 0 as passed.
+The scan runs at 2.1 GB/s, seven times the target. The filesystem
+experiment misses its 20 ms wall-time target by four times, but C
+misses it by more than two times on the same machine, because walking
+the tree on one thread takes the whole budget. Cinch stays within 2.5
+times of C on every step, so we judged the target, not Cinch, to be the
+problem. We decided this during the review of the numbers.
+
+Also define "a wide margin" as three times the target, which the plan
+left open. Update two items under "What Cinch lacks" that the results
+answer: performance, which needs CINCH_BASE_ARTIFACT=0, and browser-side
+code, which works through a small JavaScript host because Cinch has no
+DOM bindings. And list the Cinch problems that Phase 0 ran into, one of
+which (tasks can't use the byte search) has to be fixed before Phase 1.
+
+Co-Authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-design-cinch.org | 160 ++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 148 insertions(+), 12 deletions(-)
+
+diff --git a/ldoc-design-cinch.org b/ldoc-design-cinch.org
+index 3a363f0..852d6e9 100644
+--- a/ldoc-design-cinch.org
++++ b/ldoc-design-cinch.org
+@@ -37,11 +37,11 @@ Most of what the Rust design takes from crates is in Cinch's standard library.
+ | Terminal diagnostics                  | ~packages/terminal-ui~, ~text/tab-writer~         |
+ | ~serve~: file watching                | ~effect/watch~ (inotify, kqueue)                  |
+ | ~serve~: HTTP                         | ~net/http/server~                                 |
+ | Language server transport             | ~text/rpc~, ~effect/rpc~ (JSON-RPC), ~text/json~  |
+ | Calling C                             | ~foreign import ccall~                            |
+-| Browser-side code                     | the ~browser~ and ~wasm32~ targets                |
++| Browser-side code                     | the ~wasm32~ target, with a JavaScript host       |
+ 
+ Two things come for free that Rust doesn't give:
+ 
+   - *Linear types* (~%1~) can make "every output file is written exactly once"
+     and "every opened handle is closed" compile-time facts instead of tests.
+@@ -56,16 +56,16 @@ Two things come for free that Rust doesn't give:
+ :END:
+ 
+ Ordered by how much they threaten the design. Most of them are handled by
+ leaving something out of the first release, or by waiting for Cinch.
+ 
+-  1) *Performance is unproven.* The whole design is shaped by a mold-style
+-     budget (a 20 ms warm build). Rust's speed is a known quantity; Cinch's
+-     is not. Nobody has measured Cinch on byte scanning at 300 MB/s per core,
+-     on reading 10k files across 8 threads, or on the cost of its reference
+-     counting in a hot parser loop. This is the risk that decides everything
+-     else, so it is measured first, in [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]].
++  1) *Performance.* The whole design is shaped by a mold-style budget (a 20
++     ms warm build). Rust's speed is a known quantity; Cinch's was not. This
++     is the risk that decides everything else, so it was measured first, in
++     [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]]. Cinch came within about 2.5 times of C on every
++     step, which we judged fast enough (see [[id:41db6e05-5474-47db-b86f-20ef56d12b41][Phase 0 results]]). It needs the
++     build setting ~CINCH_BASE_ARTIFACT=0~ to get there.
+ 
+   2) *Syntax highlighting.* The Rust design uses tree-sitter through its
+      crate. Cinch has no tree-sitter bindings. tree-sitter is a C library, so
+      it can be reached with ~foreign import ccall~, but ldoc would have to
+      write and maintain the bindings. Freeing C-owned trees automatically
+@@ -112,16 +112,18 @@ leaving something out of the first release, or by waiting for Cinch.
+ 
+      So property tests stand in for the day of fuzzing until Cinch gains a
+      fuzzing library.
+ 
+   7) *Browser-side code.* The Rust design compiles it to WebAssembly. Cinch
+-     has a ~browser~ target and runs ~wasm32~ under Node.js, but nothing in
+-     this survey shows how mature its DOM access is.
++     compiles to ~wasm32~ as well. Its ~browser~ artifact profile is only a
++     name so far, and Cinch has no DOM bindings. So Cinch can't touch the
++     page itself.
+ 
+-     ldoc's browser-side code is still Cinch compiled to WebAssembly, and
+-     [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]] checks that the ~browser~ target can do what the pages
+-     need. Hand-written JavaScript is the fallback only if it can't.
++     ldoc's browser-side code is still Cinch compiled to WebAssembly. The
++     decisions are made in Cinch, and a small JavaScript host applies them
++     to the DOM through imported functions. [[id:41db6e05-5474-47db-b86f-20ef56d12b41][Phase 0 results]] shows that this
++     works for tab groups.
+ 
+   8) *The detangling test bed.* Phase 8 tests detangling by editing ldoc's own
+      sources with rust-analyzer and reformatting them with rustfmt. Cinch's
+      language server doesn't yet do rename, references or formatting, and
+      there is no ~cinch fmt~.
+@@ -158,5 +160,139 @@ is a small throwaway program.
+      through Cinch's ~browser~ target, to check that it can do what the pages
+      need.
+ 
+ If 1) or 2) misses its target by a wide margin, stop and reconsider Cinch
+ before going further.
++
++The threshold for "a wide margin" is three times the target.
++
++** Phase 0 results
++:PROPERTIES:
++:ID:       41db6e05-5474-47db-b86f-20ef56d12b41
++:END:
++
++Phase 0 was run on 2026-12-21, on a Xeon E5-1650 v4 (6 cores, 12 threads)
++with an ext4 file system. The programs are in
++[[file:experiments/phase0/run.sh][experiments/phase0]], and ~run.sh~ there builds and runs all of them. Each
++number is the median of 5 runs after 1 warmup run. Each of the first two
++experiments has a C version of the same algorithm, compiled with clang, so
++that a gap can be blamed on Cinch or on the target.
++
++We count Phase 0 as passed. Experiment 1 clears its target easily.
++Experiment 2 misses its wall-time target by more than three times, but C
++misses the same target by about two times on this machine, and Cinch stays
++within 2.5 times of C on every step. So the target, not Cinch, is what
++doesn't hold here. Experiment 3 works.
++
++*** Build setting
++:PROPERTIES:
++:ID:       087bb339-e824-4ba1-8010-e0bc437c8f4a
++:END:
++
++By default, Cinch links every program against a prebuilt object that holds
++the standard library, the /base artifact/. Calls into it can't be inlined, so
++a loop that reads one byte at a time makes several real function calls per
++byte. The calls also carry wrong attributes, which is a codegen bug: passing a
++top-level ~Bytes~ constant to a function twice reads freed memory.
++
++With ~CINCH_BASE_ARTIFACT=0~, the standard library is compiled into the
++program instead. That fixes both problems, at the cost of slower compiles.
++All the numbers below use this setting. Without it, the scan in experiment 1
++takes 7.7 ms instead of 2.5 ms, and a byte-at-a-time loop runs at 140 MB/s
++instead of 1.8 GB/s.
++
++*** Experiment 1: scanning
++:PROPERTIES:
++:ID:       34eaeca8-dfee-404c-99d6-47d32b65b940
++:END:
++
++The input is a generated 5 MB ldoc file with 139,692 lines and 3,420 code
++chunks. The scan validates UTF-8, then finds the line starts, tracks the
++verbatim environments, and records the 1,231 section boundaries. A Python
++version of the scan gives the same counts.
++
++#+name: tbl:phase0-scan
++#+caption: Scanning 5.2 MB on one thread. The target is 300 MB/s.
++| Step                     | C       | Cinch   | Cinch's speed | Cinch vs C |
++|--------------------------+---------+---------+---------------+------------|
++| Validate UTF-8           | 0.61 ms | 1.05 ms | 5.0 GB/s      |        1.7 |
++| Find sections and lines  | 1.26 ms | 2.50 ms | 2.1 GB/s      |        2.0 |
++
++Cinch is seven times faster than the target. It doesn't reach the "several
++GB/s" that [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]] hopes for, but 2.5 ms for a 5 MB file
++is small next to the rest of a build. Most of the scan's time is the search
++for each newline: 17 ns per line in Cinch, against 9 ns in C.
++
++*** Experiment 2: files and threads
++:PROPERTIES:
++:ID:       11735021-d8ec-4633-87be-a5222433b3b2
++:END:
++
++The input is a generated tree of 10,000 files in 100 directories, 52 MB in
++all, with sizes from 195 bytes to 87 kB. All files are in the page cache.
++
++#+name: tbl:phase0-files
++#+caption: Filesystem costs for 10k files, in milliseconds.
++| Step                          | C, 1 thread | Cinch, 1 thread | C, 8 threads | Cinch, 8 threads |
++|-------------------------------+-------------+-----------------+--------------+------------------|
++| Walk the tree (one thread)    |          20 |              50 |           20 |               50 |
++| Read every file               |          70 |              88 |           24 |               29 |
++| Stat (size and mtime only)    |          13 |              18 |          2.7 |              4.0 |
++| Write by temporary and rename |         460 |             522 |          300 |              286 |
++
++The cost table's line for this is "find and read 10k files": 150 ms of core
++time, and 20 ms of wall time on 8 cores.
++
++  - On one thread, Cinch takes 138 ms to walk and read, inside the 150 ms of
++    core time.
++
++  - On 8 threads, Cinch takes 79 ms, four times the 20 ms target. C takes 44
++    ms, more than twice the target. (An earlier run on a less busy machine
++    gave 66 ms for Cinch and 40 ms for C.)
++
++The walk is what misses. It runs on one thread, and even in C it takes 20 ms,
++the whole budget. So meeting the target needs a parallel walk, in any
++language. Reading scales well in both languages up to 4 threads, where it
++stops. Writing is limited by the file system, and costs the same in both.
++
++*** Experiment 3: a page in the browser
++:PROPERTIES:
++:ID:       d37db625-5feb-4a29-9f5f-3ecb3be265af
++:END:
++
++The behaviour is synced tab selection, as [[id:078fa26b-c902-416c-9a23-e8341cdb5aee][Tabbed alternatives]] describes it:
++clicking a tab selects it, selects the tab with the same label in every other
++group, and remembers the label for later pages.
++
++The decisions are made in Cinch, compiled to WebAssembly. A JavaScript host
++of 50 lines owns the DOM and the storage, and gives Cinch six functions that
++work on small integers: count the groups, count a group's tabs, get a tab's
++label, mark a tab selected, and get or set the remembered label. Labels are
++turned into integers on the JavaScript side, so no strings cross the
++boundary.
++
++The module is 1.8 kB, or 726 bytes compressed, and the Cinch runtime adds no
++imports of its own. A click costs well under a microsecond. Four tests run
++the module under Node.js with a small fake DOM, and the page works in
++Firefox.
++
++*** What Phase 0 found in Cinch
++
++Besides the base artifact, Phase 0 ran into these. Each was reported to the
++session that owns the Cinch repository, which made no changes.
++
++  - The standard library doesn't build for ~wasm32~ at the moment.
++    ~effect/fs~ needs ~sys-rename~, which ~prim/sys/portable~ lacks.
++    ~run.sh~ works around this with a patched copy of the standard library.
++
++  - A spawned task may not call ~bytes-find-byte-from~, directly or through
++    ~fs-rename~, nor ~fs-read~ or ~fs-write~. Their loops are marked as
++    possibly endless, and a task must then reach a cancellation checkpoint.
++    The loops do end, so termination proofs would fix this. ldoc's parallel
++    parse needs exactly this search, so this has to be fixed before Phase 1.
++
++  - A ~Bytes~ buffer can't be handed to a task, even to a single one. The
++    tasks in experiment 2 allocate their output themselves instead.
++
++  - Nix's ~clang~ wrapper adds hardening flags that ~wasm32~ rejects. This is
++    a problem of our environment, not of Cinch.
++
+-- 
+2.56.1
+

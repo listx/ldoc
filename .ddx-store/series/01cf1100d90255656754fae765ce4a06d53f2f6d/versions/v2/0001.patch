@@ -1,0 +1,1338 @@
+From a5d063041601105c5982cd0a25a12a682d91d2da Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Mon, 21 Dec 2026 02:26:41 +1100
+Subject: [PATCH] experiments/phase0: add the Phase 0 programs for ldoc in
+ Cinch
+
+Phase 0 in ldoc-design-cinch.org asks for three small programs, to find
+out whether Cinch is fast enough for ldoc before the design depends on
+it. Add them, together with C baselines for the first two, so that the
+results recorded in the next commit can be reproduced:
+
+  1) scan.cinch splits a generated 5 MB ldoc file into sections and
+     lines, and checks its UTF-8. var.cinch times parts of that loop.
+     scan-lines.cinch does the same scan with text/scan's string-lines,
+     the way a first Cinch program would, to show what that costs.
+
+  2) fsbench.cinch walks, reads, stats and writes a generated tree of
+     10k files with 1 to 8 threads.
+
+  3) tabs/ is synced tab selection, written in Cinch and compiled to
+     WebAssembly, with a small JavaScript host that owns the DOM.
+
+run.sh builds everything into a directory outside the repository and
+prints medians of 5 runs.
+
+Two Cinch problems shaped these programs. The prebuilt base artifact
+blocks inlining of the standard library and miscompiles calls into it,
+so run.sh builds with CINCH_BASE_ARTIFACT=0. And the standard library
+currently does not build for wasm32, because effect/fs needs a
+sys-rename that prim/sys/portable lacks, so run.sh builds the tabs
+against a copy of the standard library with a stub. Both are reported
+to the session that owns ~/prog/cinch.
+
+The programs read their arguments by hand rather than with cinch/cli.
+We tried cinch/cli, but importing it makes the byte loops 12 times
+slower, and it can't dispatch to a command that runs tasks.
+
+The programs are plain files rather than tangled from a document,
+because they are throwaway measurements and not part of ldoc. So also
+exclude experiments/ from lint in Lilac.toml.
+
+Co-Authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Lilac.toml                           |   3 +-
+ experiments/phase0/fsbench.c         | 141 ++++++++++++++++++
+ experiments/phase0/fsbench.cinch     | 211 +++++++++++++++++++++++++++
+ experiments/phase0/gen-ldoc.py       |  81 ++++++++++
+ experiments/phase0/gen-tree.py       |  18 +++
+ experiments/phase0/ref-scan.py       |  12 ++
+ experiments/phase0/run.sh            |  83 +++++++++++
+ experiments/phase0/scan-lines.cinch  |  74 ++++++++++
+ experiments/phase0/scan.c            |  99 +++++++++++++
+ experiments/phase0/scan.cinch        |  98 +++++++++++++
+ experiments/phase0/tabs/page.html.in |  37 +++++
+ experiments/phase0/tabs/tabs.cinch   |  69 +++++++++
+ experiments/phase0/tabs/tabs.mjs     |  52 +++++++
+ experiments/phase0/tabs/test.mjs     |  79 ++++++++++
+ experiments/phase0/var.cinch         |  72 +++++++++
+ index.org                            |   8 +-
+ 16 files changed, 1135 insertions(+), 2 deletions(-)
+ create mode 100644 experiments/phase0/fsbench.c
+ create mode 100644 experiments/phase0/fsbench.cinch
+ create mode 100644 experiments/phase0/gen-ldoc.py
+ create mode 100644 experiments/phase0/gen-tree.py
+ create mode 100644 experiments/phase0/ref-scan.py
+ create mode 100755 experiments/phase0/run.sh
+ create mode 100644 experiments/phase0/scan-lines.cinch
+ create mode 100644 experiments/phase0/scan.c
+ create mode 100644 experiments/phase0/scan.cinch
+ create mode 100644 experiments/phase0/tabs/page.html.in
+ create mode 100644 experiments/phase0/tabs/tabs.cinch
+ create mode 100644 experiments/phase0/tabs/tabs.mjs
+ create mode 100644 experiments/phase0/tabs/test.mjs
+ create mode 100644 experiments/phase0/var.cinch
+
+diff --git a/Lilac.toml b/Lilac.toml
+index 4682bbb..a9b1fa2 100644
+--- a/Lilac.toml
++++ b/Lilac.toml
+@@ -6,7 +6,8 @@ version = "1.2.3"
+ nonTangledPathspecs = [
+     ":(exclude,top).gitmodules",
+     ":(exclude,top)LICENSE",
+     ":(exclude,top)*.org",
+     ":(exclude,top)*.html",
+-    ":(exclude,top)site"
++    ":(exclude,top)site",
++    ":(exclude,top)experiments"
+ ]
+diff --git a/experiments/phase0/fsbench.c b/experiments/phase0/fsbench.c
+new file mode 100644
+index 0000000..da57edb
+--- /dev/null
++++ b/experiments/phase0/fsbench.c
+@@ -0,0 +1,141 @@
++// Baseline for experiment 2: the same steps as fsbench.cinch, in C.
++// Usage: fsbench-c ROOT THREADS
++#define _GNU_SOURCE
++#include <dirent.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++static uint64_t now(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000000000u + ts.tv_nsec;
++}
++
++static char **paths;
++static size_t npaths, cap;
++static char **bufs;
++static size_t *lens;
++static const char *root;
++
++// Pre-order walk with sorted entries, like effect/find.
++static int cmp(const void *a, const void *b) {
++  return strcmp(*(char *const *)a, *(char *const *)b);
++}
++static void walk(const char *dir) {
++  DIR *d = opendir(dir);
++  if (!d) return;
++  char **names = NULL;
++  size_t n = 0, c = 0;
++  struct dirent *e;
++  while ((e = readdir(d))) {
++    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
++    if (n == c) names = realloc(names, (c = c ? 2 * c : 64) * sizeof *names);
++    names[n++] = strdup(e->d_name);
++  }
++  closedir(d);
++  qsort(names, n, sizeof *names, cmp);
++  for (size_t i = 0; i < n; i++) {
++    char *p;
++    if (asprintf(&p, "%s/%s", dir, names[i]) < 0) exit(9);
++    struct stat st;
++    if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
++      walk(p);
++      free(p);
++    } else {
++      if (npaths == cap) paths = realloc(paths, (cap = cap ? 2 * cap : 1024) * sizeof *paths);
++      paths[npaths++] = p;
++    }
++    free(names[i]);
++  }
++  free(names);
++}
++
++struct job { size_t k, nthreads; long acc; };
++
++static void *do_read(void *arg) {
++  struct job *j = arg;
++  for (size_t i = j->k; i < npaths; i += j->nthreads) {
++    struct stat st;
++    if (stat(paths[i], &st)) exit(5);
++    int fd = open(paths[i], O_RDONLY);
++    if (fd < 0) exit(5);
++    bufs[i] = malloc(st.st_size);
++    lens[i] = read(fd, bufs[i], st.st_size);
++    close(fd);
++    j->acc += lens[i];
++  }
++  return NULL;
++}
++
++static void *do_stat(void *arg) {
++  struct job *j = arg;
++  for (size_t i = j->k; i < npaths; i += j->nthreads) {
++    struct stat st;
++    if (stat(paths[i], &st)) exit(6);
++    j->acc += st.st_mtim.tv_nsec & 1;
++  }
++  return NULL;
++}
++
++static void *do_write(void *arg) {
++  struct job *j = arg;
++  char dst[4096], tmp[4096];
++  for (size_t i = j->k; i < npaths; i += j->nthreads) {
++    // src/dNN/fNNNNN.ldoc -> out/dNN/fNNNNN.html
++    const char *rel = paths[i] + strlen(root) + 5;  // skip "ROOT/src/"
++    snprintf(dst, sizeof dst, "%s/out/%.3s/%.6s.html", root, rel, rel + 4);
++    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
++    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd < 0) exit(7);
++    if (write(fd, bufs[i], lens[i]) != (ssize_t)lens[i]) exit(7);
++    close(fd);
++    if (rename(tmp, dst)) exit(7);
++    j->acc++;
++  }
++  return NULL;
++}
++
++static long run(void *(*f)(void *), size_t nthreads) {
++  pthread_t th[64];
++  struct job jobs[64];
++  long acc = 0;
++  for (size_t k = 0; k < nthreads; k++) {
++    jobs[k] = (struct job){k, nthreads, 0};
++    pthread_create(&th[k], NULL, f, &jobs[k]);
++  }
++  for (size_t k = 0; k < nthreads; k++) {
++    pthread_join(th[k], NULL);
++    acc += jobs[k].acc;
++  }
++  return acc;
++}
++
++int main(int argc, char **argv) {
++  if (argc != 3) return 1;
++  root = argv[1];
++  size_t nthreads = atoi(argv[2]);
++  char src[4096];
++  snprintf(src, sizeof src, "%s/src", root);
++  uint64_t t0 = now();
++  walk(src);
++  uint64_t t1 = now();
++  bufs = calloc(npaths, sizeof *bufs);
++  lens = calloc(npaths, sizeof *lens);
++  uint64_t t2 = now();
++  long total = run(do_read, nthreads);
++  uint64_t t3 = now();
++  long odd = run(do_stat, nthreads);
++  uint64_t t4 = now();
++  long written = run(do_write, nthreads);
++  uint64_t t5 = now();
++  printf("tasks %zu files %zu bytes %ld written %ld walk_ns %lu read_ns %lu stat_ns %lu write_ns %lu odd %ld\n",
++         nthreads, npaths, total, written, t1 - t0, t3 - t2, t4 - t3, t5 - t4, odd);
++  return 0;
++}
+diff --git a/experiments/phase0/fsbench.cinch b/experiments/phase0/fsbench.cinch
+new file mode 100644
+index 0000000..43033b3
+--- /dev/null
++++ b/experiments/phase0/fsbench.cinch
+@@ -0,0 +1,211 @@
++-- Phase 0, experiment 2: filesystem costs, with 1 to N threads.
++--
++-- Usage: fsbench ROOT TASKS
++-- ROOT holds src/dNN/*.ldoc (the inputs) and out/dNN/ (for writes).
++-- Run with CINCH_THREADS=TASKS. Prints one line of timings in ns.
++
++import data/bytes
++import data/list
++import data/machine
++import data/path
++import effect/clock
++import effect/concurrent
++import effect/file
++import effect/find (find-files)
++import effect/fs
++import effect/process
++import prim/sys (sys-rename)
++
++-- Deal the paths round-robin into k lists.
++deal: Nat -> List a -> List (List a)
++deal k xs = deal-go xs (replicate k Nil) Nil
++
++#[diverges]
++deal-go: List a -> List (List a) -> List (List a) -> List (List a)
++deal-go xs todo done = case xs of
++  Nil -> append-lists (reverse done) todo
++  Cons x rest -> case todo of
++    Nil -> deal-go xs (reverse done) Nil
++    Cons bucket more -> deal-go rest more (Cons (Cons x bucket) done)
++
++append-lists: List a -> List a -> List a
++append-lists a b = case a of
++  Nil -> b
++  Cons x rest -> Cons x (append-lists rest b)
++
++-- Read one file: its size from stat, then one read of that size. This
++-- avoids fs-read, whose internal loop a spawned task may not run.
++read-one: Path -> [IO] Result FsError Bytes
++read-one p = case fs-stat p of
++  Err e -> Err e
++  Ok st -> case file-open p of
++    Err e -> Err e
++    Ok f -> case file-read f (file-stat-size st) of
++      Err e -> Err e
++      Ok b -> case file-close f of
++        Err e -> Err e
++        Ok _ -> Ok b
++
++-- Write one file, without fs-write's internal loop.
++write-one: Path -> Bytes -> [IO] Result FsError Unit
++write-one p b = case file-create p of
++  Err e -> Err e
++  Ok f -> case file-write f b of
++    Err e -> Err e
++    Ok _ -> file-close f
++
++-- Read every file of one list; return the files and the byte count.
++#[diverges]
++read-chunk: List Path -> List (Path, Bytes) -> I64 -> [IO, Cancel r] Result FsError (List (Path, Bytes), I64)
++read-chunk ps acc total = case ps of
++  Nil -> Ok (acc, total)
++  Cons p rest -> do
++    stop <- poll-cancel ()
++    case stop of
++      True -> Err IoError
++      False -> case read-one p of
++        Err e -> Err e
++        Ok b -> read-chunk rest (Cons (p, b) acc) (wrapping-add-i64 total (bytes-len-i64 b))
++
++par-read: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError (List (List (Path, Bytes)), I64)
++par-read cs = case cs of
++  Nil -> Ok (Nil, 0)
++  Cons c rest -> case withScope (\s -> do
++      h1 <- spawn s (read-chunk c Nil 0)
++      h2 <- spawn s (par-read rest)
++      joinAllOrCancel s h1 h2) of
++    Err e -> Err e
++    Ok ((files, n), (more, m)) -> Ok (Cons files more, wrapping-add-i64 n m)
++
++-- Stat every file of one list: size and modification time.
++#[diverges]
++stat-chunk: List Path -> I64 -> [IO, Cancel r] Result FsError I64
++stat-chunk ps acc = case ps of
++  Nil -> Ok acc
++  Cons p rest -> do
++    stop <- poll-cancel ()
++    case stop of
++      True -> Err IoError
++      False -> case fs-stat p of
++        Err e -> Err e
++        Ok st -> stat-chunk rest (wrapping-add-i64 acc (bit-and-i64 (file-stat-mtime-ns st) 1))
++
++par-stat: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError I64
++par-stat cs = case cs of
++  Nil -> Ok 0
++  Cons c rest -> case withScope (\s -> do
++      h1 <- spawn s (stat-chunk c 0)
++      h2 <- spawn s (par-stat rest)
++      joinAllOrCancel s h1 h2) of
++    Err e -> Err e
++    Ok (n, m) -> Ok (wrapping-add-i64 n m)
++
++-- src/dNN/fNNNNN.ldoc -> out/dNN/fNNNNN.html
++out-path: Path -> Path -> Path
++out-path root p =
++  let dir = path-basename (path-from-string (path-dirname p)) in
++  path-join root (path-from-string (string-concat-all ["out/", dir, "/", path-stem p, ".html"]))
++
++-- Pair every file with its output path and temporary path (not timed).
++plan-writes: Path -> List (Path, Bytes) -> List (Path, Path, Nat) -> List (Path, Path, Nat)
++plan-writes root ps acc = case ps of
++  Nil -> acc
++  Cons (p, b) rest ->
++    let dst = out-path root p in
++    plan-writes root rest (Cons (dst, path-from-string (string-concat (path-to-string dst) ".tmp"), bytes-len b) acc)
++
++plan-all: Path -> List (List (Path, Bytes)) -> List (List (Path, Path, Nat))
++plan-all root cs = case cs of
++  Nil -> Nil
++  Cons c rest -> Cons (plan-writes root c Nil) (plan-all root rest)
++
++-- Write every file of one list through a temporary file and a rename.
++#[diverges]
++write-chunk: List (Path, Path, Nat) -> I64 -> [IO, Cancel r] Result FsError I64
++write-chunk ps n = case ps of
++  Nil -> Ok n
++  Cons (dst, tmp, size) rest -> do
++    stop <- poll-cancel ()
++    case stop of
++      True -> Err IoError
++      False -> case write-one tmp (bytes-new size) of
++        Err e -> Err e
++        Ok _ -> case sys-rename (path-to-string tmp) (path-to-string dst) of
++          Err _ -> Err IoError
++          Ok _ -> write-chunk rest (wrapping-add-i64 n 1)
++
++par-write: List (List (Path, Path, Nat)) %1 -> [Async r, IO, Cancel r] Result FsError I64
++par-write cs = case cs of
++  Nil -> Ok 0
++  Cons c rest -> case withScope (\s -> do
++      h1 <- spawn s (write-chunk c 0)
++      h2 <- spawn s (par-write rest)
++      joinAllOrCancel s h1 h2) of
++    Err e -> Err e
++    Ok (n, m) -> Ok (wrapping-add-i64 n m)
++
++u64-str: U64 -> String
++u64-str w = case checked-u64-to-i64 w of
++  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
++  None -> "?"
++
++i64-str: I64 -> String
++i64-str i = int-to-string (int-from-i64 i)
++
++say: String -> [IO] Unit
++say s = ioWrite (string-to-bytes s)
++
++parse-nat: String -> Nat
++parse-nat s =
++  if s == "2" then 2 else if s == "4" then 4 else if s == "6" then 6
++  else if s == "8" then 8 else if s == "12" then 12 else 1
++
++run: Path -> Nat -> [Async r, IO, Cancel r] Int
++run root tasks = do
++  t0 <- clock-monotonic-ns
++  case find-files (path-join root (path-from-string "src")) of
++    Err _ -> 4
++    Ok paths -> do
++      t1 <- clock-monotonic-ns
++      let pre-chunks = deal tasks paths
++      tp0 <- clock-monotonic-ns
++      pre <- par-stat pre-chunks
++      tp1 <- clock-monotonic-ns
++      let chunks = deal tasks paths
++      t2 <- clock-monotonic-ns
++      case par-read chunks of
++        Err _ -> 5
++        Ok (files, total) -> do
++          t3 <- clock-monotonic-ns
++          let stat-chunks = deal tasks paths
++          t3b <- clock-monotonic-ns
++          case par-stat stat-chunks of
++            Err _ -> 6
++            Ok odd -> do
++              t4a <- clock-monotonic-ns
++              let plan = plan-all root files
++              t4 <- clock-monotonic-ns
++              case par-write plan of
++                Err _ -> 7
++                Ok written -> do
++                  t5 <- clock-monotonic-ns
++                  _ <- say (string-concat-all [
++                    "tasks ", nat-to-string tasks,
++                    " files ", nat-to-string (list-length paths),
++                    " bytes ", i64-str total,
++                    " written ", i64-str written,
++                    " walk_ns ", u64-str (wrapping-sub-u64 t1 t0),
++                    " stat_before_read_ns ", u64-str (wrapping-sub-u64 tp1 tp0),
++                    " read_ns ", u64-str (wrapping-sub-u64 t3 t2),
++                    " stat_ns ", u64-str (wrapping-sub-u64 t4a t3b),
++                    " plan_ns ", u64-str (wrapping-sub-u64 t4 t4a),
++                    " write_ns ", u64-str (wrapping-sub-u64 t5 t4),
++                    " odd ", i64-str odd, "\n"])
++                  0
++
++main: [Async r, IO, Cancel r] Int
++main = case process-args of
++  Err _ -> 2
++  Ok args -> case args of
++    Cons root (Cons tasks Nil) -> run (path-from-string root) (parse-nat tasks)
++    _ -> 1
+diff --git a/experiments/phase0/gen-ldoc.py b/experiments/phase0/gen-ldoc.py
+new file mode 100644
+index 0000000..fc14ff5
+--- /dev/null
++++ b/experiments/phase0/gen-ldoc.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++"""Generate a deterministic ldoc-shaped file of about N bytes.
++
++Usage: gen-ldoc.py OUT [BYTES]
++
++The mix: headings every few dozen lines, paragraphs of wrapped prose with
++some non-ASCII words, list items, and code chunks (.code ... .end) that
++sometimes contain lines starting with '=' (which must not count as
++headings).
++"""
++import random
++import sys
++
++WORDS = ("the a of to in is that we for on with as it by this be are from "
++         "parser section chunk tangle weave heading block link file name "
++         "build cache output input source line byte scan table figure "
++         "document environment verbatim directive list item paragraph").split()
++UNICODE = ["café", "naïve", "über", "日本語", "Ωmega", "—", "π", "résumé"]
++
++
++def sentence(r):
++    n = r.randint(6, 16)
++    ws = []
++    for _ in range(n):
++        ws.append(r.choice(UNICODE) if r.random() < 0.02 else r.choice(WORDS))
++    return " ".join(ws).capitalize() + "."
++
++
++def wrap(text, width, indent=""):
++    lines, cur = [], indent
++    for w in text.split():
++        if len(cur) + len(w) + 1 > width and cur.strip():
++            lines.append(cur)
++            cur = indent
++        cur += (w if cur == indent else " " + w)
++    if cur.strip():
++        lines.append(cur)
++    return lines
++
++
++def code_chunk(r, n):
++    out = [".code rust", " [name f%d]" % n]
++    for i in range(r.randint(5, 40)):
++        if r.random() < 0.03:
++            out.append("== not a heading %d" % i)
++        else:
++            out.append("    " * r.randint(0, 3) +
++                       "let x%d = compute(%d, \"%s\");" % (i, i, r.choice(WORDS)))
++    out.append(".end")
++    return out
++
++
++def main():
++    out = sys.argv[1]
++    target = int(sys.argv[2]) if len(sys.argv) > 2 else 5 * 1024 * 1024
++    r = random.Random(42)
++    lines = ["= Generated document", ".id 3fK9aLm2QxZ8vR1tB7nYc0", ""]
++    size, n = 0, 0
++    while size < target:
++        n += 1
++        block = []
++        if n % 12 == 0:
++            block = ["=" * r.randint(2, 4) + " Section %d" % n,
++                     ".id %022d" % n]
++        elif r.random() < 0.25:
++            block = code_chunk(r, n)
++        elif r.random() < 0.2:
++            block = wrap(" ".join(sentence(r) for _ in range(2)), 76, "  ")
++            block[0] = "  - " + block[0][2:]
++            block = [block[0]] + ["    " + l[2:] for l in block[1:]]
++        else:
++            block = wrap(" ".join(sentence(r) for _ in range(r.randint(2, 6))), 76)
++        block.append("")
++        for l in block:
++            size += len(l.encode()) + 1
++        lines.extend(block)
++    with open(out, "w", encoding="utf-8") as f:
++        f.write("\n".join(lines))
++
++
++main()
+diff --git a/experiments/phase0/gen-tree.py b/experiments/phase0/gen-tree.py
+new file mode 100644
+index 0000000..28e699d
+--- /dev/null
++++ b/experiments/phase0/gen-tree.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++"""Make DIR/src/dNN/fNNNNN.ldoc: N files, log-normal sizes, ~50 MB total.
++Also make DIR/out/dNN/ for the write test."""
++import os, random, sys
++root, n = sys.argv[1], int(sys.argv[2])
++r = random.Random(7)
++src = open(sys.argv[3], 'rb').read()   # text to cut files from
++sizes = [max(200, int(r.lognormvariate(8.2, 0.9))) for _ in range(n)]
++scale = 50 * 1024 * 1024 / sum(sizes)
++total = 0
++for i, s in enumerate(sizes):
++    s = int(s * scale); d = os.path.join(root, 'src', 'd%02d' % (i % 100))
++    os.makedirs(d, exist_ok=True)
++    off = r.randrange(0, len(src) - s)
++    with open(os.path.join(d, 'f%05d.ldoc' % i), 'wb') as f: f.write(src[off:off + s])
++    total += s
++for k in range(100): os.makedirs(os.path.join(root, 'out', 'd%02d' % k), exist_ok=True)
++print('files', n, 'bytes', total, 'min', int(min(sizes)*scale), 'max', int(max(sizes)*scale))
+diff --git a/experiments/phase0/ref-scan.py b/experiments/phase0/ref-scan.py
+new file mode 100644
+index 0000000..a5b39dd
+--- /dev/null
++++ b/experiments/phase0/ref-scan.py
+@@ -0,0 +1,12 @@
++import sys
++data = open(sys.argv[1], 'rb').read()
++verb = False; lines = 0; secs = 0; s = 0; pos = 0; n = len(data)
++while pos < n:
++    nl = data.find(b'\n', pos); eol = n if nl < 0 else nl
++    line = data[pos:eol]; lines += 1
++    if verb:
++        if line.startswith(b'.end'): verb = False
++    elif line.startswith(b'='): secs += 1; s += pos
++    elif line.startswith(b'.code') or line.startswith(b'.math'): verb = True
++    pos = eol + 1
++print('lines', lines, 'sections', secs, 'checksum', s)
+diff --git a/experiments/phase0/run.sh b/experiments/phase0/run.sh
+new file mode 100755
+index 0000000..6286a32
+--- /dev/null
++++ b/experiments/phase0/run.sh
+@@ -0,0 +1,83 @@
++#!/usr/bin/env bash
++# Phase 0 in Cinch: build and run the three experiments.
++#
++# Usage: experiments/phase0/run.sh OUT
++#
++# OUT is a scratch directory outside the repository. It receives the
++# generated inputs (a 5 MB ldoc file, a 10k-file tree), the binaries, and
++# the wasm page. Run it from the repository root, inside its direnv
++# environment, which supplies cinch, clang and wasm-ld. Node comes from
++# nixpkgs. The results are recorded in ldoc-design-cinch.org.
++set -euo pipefail
++
++src="$(cd "$(dirname "$0")" && pwd)"
++out="${1:?usage: run.sh OUT}"
++mkdir -p "$out"
++# cinch writes build/ next to each source file, so build from a copy.
++here="$out/src"
++rm -rf "$here"
++cp -r "$src" "$here"
++cinch_root="$HOME/prog/cinch"
++
++# The prebuilt base artifact blocks inlining of the standard library and
++# triggers a codegen bug, so build the standard library into each program.
++export CINCH_BASE_ARTIFACT=0
++
++echo "== inputs"
++[ -f "$out/in5.ldoc" ] || python3 -I "$here/gen-ldoc.py" "$out/in5.ldoc"
++[ -d "$out/tree/src" ] || python3 -I "$here/gen-tree.py" "$out/tree" 10000 "$out/in5.ldoc"
++python3 -I "$here/ref-scan.py" "$out/in5.ldoc"
++
++echo "== builds"
++for p in scan scan-lines var fsbench; do
++  cinch build --opt-level 3 "$here/$p.cinch" -o "$out/$p"
++done
++clang -O3 -o "$out/scan-c" "$here/scan.c"
++clang -O2 -pthread -o "$out/fsbench-c" "$here/fsbench.c"
++
++median() {  # median of 5 runs after 1 warmup, for each "key value" field
++  "$@" > /dev/null
++  for i in 1 2 3 4 5; do "$@" | tr '\n' ' '; echo; done | python3 -I -c '
++import sys, statistics
++runs = [l.split() for l in sys.stdin]
++keys = [k for k in runs[0][0::2] if k.endswith("_ns")]
++print(" ".join(f"{k[:-3]} {statistics.median(int(dict(zip(r[0::2], r[1::2]))[k]) for r in runs) / 1e6:.2f}ms" for k in keys))'
++}
++
++echo "== experiment 1: scan 5 MB on one thread"
++echo "C:     $(median "$out/scan-c" "$out/in5.ldoc" 20)"
++echo "Cinch: $(median "$out/scan" "$out/in5.ldoc" 20)"
++echo "Cinch with text/scan: $(median "$out/scan-lines" "$out/in5.ldoc" 20)"
++echo "Cinch loop variants: $(median "$out/var" "$out/in5.ldoc")"
++
++echo "== experiment 2: 10k files"
++for t in 1 2 4 8; do
++  echo "C     t=$t: $(median "$out/fsbench-c" "$out/tree" $t)"
++  echo "Cinch t=$t: $(CINCH_THREADS=$t median "$out/fsbench" "$out/tree" $t)"
++done
++
++echo "== experiment 3: tabs in the browser"
++# The current standard library doesn't build for wasm32: effect/fs needs
++# sys-rename, which prim/sys/portable lacks. Build against a copy with a
++# stub that always fails (the experiment never renames anything).
++rm -rf "$out/stdlib-wasm"
++cp -r "$cinch_root/packages/stdlib" "$out/stdlib-wasm"
++portable="$out/stdlib-wasm/prim/sys/portable.cinch"
++sed -i 's/^export sys-lseek, sys-seek-set, sys-seek-end$/&, sys-rename/' "$portable"
++printf '\nsys-rename: String -> String -> [IO] Result SysError Unit\nsys-rename old new = Err SysIoError\n' >> "$portable"
++cargo build --locked --release --quiet --target wasm32-unknown-unknown \
++  --manifest-path "$cinch_root/seed/runtime/Cargo.toml" --target-dir "$out/rt-wasm"
++mkdir -p "$out/tabs"
++CINCH_STDLIB="$out/stdlib-wasm" cinch emit-ir --target wasm32-unknown-unknown \
++  "$here/tabs/tabs.cinch" -o "$out/tabs/tabs.ll"
++# Nix's clang wrapper adds hardening flags that wasm32 rejects.
++NIX_HARDENING_ENABLE= clang --target=wasm32-unknown-unknown -O2 -c \
++  "$out/tabs/tabs.ll" -o "$out/tabs/tabs.o" 2>/dev/null
++wasm-ld --no-entry --export-memory --allow-undefined --strip-all --gc-sections \
++  --export=tabs_init --export=tabs_click "$out/tabs/tabs.o" \
++  "$out/rt-wasm/wasm32-unknown-unknown/release/libcinchruntime.a" -o "$out/tabs/tabs.wasm"
++echo "tabs.wasm: $(wc -c < "$out/tabs/tabs.wasm") bytes, $(gzip -9 -c "$out/tabs/tabs.wasm" | wc -c) gzipped"
++cp "$here/tabs/tabs.mjs" "$here/tabs/test.mjs" "$out/tabs/"
++sed "s|@WASM_BASE64@|$(base64 -w0 "$out/tabs/tabs.wasm")|" "$here/tabs/page.html.in" > "$out/tabs/index.html"
++nix shell nixpkgs#nodejs -c node "$out/tabs/test.mjs"
++echo "To see the page: serve $out/tabs over HTTP and open index.html."
+diff --git a/experiments/phase0/scan-lines.cinch b/experiments/phase0/scan-lines.cinch
+new file mode 100644
+index 0000000..95b9ffb
+--- /dev/null
++++ b/experiments/phase0/scan-lines.cinch
+@@ -0,0 +1,74 @@
++-- Phase 0, experiment 1, written the idiomatic way: the same scan as
++-- scan.cinch, but with text/scan's string-lines and string-starts-with
++-- instead of a hand-written loop over byte offsets. string-lines copies
++-- every line into a new String, which scan.cinch avoids.
++--
++-- Usage: scan-lines FILE ROUNDS
++
++import data/bytes
++import data/machine
++import data/path
++import effect/clock
++import effect/fs
++import effect/process
++import text/scan (string-lines, string-starts-with)
++
++data Scan = { lines: I64, sections: I64 }
++
++scan-from: List String -> Bool -> I64 -> I64 -> Scan
++scan-from ls verb lines sections = case ls of
++  Nil -> Scan { lines = lines, sections = sections }
++  Cons l rest ->
++    let n = wrapping-add-i64 lines 1 in
++    if verb then scan-from rest (not (string-starts-with ".end" l)) n sections
++    else if string-starts-with "=" l then scan-from rest False n (wrapping-add-i64 sections 1)
++    else if string-starts-with ".code" l || string-starts-with ".math" l then scan-from rest True n sections
++    else scan-from rest False n sections
++
++scan: String -> Scan
++scan s = scan-from (string-lines s) False 0 0
++
++u64-str: U64 -> String
++u64-str w = case checked-u64-to-i64 w of
++  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
++  None -> "?"
++
++i64-str: I64 -> String
++i64-str i = int-to-string (int-from-i64 i)
++
++min-u64: U64 -> U64 -> U64
++min-u64 a b = if lt-u64 a b then a else b
++
++-- Best of 20 timings. The decode from Bytes to String is timed
++-- separately: it validates UTF-8 and copies the file.
++#[diverges]
++bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
++bench bs rounds best-d best-s last =
++  if rounds == 0 then (best-d, best-s, last)
++  else do
++    t0 <- clock-monotonic-ns
++    case string-from-bytes bs of
++      None -> (best-d, best-s, last)
++      Some s -> do
++        t1 <- clock-monotonic-ns
++        let r = scan s
++        t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
++        bench bs (rounds - 1) (min-u64 best-d (wrapping-sub-u64 t1 t0)) (min-u64 best-s (wrapping-sub-u64 t2 t1)) r
++
++say: String -> [IO] Unit
++say s = ioWrite (string-to-bytes s)
++
++main: [IO r] Int
++main = case process-args of
++  Err _ -> 2
++  Ok args -> case args of
++    Cons file (Cons _ Nil) -> case fs-read (path-from-string file) of
++      Err _ -> 3
++      Ok bs -> do
++        let big = 18446744073709551615
++            empty = Scan { lines = 0, sections = 0 }
++        (d, s, r) <- bench bs 20 big big empty
++        _ <- say (string-concat-all ["decode_ns ", u64-str d, " scan_lines_ns ", u64-str s, "\n"])
++        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, "\n"])
++        0
++    _ -> 1
+diff --git a/experiments/phase0/scan.c b/experiments/phase0/scan.c
+new file mode 100644
+index 0000000..824062f
+--- /dev/null
++++ b/experiments/phase0/scan.c
+@@ -0,0 +1,99 @@
++// Baseline for experiment 1: the same scan as scan.cinch, in C.
++// Usage: scan-c FILE ROUNDS
++#define _GNU_SOURCE
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++static uint64_t now(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000000000u + ts.tv_nsec;
++}
++
++// A plain scalar validator with an 8-byte ASCII fast path, comparable to
++// the shape of Cinch's scalar fallback (not a SIMD validator).
++static int utf8_valid(const unsigned char *s, size_t n) {
++  size_t i = 0;
++  while (i < n) {
++    if (i + 8 <= n) {
++      uint64_t w;
++      memcpy(&w, s + i, 8);
++      if ((w & 0x8080808080808080ull) == 0) { i += 8; continue; }
++    }
++    unsigned c = s[i];
++    if (c < 0x80) { i++; continue; }
++    size_t len; unsigned min;
++    if ((c & 0xE0) == 0xC0) { len = 2; min = 0x80; c &= 0x1F; }
++    else if ((c & 0xF0) == 0xE0) { len = 3; min = 0x800; c &= 0x0F; }
++    else if ((c & 0xF8) == 0xF0) { len = 4; min = 0x10000; c &= 0x07; }
++    else return 0;
++    if (i + len > n) return 0;
++    for (size_t k = 1; k < len; k++) {
++      if ((s[i + k] & 0xC0) != 0x80) return 0;
++      c = (c << 6) | (s[i + k] & 0x3F);
++    }
++    if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return 0;
++    i += len;
++  }
++  return 1;
++}
++
++struct scan { long lines, sections, checksum; };
++
++static int starts(const char *p, const char *eol, const char *lit) {
++  size_t n = strlen(lit);
++  return (size_t)(eol - p) >= n && memcmp(p, lit, n) == 0;
++}
++
++static struct scan scan(const char *s, size_t n) {
++  struct scan r = {0, 0, 0};
++  int verb = 0;
++  const char *p = s, *end = s + n;
++  while (p < end) {
++    const char *nl = memchr(p, '\n', end - p);
++    const char *eol = nl ? nl : end;
++    r.lines++;
++    if (verb) {
++      if (*p == '.' && starts(p, eol, ".end")) verb = 0;
++    } else if (*p == '=') {
++      r.sections++;
++      r.checksum += p - s;
++    } else if (*p == '.' && (starts(p, eol, ".code") || starts(p, eol, ".math"))) {
++      verb = 1;
++    }
++    p = eol + 1;
++  }
++  return r;
++}
++
++int main(int argc, char **argv) {
++  if (argc != 3) return 1;
++  FILE *f = fopen(argv[1], "rb");
++  if (!f) return 3;
++  fseek(f, 0, SEEK_END);
++  long n = ftell(f);
++  fseek(f, 0, SEEK_SET);
++  char *buf = malloc(n);
++  if (fread(buf, 1, n, f) != (size_t)n) return 3;
++  fclose(f);
++  int rounds = atoi(argv[2]);
++  uint64_t best_v = UINT64_MAX, best_s = UINT64_MAX;
++  struct scan r = {0, 0, 0};
++  int ok = 0;
++  for (int i = 0; i < rounds; i++) {
++    uint64_t t0 = now();
++    ok = utf8_valid((unsigned char *)buf, n);
++    uint64_t t1 = now();
++    r = scan(buf, n);
++    uint64_t t2 = now();
++    if (t1 - t0 < best_v) best_v = t1 - t0;
++    if (t2 - t1 < best_s) best_s = t2 - t1;
++  }
++  printf("bytes %ld valid %s\n", n, ok ? "yes" : "no");
++  printf("utf8_ns %lu scan_ns %lu\n", best_v, best_s);
++  printf("lines %ld sections %ld checksum %ld\n", r.lines, r.sections, r.checksum);
++  return 0;
++}
+diff --git a/experiments/phase0/scan.cinch b/experiments/phase0/scan.cinch
+new file mode 100644
+index 0000000..0e46932
+--- /dev/null
++++ b/experiments/phase0/scan.cinch
+@@ -0,0 +1,98 @@
++-- Phase 0, experiment 1: split an ldoc file into sections and lines.
++--
++-- Usage: scan FILE ROUNDS
++-- Prints the best time over ROUNDS for UTF-8 validation and for the
++-- section scan, and the counts that the scan found.
++
++import data/bytes
++import data/bytes/utf8
++import data/machine
++import data/path
++import effect/clock
++import effect/fs
++import effect/process
++
++data Scan = { lines: I64, sections: I64, checksum: I64 }
++
++-- The literals live in a record that "scan" builds, not in top-level
++-- constants. With the prebuilt base artifact, passing a top-level Bytes
++-- constant to a function twice is a use after free (a Cinch codegen bug,
++-- reported 2026-12-21). run.sh builds with CINCH_BASE_ARTIFACT=0, which
++-- avoids it, but the record keeps the program correct either way.
++data Lits = { code: Bytes, math: Bytes, end: Bytes }
++
++starts: Bytes -> I64 -> I64 -> Bytes -> Bool
++starts bs pos eol lit =
++  let n = bytes-len-i64 lit in
++  le-i64 n (wrapping-sub-i64 eol pos) && bytes-match-range bs pos lit 0 n
++
++-- One line per step. A line that starts with "=" outside a verbatim
++-- environment starts a section; ".code" and ".math" open one, ".end"
++-- closes it.
++#[diverges]
++scan-from: Lits -> Bytes -> I64 -> I64 -> Bool -> I64 -> I64 -> I64 -> Scan
++scan-from lits bs n pos verb lines sections sum =
++  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
++    let nl = bytes-find-byte-from bs pos n 10 in
++    let eol = if lt-i64 nl 0 then n else nl in
++    let next = wrapping-add-i64 eol 1 in
++    let lines2 = wrapping-add-i64 lines 1 in
++    let b0 = bytes-get-u8-at bs pos in
++    if verb then
++      if eq-u8 b0 46 && starts bs pos eol lits.end
++        then scan-from lits bs n next False lines2 sections sum
++        else scan-from lits bs n next True lines2 sections sum
++    else if eq-u8 b0 61
++      then scan-from lits bs n next False lines2 (wrapping-add-i64 sections 1) (wrapping-add-i64 sum pos)
++    else if eq-u8 b0 46 && (starts bs pos eol lits.code || starts bs pos eol lits.math)
++      then scan-from lits bs n next True lines2 sections sum
++    else scan-from lits bs n next False lines2 sections sum
++  else Scan { lines = lines, sections = sections, checksum = sum }
++
++scan: Bytes -> Scan
++scan bs = scan-from (Lits { code = string-to-bytes ".code", math = string-to-bytes ".math", end = string-to-bytes ".end" }) bs (bytes-len-i64 bs) 0 False 0 0 0
++
++u64-str: U64 -> String
++u64-str w = case checked-u64-to-i64 w of
++  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
++  None -> "?"
++
++i64-str: I64 -> String
++i64-str i = int-to-string (int-from-i64 i)
++
++min-u64: U64 -> U64 -> U64
++min-u64 a b = if lt-u64 a b then a else b
++
++-- Best of ROUNDS timings for validation and for the scan.
++#[diverges]
++bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
++bench bs rounds best-v best-s last =
++  if rounds == 0 then (best-v, best-s, last)
++  else do
++    t0 <- clock-monotonic-ns
++    let ok = utf8-valid bs
++    t1 <- if ok then clock-monotonic-ns else clock-monotonic-ns
++    let r = scan bs
++    t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
++    let v = wrapping-sub-u64 t1 t0
++        s = wrapping-sub-u64 t2 t1
++    bench bs (rounds - 1) (min-u64 best-v v) (min-u64 best-s s) r
++
++say: String -> [IO] Unit
++say s = ioWrite (string-to-bytes s)
++
++main: [IO r] Int
++main = case process-args of
++  Err _ -> 2
++  Ok args -> case args of
++    Cons file (Cons rounds-s Nil) -> case fs-read (path-from-string file) of
++      Err _ -> 3
++      Ok bs -> do
++        let rounds = 20
++            empty = Scan { lines = 0, sections = 0, checksum = 0 }
++        (v, s, r) <- bench bs rounds 18446744073709551615 18446744073709551615 empty
++        _ <- say (string-concat-all ["bytes ", nat-to-string (bytes-len bs), " valid ", if utf8-valid bs then "yes" else "no", "\n"])
++        _ <- say (string-concat-all ["utf8_ns ", u64-str v, " scan_ns ", u64-str s, "\n"])
++        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, " checksum ", i64-str r.checksum, "\n"])
++        0
++    _ -> 1
+diff --git a/experiments/phase0/tabs/page.html.in b/experiments/phase0/tabs/page.html.in
+new file mode 100644
+index 0000000..1c29cd7
+--- /dev/null
++++ b/experiments/phase0/tabs/page.html.in
+@@ -0,0 +1,37 @@
++<!doctype html>
++<meta charset="utf-8">
++<title>Phase 0: tabs in Cinch</title>
++<style>
++  body { font: 16px sans-serif; margin: 2em; }
++  .tabs { border: 1px solid #999; margin: 1em 0; padding: 0.5em; }
++  [role=tab][aria-selected=true] { background: #246; color: white; }
++  #status { font-weight: bold; }
++</style>
++<p id="status">loading</p>
++<div class="tabs">
++  <button role="tab" data-label="python" aria-controls="a0">python</button>
++  <button role="tab" data-label="rust" aria-controls="a1">rust</button>
++  <div role="tabpanel" id="a0">client = ldoc.Client()</div>
++  <div role="tabpanel" id="a1">let client = ldoc::Client::new();</div>
++</div>
++<div class="tabs">
++  <button role="tab" data-label="go" aria-controls="b0">go</button>
++  <button role="tab" data-label="rust" aria-controls="b1">rust</button>
++  <div role="tabpanel" id="b0">client := ldoc.NewClient()</div>
++  <div role="tabpanel" id="b1">ldoc::Client::new()?</div>
++</div>
++<script type="module">
++  import { attachTabs } from './tabs.mjs';
++  const status = document.getElementById('status');
++  try {
++    const bytes = Uint8Array.from(atob('@WASM_BASE64@'), (c) => c.charCodeAt(0));
++    localStorage.removeItem('ldoc-tab-label');
++    attachTabs(document, bytes, localStorage);
++    // Click "rust" in the first group; the second group should follow.
++    document.querySelector('[aria-controls=a1]').click();
++    const sel = [...document.querySelectorAll('[aria-selected=true]')].map((t) => t.dataset.label);
++    status.textContent = 'selected: ' + sel.join(', ') + '; stored: ' + localStorage.getItem('ldoc-tab-label');
++  } catch (e) {
++    status.textContent = 'error: ' + e;
++  }
++</script>
+diff --git a/experiments/phase0/tabs/tabs.cinch b/experiments/phase0/tabs/tabs.cinch
+new file mode 100644
+index 0000000..8bffb72
+--- /dev/null
++++ b/experiments/phase0/tabs/tabs.cinch
+@@ -0,0 +1,69 @@
++-- Phase 0, experiment 3: synced tab selection, as ldoc's pages need it.
++--
++-- Clicking a tab selects it in its own group, and selects the tab with
++-- the same label in every other group on the page that has one. The
++-- choice is remembered for later pages. The host (tabs.mjs) owns the
++-- DOM and the storage. It hands out small integers for groups, tabs
++-- and labels, so only integers cross the boundary.
++
++import data/machine
++
++foreign import ccall "dom_group_count" dom-group-count: Unit -> [Foreign, IO] I32
++foreign import ccall "dom_tab_count" dom-tab-count: I32 -> [Foreign, IO] I32
++foreign import ccall "dom_tab_label" dom-tab-label: I32 -> I32 -> [Foreign, IO] I32
++foreign import ccall "dom_set_selected" dom-set-selected: I32 -> I32 -> I32 -> [Foreign, IO] Unit
++foreign import ccall "store_get_label" store-get-label: Unit -> [Foreign, IO] I32
++foreign import ccall "store_set_label" store-set-label: I32 -> [Foreign, IO] Unit
++
++inc: I32 -> I32
++inc i = wrapping-add-i32 i 1
++
++-- The index of the tab with this label in group g, or -1.
++#[diverges]
++find-label: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] I32
++find-label g label t n =
++  if lt-i32 t n then do
++    l <- dom-tab-label g t
++    if eq-i32 l label then t else find-label g label (inc t) n
++  else -1
++
++-- Mark tab `sel` selected in group g, and every other tab not selected.
++#[diverges]
++select-in: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
++select-in g sel t n =
++  if lt-i32 t n then do
++    _ <- dom-set-selected g t (if eq-i32 t sel then 1 else 0)
++    select-in g sel (inc t) n
++  else ()
++
++-- In every group that has the label, select it. A group without it
++-- keeps its selection, or gets its first tab if `fallback` is set.
++#[diverges]
++sync-groups: I32 -> Bool -> I32 -> I32 -> [Foreign, IO] Unit
++sync-groups label fallback g groups =
++  if lt-i32 g groups then do
++    n <- dom-tab-count g
++    t <- find-label g label 0 n
++    _ <- if le-i32 0 t then select-in g t 0 n
++         else if fallback then select-in g 0 0 n
++         else ()
++    sync-groups label fallback (inc g) groups
++  else ()
++
++-- On load: apply the remembered label, else select each group's first tab.
++tabs-init: Unit -> [Foreign, IO] Unit
++tabs-init _ = do
++  groups <- dom-group-count ()
++  label <- store-get-label ()
++  sync-groups label True 0 groups
++
++-- On a click on tab t of group g.
++tabs-click: I32 -> I32 -> [Foreign, IO] Unit
++tabs-click g t = do
++  label <- dom-tab-label g t
++  groups <- dom-group-count ()
++  _ <- store-set-label label
++  sync-groups label False 0 groups
++
++foreign export ccall "tabs_init" tabs-init: Unit -> [Foreign, IO] Unit
++foreign export ccall "tabs_click" tabs-click: I32 -> I32 -> [Foreign, IO] Unit
+diff --git a/experiments/phase0/tabs/tabs.mjs b/experiments/phase0/tabs/tabs.mjs
+new file mode 100644
+index 0000000..e924276
+--- /dev/null
++++ b/experiments/phase0/tabs/tabs.mjs
+@@ -0,0 +1,52 @@
++// Host side of experiment 3: owns the DOM and storage for tabs.wasm.
++//
++// Markup: each group is an element with class "tabs", holding buttons
++// with role="tab" and a data-label, each followed by its panel
++// (role="tabpanel"). Cinch decides which tab is selected; this file only
++// reads the structure and applies the decisions.
++
++const KEY = 'ldoc-tab-label';
++
++export function attachTabs(doc, wasmBytes, storage) {
++  const groups = [...doc.querySelectorAll('.tabs')].map((g) =>
++    [...g.querySelectorAll('[role=tab]')].map((tab) => ({
++      tab,
++      panel: doc.getElementById(tab.getAttribute('aria-controls')),
++    })));
++  // Labels become small integers, so that only integers cross into wasm.
++  const ids = new Map();
++  const names = [];
++  const idOf = (name) => {
++    if (!ids.has(name)) { ids.set(name, names.length); names.push(name); }
++    return ids.get(name);
++  };
++  const label = groups.map((tabs) => tabs.map(({ tab }) => idOf(tab.dataset.label)));
++
++  const env = {
++    dom_group_count: () => groups.length,
++    dom_tab_count: (g) => groups[g].length,
++    dom_tab_label: (g, t) => label[g][t],
++    dom_set_selected: (g, t, on) => {
++      const { tab, panel } = groups[g][t];
++      tab.setAttribute('aria-selected', on ? 'true' : 'false');
++      tab.tabIndex = on ? 0 : -1;
++      panel.hidden = !on;
++    },
++    store_get_label: () => {
++      let name = null;
++      try { name = storage.getItem(KEY); } catch { /* storage may be off */ }
++      return name !== null && ids.has(name) ? ids.get(name) : -1;
++    },
++    store_set_label: (id) => {
++      try { storage.setItem(KEY, names[id]); } catch { /* storage may be off */ }
++    },
++  };
++  // Synchronous instantiation: the module is tiny, and the page is then
++  // ready before the load event.
++  const instance = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), { env });
++  const { tabs_init, tabs_click } = instance.exports;
++  groups.forEach((tabs, g) => tabs.forEach(({ tab }, t) =>
++    tab.addEventListener('click', () => tabs_click(g, t))));
++  tabs_init();
++  return { click: tabs_click };
++}
+diff --git a/experiments/phase0/tabs/test.mjs b/experiments/phase0/tabs/test.mjs
+new file mode 100644
+index 0000000..b8d005e
+--- /dev/null
++++ b/experiments/phase0/tabs/test.mjs
+@@ -0,0 +1,79 @@
++// Node test for experiment 3, with a minimal fake DOM.
++import { readFileSync } from 'node:fs';
++import assert from 'node:assert/strict';
++import { attachTabs } from './tabs.mjs';
++
++function el(attrs) {
++  const a = { ...attrs };
++  const listeners = [];
++  return {
++    hidden: false, tabIndex: 0,
++    dataset: { label: a['data-label'] },
++    getAttribute: (k) => a[k],
++    setAttribute: (k, v) => { a[k] = v; },
++    addEventListener: (_, f) => listeners.push(f),
++    click: () => listeners.forEach((f) => f()),
++  };
++}
++
++// Three groups: python/rust, rust/go/python, macOS/Linux.
++function page() {
++  const byId = {};
++  const spec = [['python', 'rust'], ['rust', 'go', 'python'], ['macOS', 'Linux']];
++  const groups = spec.map((labels, g) => {
++    const tabs = labels.map((l, t) => {
++      const id = `p${g}-${t}`;
++      byId[id] = el({});
++      return el({ 'data-label': l, 'aria-controls': id });
++    });
++    return { querySelectorAll: () => tabs, tabs };
++  });
++  return {
++    groups, byId,
++    querySelectorAll: () => groups,
++    getElementById: (id) => byId[id],
++  };
++}
++
++const selected = (doc) => doc.groups.map((g) =>
++  g.tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
++const memory = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; };
++
++const wasm = readFileSync(new URL('./tabs.wasm', import.meta.url));
++
++// 1) Without a remembered label, every group selects its first tab.
++let store = memory();
++let doc = page();
++await attachTabs(doc, wasm, store);
++assert.deepEqual(selected(doc), [0, 0, 0]);
++assert.equal(doc.byId['p0-1'].hidden, true);
++
++// 2) Clicking "python" in group 1 selects python in groups 0 and 1,
++//    and leaves group 2 (no python) alone.
++doc.groups[1].tabs[2].click();
++assert.deepEqual(selected(doc), [0, 2, 0]);
++doc.groups[0].tabs[1].click();  // rust
++assert.deepEqual(selected(doc), [1, 0, 0]);
++doc.groups[2].tabs[1].click();  // Linux
++assert.deepEqual(selected(doc), [1, 0, 1]);
++
++// 3) The choice is remembered: a new page with the same storage starts
++//    on Linux, and the groups without that label fall back to their first tab.
++doc = page();
++await attachTabs(doc, wasm, store);
++assert.deepEqual(selected(doc), [0, 0, 1]);
++
++// 4) A remembered label that the page doesn't have changes nothing.
++store = memory();
++store.setItem('ldoc-tab-label', 'haskell');
++doc = page();
++await attachTabs(doc, wasm, store);
++assert.deepEqual(selected(doc), [0, 0, 0]);
++
++// Timing: one click that syncs three groups, averaged.
++const api = await attachTabs(page(), wasm, memory());
++const n = 100000;
++const t0 = performance.now();
++for (let i = 0; i < n; i++) api.click(1, i % 3);
++const t1 = performance.now();
++console.log(`all tests pass; ${((t1 - t0) / n * 1000).toFixed(2)} us per click`);
+diff --git a/experiments/phase0/var.cinch b/experiments/phase0/var.cinch
+new file mode 100644
+index 0000000..3a505aa
+--- /dev/null
++++ b/experiments/phase0/var.cinch
+@@ -0,0 +1,72 @@
++-- Attribution variants of the scan loop.
++import data/bytes
++import data/machine
++import data/path
++import effect/clock
++import effect/fs
++import effect/process
++
++-- A: only find newlines.
++#[diverges]
++lines-a: Bytes -> I64 -> I64 -> I64 -> I64
++lines-a bs n pos lines =
++  if pos < n && 0 <= pos then
++    let nl = bytes-find-byte-from bs pos n 10 in
++    let eol = if lt-i64 nl 0 then n else nl in
++    lines-a bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1)
++  else lines
++
++-- B: A plus reading the first byte of each line and counting "=".
++#[diverges]
++lines-b: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
++lines-b bs n pos lines eqs =
++  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
++    let nl = bytes-find-byte-from bs pos n 10 in
++    let eol = if lt-i64 nl 0 then n else nl in
++    let b0 = bytes-get-u8-at bs pos in
++    lines-b bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1) (if eq-u8 b0 61 then wrapping-add-i64 eqs 1 else eqs)
++  else wrapping-add-i64 lines eqs
++
++-- C: byte at a time, no find: count newlines.
++#[diverges]
++lines-c: Bytes -> I64 -> I64 -> I64
++lines-c bs pos lines =
++  if 0 <= pos && pos < bytes-len-i64 bs then
++    lines-c bs (wrapping-add-i64 pos 1) (if eq-u8 (bytes-get-u8-at bs pos) 10 then wrapping-add-i64 lines 1 else lines)
++  else lines
++
++u64-str: U64 -> String
++u64-str w = case checked-u64-to-i64 w of
++  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
++  None -> "?"
++
++min-u64: U64 -> U64 -> U64
++min-u64 a b = if lt-u64 a b then a else b
++
++#[diverges]
++bench: Bytes -> Nat -> U64 -> U64 -> U64 -> I64 -> [IO] (U64, U64, U64, I64)
++bench bs rounds ba bb bc acc =
++  if rounds == 0 then (ba, bb, bc, acc)
++  else do
++    let n = bytes-len-i64 bs
++    t0 <- clock-monotonic-ns
++    let a = lines-a bs n 0 0
++    t1 <- if lt-i64 0 a then clock-monotonic-ns else clock-monotonic-ns
++    let b = lines-b bs n 0 0 0
++    t2 <- if lt-i64 0 b then clock-monotonic-ns else clock-monotonic-ns
++    let c = lines-c bs 0 0
++    t3 <- if lt-i64 0 c then clock-monotonic-ns else clock-monotonic-ns
++    bench bs (rounds - 1) (min-u64 ba (wrapping-sub-u64 t1 t0)) (min-u64 bb (wrapping-sub-u64 t2 t1)) (min-u64 bc (wrapping-sub-u64 t3 t2)) (wrapping-add-i64 a (wrapping-add-i64 b c))
++
++main: [IO r] Int
++main = case process-args of
++  Err _ -> 2
++  Ok args -> case args of
++    Cons file Nil -> case fs-read (path-from-string file) of
++      Err _ -> 3
++      Ok bs -> do
++        let big = 18446744073709551615
++        (a, b, c, acc) <- bench bs 20 big big big 0
++        _ <- ioWrite (string-to-bytes (string-concat-all ["find_only_ns ", u64-str a, " find_plus_first_byte_ns ", u64-str b, " bytewise_ns ", u64-str c, " acc ", int-to-string (int-from-i64 acc), "\n"]))
++        0
++    _ -> 1
+diff --git a/index.org b/index.org
+index 5689700..1c23ae1 100644
+--- a/index.org
++++ b/index.org
+@@ -23,21 +23,27 @@ version = "1.2.3"
+ nonTangledPathspecs = [
+     ":(exclude,top).gitmodules",
+     ":(exclude,top)LICENSE",
+     ":(exclude,top)*.org",
+     ":(exclude,top)*.html",
+-    ":(exclude,top)site"
++    ":(exclude,top)site",
++    ":(exclude,top)experiments"
+ ]
+ #+end_src
+ 
+ The ~nonTangledPathspecs~ is used by Lilac's ~lint~
+ subcommand, which checks for any differences between what is tangled and what is
+ tracked by Git. These two sets of files should mostly overlap. Any files that
+ are intentionally *not* tangled by Lilac should be listed in ~nonTangledPathspecs~.
+ These are fed to ~git-ls-files~ to ignore tracked files that are not tangled by
+ Lilac.
+ 
++The ~experiments~ directory holds throwaway programs that measure something
++before the design depends on it, such as the ones for
++[[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]]. They are plain files, not tangled, because they are not
++part of ldoc.
++
+ * Makefile
+ 
+ #+name: Makefile
+ #+header: :tangle Makefile
+ #+begin_src makefile
+
+base-commit: d7813834f8ac902c71846b3baf07401c91fd76a4
+-- 
+2.56.1
+

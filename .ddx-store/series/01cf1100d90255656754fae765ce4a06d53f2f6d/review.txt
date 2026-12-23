@@ -1,0 +1,1833 @@
+series 01cf1100d90255656754fae765ce4a06d53f2f6d
+author noreply@anthropic.com
+
+v1 on d781383
+  cover letter:
+    ldoc-design-cinch: run Phase 0 and record the results
+    
+    Phase 0 in Cinch asks whether Cinch is fast enough for ldoc, with three
+    small programs: a scan of a 5 MB file, a walk, read, stat and write of
+    10k files with 1 to 8 threads, and one piece of page behaviour in the
+    browser. If the scan or the file experiment misses its target by a wide
+    margin, we stop and reconsider Cinch.
+    
+    [patch 1] adds the programs, with C versions of the first two and a
+    script that runs everything. [patch 2] records the results and counts
+    Phase 0 as passed. Look hardest at [patch 2]: the file experiment
+    misses its wall-time target by four times, and we passed it anyway,
+    because C misses the same target by more than two times and Cinch stays
+    within 2.5 times of C. That judgment is the main thing to check.
+    
+    Running the experiments turned up several Cinch problems, all reported
+    to the cinch session, which changed nothing. Two of them matter beyond
+    Phase 0. The default build needs CINCH_BASE_ARTIFACT=0 to be fast and
+    correct. And a spawned task can't use the byte search, which ldoc's
+    parallel parse needs, so that has to be fixed in Cinch before Phase 1.
+    
+    This series is based on next, because it changes ldoc-design-cinch.org
+    and index.org as they are there.
+    
+      [patch 1] experiments/phase0: add the Phase 0 programs for ldoc in Cinch
+      [patch 2] ldoc-design-cinch: record the results of Phase 0
+  1 acf8a75
+  2 18de570
+
+v2 on d781383
+  cover letter:
+    ldoc-design-cinch: run Phase 0 and record the results
+    
+    This version adds what Cinch's author pointed us to: text/scan, text/parse
+    and cinch/cli. The results don't change, but there are two new findings:
+    
+      - [patch 1] adds scan-lines.cinch, the scan written with text/scan's
+        string-lines. It runs at 170 MB/s, below the target, because it
+        copies every line. [patch 2] records this.
+    
+      - [patch 2] records two cinch/cli problems found while trying to use it
+        in the programs: it can't dispatch to a command that runs tasks, and
+        importing it makes byte loops 12 times slower.
+    
+    Phase 0 in Cinch asks whether Cinch is fast enough for ldoc, with three
+    small programs: a scan of a 5 MB file, a walk, read, stat and write of
+    10k files with 1 to 8 threads, and one piece of page behaviour in the
+    browser. If the scan or the file experiment misses its target by a wide
+    margin, we stop and reconsider Cinch.
+    
+    [patch 1] adds the programs, with C versions of the first two and a
+    script that runs everything. [patch 2] records the results and counts
+    Phase 0 as passed. Look hardest at [patch 2]: the file experiment
+    misses its wall-time target by four times, and we passed it anyway,
+    because C misses the same target by more than two times and Cinch stays
+    within 2.5 times of C. That judgment is the main thing to check.
+    
+    Running the experiments turned up several Cinch problems. Three of them
+    matter beyond Phase 0. The default build needs CINCH_BASE_ARTIFACT=0 to
+    be fast and correct. A spawned task can't use the byte search, which
+    ldoc's parallel parse needs. And importing a vendored package such as
+    cinch/cli makes byte loops 12 times slower. The last two have to be
+    fixed in Cinch before Phase 1. The first two are reported to the cinch
+    session, which changed nothing; the third isn't reported yet.
+    
+    This series is based on next, because it changes ldoc-design-cinch.org
+    and index.org as they are there.
+    
+      [patch 1] experiments/phase0: add the Phase 0 programs for ldoc in Cinch
+      [patch 2] ldoc-design-cinch: record the results of Phase 0
+  1 a5d0630
+  2 86965f9
+
+v3 on d781383
+  cover letter:
+    ldoc-design-cinch: run Phase 0 and record the results
+    
+    This version answers the review of v2, which asked for Babashka instead
+    of Python. Later you extended that to all scripting:
+    
+      - [patch 1] ports the three Python scripts to Babashka, and run.sh is
+        now run.bb. No Python or shell script is left.
+    
+      - [patch 2] has new numbers. Babashka can't reproduce Python's seeded
+        random numbers, so the generated inputs are different files, with the
+        same mix and sizes. I ran all of Phase 0 again. The numbers moved by
+        a few percent at most in the scan, and no conclusion changes.
+    
+      - [patch 2] also records the Cinch commit that was measured.
+    
+    Phase 0 in Cinch asks whether Cinch is fast enough for ldoc, with three
+    small programs: a scan of a 5 MB file, a walk, read, stat and write of
+    10k files with 1 to 8 threads, and one piece of page behaviour in the
+    browser. If the scan or the file experiment misses its target by a wide
+    margin, we stop and reconsider Cinch.
+    
+    [patch 1] adds the programs, with C versions of the first two and a
+    script that runs everything. [patch 2] records the results and counts
+    Phase 0 as passed. Look hardest at [patch 2]: the file experiment
+    misses its wall-time target by four times, and we passed it anyway,
+    because C misses the same target by about two times and Cinch stays
+    within 2.5 times of C. That judgment is the main thing to check.
+    
+    Running the experiments turned up several Cinch problems. Three of them
+    matter beyond Phase 0. The default build needs CINCH_BASE_ARTIFACT=0 to
+    be fast and correct. A spawned task can't use the byte search, which
+    ldoc's parallel parse needs. And importing a vendored package such as
+    cinch/cli makes byte loops 12 times slower. The last two have to be
+    fixed in Cinch before Phase 1. I measured the third for v2 and didn't
+    measure it again.
+    
+    This series is based on an older next, because it changes
+    ldoc-design-cinch.org and index.org as they were there. It still merges
+    into next cleanly.
+    
+      [patch 1] experiments/phase0: add the Phase 0 programs for ldoc in Cinch
+      [patch 2] ldoc-design-cinch: record the results of Phase 0
+  1 fd72286
+  2 d1cb620
+
+thread 283c22e on v2 1:a5d0630 experiments/phase0/gen-ldoc.py:1-81 (new), answered
+  283c22e linus@ucla.edu:
+  │ Use Babashka instead of Python, everywhere.
+  └── 7d15eb3 noreply@anthropic.com:
+      │ Agreed. In the next version, [patch 1] has no Python left:
+      │ 
+      │ 1) gen-ldoc.py, gen-tree.py and ref-scan.py become gen-ldoc.bb,
+      │    gen-tree.bb and ref-scan.bb.
+      │ 
+      │ 2) The inline Python in run.sh that computes the medians becomes a
+      │    fourth script, median.bb.
+      │ 
+      │ 3) run.sh calls "bb", and its header says that bb has to be on the PATH.
+      │    The Cinch flake that .envrc loads doesn't supply it, and here it
+      │    comes from the system.
+      │ 
+      │ In [patch 2], "A Python version of the scan gives the same counts"
+      │ becomes "A Babashka version".
+      │ 
+      │ This also changes the results. The generators use Python's seeded random
+      │ numbers, which Babashka can't reproduce. I'll use java.util.Random with a
+      │ fixed seed, so the inputs stay the same from run to run, but they won't
+      │ be the same files as before. The mix and the sizes stay the same. So
+      │ I'll run all of Phase 0 again and replace every number in [patch 2],
+      │ instead of keeping numbers that run.sh can no longer reproduce. If a
+      │ number moves enough to change a conclusion, I'll say so in the cover
+      │ letter. I'll also record which Cinch commit was measured, which v2 left
+      │ out.
+      │ 
+      │ I'd leave the word "python" in tabs/, because there it's only the label
+      │ of a sample tab.
+      └── 7e7c742 noreply@anthropic.com:
+            Done in v3, and extended to all scripting, as you asked in the session:
+            run.sh is now run.bb too, and the medians are a function inside it, not a
+            script of their own. The new files are [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/run.bb],
+            [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/gen-ldoc.bb],
+            [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/gen-tree.bb] and
+            [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/ref-scan.bb]. The new results are in
+            [d1cb620d90697a8cc4f1fe4f5aa43d3d8801cd39:ldoc-design-cinch.org].
+
+v3 of 01cf110, by noreply@anthropic.com
+
+cover letter
+    1  ldoc-design-cinch: run Phase 0 and record the results
+    2  
+    3  This version answers the review of v2, which asked for Babashka instead
+    4  of Python. Later you extended that to all scripting:
+    5  
+    6    - [patch 1] ports the three Python scripts to Babashka, and run.sh is
+    7      now run.bb. No Python or shell script is left.
+    8  
+    9    - [patch 2] has new numbers. Babashka can't reproduce Python's seeded
+   10      random numbers, so the generated inputs are different files, with the
+   11      same mix and sizes. I ran all of Phase 0 again. The numbers moved by
+   12      a few percent at most in the scan, and no conclusion changes.
+   13  
+   14    - [patch 2] also records the Cinch commit that was measured.
+   15  
+   16  Phase 0 in Cinch asks whether Cinch is fast enough for ldoc, with three
+   17  small programs: a scan of a 5 MB file, a walk, read, stat and write of
+   18  10k files with 1 to 8 threads, and one piece of page behaviour in the
+   19  browser. If the scan or the file experiment misses its target by a wide
+   20  margin, we stop and reconsider Cinch.
+   21  
+   22  [patch 1] adds the programs, with C versions of the first two and a
+   23  script that runs everything. [patch 2] records the results and counts
+   24  Phase 0 as passed. Look hardest at [patch 2]: the file experiment
+   25  misses its wall-time target by four times, and we passed it anyway,
+   26  because C misses the same target by about two times and Cinch stays
+   27  within 2.5 times of C. That judgment is the main thing to check.
+   28  
+   29  Running the experiments turned up several Cinch problems. Three of them
+   30  matter beyond Phase 0. The default build needs CINCH_BASE_ARTIFACT=0 to
+   31  be fast and correct. A spawned task can't use the byte search, which
+   32  ldoc's parallel parse needs. And importing a vendored package such as
+   33  cinch/cli makes byte loops 12 times slower. The last two have to be
+   34  fixed in Cinch before Phase 1. I measured the third for v2 and didn't
+   35  measure it again.
+   36  
+   37  This series is based on an older next, because it changes
+   38  ldoc-design-cinch.org and index.org as they were there. It still merges
+   39  into next cleanly.
+   40  
+   41    [patch 1] experiments/phase0: add the Phase 0 programs for ldoc in Cinch
+   42    [patch 2] ldoc-design-cinch: record the results of Phase 0
+
+commit 1 of 2: fd72286
+    1  experiments/phase0: add the Phase 0 programs for ldoc in Cinch
+    2  
+    3  Phase 0 in ldoc-design-cinch.org asks for three small programs, to find
+    4  out whether Cinch is fast enough for ldoc before the design depends on
+    5  it. Add them, together with C baselines for the first two, so that the
+    6  results recorded in the next commit can be reproduced:
+    7  
+    8    1) scan.cinch splits a generated 5 MB ldoc file into sections and
+    9       lines, and checks its UTF-8. var.cinch times parts of that loop.
+   10       scan-lines.cinch does the same scan with text/scan's string-lines,
+   11       the way a first Cinch program would, to show what that costs.
+   12  
+   13    2) fsbench.cinch walks, reads, stats and writes a generated tree of
+   14       10k files with 1 to 8 threads.
+   15  
+   16    3) tabs/ is synced tab selection, written in Cinch and compiled to
+   17       WebAssembly, with a small JavaScript host that owns the DOM.
+   18  
+   19  run.bb builds everything into a directory outside the repository and
+   20  prints medians of 5 runs. It and the scripts that generate the inputs are
+   21  written in Babashka, as all scripting in this repository should be.
+   22  
+   23  Two Cinch problems shaped these programs. The prebuilt base artifact
+   24  blocks inlining of the standard library and miscompiles calls into it,
+   25  so run.bb builds with CINCH_BASE_ARTIFACT=0. And the standard library
+   26  currently does not build for wasm32, because effect/fs needs a
+   27  sys-rename that prim/sys/portable lacks, so run.bb builds the tabs
+   28  against a copy of the standard library with a stub. Both are reported
+   29  to the session that owns ~/prog/cinch.
+   30  
+   31  The programs read their arguments by hand rather than with cinch/cli.
+   32  We tried cinch/cli, but importing it makes the byte loops 12 times
+   33  slower, and it can't dispatch to a command that runs tasks.
+   34  
+   35  The programs are plain files rather than tangled from a document,
+   36  because they are throwaway measurements and not part of ldoc. So also
+   37  exclude experiments/ from lint in Lilac.toml.
+   38  
+   39  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   40  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+Changed since v2: a port of gen-ldoc.py. The random numbers now come
+from java.util.Random, which gives the same sequence for a seed on
+every machine. Two runs gave identical files.
+
+@@ experiments/phase0/gen-ldoc.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; Generate a deterministic ldoc-shaped file of about N bytes.
+          3 +;;
+          4 +;; Usage: gen-ldoc.bb OUT [BYTES]
+          5 +;;
+          6 +;; The mix: headings every few dozen lines, paragraphs of wrapped prose with
+          7 +;; some non-ASCII words, list items, and code chunks (.code ... .end) that
+          8 +;; sometimes contain lines starting with '=' (which must not count as
+          9 +;; headings).
+         10 +(require '[clojure.string :as str])
+         11 +
+         12 +(def words
+         13 +  (str/split (str "the a of to in is that we for on with as it by this be are from "
+         14 +                  "parser section chunk tangle weave heading block link file name "
+         15 +                  "build cache output input source line byte scan table figure "
+         16 +                  "document environment verbatim directive list item paragraph")
+         17 +             #" "))
+         18 +(def unicode ["café" "naïve" "über" "日本語" "Ωmega" "—" "π" "résumé"])
+         19 +
+         20 +;; java.util.Random gives the same sequence for a seed on every machine.
+         21 +(def rng (java.util.Random. 42))
+         22 +(defn between [lo hi] (+ lo (.nextInt rng (inc (- hi lo)))))
+         23 +(defn chance [p] (< (.nextDouble rng) p))
+         24 +(defn pick [xs] (nth xs (.nextInt rng (count xs))))
+         25 +(defn times [n f] (vec (repeatedly n f)))
+         26 +
+         27 +(defn sentence []
+         28 +  (let [ws (times (between 6 16) #(if (chance 0.02) (pick unicode) (pick words)))]
+         29 +    (str (str/capitalize (str/join " " ws)) ".")))
+         30 +
+         31 +(defn prose [n] (str/join " " (times n sentence)))
+         32 +
+         33 +(defn wrap [text width]
+         34 +  (loop [[w & more] (str/split text #" ") line nil lines []]
+         35 +    (cond
+         36 +      (nil? w) (conj lines line)
+         37 +      (nil? line) (recur more w lines)
+         38 +      (> (+ (count line) (count w) 1) width) (recur more w (conj lines line))
+         39 +      :else (recur more (str line " " w) lines))))
+         40 +
+         41 +(defn heading [n]
+         42 +  [(str (apply str (repeat (between 2 4) "=")) " Section " n)
+         43 +   (format ".id %022d" n)])
+         44 +
+         45 +(defn code-line [i]
+         46 +  (if (chance 0.03)
+         47 +    (str "== not a heading " i)
+         48 +    (str (apply str (repeat (between 0 3) "    "))
+         49 +         (format "let x%d = compute(%d, \"%s\");" i i (pick words)))))
+         50 +
+         51 +(defn code-chunk [n]
+         52 +  (concat [".code rust" (format " [name f%d]" n)]
+         53 +          (mapv code-line (range (between 5 40)))
+         54 +          [".end"]))
+         55 +
+         56 +(defn list-item []
+         57 +  (let [[l & more] (wrap (prose 2) 74)]
+         58 +    (cons (str "  - " l) (map #(str "    " %) more))))
+         59 +
+         60 +(defn cell [n]
+         61 +  (cond
+         62 +    (zero? (mod n 12)) (heading n)
+         63 +    (chance 0.25) (code-chunk n)
+         64 +    (chance 0.2) (list-item)
+         65 +    :else (wrap (prose (between 2 6)) 76)))
+         66 +
+         67 +(let [[out n] *command-line-args*
+         68 +      target (if n (parse-long n) (* 5 1024 1024))
+         69 +      sb (StringBuilder. "= Generated document\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")]
+         70 +  (loop [n 1 size 0]
+         71 +    (when (< size target)
+         72 +      (let [text (str "\n" (str/join "\n" (cell n)) "\n")]
+         73 +        (.append sb text)
+         74 +        (recur (inc n) (+ size (count (.getBytes text "UTF-8")))))))
+         75 +  (spit out (str sb)))
+
+Changed since v2: a port of ref-scan.py. It gives the same counts as
+scan.cinch on the new input.
+
+@@ experiments/phase0/ref-scan.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; The same scan as scan.cinch, written separately to check its counts.
+          3 +;;
+          4 +;; Usage: ref-scan.bb FILE
+          5 +(require '[babashka.fs :as fs] '[clojure.string :as str])
+          6 +
+          7 +;; ISO-8859-1 maps each byte to one character, so indexes are byte offsets.
+          8 +(let [data (String. ^bytes (fs/read-all-bytes (first *command-line-args*)) "ISO-8859-1")
+          9 +      n (count data)]
+         10 +  (loop [pos 0 verbatim false lines 0 sections 0 checksum 0]
+         11 +    (if (>= pos n)
+         12 +      (println "lines" lines "sections" sections "checksum" checksum)
+         13 +      (let [nl (.indexOf data "\n" (int pos))
+         14 +            eol (if (neg? nl) n nl)
+         15 +            line (subs data pos eol)
+         16 +            next (inc eol)
+         17 +            lines (inc lines)]
+         18 +        (cond
+         19 +          verbatim (recur next (not (str/starts-with? line ".end")) lines sections checksum)
+         20 +          (str/starts-with? line "=") (recur next false lines (inc sections) (+ checksum pos))
+         21 +          :else (recur next
+         22 +                       (or (str/starts-with? line ".code") (str/starts-with? line ".math"))
+         23 +                       lines sections checksum))))))
+
+@@ experiments/phase0/scan.cinch (new file) @@
+          1 +-- Phase 0, experiment 1: split an ldoc file into sections and lines.
+          2 +--
+          3 +-- Usage: scan FILE ROUNDS
+          4 +-- Prints the best time over ROUNDS for UTF-8 validation and for the
+          5 +-- section scan, and the counts that the scan found.
+          6 +
+          7 +import data/bytes
+          8 +import data/bytes/utf8
+          9 +import data/machine
+         10 +import data/path
+         11 +import effect/clock
+         12 +import effect/fs
+         13 +import effect/process
+         14 +
+         15 +data Scan = { lines: I64, sections: I64, checksum: I64 }
+         16 +
+         17 +-- The literals live in a record that "scan" builds, not in top-level
+         18 +-- constants. With the prebuilt base artifact, passing a top-level Bytes
+         19 +-- constant to a function twice is a use after free (a Cinch codegen bug,
+         20 +-- reported 2026-12-21). run.bb builds with CINCH_BASE_ARTIFACT=0, which
+         21 +-- avoids it, but the record keeps the program correct either way.
+         22 +data Lits = { code: Bytes, math: Bytes, end: Bytes }
+         23 +
+         24 +starts: Bytes -> I64 -> I64 -> Bytes -> Bool
+         25 +starts bs pos eol lit =
+         26 +  let n = bytes-len-i64 lit in
+         27 +  le-i64 n (wrapping-sub-i64 eol pos) && bytes-match-range bs pos lit 0 n
+         28 +
+         29 +-- One line per step. A line that starts with "=" outside a verbatim
+         30 +-- environment starts a section; ".code" and ".math" open one, ".end"
+         31 +-- closes it.
+         32 +#[diverges]
+         33 +scan-from: Lits -> Bytes -> I64 -> I64 -> Bool -> I64 -> I64 -> I64 -> Scan
+         34 +scan-from lits bs n pos verb lines sections sum =
+         35 +  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
+         36 +    let nl = bytes-find-byte-from bs pos n 10 in
+         37 +    let eol = if lt-i64 nl 0 then n else nl in
+         38 +    let next = wrapping-add-i64 eol 1 in
+         39 +    let lines2 = wrapping-add-i64 lines 1 in
+         40 +    let b0 = bytes-get-u8-at bs pos in
+         41 +    if verb then
+         42 +      if eq-u8 b0 46 && starts bs pos eol lits.end
+         43 +        then scan-from lits bs n next False lines2 sections sum
+         44 +        else scan-from lits bs n next True lines2 sections sum
+         45 +    else if eq-u8 b0 61
+         46 +      then scan-from lits bs n next False lines2 (wrapping-add-i64 sections 1) (wrapping-add-i64 sum pos)
+         47 +    else if eq-u8 b0 46 && (starts bs pos eol lits.code || starts bs pos eol lits.math)
+         48 +      then scan-from lits bs n next True lines2 sections sum
+         49 +    else scan-from lits bs n next False lines2 sections sum
+         50 +  else Scan { lines = lines, sections = sections, checksum = sum }
+         51 +
+         52 +scan: Bytes -> Scan
+         53 +scan bs = scan-from (Lits { code = string-to-bytes ".code", math = string-to-bytes ".math", end = string-to-bytes ".end" }) bs (bytes-len-i64 bs) 0 False 0 0 0
+         54 +
+         55 +u64-str: U64 -> String
+         56 +u64-str w = case checked-u64-to-i64 w of
+         57 +  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+         58 +  None -> "?"
+         59 +
+         60 +i64-str: I64 -> String
+         61 +i64-str i = int-to-string (int-from-i64 i)
+         62 +
+         63 +min-u64: U64 -> U64 -> U64
+         64 +min-u64 a b = if lt-u64 a b then a else b
+         65 +
+         66 +-- Best of ROUNDS timings for validation and for the scan.
+         67 +#[diverges]
+         68 +bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
+         69 +bench bs rounds best-v best-s last =
+         70 +  if rounds == 0 then (best-v, best-s, last)
+         71 +  else do
+         72 +    t0 <- clock-monotonic-ns
+         73 +    let ok = utf8-valid bs
+         74 +    t1 <- if ok then clock-monotonic-ns else clock-monotonic-ns
+         75 +    let r = scan bs
+         76 +    t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
+         77 +    let v = wrapping-sub-u64 t1 t0
+         78 +        s = wrapping-sub-u64 t2 t1
+         79 +    bench bs (rounds - 1) (min-u64 best-v v) (min-u64 best-s s) r
+         80 +
+         81 +say: String -> [IO] Unit
+         82 +say s = ioWrite (string-to-bytes s)
+         83 +
+         84 +main: [IO r] Int
+         85 +main = case process-args of
+         86 +  Err _ -> 2
+         87 +  Ok args -> case args of
+         88 +    Cons file (Cons rounds-s Nil) -> case fs-read (path-from-string file) of
+         89 +      Err _ -> 3
+         90 +      Ok bs -> do
+         91 +        let rounds = 20
+         92 +            empty = Scan { lines = 0, sections = 0, checksum = 0 }
+         93 +        (v, s, r) <- bench bs rounds 18446744073709551615 18446744073709551615 empty
+         94 +        _ <- say (string-concat-all ["bytes ", nat-to-string (bytes-len bs), " valid ", if utf8-valid bs then "yes" else "no", "\n"])
+         95 +        _ <- say (string-concat-all ["utf8_ns ", u64-str v, " scan_ns ", u64-str s, "\n"])
+         96 +        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, " checksum ", i64-str r.checksum, "\n"])
+         97 +        0
+         98 +    _ -> 1
+
+@@ experiments/phase0/scan.c (new file) @@
+          1 +// Baseline for experiment 1: the same scan as scan.cinch, in C.
+          2 +// Usage: scan-c FILE ROUNDS
+          3 +#define _GNU_SOURCE
+          4 +#include <stdint.h>
+          5 +#include <stdio.h>
+          6 +#include <stdlib.h>
+          7 +#include <string.h>
+          8 +#include <time.h>
+          9 +
+         10 +static uint64_t now(void) {
+         11 +  struct timespec ts;
+         12 +  clock_gettime(CLOCK_MONOTONIC, &ts);
+         13 +  return (uint64_t)ts.tv_sec * 1000000000u + ts.tv_nsec;
+         14 +}
+         15 +
+         16 +// A plain scalar validator with an 8-byte ASCII fast path, comparable to
+         17 +// the shape of Cinch's scalar fallback (not a SIMD validator).
+         18 +static int utf8_valid(const unsigned char *s, size_t n) {
+         19 +  size_t i = 0;
+         20 +  while (i < n) {
+         21 +    if (i + 8 <= n) {
+         22 +      uint64_t w;
+         23 +      memcpy(&w, s + i, 8);
+         24 +      if ((w & 0x8080808080808080ull) == 0) { i += 8; continue; }
+         25 +    }
+         26 +    unsigned c = s[i];
+         27 +    if (c < 0x80) { i++; continue; }
+         28 +    size_t len; unsigned min;
+         29 +    if ((c & 0xE0) == 0xC0) { len = 2; min = 0x80; c &= 0x1F; }
+         30 +    else if ((c & 0xF0) == 0xE0) { len = 3; min = 0x800; c &= 0x0F; }
+         31 +    else if ((c & 0xF8) == 0xF0) { len = 4; min = 0x10000; c &= 0x07; }
+         32 +    else return 0;
+         33 +    if (i + len > n) return 0;
+         34 +    for (size_t k = 1; k < len; k++) {
+         35 +      if ((s[i + k] & 0xC0) != 0x80) return 0;
+         36 +      c = (c << 6) | (s[i + k] & 0x3F);
+         37 +    }
+         38 +    if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return 0;
+         39 +    i += len;
+         40 +  }
+         41 +  return 1;
+         42 +}
+         43 +
+         44 +struct scan { long lines, sections, checksum; };
+         45 +
+         46 +static int starts(const char *p, const char *eol, const char *lit) {
+         47 +  size_t n = strlen(lit);
+         48 +  return (size_t)(eol - p) >= n && memcmp(p, lit, n) == 0;
+         49 +}
+         50 +
+         51 +static struct scan scan(const char *s, size_t n) {
+         52 +  struct scan r = {0, 0, 0};
+         53 +  int verb = 0;
+         54 +  const char *p = s, *end = s + n;
+         55 +  while (p < end) {
+         56 +    const char *nl = memchr(p, '\n', end - p);
+         57 +    const char *eol = nl ? nl : end;
+         58 +    r.lines++;
+         59 +    if (verb) {
+         60 +      if (*p == '.' && starts(p, eol, ".end")) verb = 0;
+         61 +    } else if (*p == '=') {
+         62 +      r.sections++;
+         63 +      r.checksum += p - s;
+         64 +    } else if (*p == '.' && (starts(p, eol, ".code") || starts(p, eol, ".math"))) {
+         65 +      verb = 1;
+         66 +    }
+         67 +    p = eol + 1;
+         68 +  }
+         69 +  return r;
+         70 +}
+         71 +
+         72 +int main(int argc, char **argv) {
+         73 +  if (argc != 3) return 1;
+         74 +  FILE *f = fopen(argv[1], "rb");
+         75 +  if (!f) return 3;
+         76 +  fseek(f, 0, SEEK_END);
+         77 +  long n = ftell(f);
+         78 +  fseek(f, 0, SEEK_SET);
+         79 +  char *buf = malloc(n);
+         80 +  if (fread(buf, 1, n, f) != (size_t)n) return 3;
+         81 +  fclose(f);
+         82 +  int rounds = atoi(argv[2]);
+         83 +  uint64_t best_v = UINT64_MAX, best_s = UINT64_MAX;
+         84 +  struct scan r = {0, 0, 0};
+         85 +  int ok = 0;
+         86 +  for (int i = 0; i < rounds; i++) {
+         87 +    uint64_t t0 = now();
+         88 +    ok = utf8_valid((unsigned char *)buf, n);
+         89 +    uint64_t t1 = now();
+         90 +    r = scan(buf, n);
+         91 +    uint64_t t2 = now();
+         92 +    if (t1 - t0 < best_v) best_v = t1 - t0;
+         93 +    if (t2 - t1 < best_s) best_s = t2 - t1;
+         94 +  }
+         95 +  printf("bytes %ld valid %s\n", n, ok ? "yes" : "no");
+         96 +  printf("utf8_ns %lu scan_ns %lu\n", best_v, best_s);
+         97 +  printf("lines %ld sections %ld checksum %ld\n", r.lines, r.sections, r.checksum);
+         98 +  return 0;
+         99 +}
+
+@@ experiments/phase0/scan-lines.cinch (new file) @@
+          1 +-- Phase 0, experiment 1, written the idiomatic way: the same scan as
+          2 +-- scan.cinch, but with text/scan's string-lines and string-starts-with
+          3 +-- instead of a hand-written loop over byte offsets. string-lines copies
+          4 +-- every line into a new String, which scan.cinch avoids.
+          5 +--
+          6 +-- Usage: scan-lines FILE ROUNDS
+          7 +
+          8 +import data/bytes
+          9 +import data/machine
+         10 +import data/path
+         11 +import effect/clock
+         12 +import effect/fs
+         13 +import effect/process
+         14 +import text/scan (string-lines, string-starts-with)
+         15 +
+         16 +data Scan = { lines: I64, sections: I64 }
+         17 +
+         18 +scan-from: List String -> Bool -> I64 -> I64 -> Scan
+         19 +scan-from ls verb lines sections = case ls of
+         20 +  Nil -> Scan { lines = lines, sections = sections }
+         21 +  Cons l rest ->
+         22 +    let n = wrapping-add-i64 lines 1 in
+         23 +    if verb then scan-from rest (not (string-starts-with ".end" l)) n sections
+         24 +    else if string-starts-with "=" l then scan-from rest False n (wrapping-add-i64 sections 1)
+         25 +    else if string-starts-with ".code" l || string-starts-with ".math" l then scan-from rest True n sections
+         26 +    else scan-from rest False n sections
+         27 +
+         28 +scan: String -> Scan
+         29 +scan s = scan-from (string-lines s) False 0 0
+         30 +
+         31 +u64-str: U64 -> String
+         32 +u64-str w = case checked-u64-to-i64 w of
+         33 +  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+         34 +  None -> "?"
+         35 +
+         36 +i64-str: I64 -> String
+         37 +i64-str i = int-to-string (int-from-i64 i)
+         38 +
+         39 +min-u64: U64 -> U64 -> U64
+         40 +min-u64 a b = if lt-u64 a b then a else b
+         41 +
+         42 +-- Best of 20 timings. The decode from Bytes to String is timed
+         43 +-- separately: it validates UTF-8 and copies the file.
+         44 +#[diverges]
+         45 +bench: Bytes -> Nat -> U64 -> U64 -> Scan -> [IO] (U64, U64, Scan)
+         46 +bench bs rounds best-d best-s last =
+         47 +  if rounds == 0 then (best-d, best-s, last)
+         48 +  else do
+         49 +    t0 <- clock-monotonic-ns
+         50 +    case string-from-bytes bs of
+         51 +      None -> (best-d, best-s, last)
+         52 +      Some s -> do
+         53 +        t1 <- clock-monotonic-ns
+         54 +        let r = scan s
+         55 +        t2 <- if lt-i64 0 r.lines then clock-monotonic-ns else clock-monotonic-ns
+         56 +        bench bs (rounds - 1) (min-u64 best-d (wrapping-sub-u64 t1 t0)) (min-u64 best-s (wrapping-sub-u64 t2 t1)) r
+         57 +
+         58 +say: String -> [IO] Unit
+         59 +say s = ioWrite (string-to-bytes s)
+         60 +
+         61 +main: [IO r] Int
+         62 +main = case process-args of
+         63 +  Err _ -> 2
+         64 +  Ok args -> case args of
+         65 +    Cons file (Cons _ Nil) -> case fs-read (path-from-string file) of
+         66 +      Err _ -> 3
+         67 +      Ok bs -> do
+         68 +        let big = 18446744073709551615
+         69 +            empty = Scan { lines = 0, sections = 0 }
+         70 +        (d, s, r) <- bench bs 20 big big empty
+         71 +        _ <- say (string-concat-all ["decode_ns ", u64-str d, " scan_lines_ns ", u64-str s, "\n"])
+         72 +        _ <- say (string-concat-all ["lines ", i64-str r.lines, " sections ", i64-str r.sections, "\n"])
+         73 +        0
+         74 +    _ -> 1
+
+@@ experiments/phase0/var.cinch (new file) @@
+          1 +-- Attribution variants of the scan loop.
+          2 +import data/bytes
+          3 +import data/machine
+          4 +import data/path
+          5 +import effect/clock
+          6 +import effect/fs
+          7 +import effect/process
+          8 +
+          9 +-- A: only find newlines.
+         10 +#[diverges]
+         11 +lines-a: Bytes -> I64 -> I64 -> I64 -> I64
+         12 +lines-a bs n pos lines =
+         13 +  if pos < n && 0 <= pos then
+         14 +    let nl = bytes-find-byte-from bs pos n 10 in
+         15 +    let eol = if lt-i64 nl 0 then n else nl in
+         16 +    lines-a bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1)
+         17 +  else lines
+         18 +
+         19 +-- B: A plus reading the first byte of each line and counting "=".
+         20 +#[diverges]
+         21 +lines-b: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
+         22 +lines-b bs n pos lines eqs =
+         23 +  if pos < n && 0 <= pos && pos < bytes-len-i64 bs then
+         24 +    let nl = bytes-find-byte-from bs pos n 10 in
+         25 +    let eol = if lt-i64 nl 0 then n else nl in
+         26 +    let b0 = bytes-get-u8-at bs pos in
+         27 +    lines-b bs n (wrapping-add-i64 eol 1) (wrapping-add-i64 lines 1) (if eq-u8 b0 61 then wrapping-add-i64 eqs 1 else eqs)
+         28 +  else wrapping-add-i64 lines eqs
+         29 +
+         30 +-- C: byte at a time, no find: count newlines.
+         31 +#[diverges]
+         32 +lines-c: Bytes -> I64 -> I64 -> I64
+         33 +lines-c bs pos lines =
+         34 +  if 0 <= pos && pos < bytes-len-i64 bs then
+         35 +    lines-c bs (wrapping-add-i64 pos 1) (if eq-u8 (bytes-get-u8-at bs pos) 10 then wrapping-add-i64 lines 1 else lines)
+         36 +  else lines
+         37 +
+         38 +u64-str: U64 -> String
+         39 +u64-str w = case checked-u64-to-i64 w of
+         40 +  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+         41 +  None -> "?"
+         42 +
+         43 +min-u64: U64 -> U64 -> U64
+         44 +min-u64 a b = if lt-u64 a b then a else b
+         45 +
+         46 +#[diverges]
+         47 +bench: Bytes -> Nat -> U64 -> U64 -> U64 -> I64 -> [IO] (U64, U64, U64, I64)
+         48 +bench bs rounds ba bb bc acc =
+         49 +  if rounds == 0 then (ba, bb, bc, acc)
+         50 +  else do
+         51 +    let n = bytes-len-i64 bs
+         52 +    t0 <- clock-monotonic-ns
+         53 +    let a = lines-a bs n 0 0
+         54 +    t1 <- if lt-i64 0 a then clock-monotonic-ns else clock-monotonic-ns
+         55 +    let b = lines-b bs n 0 0 0
+         56 +    t2 <- if lt-i64 0 b then clock-monotonic-ns else clock-monotonic-ns
+         57 +    let c = lines-c bs 0 0
+         58 +    t3 <- if lt-i64 0 c then clock-monotonic-ns else clock-monotonic-ns
+         59 +    bench bs (rounds - 1) (min-u64 ba (wrapping-sub-u64 t1 t0)) (min-u64 bb (wrapping-sub-u64 t2 t1)) (min-u64 bc (wrapping-sub-u64 t3 t2)) (wrapping-add-i64 a (wrapping-add-i64 b c))
+         60 +
+         61 +main: [IO r] Int
+         62 +main = case process-args of
+         63 +  Err _ -> 2
+         64 +  Ok args -> case args of
+         65 +    Cons file Nil -> case fs-read (path-from-string file) of
+         66 +      Err _ -> 3
+         67 +      Ok bs -> do
+         68 +        let big = 18446744073709551615
+         69 +        (a, b, c, acc) <- bench bs 20 big big big 0
+         70 +        _ <- ioWrite (string-to-bytes (string-concat-all ["find_only_ns ", u64-str a, " find_plus_first_byte_ns ", u64-str b, " bytewise_ns ", u64-str c, " acc ", int-to-string (int-from-i64 acc), "\n"]))
+         71 +        0
+         72 +    _ -> 1
+
+Changed since v2: a port of gen-tree.py.
+
+@@ experiments/phase0/gen-tree.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; Make DIR/src/dNN/fNNNNN.ldoc: N files, log-normal sizes, ~50 MB total.
+          3 +;; Also make DIR/out/dNN/ for the write test.
+          4 +;;
+          5 +;; Usage: gen-tree.bb DIR N TEXT
+          6 +;;
+          7 +;; TEXT is a file to cut the contents from.
+          8 +(require '[babashka.fs :as fs])
+          9 +
+         10 +(let [[root n text] *command-line-args*
+         11 +      n (parse-long n)
+         12 +      rng (java.util.Random. 7)
+         13 +      src (fs/read-all-bytes text)
+         14 +      raw (vec (repeatedly n #(max 200 (long (Math/exp (+ 8.2 (* 0.9 (.nextGaussian rng))))))))
+         15 +      scale (/ (* 50.0 1024 1024) (reduce + raw))
+         16 +      sizes (mapv #(long (* scale %)) raw)]
+         17 +  (doseq [k (range 100) d ["src" "out"]]
+         18 +    (fs/create-dirs (fs/path root d (format "d%02d" k))))
+         19 +  (doseq [[i size] (map-indexed vector sizes)]
+         20 +    (let [off (.nextInt rng (- (alength src) size))]
+         21 +      (fs/write-bytes (fs/path root "src" (format "d%02d" (mod i 100)) (format "f%05d.ldoc" i))
+         22 +                      (java.util.Arrays/copyOfRange src off (+ off size)))))
+         23 +  (println "files" n "bytes" (reduce + sizes)
+         24 +           "min" (apply min sizes) "max" (apply max sizes)))
+
+@@ experiments/phase0/fsbench.cinch (new file) @@
+          1 +-- Phase 0, experiment 2: filesystem costs, with 1 to N threads.
+          2 +--
+          3 +-- Usage: fsbench ROOT TASKS
+          4 +-- ROOT holds src/dNN/*.ldoc (the inputs) and out/dNN/ (for writes).
+          5 +-- Run with CINCH_THREADS=TASKS. Prints one line of timings in ns.
+          6 +
+          7 +import data/bytes
+          8 +import data/list
+          9 +import data/machine
+         10 +import data/path
+         11 +import effect/clock
+         12 +import effect/concurrent
+         13 +import effect/file
+         14 +import effect/find (find-files)
+         15 +import effect/fs
+         16 +import effect/process
+         17 +import prim/sys (sys-rename)
+         18 +
+         19 +-- Deal the paths round-robin into k lists.
+         20 +deal: Nat -> List a -> List (List a)
+         21 +deal k xs = deal-go xs (replicate k Nil) Nil
+         22 +
+         23 +#[diverges]
+         24 +deal-go: List a -> List (List a) -> List (List a) -> List (List a)
+         25 +deal-go xs todo done = case xs of
+         26 +  Nil -> append-lists (reverse done) todo
+         27 +  Cons x rest -> case todo of
+         28 +    Nil -> deal-go xs (reverse done) Nil
+         29 +    Cons bucket more -> deal-go rest more (Cons (Cons x bucket) done)
+         30 +
+         31 +append-lists: List a -> List a -> List a
+         32 +append-lists a b = case a of
+         33 +  Nil -> b
+         34 +  Cons x rest -> Cons x (append-lists rest b)
+         35 +
+         36 +-- Read one file: its size from stat, then one read of that size. This
+         37 +-- avoids fs-read, whose internal loop a spawned task may not run.
+         38 +read-one: Path -> [IO] Result FsError Bytes
+         39 +read-one p = case fs-stat p of
+         40 +  Err e -> Err e
+         41 +  Ok st -> case file-open p of
+         42 +    Err e -> Err e
+         43 +    Ok f -> case file-read f (file-stat-size st) of
+         44 +      Err e -> Err e
+         45 +      Ok b -> case file-close f of
+         46 +        Err e -> Err e
+         47 +        Ok _ -> Ok b
+         48 +
+         49 +-- Write one file, without fs-write's internal loop.
+         50 +write-one: Path -> Bytes -> [IO] Result FsError Unit
+         51 +write-one p b = case file-create p of
+         52 +  Err e -> Err e
+         53 +  Ok f -> case file-write f b of
+         54 +    Err e -> Err e
+         55 +    Ok _ -> file-close f
+         56 +
+         57 +-- Read every file of one list; return the files and the byte count.
+         58 +#[diverges]
+         59 +read-chunk: List Path -> List (Path, Bytes) -> I64 -> [IO, Cancel r] Result FsError (List (Path, Bytes), I64)
+         60 +read-chunk ps acc total = case ps of
+         61 +  Nil -> Ok (acc, total)
+         62 +  Cons p rest -> do
+         63 +    stop <- poll-cancel ()
+         64 +    case stop of
+         65 +      True -> Err IoError
+         66 +      False -> case read-one p of
+         67 +        Err e -> Err e
+         68 +        Ok b -> read-chunk rest (Cons (p, b) acc) (wrapping-add-i64 total (bytes-len-i64 b))
+         69 +
+         70 +par-read: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError (List (List (Path, Bytes)), I64)
+         71 +par-read cs = case cs of
+         72 +  Nil -> Ok (Nil, 0)
+         73 +  Cons c rest -> case withScope (\s -> do
+         74 +      h1 <- spawn s (read-chunk c Nil 0)
+         75 +      h2 <- spawn s (par-read rest)
+         76 +      joinAllOrCancel s h1 h2) of
+         77 +    Err e -> Err e
+         78 +    Ok ((files, n), (more, m)) -> Ok (Cons files more, wrapping-add-i64 n m)
+         79 +
+         80 +-- Stat every file of one list: size and modification time.
+         81 +#[diverges]
+         82 +stat-chunk: List Path -> I64 -> [IO, Cancel r] Result FsError I64
+         83 +stat-chunk ps acc = case ps of
+         84 +  Nil -> Ok acc
+         85 +  Cons p rest -> do
+         86 +    stop <- poll-cancel ()
+         87 +    case stop of
+         88 +      True -> Err IoError
+         89 +      False -> case fs-stat p of
+         90 +        Err e -> Err e
+         91 +        Ok st -> stat-chunk rest (wrapping-add-i64 acc (bit-and-i64 (file-stat-mtime-ns st) 1))
+         92 +
+         93 +par-stat: List (List Path) %1 -> [Async r, IO, Cancel r] Result FsError I64
+         94 +par-stat cs = case cs of
+         95 +  Nil -> Ok 0
+         96 +  Cons c rest -> case withScope (\s -> do
+         97 +      h1 <- spawn s (stat-chunk c 0)
+         98 +      h2 <- spawn s (par-stat rest)
+         99 +      joinAllOrCancel s h1 h2) of
+        100 +    Err e -> Err e
+        101 +    Ok (n, m) -> Ok (wrapping-add-i64 n m)
+        102 +
+        103 +-- src/dNN/fNNNNN.ldoc -> out/dNN/fNNNNN.html
+        104 +out-path: Path -> Path -> Path
+        105 +out-path root p =
+        106 +  let dir = path-basename (path-from-string (path-dirname p)) in
+        107 +  path-join root (path-from-string (string-concat-all ["out/", dir, "/", path-stem p, ".html"]))
+        108 +
+        109 +-- Pair every file with its output path and temporary path (not timed).
+        110 +plan-writes: Path -> List (Path, Bytes) -> List (Path, Path, Nat) -> List (Path, Path, Nat)
+        111 +plan-writes root ps acc = case ps of
+        112 +  Nil -> acc
+        113 +  Cons (p, b) rest ->
+        114 +    let dst = out-path root p in
+        115 +    plan-writes root rest (Cons (dst, path-from-string (string-concat (path-to-string dst) ".tmp"), bytes-len b) acc)
+        116 +
+        117 +plan-all: Path -> List (List (Path, Bytes)) -> List (List (Path, Path, Nat))
+        118 +plan-all root cs = case cs of
+        119 +  Nil -> Nil
+        120 +  Cons c rest -> Cons (plan-writes root c Nil) (plan-all root rest)
+        121 +
+        122 +-- Write every file of one list through a temporary file and a rename.
+        123 +#[diverges]
+        124 +write-chunk: List (Path, Path, Nat) -> I64 -> [IO, Cancel r] Result FsError I64
+        125 +write-chunk ps n = case ps of
+        126 +  Nil -> Ok n
+        127 +  Cons (dst, tmp, size) rest -> do
+        128 +    stop <- poll-cancel ()
+        129 +    case stop of
+        130 +      True -> Err IoError
+        131 +      False -> case write-one tmp (bytes-new size) of
+        132 +        Err e -> Err e
+        133 +        Ok _ -> case sys-rename (path-to-string tmp) (path-to-string dst) of
+        134 +          Err _ -> Err IoError
+        135 +          Ok _ -> write-chunk rest (wrapping-add-i64 n 1)
+        136 +
+        137 +par-write: List (List (Path, Path, Nat)) %1 -> [Async r, IO, Cancel r] Result FsError I64
+        138 +par-write cs = case cs of
+        139 +  Nil -> Ok 0
+        140 +  Cons c rest -> case withScope (\s -> do
+        141 +      h1 <- spawn s (write-chunk c 0)
+        142 +      h2 <- spawn s (par-write rest)
+        143 +      joinAllOrCancel s h1 h2) of
+        144 +    Err e -> Err e
+        145 +    Ok (n, m) -> Ok (wrapping-add-i64 n m)
+        146 +
+        147 +u64-str: U64 -> String
+        148 +u64-str w = case checked-u64-to-i64 w of
+        149 +  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "?"
+        150 +  None -> "?"
+        151 +
+        152 +i64-str: I64 -> String
+        153 +i64-str i = int-to-string (int-from-i64 i)
+        154 +
+        155 +say: String -> [IO] Unit
+        156 +say s = ioWrite (string-to-bytes s)
+        157 +
+        158 +parse-nat: String -> Nat
+        159 +parse-nat s =
+        160 +  if s == "2" then 2 else if s == "4" then 4 else if s == "6" then 6
+        161 +  else if s == "8" then 8 else if s == "12" then 12 else 1
+        162 +
+        163 +run: Path -> Nat -> [Async r, IO, Cancel r] Int
+        164 +run root tasks = do
+        165 +  t0 <- clock-monotonic-ns
+        166 +  case find-files (path-join root (path-from-string "src")) of
+        167 +    Err _ -> 4
+        168 +    Ok paths -> do
+        169 +      t1 <- clock-monotonic-ns
+        170 +      let pre-chunks = deal tasks paths
+        171 +      tp0 <- clock-monotonic-ns
+        172 +      pre <- par-stat pre-chunks
+        173 +      tp1 <- clock-monotonic-ns
+        174 +      let chunks = deal tasks paths
+        175 +      t2 <- clock-monotonic-ns
+        176 +      case par-read chunks of
+        177 +        Err _ -> 5
+        178 +        Ok (files, total) -> do
+        179 +          t3 <- clock-monotonic-ns
+        180 +          let stat-chunks = deal tasks paths
+        181 +          t3b <- clock-monotonic-ns
+        182 +          case par-stat stat-chunks of
+        183 +            Err _ -> 6
+        184 +            Ok odd -> do
+        185 +              t4a <- clock-monotonic-ns
+        186 +              let plan = plan-all root files
+        187 +              t4 <- clock-monotonic-ns
+        188 +              case par-write plan of
+        189 +                Err _ -> 7
+        190 +                Ok written -> do
+        191 +                  t5 <- clock-monotonic-ns
+        192 +                  _ <- say (string-concat-all [
+        193 +                    "tasks ", nat-to-string tasks,
+        194 +                    " files ", nat-to-string (list-length paths),
+        195 +                    " bytes ", i64-str total,
+        196 +                    " written ", i64-str written,
+        197 +                    " walk_ns ", u64-str (wrapping-sub-u64 t1 t0),
+        198 +                    " stat_before_read_ns ", u64-str (wrapping-sub-u64 tp1 tp0),
+        199 +                    " read_ns ", u64-str (wrapping-sub-u64 t3 t2),
+        200 +                    " stat_ns ", u64-str (wrapping-sub-u64 t4a t3b),
+        201 +                    " plan_ns ", u64-str (wrapping-sub-u64 t4 t4a),
+        202 +                    " write_ns ", u64-str (wrapping-sub-u64 t5 t4),
+        203 +                    " odd ", i64-str odd, "\n"])
+        204 +                  0
+        205 +
+        206 +main: [Async r, IO, Cancel r] Int
+        207 +main = case process-args of
+        208 +  Err _ -> 2
+        209 +  Ok args -> case args of
+        210 +    Cons root (Cons tasks Nil) -> run (path-from-string root) (parse-nat tasks)
+        211 +    _ -> 1
+
+@@ experiments/phase0/fsbench.c (new file) @@
+          1 +// Baseline for experiment 2: the same steps as fsbench.cinch, in C.
+          2 +// Usage: fsbench-c ROOT THREADS
+          3 +#define _GNU_SOURCE
+          4 +#include <dirent.h>
+          5 +#include <fcntl.h>
+          6 +#include <pthread.h>
+          7 +#include <stdint.h>
+          8 +#include <stdio.h>
+          9 +#include <stdlib.h>
+         10 +#include <string.h>
+         11 +#include <sys/stat.h>
+         12 +#include <time.h>
+         13 +#include <unistd.h>
+         14 +
+         15 +static uint64_t now(void) {
+         16 +  struct timespec ts;
+         17 +  clock_gettime(CLOCK_MONOTONIC, &ts);
+         18 +  return (uint64_t)ts.tv_sec * 1000000000u + ts.tv_nsec;
+         19 +}
+         20 +
+         21 +static char **paths;
+         22 +static size_t npaths, cap;
+         23 +static char **bufs;
+         24 +static size_t *lens;
+         25 +static const char *root;
+         26 +
+         27 +// Pre-order walk with sorted entries, like effect/find.
+         28 +static int cmp(const void *a, const void *b) {
+         29 +  return strcmp(*(char *const *)a, *(char *const *)b);
+         30 +}
+         31 +static void walk(const char *dir) {
+         32 +  DIR *d = opendir(dir);
+         33 +  if (!d) return;
+         34 +  char **names = NULL;
+         35 +  size_t n = 0, c = 0;
+         36 +  struct dirent *e;
+         37 +  while ((e = readdir(d))) {
+         38 +    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+         39 +    if (n == c) names = realloc(names, (c = c ? 2 * c : 64) * sizeof *names);
+         40 +    names[n++] = strdup(e->d_name);
+         41 +  }
+         42 +  closedir(d);
+         43 +  qsort(names, n, sizeof *names, cmp);
+         44 +  for (size_t i = 0; i < n; i++) {
+         45 +    char *p;
+         46 +    if (asprintf(&p, "%s/%s", dir, names[i]) < 0) exit(9);
+         47 +    struct stat st;
+         48 +    if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
+         49 +      walk(p);
+         50 +      free(p);
+         51 +    } else {
+         52 +      if (npaths == cap) paths = realloc(paths, (cap = cap ? 2 * cap : 1024) * sizeof *paths);
+         53 +      paths[npaths++] = p;
+         54 +    }
+         55 +    free(names[i]);
+         56 +  }
+         57 +  free(names);
+         58 +}
+         59 +
+         60 +struct job { size_t k, nthreads; long acc; };
+         61 +
+         62 +static void *do_read(void *arg) {
+         63 +  struct job *j = arg;
+         64 +  for (size_t i = j->k; i < npaths; i += j->nthreads) {
+         65 +    struct stat st;
+         66 +    if (stat(paths[i], &st)) exit(5);
+         67 +    int fd = open(paths[i], O_RDONLY);
+         68 +    if (fd < 0) exit(5);
+         69 +    bufs[i] = malloc(st.st_size);
+         70 +    lens[i] = read(fd, bufs[i], st.st_size);
+         71 +    close(fd);
+         72 +    j->acc += lens[i];
+         73 +  }
+         74 +  return NULL;
+         75 +}
+         76 +
+         77 +static void *do_stat(void *arg) {
+         78 +  struct job *j = arg;
+         79 +  for (size_t i = j->k; i < npaths; i += j->nthreads) {
+         80 +    struct stat st;
+         81 +    if (stat(paths[i], &st)) exit(6);
+         82 +    j->acc += st.st_mtim.tv_nsec & 1;
+         83 +  }
+         84 +  return NULL;
+         85 +}
+         86 +
+         87 +static void *do_write(void *arg) {
+         88 +  struct job *j = arg;
+         89 +  char dst[4096], tmp[4096];
+         90 +  for (size_t i = j->k; i < npaths; i += j->nthreads) {
+         91 +    // src/dNN/fNNNNN.ldoc -> out/dNN/fNNNNN.html
+         92 +    const char *rel = paths[i] + strlen(root) + 5;  // skip "ROOT/src/"
+         93 +    snprintf(dst, sizeof dst, "%s/out/%.3s/%.6s.html", root, rel, rel + 4);
+         94 +    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+         95 +    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+         96 +    if (fd < 0) exit(7);
+         97 +    if (write(fd, bufs[i], lens[i]) != (ssize_t)lens[i]) exit(7);
+         98 +    close(fd);
+         99 +    if (rename(tmp, dst)) exit(7);
+        100 +    j->acc++;
+        101 +  }
+        102 +  return NULL;
+        103 +}
+        104 +
+        105 +static long run(void *(*f)(void *), size_t nthreads) {
+        106 +  pthread_t th[64];
+        107 +  struct job jobs[64];
+        108 +  long acc = 0;
+        109 +  for (size_t k = 0; k < nthreads; k++) {
+        110 +    jobs[k] = (struct job){k, nthreads, 0};
+        111 +    pthread_create(&th[k], NULL, f, &jobs[k]);
+        112 +  }
+        113 +  for (size_t k = 0; k < nthreads; k++) {
+        114 +    pthread_join(th[k], NULL);
+        115 +    acc += jobs[k].acc;
+        116 +  }
+        117 +  return acc;
+        118 +}
+        119 +
+        120 +int main(int argc, char **argv) {
+        121 +  if (argc != 3) return 1;
+        122 +  root = argv[1];
+        123 +  size_t nthreads = atoi(argv[2]);
+        124 +  char src[4096];
+        125 +  snprintf(src, sizeof src, "%s/src", root);
+        126 +  uint64_t t0 = now();
+        127 +  walk(src);
+        128 +  uint64_t t1 = now();
+        129 +  bufs = calloc(npaths, sizeof *bufs);
+        130 +  lens = calloc(npaths, sizeof *lens);
+        131 +  uint64_t t2 = now();
+        132 +  long total = run(do_read, nthreads);
+        133 +  uint64_t t3 = now();
+        134 +  long odd = run(do_stat, nthreads);
+        135 +  uint64_t t4 = now();
+        136 +  long written = run(do_write, nthreads);
+        137 +  uint64_t t5 = now();
+        138 +  printf("tasks %zu files %zu bytes %ld written %ld walk_ns %lu read_ns %lu stat_ns %lu write_ns %lu odd %ld\n",
+        139 +         nthreads, npaths, total, written, t1 - t0, t3 - t2, t4 - t3, t5 - t4, odd);
+        140 +  return 0;
+        141 +}
+
+@@ experiments/phase0/tabs/tabs.cinch (new file) @@
+          1 +-- Phase 0, experiment 3: synced tab selection, as ldoc's pages need it.
+          2 +--
+          3 +-- Clicking a tab selects it in its own group, and selects the tab with
+          4 +-- the same label in every other group on the page that has one. The
+          5 +-- choice is remembered for later pages. The host (tabs.mjs) owns the
+          6 +-- DOM and the storage. It hands out small integers for groups, tabs
+          7 +-- and labels, so only integers cross the boundary.
+          8 +
+          9 +import data/machine
+         10 +
+         11 +foreign import ccall "dom_group_count" dom-group-count: Unit -> [Foreign, IO] I32
+         12 +foreign import ccall "dom_tab_count" dom-tab-count: I32 -> [Foreign, IO] I32
+         13 +foreign import ccall "dom_tab_label" dom-tab-label: I32 -> I32 -> [Foreign, IO] I32
+         14 +foreign import ccall "dom_set_selected" dom-set-selected: I32 -> I32 -> I32 -> [Foreign, IO] Unit
+         15 +foreign import ccall "store_get_label" store-get-label: Unit -> [Foreign, IO] I32
+         16 +foreign import ccall "store_set_label" store-set-label: I32 -> [Foreign, IO] Unit
+         17 +
+         18 +inc: I32 -> I32
+         19 +inc i = wrapping-add-i32 i 1
+         20 +
+         21 +-- The index of the tab with this label in group g, or -1.
+         22 +#[diverges]
+         23 +find-label: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] I32
+         24 +find-label g label t n =
+         25 +  if lt-i32 t n then do
+         26 +    l <- dom-tab-label g t
+         27 +    if eq-i32 l label then t else find-label g label (inc t) n
+         28 +  else -1
+         29 +
+         30 +-- Mark tab `sel` selected in group g, and every other tab not selected.
+         31 +#[diverges]
+         32 +select-in: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
+         33 +select-in g sel t n =
+         34 +  if lt-i32 t n then do
+         35 +    _ <- dom-set-selected g t (if eq-i32 t sel then 1 else 0)
+         36 +    select-in g sel (inc t) n
+         37 +  else ()
+         38 +
+         39 +-- In every group that has the label, select it. A group without it
+         40 +-- keeps its selection, or gets its first tab if `fallback` is set.
+         41 +#[diverges]
+         42 +sync-groups: I32 -> Bool -> I32 -> I32 -> [Foreign, IO] Unit
+         43 +sync-groups label fallback g groups =
+         44 +  if lt-i32 g groups then do
+         45 +    n <- dom-tab-count g
+         46 +    t <- find-label g label 0 n
+         47 +    _ <- if le-i32 0 t then select-in g t 0 n
+         48 +         else if fallback then select-in g 0 0 n
+         49 +         else ()
+         50 +    sync-groups label fallback (inc g) groups
+         51 +  else ()
+         52 +
+         53 +-- On load: apply the remembered label, else select each group's first tab.
+         54 +tabs-init: Unit -> [Foreign, IO] Unit
+         55 +tabs-init _ = do
+         56 +  groups <- dom-group-count ()
+         57 +  label <- store-get-label ()
+         58 +  sync-groups label True 0 groups
+         59 +
+         60 +-- On a click on tab t of group g.
+         61 +tabs-click: I32 -> I32 -> [Foreign, IO] Unit
+         62 +tabs-click g t = do
+         63 +  label <- dom-tab-label g t
+         64 +  groups <- dom-group-count ()
+         65 +  _ <- store-set-label label
+         66 +  sync-groups label False 0 groups
+         67 +
+         68 +foreign export ccall "tabs_init" tabs-init: Unit -> [Foreign, IO] Unit
+         69 +foreign export ccall "tabs_click" tabs-click: I32 -> I32 -> [Foreign, IO] Unit
+
+@@ experiments/phase0/tabs/tabs.mjs (new file) @@
+          1 +// Host side of experiment 3: owns the DOM and storage for tabs.wasm.
+          2 +//
+          3 +// Markup: each group is an element with class "tabs", holding buttons
+          4 +// with role="tab" and a data-label, each followed by its panel
+          5 +// (role="tabpanel"). Cinch decides which tab is selected; this file only
+          6 +// reads the structure and applies the decisions.
+          7 +
+          8 +const KEY = 'ldoc-tab-label';
+          9 +
+         10 +export function attachTabs(doc, wasmBytes, storage) {
+         11 +  const groups = [...doc.querySelectorAll('.tabs')].map((g) =>
+         12 +    [...g.querySelectorAll('[role=tab]')].map((tab) => ({
+         13 +      tab,
+         14 +      panel: doc.getElementById(tab.getAttribute('aria-controls')),
+         15 +    })));
+         16 +  // Labels become small integers, so that only integers cross into wasm.
+         17 +  const ids = new Map();
+         18 +  const names = [];
+         19 +  const idOf = (name) => {
+         20 +    if (!ids.has(name)) { ids.set(name, names.length); names.push(name); }
+         21 +    return ids.get(name);
+         22 +  };
+         23 +  const label = groups.map((tabs) => tabs.map(({ tab }) => idOf(tab.dataset.label)));
+         24 +
+         25 +  const env = {
+         26 +    dom_group_count: () => groups.length,
+         27 +    dom_tab_count: (g) => groups[g].length,
+         28 +    dom_tab_label: (g, t) => label[g][t],
+         29 +    dom_set_selected: (g, t, on) => {
+         30 +      const { tab, panel } = groups[g][t];
+         31 +      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+         32 +      tab.tabIndex = on ? 0 : -1;
+         33 +      panel.hidden = !on;
+         34 +    },
+         35 +    store_get_label: () => {
+         36 +      let name = null;
+         37 +      try { name = storage.getItem(KEY); } catch { /* storage may be off */ }
+         38 +      return name !== null && ids.has(name) ? ids.get(name) : -1;
+         39 +    },
+         40 +    store_set_label: (id) => {
+         41 +      try { storage.setItem(KEY, names[id]); } catch { /* storage may be off */ }
+         42 +    },
+         43 +  };
+         44 +  // Synchronous instantiation: the module is tiny, and the page is then
+         45 +  // ready before the load event.
+         46 +  const instance = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), { env });
+         47 +  const { tabs_init, tabs_click } = instance.exports;
+         48 +  groups.forEach((tabs, g) => tabs.forEach(({ tab }, t) =>
+         49 +    tab.addEventListener('click', () => tabs_click(g, t))));
+         50 +  tabs_init();
+         51 +  return { click: tabs_click };
+         52 +}
+
+This test stays in JavaScript, because it runs the WebAssembly module
+with the page's own JavaScript host. The "python" in it is only the
+label of a sample tab.
+
+@@ experiments/phase0/tabs/test.mjs (new file) @@
+          1 +// Node test for experiment 3, with a minimal fake DOM.
+          2 +import { readFileSync } from 'node:fs';
+          3 +import assert from 'node:assert/strict';
+          4 +import { attachTabs } from './tabs.mjs';
+          5 +
+          6 +function el(attrs) {
+          7 +  const a = { ...attrs };
+          8 +  const listeners = [];
+          9 +  return {
+         10 +    hidden: false, tabIndex: 0,
+         11 +    dataset: { label: a['data-label'] },
+         12 +    getAttribute: (k) => a[k],
+         13 +    setAttribute: (k, v) => { a[k] = v; },
+         14 +    addEventListener: (_, f) => listeners.push(f),
+         15 +    click: () => listeners.forEach((f) => f()),
+         16 +  };
+         17 +}
+         18 +
+         19 +// Three groups: python/rust, rust/go/python, macOS/Linux.
+         20 +function page() {
+         21 +  const byId = {};
+         22 +  const spec = [['python', 'rust'], ['rust', 'go', 'python'], ['macOS', 'Linux']];
+         23 +  const groups = spec.map((labels, g) => {
+         24 +    const tabs = labels.map((l, t) => {
+         25 +      const id = `p${g}-${t}`;
+         26 +      byId[id] = el({});
+         27 +      return el({ 'data-label': l, 'aria-controls': id });
+         28 +    });
+         29 +    return { querySelectorAll: () => tabs, tabs };
+         30 +  });
+         31 +  return {
+         32 +    groups, byId,
+         33 +    querySelectorAll: () => groups,
+         34 +    getElementById: (id) => byId[id],
+         35 +  };
+         36 +}
+         37 +
+         38 +const selected = (doc) => doc.groups.map((g) =>
+         39 +  g.tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+         40 +const memory = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; };
+         41 +
+         42 +const wasm = readFileSync(new URL('./tabs.wasm', import.meta.url));
+         43 +
+         44 +// 1) Without a remembered label, every group selects its first tab.
+         45 +let store = memory();
+         46 +let doc = page();
+         47 +await attachTabs(doc, wasm, store);
+         48 +assert.deepEqual(selected(doc), [0, 0, 0]);
+         49 +assert.equal(doc.byId['p0-1'].hidden, true);
+         50 +
+         51 +// 2) Clicking "python" in group 1 selects python in groups 0 and 1,
+         52 +//    and leaves group 2 (no python) alone.
+         53 +doc.groups[1].tabs[2].click();
+         54 +assert.deepEqual(selected(doc), [0, 2, 0]);
+         55 +doc.groups[0].tabs[1].click();  // rust
+         56 +assert.deepEqual(selected(doc), [1, 0, 0]);
+         57 +doc.groups[2].tabs[1].click();  // Linux
+         58 +assert.deepEqual(selected(doc), [1, 0, 1]);
+         59 +
+         60 +// 3) The choice is remembered: a new page with the same storage starts
+         61 +//    on Linux, and the groups without that label fall back to their first tab.
+         62 +doc = page();
+         63 +await attachTabs(doc, wasm, store);
+         64 +assert.deepEqual(selected(doc), [0, 0, 1]);
+         65 +
+         66 +// 4) A remembered label that the page doesn't have changes nothing.
+         67 +store = memory();
+         68 +store.setItem('ldoc-tab-label', 'haskell');
+         69 +doc = page();
+         70 +await attachTabs(doc, wasm, store);
+         71 +assert.deepEqual(selected(doc), [0, 0, 0]);
+         72 +
+         73 +// Timing: one click that syncs three groups, averaged.
+         74 +const api = await attachTabs(page(), wasm, memory());
+         75 +const n = 100000;
+         76 +const t0 = performance.now();
+         77 +for (let i = 0; i < n; i++) api.click(1, i % 3);
+         78 +const t1 = performance.now();
+         79 +console.log(`all tests pass; ${((t1 - t0) / n * 1000).toFixed(2)} us per click`);
+
+@@ experiments/phase0/tabs/page.html.in (new file) @@
+          1 +<!doctype html>
+          2 +<meta charset="utf-8">
+          3 +<title>Phase 0: tabs in Cinch</title>
+          4 +<style>
+          5 +  body { font: 16px sans-serif; margin: 2em; }
+          6 +  .tabs { border: 1px solid #999; margin: 1em 0; padding: 0.5em; }
+          7 +  [role=tab][aria-selected=true] { background: #246; color: white; }
+          8 +  #status { font-weight: bold; }
+          9 +</style>
+         10 +<p id="status">loading</p>
+         11 +<div class="tabs">
+         12 +  <button role="tab" data-label="python" aria-controls="a0">python</button>
+         13 +  <button role="tab" data-label="rust" aria-controls="a1">rust</button>
+         14 +  <div role="tabpanel" id="a0">client = ldoc.Client()</div>
+         15 +  <div role="tabpanel" id="a1">let client = ldoc::Client::new();</div>
+         16 +</div>
+         17 +<div class="tabs">
+         18 +  <button role="tab" data-label="go" aria-controls="b0">go</button>
+         19 +  <button role="tab" data-label="rust" aria-controls="b1">rust</button>
+         20 +  <div role="tabpanel" id="b0">client := ldoc.NewClient()</div>
+         21 +  <div role="tabpanel" id="b1">ldoc::Client::new()?</div>
+         22 +</div>
+         23 +<script type="module">
+         24 +  import { attachTabs } from './tabs.mjs';
+         25 +  const status = document.getElementById('status');
+         26 +  try {
+         27 +    const bytes = Uint8Array.from(atob('@WASM_BASE64@'), (c) => c.charCodeAt(0));
+         28 +    localStorage.removeItem('ldoc-tab-label');
+         29 +    attachTabs(document, bytes, localStorage);
+         30 +    // Click "rust" in the first group; the second group should follow.
+         31 +    document.querySelector('[aria-controls=a1]').click();
+         32 +    const sel = [...document.querySelectorAll('[aria-selected=true]')].map((t) => t.dataset.label);
+         33 +    status.textContent = 'selected: ' + sel.join(', ') + '; stored: ' + localStorage.getItem('ldoc-tab-label');
+         34 +  } catch (e) {
+         35 +    status.textContent = 'error: ' + e;
+         36 +  }
+         37 +</script>
+
+Changed since v2: a port of run.sh, with the medians computed in the
+same script. It also prints the Cinch commit, and it stops if the line
+it patches in the standard library isn't there. The old sed would
+silently have done nothing.
+
+@@ experiments/phase0/run.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; Phase 0 in Cinch: build and run the three experiments.
+          3 +;;
+          4 +;; Usage: experiments/phase0/run.bb OUT
+          5 +;;
+          6 +;; OUT is a scratch directory outside the repository. It receives the
+          7 +;; generated inputs (a 5 MB ldoc file, a 10k-file tree), the binaries, and
+          8 +;; the wasm page. Run it from the repository root, inside its direnv
+          9 +;; environment, which supplies cinch, clang and wasm-ld. Babashka itself has
+         10 +;; to be on the PATH already. Node comes from nixpkgs. The results are
+         11 +;; recorded in ldoc-design-cinch.org.
+         12 +(require '[babashka.fs :as fs]
+         13 +         '[babashka.process :as p]
+         14 +         '[clojure.string :as str])
+         15 +
+         16 +(def out
+         17 +  (str (fs/absolutize (or (first *command-line-args*)
+         18 +                          (do (println "usage: run.bb OUT") (System/exit 1))))))
+         19 +(def cinch-root (str (fs/path (fs/home) "prog/cinch")))
+         20 +
+         21 +(defn in-out [& parts] (str (apply fs/path out parts)))
+         22 +(defn here [& parts] (str (apply fs/path out "src" parts)))
+         23 +
+         24 +;; The prebuilt base artifact blocks inlining of the standard library and
+         25 +;; triggers a codegen bug, so build the standard library into each program.
+         26 +(def env {"CINCH_BASE_ARTIFACT" "0"})
+         27 +
+         28 +;; Both throw if the command fails.
+         29 +(defn run [opts & args]
+         30 +  (apply p/shell (update opts :extra-env #(merge env %)) args))
+         31 +(defn output [opts & args]
+         32 +  (:out (apply run (assoc opts :out :string) args)))
+         33 +
+         34 +(defn fresh-copy [from to]
+         35 +  (fs/delete-tree to)
+         36 +  (fs/copy-tree from to))
+         37 +
+         38 +(defn timings
+         39 +  "The \"key_ns value\" fields that a program printed, in order."
+         40 +  [text]
+         41 +  (for [[k v] (partition 2 (str/split (str/trim text) #"\s+"))
+         42 +        :when (str/ends-with? k "_ns")]
+         43 +    [(str/replace k #"_ns$" "") (parse-long v)]))
+         44 +
+         45 +(defn median
+         46 +  "Medians of 5 runs after 1 warmup, for each timing."
+         47 +  [opts & args]
+         48 +  (let [once #(timings (apply output opts args))
+         49 +        _ (once)
+         50 +        runs (vec (repeatedly 5 once))]
+         51 +    (str/join " " (for [k (map first (first runs))]
+         52 +                    (let [ns (sort (map #(get (into {} %) k) runs))]
+         53 +                      (format "%s %.2fms" k (/ (nth ns 2) 1e6)))))))
+         54 +
+         55 +(defn inputs []
+         56 +  (println "== inputs")
+         57 +  (when-not (fs/exists? (in-out "in5.ldoc"))
+         58 +    (run {} "bb" (here "gen-ldoc.bb") (in-out "in5.ldoc")))
+         59 +  (when-not (fs/exists? (in-out "tree/src"))
+         60 +    (run {} "bb" (here "gen-tree.bb") (in-out "tree") "10000" (in-out "in5.ldoc")))
+         61 +  (run {} "bb" (here "ref-scan.bb") (in-out "in5.ldoc")))
+         62 +
+         63 +(defn builds []
+         64 +  (println "== builds")
+         65 +  (doseq [prog ["scan" "scan-lines" "var" "fsbench"]]
+         66 +    (run {} "cinch" "build" "--opt-level" "3" (here (str prog ".cinch")) "-o" (in-out prog)))
+         67 +  (run {} "clang" "-O3" "-o" (in-out "scan-c") (here "scan.c"))
+         68 +  (run {} "clang" "-O2" "-pthread" "-o" (in-out "fsbench-c") (here "fsbench.c")))
+         69 +
+         70 +(defn experiment-1 []
+         71 +  (println "== experiment 1: scan 5 MB on one thread")
+         72 +  (let [input (in-out "in5.ldoc")]
+         73 +    (print (output {} (in-out "scan") input "20"))
+         74 +    (println "C:    " (median {} (in-out "scan-c") input "20"))
+         75 +    (println "Cinch:" (median {} (in-out "scan") input "20"))
+         76 +    (println "Cinch with text/scan:" (median {} (in-out "scan-lines") input "20"))
+         77 +    (println "Cinch loop variants:" (median {} (in-out "var") input))))
+         78 +
+         79 +(defn experiment-2 []
+         80 +  (println "== experiment 2: 10k files")
+         81 +  (doseq [t ["1" "2" "4" "8"]]
+         82 +    (println (str "C     t=" t ":") (median {} (in-out "fsbench-c") (in-out "tree") t))
+         83 +    (println (str "Cinch t=" t ":")
+         84 +             (median {:extra-env {"CINCH_THREADS" t}} (in-out "fsbench") (in-out "tree") t))))
+         85 +
+         86 +(defn wasm-stdlib
+         87 +  "The current standard library doesn't build for wasm32: effect/fs needs
+         88 +  sys-rename, which prim/sys/portable lacks. Make a copy with a stub that
+         89 +  always fails (the experiment never renames anything)."
+         90 +  [dir]
+         91 +  (fresh-copy (fs/path cinch-root "packages/stdlib") dir)
+         92 +  (let [file (str (fs/path dir "prim/sys/portable.cinch"))
+         93 +        text (slurp file)
+         94 +        exports "export sys-lseek, sys-seek-set, sys-seek-end\n"]
+         95 +    (assert (str/includes? text exports) "portable.cinch changed its exports")
+         96 +    (spit file (str (str/replace text exports (str (str/trimr exports) ", sys-rename\n"))
+         97 +                    "\nsys-rename: String -> String -> [IO] Result SysError Unit"
+         98 +                    "\nsys-rename old new = Err SysIoError\n"))))
+         99 +
+        100 +(defn experiment-3 []
+        101 +  (println "== experiment 3: tabs in the browser")
+        102 +  (let [target "wasm32-unknown-unknown"
+        103 +        stdlib (in-out "stdlib-wasm")
+        104 +        wasm (in-out "tabs/tabs.wasm")]
+        105 +    (wasm-stdlib stdlib)
+        106 +    (run {} "cargo" "build" "--locked" "--release" "--quiet" "--target" target
+        107 +         "--manifest-path" (str (fs/path cinch-root "seed/runtime/Cargo.toml"))
+        108 +         "--target-dir" (in-out "rt-wasm"))
+        109 +    (fs/create-dirs (in-out "tabs"))
+        110 +    (run {:extra-env {"CINCH_STDLIB" stdlib}}
+        111 +         "cinch" "emit-ir" "--target" target (here "tabs/tabs.cinch") "-o" (in-out "tabs/tabs.ll"))
+        112 +    ;; Nix's clang wrapper adds hardening flags that wasm32 rejects.
+        113 +    (run {:extra-env {"NIX_HARDENING_ENABLE" ""}}
+        114 +         "clang" (str "--target=" target) "-Qunused-arguments" "-O2"
+        115 +         "-c" (in-out "tabs/tabs.ll") "-o" (in-out "tabs/tabs.o"))
+        116 +    (run {} "wasm-ld" "--no-entry" "--export-memory" "--allow-undefined" "--strip-all" "--gc-sections"
+        117 +         "--export=tabs_init" "--export=tabs_click" (in-out "tabs/tabs.o")
+        118 +         (in-out "rt-wasm" target "release/libcinchruntime.a") "-o" wasm)
+        119 +    (println "tabs.wasm:" (fs/size wasm) "bytes,"
+        120 +             (alength ^bytes (:out (run {:out :bytes} "gzip" "-9" "-c" wasm))) "gzipped")
+        121 +    (doseq [f ["tabs.mjs" "test.mjs"]]
+        122 +      (fs/copy (here "tabs" f) (in-out "tabs" f) {:replace-existing true}))
+        123 +    (spit (in-out "tabs/index.html")
+        124 +          (str/replace (slurp (here "tabs/page.html.in")) "@WASM_BASE64@"
+        125 +                       (.encodeToString (java.util.Base64/getEncoder) (fs/read-all-bytes wasm))))
+        126 +    (run {} "nix" "shell" "nixpkgs#nodejs" "-c" "node" (in-out "tabs/test.mjs"))
+        127 +    (println "To see the page: serve" (in-out "tabs") "over HTTP and open index.html.")))
+        128 +
+        129 +(fs/create-dirs out)
+        130 +;; cinch writes build/ next to each source file, so build from a copy.
+        131 +(fresh-copy (fs/parent (fs/absolutize *file*)) (here))
+        132 +(println "Cinch commit:" (str/trim (output {} "git" "-C" cinch-root "rev-parse" "HEAD")))
+        133 +(inputs)
+        134 +(builds)
+        135 +(experiment-1)
+        136 +(experiment-2)
+        137 +(experiment-3)
+
+@@ index.org (1 of 2) @@
+   25    25      ":(exclude,top)LICENSE",
+   26    26      ":(exclude,top)*.org",
+   27    27      ":(exclude,top)*.html",
+   28       -    ":(exclude,top)site"
+         28 +    ":(exclude,top)site",
+         29 +    ":(exclude,top)experiments"
+   29    30  ]
+   30    31  #+end_src
+   31    32  
+
+@@ Lilac.toml @@
+    8     8      ":(exclude,top)LICENSE",
+    9     9      ":(exclude,top)*.org",
+   10    10      ":(exclude,top)*.html",
+   11       -    ":(exclude,top)site"
+         11 +    ":(exclude,top)site",
+         12 +    ":(exclude,top)experiments"
+   12    13  ]
+
+@@ index.org (2 of 2) @@
+   36    37  These are fed to ~git-ls-files~ to ignore tracked files that are not tangled by
+   37    38  Lilac.
+   38    39  
+         40 +The ~experiments~ directory holds throwaway programs that measure something
+         41 +before the design depends on it, such as the ones for
+         42 +[[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]]. They are plain files, not tangled, because they are not
+         43 +part of ldoc.
+         44 +
+   39    45  * Makefile
+   40    46  
+   41    47  #+name: Makefile
+
+  threads on this commit in earlier versions
+
+    thread 283c22e on v2 1:a5d0630 experiments/phase0/gen-ldoc.py:1-81 (new), answered
+      283c22e linus@ucla.edu:
+      │ Use Babashka instead of Python, everywhere.
+      └── 7d15eb3 noreply@anthropic.com:
+          │ Agreed. In the next version, [patch 1] has no Python left:
+          │ 
+          │ 1) gen-ldoc.py, gen-tree.py and ref-scan.py become gen-ldoc.bb,
+          │    gen-tree.bb and ref-scan.bb.
+          │ 
+          │ 2) The inline Python in run.sh that computes the medians becomes a
+          │    fourth script, median.bb.
+          │ 
+          │ 3) run.sh calls "bb", and its header says that bb has to be on the PATH.
+          │    The Cinch flake that .envrc loads doesn't supply it, and here it
+          │    comes from the system.
+          │ 
+          │ In [patch 2], "A Python version of the scan gives the same counts"
+          │ becomes "A Babashka version".
+          │ 
+          │ This also changes the results. The generators use Python's seeded random
+          │ numbers, which Babashka can't reproduce. I'll use java.util.Random with a
+          │ fixed seed, so the inputs stay the same from run to run, but they won't
+          │ be the same files as before. The mix and the sizes stay the same. So
+          │ I'll run all of Phase 0 again and replace every number in [patch 2],
+          │ instead of keeping numbers that run.sh can no longer reproduce. If a
+          │ number moves enough to change a conclusion, I'll say so in the cover
+          │ letter. I'll also record which Cinch commit was measured, which v2 left
+          │ out.
+          │ 
+          │ I'd leave the word "python" in tabs/, because there it's only the label
+          │ of a sample tab.
+          └── 7e7c742 noreply@anthropic.com:
+                Done in v3, and extended to all scripting, as you asked in the session:
+                run.sh is now run.bb too, and the medians are a function inside it, not a
+                script of their own. The new files are [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/run.bb],
+                [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/gen-ldoc.bb],
+                [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/gen-tree.bb] and
+                [fd722861d2b008f8e062ff9161ae44e813045bbd:experiments/phase0/ref-scan.bb]. The new results are in
+                [d1cb620d90697a8cc4f1fe4f5aa43d3d8801cd39:ldoc-design-cinch.org].
+
+commit 2 of 2: d1cb620
+    1  ldoc-design-cinch: record the results of Phase 0
+    2  
+    3  Phase 0 in Cinch asked whether Cinch is fast enough for ldoc, and said
+    4  to stop and reconsider Cinch if the scan or the filesystem experiment
+    5  missed its target by a wide margin. The programs from the previous
+    6  commit have now been run.
+    7  
+    8  Record the results under a new heading, and count Phase 0 as passed.
+    9  The scan runs at 2.1 GB/s, seven times the target. The filesystem
+   10  experiment misses its 20 ms wall-time target by four times, but C
+   11  misses it by more than two times on the same machine, because walking
+   12  the tree on one thread takes the whole budget. Cinch stays within 2.5
+   13  times of C on every step, so we judged the target, not Cinch, to be the
+   14  problem. We decided this during the review of the numbers.
+   15  
+   16  Also define "a wide margin" as three times the target, which the plan
+   17  left open. Update two items under "What Cinch lacks" that the results
+   18  answer: performance, which needs CINCH_BASE_ARTIFACT=0, and browser-side
+   19  code, which works through a small JavaScript host because Cinch has no
+   20  DOM bindings. And list the Cinch problems that Phase 0 ran into, two of
+   21  which have to be fixed before Phase 1: tasks can't use the byte search,
+   22  and importing a vendored package such as cinch/cli makes byte loops 12
+   23  times slower.
+   24  
+   25  Lastly, add the parsing modules that Cinch's author pointed us to
+   26  (text/scan, text/parse) to the list of what Cinch already has, with
+   27  what the experiments found about them. The scan written with text/scan
+   28  runs at 170 MB/s, below the target, because it copies every line.
+   29  
+   30  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   31  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+Changed since v2: every number that depends on the inputs, the Cinch
+commit, and the paragraph on the noise in experiment 2. Two of its four
+passes were disturbed, one for Cinch and one for C, both on 1 thread.
+The table comes from a pass over the binaries that run.bb had built.
+
+@@ ldoc-design-cinch.org @@
+  160   169  
+  161   170  If 1) or 2) misses its target by a wide margin, stop and reconsider Cinch
+  162   171  before going further.
+        172 +
+        173 +The threshold for "a wide margin" is three times the target.
+        174 +
+        175 +** Phase 0 results
+        176 +:PROPERTIES:
+        177 +:ID:       41db6e05-5474-47db-b86f-20ef56d12b41
+        178 +:END:
+        179 +
+        180 +Phase 0 was run on 2026-12-23, on a Xeon E5-1650 v4 (6 cores, 12 threads)
+        181 +with an ext4 file system, using Cinch at commit
+        182 +~ff4a9558db320eb5dd8c49c417ad81f395215795~. The programs are in
+        183 +[[file:experiments/phase0/run.bb][experiments/phase0]], and ~run.bb~ there builds and runs all of them. Each
+        184 +number is the median of 5 runs after 1 warmup run. Each of the first two
+        185 +experiments has a C version of the same algorithm, compiled with clang, so
+        186 +that a gap can be blamed on Cinch or on the target.
+        187 +
+        188 +We count Phase 0 as passed. Experiment 1 clears its target easily.
+        189 +Experiment 2 misses its wall-time target by more than three times, but C
+        190 +misses the same target by about two times on this machine, and Cinch stays
+        191 +within 2.5 times of C on every step. So the target, not Cinch, is what
+        192 +doesn't hold here. Experiment 3 works.
+        193 +
+        194 +*** Build setting
+        195 +:PROPERTIES:
+        196 +:ID:       087bb339-e824-4ba1-8010-e0bc437c8f4a
+        197 +:END:
+        198 +
+        199 +By default, Cinch links every program against a prebuilt object that holds
+        200 +the standard library, the /base artifact/. Calls into it can't be inlined, so
+        201 +a loop that reads one byte at a time makes several real function calls per
+        202 +byte. The calls also carry wrong attributes, which is a codegen bug: passing a
+        203 +top-level ~Bytes~ constant to a function twice reads freed memory.
+        204 +
+        205 +With ~CINCH_BASE_ARTIFACT=0~, the standard library is compiled into the
+        206 +program instead. That fixes both problems, at the cost of slower compiles.
+        207 +All the numbers below use this setting. Without it, the scan in experiment 1
+        208 +takes 7.7 ms instead of 2.5 ms, and a byte-at-a-time loop runs at 140 MB/s
+        209 +instead of 1.8 GB/s.
+        210 +
+        211 +*** Experiment 1: scanning
+        212 +:PROPERTIES:
+        213 +:ID:       34eaeca8-dfee-404c-99d6-47d32b65b940
+        214 +:END:
+        215 +
+        216 +The input is a generated 5 MB ldoc file with 139,440 lines and 3,388 code
+        217 +chunks. The scan validates UTF-8, then finds the line starts, tracks the
+        218 +verbatim environments, and records the 1,246 section boundaries. A
+        219 +Babashka version of the scan gives the same counts.
+        220 +
+        221 +#+name: tbl:phase0-scan
+        222 +#+caption: Scanning 5.2 MB on one thread. The target is 300 MB/s.
+        223 +| Step                     | C       | Cinch   | Cinch's speed | Cinch vs C |
+        224 +|--------------------------+---------+---------+---------------+------------|
+        225 +| Validate UTF-8           | 0.60 ms | 1.06 ms | 4.9 GB/s      |        1.8 |
+        226 +| Find sections and lines  | 1.26 ms | 2.50 ms | 2.1 GB/s      |        2.0 |
+        227 +
+        228 +Cinch is seven times faster than the target. It doesn't reach the "several
+        229 +GB/s" that [[id:158a6f7e-b257-4475-988f-5f7161d27dfb][Sections are independent]] hopes for, but 2.5 ms for a 5 MB file
+        230 +is small next to the rest of a build. Most of the scan's time is the search
+        231 +for each newline: 17 ns per line in Cinch, against 9 ns in C.
+        232 +
+        233 +How the scan is written matters more than the language. The same scan,
+        234 +written the way a first Cinch program would be, with ~text/scan~'s
+        235 +~string-lines~ and ~string-starts-with~, takes 28.8 ms. With the 1.7 ms that
+        236 +it takes to turn the file into a ~String~, that is 170 MB/s: below the
+        237 +target, and twelve times slower than the hand-written scan. The difference is
+        238 +that ~string-lines~ copies every line into a new string, about 200 ns per
+        239 +line. ~text/scan~ finds the newlines with the same ~bytes-find-byte-from~ as
+        240 +the hand-written scan. So ldoc's hot loops work on byte offsets into the
+        241 +file, as spans already do in the design, and don't use the ~String~ helpers.
+        242 +
+        243 +*** Experiment 2: files and threads
+        244 +:PROPERTIES:
+        245 +:ID:       11735021-d8ec-4633-87be-a5222433b3b2
+        246 +:END:
+        247 +
+        248 +The input is a generated tree of 10,000 files in 100 directories, 52 MB in
+        249 +all, with sizes from 189 bytes to 121 kB. All files are in the page cache.
+        250 +
+        251 +Other work was running on the machine, and it visibly slowed some steps in two
+        252 +of our four passes over this experiment. The other two passes agree within
+        253 +about 12 percent, and the table shows the last of them.
+        254 +
+        255 +#+name: tbl:phase0-files
+        256 +#+caption: Filesystem costs for 10k files, in milliseconds.
+        257 +| Step                          | C, 1 thread | Cinch, 1 thread | C, 8 threads | Cinch, 8 threads |
+        258 +|-------------------------------+-------------+-----------------+--------------+------------------|
+        259 +| Walk the tree (one thread)    |          19 |              47 |           20 |               48 |
+        260 +| Read every file               |          68 |              86 |           22 |               32 |
+        261 +| Stat (size and mtime only)    |          14 |              17 |          2.7 |              4.2 |
+        262 +| Write by temporary and rename |         447 |             490 |          332 |              338 |
+        263 +
+        264 +The cost table's line for this is "find and read 10k files": 150 ms of core
+        265 +time, and 20 ms of wall time on 8 cores.
+        266 +
+        267 +  - On one thread, Cinch takes 133 ms to walk and read, inside the 150 ms of
+        268 +    core time.
+        269 +
+        270 +  - On 8 threads, Cinch takes 80 ms, four times the 20 ms target. C takes 42
+        271 +    ms, about twice the target.
+        272 +
+        273 +The walk is what misses. It runs on one thread, and even in C it takes 20 ms,
+        274 +the whole budget. So meeting the target needs a parallel walk, in any
+        275 +language. Reading scales well in both languages up to 4 threads, where it
+        276 +stops. Writing is limited by the file system, and costs the same in both.
+        277 +
+        278 +*** Experiment 3: a page in the browser
+        279 +:PROPERTIES:
+        280 +:ID:       d37db625-5feb-4a29-9f5f-3ecb3be265af
+        281 +:END:
+        282 +
+        283 +The behaviour is synced tab selection, as [[id:078fa26b-c902-416c-9a23-e8341cdb5aee][Tabbed alternatives]] describes it:
+        284 +clicking a tab selects it, selects the tab with the same label in every other
+        285 +group, and remembers the label for later pages.
+        286 +
+        287 +The decisions are made in Cinch, compiled to WebAssembly. A JavaScript host
+        288 +of 50 lines owns the DOM and the storage, and gives Cinch six functions that
+        289 +work on small integers: count the groups, count a group's tabs, get a tab's
+        290 +label, mark a tab selected, and get or set the remembered label. Labels are
+        291 +turned into integers on the JavaScript side, so no strings cross the
+        292 +boundary.
+        293 +
+        294 +The module is 1.8 kB, or 726 bytes compressed, and the Cinch runtime adds no
+        295 +imports of its own. A click costs well under a microsecond. Four tests run
+        296 +the module under Node.js with a small fake DOM, and the page works in
+        297 +Firefox.
+        298 +
+        299 +*** What Phase 0 found in Cinch
+        300 +
+        301 +Besides the base artifact, Phase 0 ran into these. Each was reported to the
+        302 +session that owns the Cinch repository, which made no changes.
+        303 +
+        304 +  - The standard library doesn't build for ~wasm32~ at the moment.
+        305 +    ~effect/fs~ needs ~sys-rename~, which ~prim/sys/portable~ lacks.
+        306 +    ~run.bb~ works around this with a patched copy of the standard library.
+        307 +
+        308 +  - A spawned task may not call ~bytes-find-byte-from~, directly or through
+        309 +    ~fs-rename~, nor ~fs-read~ or ~fs-write~. Their loops are marked as
+        310 +    possibly endless, and a task must then reach a cancellation checkpoint.
+        311 +    The loops do end, so termination proofs would fix this. ldoc's parallel
+        312 +    parse needs exactly this search, so this has to be fixed before Phase 1.
+        313 +
+        314 +  - A ~Bytes~ buffer can't be handed to a task, even to a single one. The
+        315 +    tasks in experiment 2 allocate their output themselves instead.
+        316 +
+        317 +  - ~cinch/cli~ only dispatches to commands whose effect row is ~[IO]~. A
+        318 +    command that runs tasks, such as a parallel build, can't be one of its
+        319 +    commands.
+        320 +
+        321 +  - Importing ~cinch/cli~ makes byte loops twelve times slower, even when
+        322 +    nothing from it is used. The loop in ~var.cinch~ then calls the runtime
+        323 +    for every byte, as it does without ~CINCH_BASE_ARTIFACT=0~. A package by
+        324 +    itself doesn't do this, so it seems to come from importing a vendored
+        325 +    package. ldoc will depend on packages, so this has to be fixed before
+        326 +    Phase 1 as well. Until then, the Phase 0 programs read their arguments by
+        327 +    hand.
+        328 +
+        329 +  - Nix's ~clang~ wrapper adds hardening flags that ~wasm32~ rejects. This is
+        330 +    a problem of our environment, not of Cinch.
+        331 +
+
+@@ ldoc-design-cinch.org @@
+   30    30  | Bump allocation for a pass            | ~effect/arena~                                    |
+   31    31  | Hashing for the cache and manifest    | ~text/xx-hash~, ~text/sha256~, ~text/fnv~         |
+   32    32  | UTF-8 checks, Unicode tables          | ~text/utf8~, ~data/unicode~ (Unicode 17)          |
+         33 +| Searching bytes, splitting lines      | ~data/bytes~ (SIMD byte search), ~text/scan~      |
+         34 +| Parsers for small grammars            | ~text/parse~ (combinators over ~text/lex~ tokens) |
+   33    35  | The project file                      | ~text/toml~                                       |
+   34    36  | The Lilac converter (~.larc~ is JSON) | ~text/json~                                       |
+   35    37  | HTML output                           | ~text/html~                                       |
+
+@@ ldoc-design-cinch.org @@
+   39    41  | ~serve~: HTTP                         | ~net/http/server~                                 |
+   40    42  | Language server transport             | ~text/rpc~, ~effect/rpc~ (JSON-RPC), ~text/json~  |
+   41    43  | Calling C                             | ~foreign import ccall~                            |
+   42       -| Browser-side code                     | the ~browser~ and ~wasm32~ targets                |
+         44 +| Browser-side code                     | the ~wasm32~ target, with a JavaScript host       |
+         45 +
+         46 +~text/parse~ runs over the tokens of ~text/lex~, which is Cinch's own lexer,
+         47 +and it lexes the whole input first. So it doesn't suit ldoc's main parser,
+         48 +which reads prose one line at a time. It may suit a small grammar with a
+         49 +lexer of its own in front.
+   43    50  
+   44    51  Two things come for free that Rust doesn't give:
+   45    52  
+
+@@ ldoc-design-cinch.org @@
+   58    65  Ordered by how much they threaten the design. Most of them are handled by
+   59    66  leaving something out of the first release, or by waiting for Cinch.
+   60    67  
+   61       -  1) *Performance is unproven.* The whole design is shaped by a mold-style
+   62       -     budget (a 20 ms warm build). Rust's speed is a known quantity; Cinch's
+   63       -     is not. Nobody has measured Cinch on byte scanning at 300 MB/s per core,
+   64       -     on reading 10k files across 8 threads, or on the cost of its reference
+   65       -     counting in a hot parser loop. This is the risk that decides everything
+   66       -     else, so it is measured first, in [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]].
+         68 +  1) *Performance.* The whole design is shaped by a mold-style budget (a 20
+         69 +     ms warm build). Rust's speed is a known quantity; Cinch's was not. This
+         70 +     is the risk that decides everything else, so it was measured first, in
+         71 +     [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]]. Cinch came within about 2.5 times of C on every
+         72 +     step, which we judged fast enough (see [[id:41db6e05-5474-47db-b86f-20ef56d12b41][Phase 0 results]]). It needs the
+         73 +     build setting ~CINCH_BASE_ARTIFACT=0~ to get there.
+   67    74  
+   68    75    2) *Syntax highlighting.* The Rust design uses tree-sitter through its
+   69    76       crate. Cinch has no tree-sitter bindings. tree-sitter is a C library, so
+
+@@ ldoc-design-cinch.org @@
+  114   121       fuzzing library.
+  115   122  
+  116   123    7) *Browser-side code.* The Rust design compiles it to WebAssembly. Cinch
+  117       -     has a ~browser~ target and runs ~wasm32~ under Node.js, but nothing in
+  118       -     this survey shows how mature its DOM access is.
+        124 +     compiles to ~wasm32~ as well. Its ~browser~ artifact profile is only a
+        125 +     name so far, and Cinch has no DOM bindings. So Cinch can't touch the
+        126 +     page itself.
+  119   127  
+  120       -     ldoc's browser-side code is still Cinch compiled to WebAssembly, and
+  121       -     [[id:5f004efb-7614-4ec3-b2cf-a9cb936c6631][Phase 0 in Cinch]] checks that the ~browser~ target can do what the pages
+  122       -     need. Hand-written JavaScript is the fallback only if it can't.
+        128 +     ldoc's browser-side code is still Cinch compiled to WebAssembly. The
+        129 +     decisions are made in Cinch, and a small JavaScript host applies them
+        130 +     to the DOM through imported functions. [[id:41db6e05-5474-47db-b86f-20ef56d12b41][Phase 0 results]] shows that this
+        131 +     works for tab groups.
+  123   132  
+  124   133    8) *The detangling test bed.* Phase 8 tests detangling by editing ldoc's own
+  125   134       sources with rust-analyzer and reformatting them with rustfmt. Cinch's
