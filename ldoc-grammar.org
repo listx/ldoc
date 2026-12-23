@@ -374,6 +374,23 @@ list unordered
 error 2: this line must start in column 5
 #+end_src
 
+An item without any text on the line of its marker is an error, whether or not a
+space follows the marker:
+
+#+name: ex:list-5
+#+begin_src txt
+  - An item.
+
+  -
+--->
+list unordered
+  item
+    paragraph
+      text "An item."
+  item
+error 3: this list item is empty
+#+end_src
+
 A list ends at the first cell that is indented less than its items, at a heading,
 and at a directive line. All the items of one list have the same marker.
 
@@ -383,6 +400,9 @@ are the exception, and they are written as an element. See
 [[id:90642037-a9e6-4996-9769-ef628a575acf][Equations in list items]].
 
 ** Glossaries
+:PROPERTIES:
+:ID:       5ebd2e19-c159-4aa5-80c0-bd932c3c081c
+:END:
 
 An unordered list is a glossary if its items hold ~::~ with a space on each side.
 The text in front of the first such ~::~ is the term, and the rest of the item is
@@ -424,6 +444,39 @@ glossary
     paragraph
       text "Another item."
 error 3: this item needs a term, because the list is a glossary
+#+end_src
+
+A term may hold inline markup. Its name is its text without the markup, so the
+first term below is called ~ClojureScript (CLJS)~. A link inside a term needs a
+text of its own, because the parser can't look up the title of its target:
+
+#+name: ex:glossary-3
+#+begin_src txt
+  - <# https://clojurescript.org/ ClojureScript #> (CLJS) :: A compiler.
+
+  - `lint` :: A check.
+
+  - <# parse::greet #> :: A chunk.
+--->
+glossary
+  term "ClojureScript (CLJS)"
+    markup
+      link "https://clojurescript.org/"
+        text "ClojureScript"
+      text " (CLJS)"
+    paragraph
+      text "A compiler."
+  term "lint"
+    markup
+      code "lint"
+    paragraph
+      text "A check."
+  term ""
+    markup
+      link "parse::greet"
+    paragraph
+      text "A chunk."
+error 5: a link in a glossary term needs text
 #+end_src
 
 A term can't be nested under another term.
@@ -1053,6 +1106,74 @@ labels have names. A name
   - is compared after Unicode normalization (NFC).
 
 All the names in one document share one namespace.
+
+* Trying it on Lilac's documents
+:PROPERTIES:
+:ID:       6de347e9-f7b9-49a8-9da8-3d7db162addc
+:END:
+
+[[id:7ef9790d-0dfd-42ae-8e72-12e421456aa4][Phase 0]] ends with rewriting some of Lilac's documents in this syntax. The
+results are in [[file:experiments/grammar/fe.ldoc][experiments/grammar]]. They cover all of Lilac's ~fe.org~, and two
+sections of its ~parse.org~: the ones on lists and on standalone equations. We
+picked those two because they have tables and equations in unusual places.
+
+A throwaway script made the first draft, and we fixed the rest by hand.
+[[file:experiments/grammar/check.bb][check.bb]] parses the results. It also compares the examples in this document with
+their outlines.
+
+Most of it went well. The code in ~fe.ldoc~ is the same as in ~fe.org~, and every
+link inside that document still has a target. We also ran the script over 16 of
+Lilac's documents. It doesn't convert quotes, examples and figures, but
+everything else in them parses, apart from the points below.
+
+** What it settled
+
+It turned up three cases that we hadn't covered:
+
+  - *Glossary terms with markup.* Half of the glossary terms in Lilac's documents
+    hold markup: 41 of 83. [[id:5ebd2e19-c159-4aa5-80c0-bd932c3c081c][Glossaries]] says what the name of such a term is.
+
+  - *Links to line labels.* 57 of the 121 links inside ~fe.ldoc~ go to a line
+    label, which has no title to show. [[id:3a9c7076-c16c-4b1b-b8a8-813265686210][Settling the ldoc syntax]] says what they
+    show instead.
+
+  - *Empty list items.* One list in ~parse.org~ has empty items, to show that
+    Lilac allows them. They are an error here (see [[ex:list-5]]).
+
+** What we leave as it is
+
+  - *Tables in list items.* ~parse.org~ has two, and both are there to show that
+    Lilac allows them. We moved them below their lists and linked to them. They
+    can't stay between two items, because a table ends the list, and an ordered
+    list would then start again at 1.
+
+  - *Items without numbers.* An ordered item starts with ~+~, so the source
+    doesn't show which one is "Rule 13". Lilac's documents refer to such a rule
+    by its number five times. The number on the page is still right, but a
+    writer has to count.
+
+  - *Long lines.* With one sentence per line, half of the prose lines in
+    ~fe.ldoc~ have 87 characters or fewer. But 23 of them have more than 200, and
+    the longest has 344. Those sentences are long in ~fe.org~ too, where the
+    wrapping hides it.
+
+  - *Numbered equations.* Only an equation with a name gets a number. One
+    equation in ~parse.org~ had a number but no name, so we gave it one.
+
+** What the converter has to do
+
+  - It drops a link's text if it only repeats the target's name. Lilac's
+    documents have to write that text for a block in another document, and 375
+    links do. In ldoc, ~<# weave::f:weaveHeading #>~ is enough.
+
+  - It gives an ID to each heading that has none. ~fe.org~ had eight of those.
+
+  - It replaces the ID of a heading by the ID of its document in a link to a
+    name.
+
+  - It makes an alias for each document that is linked to by name. An alias made
+    from the file name alone isn't enough: ~design/index.org~ and ~index.org~
+    would both become ~index~.
 
 * Not covered yet
 
