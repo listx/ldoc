@@ -1,0 +1,119 @@
+:PROPERTIES:
+:ID:       2a0dc85c-aec8-402c-a457-fdd8ea499ddf
+:END:
+#+title: The ldoc program
+
+This document holds the parts of ldoc's source that belong to no single
+feature: the package, the build, and the command line. ldoc is
+written in Cinch. [[id:4b1d560d-486e-40b7-b341-576a1c8adf91][ldoc in Cinch]] says why, and holds the plan that the code follows.
+
+* Layout
+:PROPERTIES:
+:ID:       46e3c993-cfbb-473e-9cf6-b3f0c7a841ec
+:END:
+
+The sources are tangled from the Org documents in this repository, and the
+tangled files are committed, so that a checkout builds without Lilac. They go
+to the places that a Cinch package expects:
+
+  - ~src/main.cinch~ is the program. It only reads the command line, calls the
+    modules, and prints.
+
+  - ~src/ldoc/~ holds the modules, one file for each. Almost all of them are pure
+    functions, so that a test can call them without any files.
+
+  - ~build/~ holds what the build makes. Git ignores it.
+
+Lilac doesn't know Cinch, so it can't highlight it. The blocks with Cinch code
+say that they hold Haskell, whose syntax is close enough for the colors to be
+useful.
+
+* Package
+:PROPERTIES:
+:ID:       dd0d5c0f-725f-4138-863c-6ee9f06ef5f6
+:END:
+
+Cinch finds a module of the package through this file. Every new module needs a
+line here, or an import of it fails.
+
+#+name: package.toml
+#+header: :tangle package.toml
+#+begin_src toml
+schema = 2
+name = "ldoc/ldoc"
+version = "0.1.0"
+
+modules = []
+#+end_src
+
+* Command line
+:PROPERTIES:
+:ID:       a2826d89-481b-4500-8719-19e7708b6b25
+:END:
+
+The program has no commands yet, so all it can do is say so.
+
+#+name: main
+#+header: :tangle src/main.cinch
+#+begin_src haskell
+import data/string
+
+<<f:main>>
+<<f:usage>>
+#+end_src
+
+#+name: f:main
+#+begin_src haskell
+main: [IO r] Int
+main = do
+  _ <- ioWrite (string-to-bytes usage)
+  2
+#+end_src
+
+What ~main~ returns is the exit status of the program. We use 2 for a command
+line that we can't make sense of, as many Unix tools do. That leaves 1 for "I
+did what you asked, and found problems", so that a script can tell the two
+apart.
+
+#+name: f:usage
+#+begin_src haskell
+usage: String
+usage = "usage: ldoc COMMAND [ARGUMENT...]\n"
+#+end_src
+
+* Building
+:PROPERTIES:
+:ID:       378ba339-512a-49f9-94b3-fbc6c5b7f79a
+:END:
+
+~make build~ compiles the program to ~build/ldoc~.
+
+#+name: make:build
+#+begin_src makefile
+CINCH ?= cinch
+
+cinch_files = $(shell find src -name '*.cinch')
+
+build: tangle
+	$(MAKE) build/ldoc
+.PHONY: build
+
+build/ldoc: package.toml $(cinch_files)
+	mkdir -p build
+	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
+#+end_src
+
+The ~build~ target calls Make a second time, because tangling can add a file.
+Make works out the list of files in ~cinch_files~ before it runs anything, so in
+a single run it would miss the new one. We also don't want ~build/ldoc~ to depend
+on ~tangle~ directly, because then every change to a sentence of prose would
+compile the program again. Lilac leaves a tangled file alone if its contents
+didn't change, so a change to the prose leaves ~build/ldoc~ up to date.
+
+~CINCH_BASE_ARTIFACT=0~ is needed for speed, and to avoid a bug in Cinch. See
+[[id:087bb339-e824-4ba1-8010-e0bc437c8f4a][Build setting]].
+
+~make all~ doesn't build the program, because ~all~ is what you run after a
+change to a document, and most of those don't touch the code. ~CINCH~ can name
+another compiler. The default is the ~cinch~ on your ~PATH~, which
+direnv puts there (see [[id:eb2a37ce-dc01-4555-b740-ca1fa78ed6f7][Introduction]]).
