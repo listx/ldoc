@@ -62,5 +62,42 @@
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
 
 (fs/delete-tree workspace)
+(fs/create-dirs (str workspace "/doc/part"))
+(fs/create-dirs (str workspace "/other"))
+
+(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+
+(write-file "doc/part/good.ldoc" good)
+(write-file "other/bad.ldoc" "text\n")
+
+(check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+
+(write-file "ldoc.toml" "sources = [\"doc\"]\n")
+(check "check without errors"
+       {:exit 0 :out ""}
+       (select-keys (ldoc "check") [:exit :out]))
+(check "check finds the project from a directory inside of it" 0
+       (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+
+(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+(write-file "doc/part/.hidden.ldoc" "text\n")
+(let [{:keys [exit out]} (ldoc "check")]
+  (check "check with errors" 1 exit)
+  (check "every error is reported, in the order of the files"
+         ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+          "doc/z.ldoc:6:1: error[unclosed-element]"]
+         (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+(check "check --json prints one object for each error" 3
+       (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+(fs/create-sym-link (str workspace "/linked") "doc")
+(write-file "ldoc.toml" "sources = [\"linked\"]\n")
+(check "a source that is a symbolic link is an error"
+       {:exit 2 :out "ldoc: can't read linked\n"}
+       (select-keys (ldoc "check") [:exit :out]))
+(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+
+(fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
 (System/exit (if (zero? @failures) 0 1))

@@ -13,6 +13,7 @@ import ldoc/id
 import ldoc/input
 import ldoc/outline
 import ldoc/parser
+import ldoc/project
 import ldoc/report
 
 say: String -> [IO] Unit
@@ -23,6 +24,7 @@ main: [IO r] Int
 main = case process-args of
   Err _ -> 2
   Ok args -> case args of
+    Cons "check" rest -> with-options "--json" rest check-all
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -30,7 +32,7 @@ main = case process-args of
       2
 
 usage: String
-usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
 
 #[diverges]
 with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -43,10 +45,24 @@ with-options flag args run =
       _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> case files of
-      Nil -> do
-        _ <- say usage
-        2
+      Nil -> case project-files of
+        Err e -> do
+          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+          2
+        Ok found -> run given found
       _ -> run given files
+
+#[diverges]
+project-files: [IO] Result String (List String)
+project-files = case find-project "." of
+  Err e -> Err e
+  Ok project -> find-documents project
+
+#[diverges]
+check-all: Bool -> List String -> [IO] Int
+check-all json files = do
+  failed <- each (check-one json) files 0
+  if failed == 0 then 0 else 1
 
 each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
 each f files failed = case files of
@@ -55,10 +71,22 @@ each f files failed = case files of
     ok <- f path
     each f rest (if ok then failed else failed + 1)
 
+#[diverges]
+check-one: Bool -> String -> [IO] Bool
+check-one json path = case fs-read (path-from-string path) of
+  Err _ -> unreadable path
+  Ok bs -> show-problems json path bs (problems-in bs)
+
 unreadable: String -> [IO] Bool
 unreadable path = do
   _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
   False
+
+#[diverges]
+problems-in: Bytes -> List Diagnostic
+problems-in bs = case input-problems bs of
+  Nil -> let log = parse-document bs in log.problems
+  ps -> ps
 
 #[diverges]
 show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
