@@ -1,0 +1,949 @@
+series 5e0aad998c5102c2e6c7f968fb80475f3ebb00cf
+author noreply@anthropic.com
+
+v1 on f2c19fa
+  cover letter:
+    ldoc-project: check and format whole projects
+    
+    This is step 5 of the plan for Phase 1. It builds on series 18f197c4 and
+    can't be merged before it.
+    
+    [patch 1] adds the project file, "ldoc.toml", and finds the documents of
+    a project. [patch 2] adds "ldoc check", and lets "ldoc fmt" run without
+    the names of files.
+    
+    One choice in [patch 1] is worth a look. ldoc skips symbolic links inside
+    of a directory, because they can lead out of the project or in circles.
+    But if a source in "ldoc.toml" is itself a link, that is an error.
+    Skipping it would make "ldoc check" report that everything is fine
+    without having read a single file.
+    
+      [patch 1] ldoc-project: find the documents of a project
+      [patch 2] ldoc: add the check command
+  1 aacf6ce
+  2 b8e71d1
+
+thread 7fb9199 on v1 1:aacf6ce ldoc-project.org:223-226 (new), answered
+  7fb9199 noreply@anthropic.com:
+  │ Please answer this: is it right that ldoc skips symbolic links inside a
+  │ directory, but reports an error if a source in "ldoc.toml" is itself a
+  │ link? The design didn't say, so I chose this. I recommend keeping it.
+  └── 985608c linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this: is it right that ldoc skips symbolic links inside a
+      │ > directory, but reports an error if a source in "ldoc.toml" is itself a
+      │ > link? The design didn't say, so I chose this. I recommend keeping it.
+      │ 
+      │ OK
+      └── 3d39ca4 noreply@anthropic.com:
+            Thanks, I'll keep it. The document already says so, so nothing changes.
+
+v1 of 5e0aad9, by noreply@anthropic.com
+
+cover letter
+    1  ldoc-project: check and format whole projects
+    2  
+    3  This is step 5 of the plan for Phase 1. It builds on series 18f197c4 and
+    4  can't be merged before it.
+    5  
+    6  [patch 1] adds the project file, "ldoc.toml", and finds the documents of
+    7  a project. [patch 2] adds "ldoc check", and lets "ldoc fmt" run without
+    8  the names of files.
+    9  
+   10  One choice in [patch 1] is worth a look. ldoc skips symbolic links inside
+   11  of a directory, because they can lead out of the project or in circles.
+   12  But if a source in "ldoc.toml" is itself a link, that is an error.
+   13  Skipping it would make "ldoc check" report that everything is fine
+   14  without having read a single file.
+   15  
+   16    [patch 1] ldoc-project: find the documents of a project
+   17    [patch 2] ldoc: add the check command
+
+commit 1 of 2: aacf6ce
+    1  ldoc-project: find the documents of a project
+    2  
+    3  So far every command needs the names of the files to work on. Add the
+    4  project file, "ldoc.toml", and the search for all the documents of a
+    5  project.
+    6  
+    7  Its only setting says where the documents are. Later steps will add
+    8  more, such as the name of the site.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   57    57    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   58    58    { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   59    59    { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+         60 +  { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   60    61    { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   61    62    { name = "ldoc/testing", path = "tests/testing.cinch" },
+   62    63    { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+
+@@ ldoc-project.org (new file) @@
+          1 +:PROPERTIES:
+          2 +:ID:       87312099-4e36-46b4-a875-32a1810c3744
+          3 +:END:
+          4 +#+title: Projects
+          5 +
+          6 +A project is a directory with a file ~ldoc.toml~ in it. The file says where the documents
+          7 +are, so that ~ldoc check~ and ~ldoc fmt~ can find all of them on their own.
+          8 +
+          9 +#+name: module:project
+         10 +#+header: :tangle src/ldoc/project.cinch
+         11 +#+begin_src haskell
+         12 +import data/list
+         13 +import data/path
+         14 +import data/result
+         15 +import data/string
+         16 +import effect/file
+         17 +import effect/fs
+         18 +import text/toml
+         19 +
+         20 +export Project (..), read-settings, find-project, find-documents, normal-path
+         21 +
+         22 +<<data:Project>>
+         23 +<<f:settings-file>>
+         24 +<<f:read-settings>>
+         25 +<<f:sources-of>>
+         26 +<<f:source-paths>>
+         27 +<<f:normal-path>>
+         28 +<<f:toml-problem>>
+         29 +<<f:find-project>>
+         30 +<<f:join>>
+         31 +<<data:Search>>
+         32 +<<f:find-documents>>
+         33 +<<f:in-sources>>
+         34 +<<f:visit-source>>
+         35 +<<f:visit>>
+         36 +<<f:visit-all>>
+         37 +<<f:by-name>>
+         38 +<<f:without-repeats>>
+         39 +#+end_src
+         40 +
+         41 +* The project file
+         42 +:PROPERTIES:
+         43 +:ID:       b58712ca-743b-4296-93be-b21881ddda00
+         44 +:END:
+         45 +
+         46 +#+name: data:Project
+         47 +#+begin_src haskell
+         48 +data Project = { root: String, sources: List String }
+         49 +#+end_src
+         50 +
+         51 +~root~ is the path of the project's directory, seen from the directory that ldoc runs in.
+         52 +It isn't an absolute path. This way the paths in ldoc's messages are the ones that you
+         53 +would type, and they are the same on every computer.
+         54 +
+         55 +There is only one setting for now. ~sources~ lists the directories or files to search for
+         56 +documents, seen from the project's directory:
+         57 +
+         58 +#+name: example:ldoc.toml
+         59 +#+begin_src toml
+         60 +sources = ["doc", "README.ldoc"]
+         61 +#+end_src
+         62 +
+         63 +Without it, ldoc searches the whole project.
+         64 +
+         65 +#+name: f:settings-file
+         66 +#+begin_src haskell
+         67 +settings-file: String
+         68 +settings-file = "ldoc.toml"
+         69 +#+end_src
+         70 +
+         71 +#+name: f:read-settings
+         72 +#+begin_src haskell
+         73 +read-settings: String -> Result String (List String)
+         74 +read-settings text = case toml-decode text of
+         75 +  Err e -> Err (toml-problem e)
+         76 +  Ok (TTable entries) -> sources-of entries ["."]
+         77 +  Ok _ -> Err "the project file is not a table"
+         78 +#+end_src
+         79 +
+         80 +#+name: f:sources-of
+         81 +#+begin_src haskell
+         82 +sources-of: List (String, TomlValue) -> List String -> Result String (List String)
+         83 +sources-of entries sources = case entries of
+         84 +  Nil -> Ok sources
+         85 +  Cons ("sources", TArray values) rest -> case source-paths values of
+         86 +    Err e -> Err e
+         87 +    Ok found -> sources-of rest found
+         88 +  Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+         89 +  Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+         90 +#+end_src
+         91 +
+         92 +An unknown setting is an error, as the [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]] ask.
+         93 +
+         94 +#+name: f:source-paths
+         95 +#+begin_src haskell
+         96 +source-paths: List TomlValue -> Result String (List String)
+         97 +source-paths values = case values of
+         98 +  Nil -> Ok Nil
+         99 +  Cons (TString s) rest -> case normal-path s of
+        100 +    None -> Err (string-concat-all ["the source \"", s, "\" is outside of the project"])
+        101 +    Some path -> case source-paths rest of
+        102 +      Err e -> Err e
+        103 +      Ok paths -> Ok (Cons path paths)
+        104 +  Cons _ _ -> Err "\"sources\" must hold only strings"
+        105 +#+end_src
+        106 +
+        107 +#+name: f:normal-path
+        108 +#+begin_src haskell
+        109 +normal-path: String -> Option String
+        110 +normal-path s =
+        111 +  let p = path-to-string (path-normalize (path-from-string s)) in
+        112 +  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
+        113 +  else Some p
+        114 +#+end_src
+        115 +
+        116 +A source must be inside of the project. This function removes every ~.~ and ~..~ that it
+        117 +can. If there is still a ~..~ at the front, the path leads outside.
+        118 +
+        119 +#+name: f:toml-problem
+        120 +#+begin_src haskell
+        121 +toml-problem: TomlError -> String
+        122 +toml-problem e = case e of
+        123 +  TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
+        124 +  TomlDuplicateKey key -> string-concat-all ["\"", key, "\" is given twice"]
+        125 +  TomlDateTime line ->
+        126 +      string-concat-all ["line ", string-from-nat line, ": this is not a valid date or time"]
+        127 +  TomlNotRepresentable what -> what
+        128 +#+end_src
+        129 +
+        130 +* Finding the project
+        131 +:PROPERTIES:
+        132 +:ID:       549803a2-a5ea-4b85-9aca-028012abe9a1
+        133 +:END:
+        134 +
+        135 +#+name: f:find-project
+        136 +#+begin_src haskell
+        137 +#[diverges]
+        138 +find-project: String -> [IO] Result String Project
+        139 +find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+        140 +  Ok bs -> case string-from-bytes bs of
+        141 +    None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
+        142 +    Some text -> case read-settings text of
+        143 +      Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
+        144 +      Ok sources -> Ok (Project { root = dir, sources = sources })
+        145 +  Err NotFound -> case fs-canonicalize (path-from-string dir) of
+        146 +    Ok here | path-to-string here == "/" ->
+        147 +        Err "there is no ldoc.toml in this directory or in one above it"
+        148 +    Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
+        149 +    Err _ -> Err (string-concat "can't read the directory " dir)
+        150 +  Err _ -> Err (string-concat "can't read " (join dir settings-file))
+        151 +#+end_src
+        152 +
+        153 +You can run ldoc in any directory of a project. It looks for the project file in the
+        154 +current directory, then in the one above it, and so on. The search ends at the root of the
+        155 +file system.
+        156 +
+        157 +#+name: f:join
+        158 +#+begin_src haskell
+        159 +join: String -> String -> String
+        160 +join dir name =
+        161 +  if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
+        162 +#+end_src
+        163 +
+        164 +* Finding the documents
+        165 +:PROPERTIES:
+        166 +:ID:       2af8dc40-4df9-459c-8c5a-b228df3255d6
+        167 +:END:
+        168 +
+        169 +#+name: f:find-documents
+        170 +#+begin_src haskell
+        171 +#[diverges]
+        172 +find-documents: Project -> [IO] Result String (List String)
+        173 +find-documents project = do
+        174 +  search <- in-sources project project.sources (Search { found = Nil, failed = Nil })
+        175 +  case search.failed of
+        176 +    Nil -> Ok (without-repeats (sort-by by-name search.found))
+        177 +    Cons path _ -> Err (string-concat "can't read " path)
+        178 +#+end_src
+        179 +
+        180 +The operating system lists the files of a directory in any order that it likes. We sort the
+        181 +paths, so that the messages always come in the same order. A file can turn up twice if one
+        182 +source is inside of another, so we remove repeats.
+        183 +
+        184 +#+name: data:Search
+        185 +#+begin_src haskell
+        186 +data Search = { found: List String, failed: List String }
+        187 +#+end_src
+        188 +
+        189 +#+name: f:in-sources
+        190 +#+begin_src haskell
+        191 +in-sources: Project -> List String -> Search -> [IO] Search
+        192 +in-sources project sources search = case sources of
+        193 +  Nil -> search
+        194 +  Cons s rest -> do
+        195 +    next <- visit-source (join project.root s) search
+        196 +    in-sources project rest next
+        197 +#+end_src
+        198 +
+        199 +#+name: f:visit-source
+        200 +#+begin_src haskell
+        201 +#[diverges]
+        202 +visit-source: String -> Search -> [IO] Search
+        203 +visit-source path search = case fs-lstat (path-from-string path) of
+        204 +  Ok stat | not (file-stat-is-symlink stat) -> visit path search
+        205 +  _ -> Search { ..search, failed = Cons path search.failed }
+        206 +#+end_src
+        207 +
+        208 +#+name: f:visit
+        209 +#+begin_src haskell
+        210 +#[diverges]
+        211 +visit: String -> Search -> [IO] Search
+        212 +visit path search = case fs-lstat (path-from-string path) of
+        213 +  Err _ -> Search { ..search, failed = Cons path search.failed }
+        214 +  Ok stat -> case file-stat-kind stat of
+        215 +    StatDir -> case fs-list (path-from-string path) of
+        216 +      Err _ -> Search { ..search, failed = Cons path search.failed }
+        217 +      Ok names -> visit-all path names search
+        218 +    StatFile -> if string-has-suffix ".ldoc" path
+        219 +        then Search { ..search, found = Cons path search.found } else search
+        220 +    _ -> search
+        221 +#+end_src
+        222 +
+        223 +A document is a regular file whose name ends in ~.ldoc~. We don't follow symbolic links,
+        224 +because they could lead out of the project, or in circles. Inside of a directory we skip them.
+        225 +But if a source itself is a link, that is an error, because otherwise ldoc would
+        226 +report that everything is fine without having read a single file.
+
+    thread 7fb9199 on v1 1:aacf6ce ldoc-project.org:223-226 (new), answered
+      7fb9199 noreply@anthropic.com:
+      │ Please answer this: is it right that ldoc skips symbolic links inside a
+      │ directory, but reports an error if a source in "ldoc.toml" is itself a
+      │ link? The design didn't say, so I chose this. I recommend keeping it.
+      └── 985608c linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this: is it right that ldoc skips symbolic links inside a
+          │ > directory, but reports an error if a source in "ldoc.toml" is itself a
+          │ > link? The design didn't say, so I chose this. I recommend keeping it.
+          │ 
+          │ OK
+          └── 3d39ca4 noreply@anthropic.com:
+                Thanks, I'll keep it. The document already says so, so nothing changes.
+        227 +
+        228 +#+name: f:visit-all
+        229 +#+begin_src haskell
+        230 +#[diverges]
+        231 +visit-all: String -> List String -> Search -> [IO] Search
+        232 +visit-all dir names search = case names of
+        233 +  Nil -> search
+        234 +  Cons name rest ->
+        235 +    if string-has-prefix "." name then visit-all dir rest search
+        236 +    else do
+        237 +      next <- visit (join dir name) search
+        238 +      visit-all dir rest next
+        239 +#+end_src
+        240 +
+        241 +Names that start with a dot are skipped, as most tools do. This leaves out ~.git~, for
+        242 +example.
+        243 +
+        244 +#+name: f:by-name
+        245 +#+begin_src haskell
+        246 +by-name: String -> String -> Ordering
+        247 +by-name a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+        248 +#+end_src
+        249 +
+        250 +#+name: f:without-repeats
+        251 +#+begin_src haskell
+        252 +without-repeats: List String -> List String
+        253 +without-repeats xs = case xs of
+        254 +  Nil -> Nil
+        255 +  Cons x rest -> case without-repeats rest of
+        256 +    Cons y more | x == y -> Cons y more
+        257 +    kept -> Cons x kept
+        258 +#+end_src
+        259 +
+        260 +* Tests
+        261 +:PROPERTIES:
+        262 +:ID:       eb7c13fc-e771-4b42-a88f-6f1327c58879
+        263 +:END:
+        264 +
+        265 +These are the tests of the settings. The search for files is tested with the whole program,
+        266 +in [[id:6df092e6-95bc-4891-8fbd-5b9117a63505][Testing the program]].
+        267 +
+        268 +#+name: module:project_test
+        269 +#+header: :tangle tests/project_test.cinch
+        270 +#+begin_src haskell
+        271 +import data/list
+        272 +import data/result
+        273 +import data/string
+        274 +import ldoc/project
+        275 +import ldoc/testing
+        276 +
+        277 +<<t:project-tests>>
+        278 +<<f:settings-of>>
+        279 +<<t:settings>>
+        280 +<<t:paths>>
+        281 +<<f:path>>
+        282 +#+end_src
+        283 +
+        284 +#+name: t:project-tests
+        285 +#+begin_src haskell
+        286 +main: [IO] Int
+        287 +main = run-checks (concat [t-settings, t-paths])
+        288 +#+end_src
+        289 +
+        290 +#+name: f:settings-of
+        291 +#+begin_src haskell
+        292 +settings-of: String -> String
+        293 +settings-of text = case read-settings text of
+        294 +  Err e -> string-concat "error: " e
+        295 +  Ok sources -> string-join sources " "
+        296 +#+end_src
+        297 +
+        298 +#+name: t:settings
+        299 +#+begin_src haskell
+        300 +t-settings: List Check
+        301 +t-settings =
+        302 +  [ expect "no settings" (settings-of "") "."
+        303 +  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes"
+        304 +  , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+        305 +      "error: unknown setting \"source\""
+        306 +  , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+        307 +      "error: \"sources\" must be a list of directories"
+        308 +  , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+        309 +      "error: the source \"a/../../b\" is outside of the project"
+        310 +  ]
+        311 +#+end_src
+        312 +
+        313 +#+name: t:paths
+        314 +#+begin_src haskell
+        315 +t-paths: List Check
+        316 +t-paths =
+        317 +  [ expect "a plain path" (path "a/./b/../c") "a/c"
+        318 +  , expect "the project itself" (path ".") "."
+        319 +  , expect "an absolute path" (path "/etc") "none"
+        320 +  , expect "the parent directory" (path "..") "none"
+        321 +  , expect "a name that starts with dots" (path "..a") "..a"
+        322 +  ]
+        323 +#+end_src
+        324 +
+        325 +#+name: f:path
+        326 +#+begin_src haskell
+        327 +path: String -> String
+        328 +path s = from-option "none" (normal-path s)
+        329 +#+end_src
+
+@@ index.org @@
+   15    15  ldoc-source.org
+   16    16  ldoc-parser.org
+   17    17  ldoc-format.org
+         18 +ldoc-project.org
+   18    19  #+end_src
+   19    20  
+   20    21  * Lilac configuration
+
+@@ index.org @@
+   63    64          ldoc-code.org \
+   64    65          ldoc-source.org \
+   65    66          ldoc-parser.org \
+   66       -        ldoc-format.org
+         67 +        ldoc-format.org \
+         68 +        ldoc-project.org
+   67    69  
+   68    70  obj_files = $(org_files:%.org=%.lobj)
+   69    71  
+
+@@ Makefile @@
+    7     7          ldoc-code.org \
+    8     8          ldoc-source.org \
+    9     9          ldoc-parser.org \
+   10       -        ldoc-format.org
+         10 +        ldoc-format.org \
+         11 +        ldoc-project.org
+   11    12  
+   12    13  obj_files = $(org_files:%.org=%.lobj)
+   13    14  
+
+@@ package.toml @@
+   13    13    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   14    14    { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   15    15    { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+         16 +  { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   16    17    { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   17    18    { name = "ldoc/testing", path = "tests/testing.cinch" },
+   18    19    { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+
+@@ src/ldoc/project.cinch (new file) @@
+          1 +import data/list
+          2 +import data/path
+          3 +import data/result
+          4 +import data/string
+          5 +import effect/file
+          6 +import effect/fs
+          7 +import text/toml
+          8 +
+          9 +export Project (..), read-settings, find-project, find-documents, normal-path
+         10 +
+         11 +data Project = { root: String, sources: List String }
+         12 +
+         13 +settings-file: String
+         14 +settings-file = "ldoc.toml"
+         15 +
+         16 +read-settings: String -> Result String (List String)
+         17 +read-settings text = case toml-decode text of
+         18 +  Err e -> Err (toml-problem e)
+         19 +  Ok (TTable entries) -> sources-of entries ["."]
+         20 +  Ok _ -> Err "the project file is not a table"
+         21 +
+         22 +sources-of: List (String, TomlValue) -> List String -> Result String (List String)
+         23 +sources-of entries sources = case entries of
+         24 +  Nil -> Ok sources
+         25 +  Cons ("sources", TArray values) rest -> case source-paths values of
+         26 +    Err e -> Err e
+         27 +    Ok found -> sources-of rest found
+         28 +  Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+         29 +  Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+         30 +
+         31 +source-paths: List TomlValue -> Result String (List String)
+         32 +source-paths values = case values of
+         33 +  Nil -> Ok Nil
+         34 +  Cons (TString s) rest -> case normal-path s of
+         35 +    None -> Err (string-concat-all ["the source \"", s, "\" is outside of the project"])
+         36 +    Some path -> case source-paths rest of
+         37 +      Err e -> Err e
+         38 +      Ok paths -> Ok (Cons path paths)
+         39 +  Cons _ _ -> Err "\"sources\" must hold only strings"
+         40 +
+         41 +normal-path: String -> Option String
+         42 +normal-path s =
+         43 +  let p = path-to-string (path-normalize (path-from-string s)) in
+         44 +  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
+         45 +  else Some p
+         46 +
+         47 +toml-problem: TomlError -> String
+         48 +toml-problem e = case e of
+         49 +  TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
+         50 +  TomlDuplicateKey key -> string-concat-all ["\"", key, "\" is given twice"]
+         51 +  TomlDateTime line ->
+         52 +      string-concat-all ["line ", string-from-nat line, ": this is not a valid date or time"]
+         53 +  TomlNotRepresentable what -> what
+         54 +
+         55 +#[diverges]
+         56 +find-project: String -> [IO] Result String Project
+         57 +find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+         58 +  Ok bs -> case string-from-bytes bs of
+         59 +    None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
+         60 +    Some text -> case read-settings text of
+         61 +      Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
+         62 +      Ok sources -> Ok (Project { root = dir, sources = sources })
+         63 +  Err NotFound -> case fs-canonicalize (path-from-string dir) of
+         64 +    Ok here | path-to-string here == "/" ->
+         65 +        Err "there is no ldoc.toml in this directory or in one above it"
+         66 +    Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
+         67 +    Err _ -> Err (string-concat "can't read the directory " dir)
+         68 +  Err _ -> Err (string-concat "can't read " (join dir settings-file))
+         69 +
+         70 +join: String -> String -> String
+         71 +join dir name =
+         72 +  if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
+         73 +
+         74 +data Search = { found: List String, failed: List String }
+         75 +
+         76 +#[diverges]
+         77 +find-documents: Project -> [IO] Result String (List String)
+         78 +find-documents project = do
+         79 +  search <- in-sources project project.sources (Search { found = Nil, failed = Nil })
+         80 +  case search.failed of
+         81 +    Nil -> Ok (without-repeats (sort-by by-name search.found))
+         82 +    Cons path _ -> Err (string-concat "can't read " path)
+         83 +
+         84 +in-sources: Project -> List String -> Search -> [IO] Search
+         85 +in-sources project sources search = case sources of
+         86 +  Nil -> search
+         87 +  Cons s rest -> do
+         88 +    next <- visit-source (join project.root s) search
+         89 +    in-sources project rest next
+         90 +
+         91 +#[diverges]
+         92 +visit-source: String -> Search -> [IO] Search
+         93 +visit-source path search = case fs-lstat (path-from-string path) of
+         94 +  Ok stat | not (file-stat-is-symlink stat) -> visit path search
+         95 +  _ -> Search { ..search, failed = Cons path search.failed }
+         96 +
+         97 +#[diverges]
+         98 +visit: String -> Search -> [IO] Search
+         99 +visit path search = case fs-lstat (path-from-string path) of
+        100 +  Err _ -> Search { ..search, failed = Cons path search.failed }
+        101 +  Ok stat -> case file-stat-kind stat of
+        102 +    StatDir -> case fs-list (path-from-string path) of
+        103 +      Err _ -> Search { ..search, failed = Cons path search.failed }
+        104 +      Ok names -> visit-all path names search
+        105 +    StatFile -> if string-has-suffix ".ldoc" path
+        106 +        then Search { ..search, found = Cons path search.found } else search
+        107 +    _ -> search
+        108 +
+        109 +#[diverges]
+        110 +visit-all: String -> List String -> Search -> [IO] Search
+        111 +visit-all dir names search = case names of
+        112 +  Nil -> search
+        113 +  Cons name rest ->
+        114 +    if string-has-prefix "." name then visit-all dir rest search
+        115 +    else do
+        116 +      next <- visit (join dir name) search
+        117 +      visit-all dir rest next
+        118 +
+        119 +by-name: String -> String -> Ordering
+        120 +by-name a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+        121 +
+        122 +without-repeats: List String -> List String
+        123 +without-repeats xs = case xs of
+        124 +  Nil -> Nil
+        125 +  Cons x rest -> case without-repeats rest of
+        126 +    Cons y more | x == y -> Cons y more
+        127 +    kept -> Cons x kept
+
+@@ tests/project_test.cinch (new file) @@
+          1 +import data/list
+          2 +import data/result
+          3 +import data/string
+          4 +import ldoc/project
+          5 +import ldoc/testing
+          6 +
+          7 +main: [IO] Int
+          8 +main = run-checks (concat [t-settings, t-paths])
+          9 +
+         10 +settings-of: String -> String
+         11 +settings-of text = case read-settings text of
+         12 +  Err e -> string-concat "error: " e
+         13 +  Ok sources -> string-join sources " "
+         14 +
+         15 +t-settings: List Check
+         16 +t-settings =
+         17 +  [ expect "no settings" (settings-of "") "."
+         18 +  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes"
+         19 +  , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+         20 +      "error: unknown setting \"source\""
+         21 +  , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+         22 +      "error: \"sources\" must be a list of directories"
+         23 +  , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+         24 +      "error: the source \"a/../../b\" is outside of the project"
+         25 +  ]
+         26 +
+         27 +t-paths: List Check
+         28 +t-paths =
+         29 +  [ expect "a plain path" (path "a/./b/../c") "a/c"
+         30 +  , expect "the project itself" (path ".") "."
+         31 +  , expect "an absolute path" (path "/etc") "none"
+         32 +  , expect "the parent directory" (path "..") "none"
+         33 +  , expect "a name that starts with dots" (path "..a") "..a"
+         34 +  ]
+         35 +
+         36 +path: String -> String
+         37 +path s = from-option "none" (normal-path s)
+
+commit 2 of 2: b8e71d1
+    1  ldoc: add the check command
+    2  
+    3  "ldoc check" reports every syntax error in a project, and "--json" prints
+    4  them for tools. "ldoc fmt" can now format a whole project, too.
+    5  
+    6  Both still accept the names of files, and then they need no project.
+    7  
+    8  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+    9  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   89    89  import ldoc/input
+   90    90  import ldoc/outline
+   91    91  import ldoc/parser
+         92 +import ldoc/project
+   92    93  import ldoc/report
+   93    94  
+   94    95  <<f:say>>
+   95    96  <<f:main>>
+   96    97  <<f:usage>>
+   97    98  <<f:with-options>>
+         99 +<<f:project-files>>
+        100 +<<f:check-all>>
+   98   101  <<f:each>>
+        102 +<<f:check-one>>
+   99   103  <<f:unreadable>>
+        104 +<<f:problems-in>>
+  100   105  <<f:show-problems>>
+  101   106  <<f:format-all>>
+  102   107  <<f:format-one>>
+
+@@ ldoc-code.org @@
+  119   124  main = case process-args of
+  120   125    Err _ -> 2
+  121   126    Ok args -> case args of
+        127 +    Cons "check" rest -> with-options "--json" rest check-all
+  122   128      Cons "fmt" rest -> with-options "--check" rest format-all
+  123   129      Cons "outline" files -> outlines files
+  124   130      _ -> do
+
+@@ ldoc-code.org @@
+  134   140  #+name: f:usage
+  135   141  #+begin_src haskell
+  136   142  usage: String
+  137       -usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+        143 +usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+  138   144  #+end_src
+  139   145  
+  140   146  #+name: f:say
+
+@@ ldoc-code.org @@
+  164   170        _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+  165   171        2
+  166   172      None -> case files of
+  167       -      Nil -> do
+  168       -        _ <- say usage
+  169       -        2
+        173 +      Nil -> case project-files of
+        174 +        Err e -> do
+        175 +          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+        176 +          2
+        177 +        Ok found -> run given found
+  170   178        _ -> run given files
+  171   179  #+end_src
+  172   180  
+
+@@ ldoc-code.org @@
+  174   182  parsing that we need. An option that we don't know is an error, because a typo in
+  175   183  ~--check~ would otherwise make ~ldoc fmt~ change files.
+  176   184  
+        185 +#+name: f:project-files
+        186 +#+begin_src haskell
+        187 +#[diverges]
+        188 +project-files: [IO] Result String (List String)
+        189 +project-files = case find-project "." of
+        190 +  Err e -> Err e
+        191 +  Ok project -> find-documents project
+        192 +#+end_src
+        193 +
+        194 +Without any file names, a command works on the whole [[id:87312099-4e36-46b4-a875-32a1810c3744][project]].
+        195 +
+  177   196  #+name: f:each
+  178   197  #+begin_src haskell
+  179   198  each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+
+@@ ldoc-code.org @@
+  206   225    False
+  207   226  #+end_src
+  208   227  
+        228 +** ~ldoc check~
+        229 +:PROPERTIES:
+        230 +:ID:       abf0f3fb-713c-4c00-ac5f-c684161bd478
+        231 +:END:
+        232 +
+        233 +#+name: f:check-all
+        234 +#+begin_src haskell
+        235 +#[diverges]
+        236 +check-all: Bool -> List String -> [IO] Int
+        237 +check-all json files = do
+        238 +  failed <- each (check-one json) files 0
+        239 +  if failed == 0 then 0 else 1
+        240 +#+end_src
+        241 +
+        242 +#+name: f:check-one
+        243 +#+begin_src haskell
+        244 +#[diverges]
+        245 +check-one: Bool -> String -> [IO] Bool
+        246 +check-one json path = case fs-read (path-from-string path) of
+        247 +  Err _ -> unreadable path
+        248 +  Ok bs -> show-problems json path bs (problems-in bs)
+        249 +#+end_src
+        250 +
+        251 +#+name: f:problems-in
+        252 +#+begin_src haskell
+        253 +#[diverges]
+        254 +problems-in: Bytes -> List Diagnostic
+        255 +problems-in bs = case input-problems bs of
+        256 +  Nil -> let log = parse-document bs in log.problems
+        257 +  ps -> ps
+        258 +#+end_src
+        259 +
+        260 +A file that breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]] isn't parsed.
+        261 +
+  209   262  ** ~ldoc fmt~
+  210   263  :PROPERTIES:
+  211   264  :ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+
+@@ ldoc-code.org @@
+  685   738  <<t:cli-usage>>
+  686   739  <<t:cli-fmt>>
+  687   740  <<t:cli-fmt-documents>>
+        741 +<<t:cli-check>>
+  688   742  <<cli:summary>>
+  689   743  #+end_src
+  690   744  
+
+@@ ldoc-code.org @@
+  763   817           (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+  764   818  #+end_src
+  765   819  
+        820 +#+name: t:cli-check
+        821 +#+begin_src clojure
+        822 +(fs/delete-tree workspace)
+        823 +(fs/create-dirs (str workspace "/doc/part"))
+        824 +(fs/create-dirs (str workspace "/other"))
+        825 +
+        826 +(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+        827 +
+        828 +(write-file "doc/part/good.ldoc" good)
+        829 +(write-file "other/bad.ldoc" "text\n")
+        830 +
+        831 +(check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+        832 +
+        833 +(write-file "ldoc.toml" "sources = [\"doc\"]\n")
+        834 +(check "check without errors"
+        835 +       {:exit 0 :out ""}
+        836 +       (select-keys (ldoc "check") [:exit :out]))
+        837 +(check "check finds the project from a directory inside of it" 0
+        838 +       (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+        839 +
+        840 +(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+        841 +(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+        842 +(write-file "doc/part/.hidden.ldoc" "text\n")
+        843 +(let [{:keys [exit out]} (ldoc "check")]
+        844 +  (check "check with errors" 1 exit)
+        845 +  (check "every error is reported, in the order of the files"
+        846 +         ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+        847 +          "doc/z.ldoc:6:1: error[unclosed-element]"]
+        848 +         (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+        849 +(check "check --json prints one object for each error" 3
+        850 +       (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+        851 +(fs/create-sym-link (str workspace "/linked") "doc")
+        852 +(write-file "ldoc.toml" "sources = [\"linked\"]\n")
+        853 +(check "a source that is a symbolic link is an error"
+        854 +       {:exit 2 :out "ldoc: can't read linked\n"}
+        855 +       (select-keys (ldoc "check") [:exit :out]))
+        856 +(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+        857 +(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+        858 +#+end_src
+        859 +
+  766   860  #+name: cli:summary
+  767   861  #+begin_src clojure
+  768   862  (fs/delete-tree workspace)
+
+@@ src/main.cinch @@
+   13    13  import ldoc/input
+   14    14  import ldoc/outline
+   15    15  import ldoc/parser
+         16 +import ldoc/project
+   16    17  import ldoc/report
+   17    18  
+   18    19  say: String -> [IO] Unit
+
+@@ src/main.cinch @@
+   23    24  main = case process-args of
+   24    25    Err _ -> 2
+   25    26    Ok args -> case args of
+         27 +    Cons "check" rest -> with-options "--json" rest check-all
+   26    28      Cons "fmt" rest -> with-options "--check" rest format-all
+   27    29      Cons "outline" files -> outlines files
+   28    30      _ -> do
+
+@@ src/main.cinch @@
+   30    32        2
+   31    33  
+   32    34  usage: String
+   33       -usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+         35 +usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+   34    36  
+   35    37  #[diverges]
+   36    38  with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+
+@@ src/main.cinch @@
+   43    45        _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+   44    46        2
+   45    47      None -> case files of
+   46       -      Nil -> do
+   47       -        _ <- say usage
+   48       -        2
+         48 +      Nil -> case project-files of
+         49 +        Err e -> do
+         50 +          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+         51 +          2
+         52 +        Ok found -> run given found
+   49    53        _ -> run given files
+   50    54  
+         55 +#[diverges]
+         56 +project-files: [IO] Result String (List String)
+         57 +project-files = case find-project "." of
+         58 +  Err e -> Err e
+         59 +  Ok project -> find-documents project
+         60 +
+         61 +#[diverges]
+         62 +check-all: Bool -> List String -> [IO] Int
+         63 +check-all json files = do
+         64 +  failed <- each (check-one json) files 0
+         65 +  if failed == 0 then 0 else 1
+         66 +
+   51    67  each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+   52    68  each f files failed = case files of
+   53    69    Nil -> failed
+
+@@ src/main.cinch @@
+   55    71      ok <- f path
+   56    72      each f rest (if ok then failed else failed + 1)
+   57    73  
+         74 +#[diverges]
+         75 +check-one: Bool -> String -> [IO] Bool
+         76 +check-one json path = case fs-read (path-from-string path) of
+         77 +  Err _ -> unreadable path
+         78 +  Ok bs -> show-problems json path bs (problems-in bs)
+         79 +
+   58    80  unreadable: String -> [IO] Bool
+   59    81  unreadable path = do
+   60    82    _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+   61    83    False
+   62    84  
+         85 +#[diverges]
+         86 +problems-in: Bytes -> List Diagnostic
+         87 +problems-in bs = case input-problems bs of
+         88 +  Nil -> let log = parse-document bs in log.problems
+         89 +  ps -> ps
+         90 +
+   63    91  #[diverges]
+   64    92  show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+   65    93  show-problems json path bs ps = case ps of
+
+@@ tests/cli_test.bb @@
+   61    61           {:exit 0 :out ""}
+   62    62           (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+   63    63  
+         64 +(fs/delete-tree workspace)
+         65 +(fs/create-dirs (str workspace "/doc/part"))
+         66 +(fs/create-dirs (str workspace "/other"))
+         67 +
+         68 +(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+         69 +
+         70 +(write-file "doc/part/good.ldoc" good)
+         71 +(write-file "other/bad.ldoc" "text\n")
+         72 +
+         73 +(check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+         74 +
+         75 +(write-file "ldoc.toml" "sources = [\"doc\"]\n")
+         76 +(check "check without errors"
+         77 +       {:exit 0 :out ""}
+         78 +       (select-keys (ldoc "check") [:exit :out]))
+         79 +(check "check finds the project from a directory inside of it" 0
+         80 +       (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+         81 +
+         82 +(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+         83 +(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+         84 +(write-file "doc/part/.hidden.ldoc" "text\n")
+         85 +(let [{:keys [exit out]} (ldoc "check")]
+         86 +  (check "check with errors" 1 exit)
+         87 +  (check "every error is reported, in the order of the files"
+         88 +         ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+         89 +          "doc/z.ldoc:6:1: error[unclosed-element]"]
+         90 +         (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+         91 +(check "check --json prints one object for each error" 3
+         92 +       (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+         93 +(fs/create-sym-link (str workspace "/linked") "doc")
+         94 +(write-file "ldoc.toml" "sources = [\"linked\"]\n")
+         95 +(check "a source that is a symbolic link is an error"
+         96 +       {:exit 2 :out "ldoc: can't read linked\n"}
+         97 +       (select-keys (ldoc "check") [:exit :out]))
+         98 +(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+         99 +(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+        100 +
+   64   101  (fs/delete-tree workspace)
+   65   102  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+   66   103  (System/exit (if (zero? @failures) 0 1))
