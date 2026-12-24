@@ -1,0 +1,694 @@
+From 7c1f9add74189e792bdb9e2aa78fbc8f487ee289 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:37:23 +1100
+Subject: [PATCH] ldoc dump: print what ldoc knows as JSON
+
+ldoc now knows where every name is, what each link leads to, and which
+number each figure has. So far there was no way to look at any of that.
+
+Add a command that prints all of it, one document per line, in the same
+order on every run. It is meant for other tools. It also lets us check the
+numbers and backlinks long before there is a page to show them.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile              |   1 +
+ index.org             |   2 +
+ ldoc-code.org         |  28 ++++-
+ ldoc-dump.org         | 262 ++++++++++++++++++++++++++++++++++++++++++
+ package.toml          |   1 +
+ src/ldoc/dump.cinch   |  96 ++++++++++++++++
+ src/main.cinch        |  10 +-
+ tests/cli_test.bb     |   6 +
+ tests/dump_test.cinch |  42 +++++++
+ 9 files changed, 446 insertions(+), 2 deletions(-)
+ create mode 100644 ldoc-dump.org
+ create mode 100644 src/ldoc/dump.cinch
+ create mode 100644 tests/dump_test.cinch
+
+diff --git a/Makefile b/Makefile
+index 5f26c62..5604568 100644
+--- a/Makefile
++++ b/Makefile
+@@ -12,10 +12,11 @@ org_files = \
+ 	ldoc-model.org \
+ 	ldoc-index.org \
+ 	ldoc-links.org \
+ 	ldoc-chunks.org \
+ 	ldoc-numbers.org \
++	ldoc-dump.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/index.org b/index.org
+index 7f68931..a94a76b 100644
+--- a/index.org
++++ b/index.org
+@@ -19,10 +19,11 @@ ldoc-project.org
+ ldoc-model.org
+ ldoc-index.org
+ ldoc-links.org
+ ldoc-chunks.org
+ ldoc-numbers.org
++ldoc-dump.org
+ ldoc-random.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+@@ -75,10 +76,11 @@ org_files = \
+ 	ldoc-model.org \
+ 	ldoc-index.org \
+ 	ldoc-links.org \
+ 	ldoc-chunks.org \
+ 	ldoc-numbers.org \
++	ldoc-dump.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/ldoc-code.org b/ldoc-code.org
+index ddc170d..f74e173 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -49,10 +49,11 @@ version = "0.1.0"
+ modules = [
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
++  { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+@@ -91,10 +92,11 @@ import data/string
+ import effect/file
+ import effect/fs
+ import effect/process
+ import ldoc/chunks
+ import ldoc/diagnostic
++import ldoc/dump
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/index
+ import ldoc/input
+@@ -129,10 +131,11 @@ import text/string-builder (fd-write-all-span)
+ <<f:read-choices>>
+ <<f:with-index>>
+ <<f:check>>
+ <<f:check-each>>
+ <<f:problems-in>>
++<<f:dump-all>>
+ <<f:missing-files>>
+ <<f:missing-file>>
+ <<f:is-directory>>
+ <<f:format-all>>
+ <<f:format-one>>
+@@ -157,10 +160,11 @@ import text/string-builder (fd-write-all-span)
+ main: [IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+     Cons "check" rest -> with-flag "--json" rest check
++    Cons "dump" rest -> dump-all rest
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+       _ <- warn usage
+       2
+@@ -172,11 +176,11 @@ did what you asked, and found problems", so that a script can tell the two
+ apart.
+ 
+ #+name: f:usage
+ #+begin_src haskell
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+ #+end_src
+ 
+ #+name: f:say
+ #+begin_src haskell
+ say: String -> [IO] Unit
+@@ -522,10 +526,26 @@ is-directory path = case fs-stat (path-from-string path) of
+   Err _ -> False
+ #+end_src
+ 
+ A link may lead to a directory, but an image can't be one.
+ 
++** ~ldoc dump~
++:PROPERTIES:
++:ID:       6f0c8f0e-0f2b-4b86-9d0a-5a4c1f8f2c37
++:END:
++
++#+name: f:dump-all
++#+begin_src haskell
++#[diverges]
++dump-all: List String -> [IO] Int
++dump-all files = with-index files (\root index chosen -> do
++  _ <- say (dump index chosen)
++  True)
++#+end_src
++
++This is all that the command needs, because [[id:eea27471-5d89-485a-aaed-64929627e1ea][the dump]] does the work.
++
+ ** ~ldoc fmt~
+ :PROPERTIES:
+ :ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+ :END:
+ 
+@@ -1218,10 +1238,16 @@ The three rewritten documents are formatted already, so formatting must not chan
+ (check "a file outside of the sources is compared with the project"
+        ["../draft.ldoc:1:1: error[duplicate-id]"]
+        (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
+ (fs/delete (str workspace "/doc/copy.ldoc"))
+ 
++(let [{:keys [exit out err]} (ldoc "dump")]
++  (check "dump prints one line for each document, in order"
++         [0 ["doc/part/good.ldoc" "doc/z.ldoc"] ""]
++         [exit (map second (re-seq #"(?m)^\{\"path\":\"([^\"]+)\"" out)) err])
++  (check "dump of one file" (last (str/split-lines out)) (str/trim (:out (ldoc "dump" "doc/z.ldoc")))))
++
+ (fs/create-sym-link (str workspace "/linked") "doc")
+ (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+ (check "a source that is a symbolic link is an error"
+        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        (select-keys (ldoc "check") [:exit :out :err]))
+diff --git a/ldoc-dump.org b/ldoc-dump.org
+new file mode 100644
+index 0000000..3d2596d
+--- /dev/null
++++ b/ldoc-dump.org
+@@ -0,0 +1,262 @@
++:PROPERTIES:
++:ID:       eea27471-5d89-485a-aaed-64929627e1ea
++:END:
++#+title: The dump
++
++~ldoc dump~ prints everything that ldoc knows about a project as JSON. This is for other
++tools, so that they don't need a parser of their own. Such a tool could draw a map of the
++documents, or look up where a chunk is defined. We also use it to look at the results of
++[[id:7a04252e-4870-4428-b12d-86b424643326][the index]] and [[id:40aa9b97-034c-4b01-9aa7-3852d2ea80fe][the numbers]].
++
++#+name: module:dump
++#+header: :tangle src/ldoc/dump.cinch
++#+begin_src haskell
++import data/hash-map
++import data/json
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/numbers
++import ldoc/target
++import ldoc/text
++import text/json (print-json)
++
++export dump
++
++<<f:dump>>
++<<f:object>>
++<<f:array>>
++<<f:number>>
++<<f:optional>>
++<<f:place>>
++<<f:show-target>>
++<<f:show-document>>
++<<f:show-backlink>>
++<<f:show-numbered>>
++<<f:show-link>>
++<<f:show-chunk>>
++#+end_src
++
++* Documents
++:PROPERTIES:
++:ID:       711561d3-ee75-456a-95df-04258e065dcc
++:END:
++
++#+name: f:dump
++#+begin_src haskell
++#[diverges]
++dump: Index -> List Document -> String
++dump index chosen =
++  let numbered = map (\d -> (d, numbers-of index d)) index.documents
++      back = backlinks index numbered
++      shown = hash-map-from-pairs (map (\d -> (d.home, True)) chosen)
++      wanted = filter (\p -> case p of (d, _) -> is-some (hash-map-lookup-str d.home shown)) numbered
++  in string-concat-all (concat-map (\p -> case p of
++    (d, n) -> [print-json (show-document index back d n), "\n"]) wanted)
++#+end_src
++
++#+name: f:show-document
++#+begin_src haskell
++#[diverges]
++show-document: Index -> HashMap String (List Backlink) -> Document -> Numbers -> Json
++show-document index back d n =
++  let linked = \key -> array (map show-backlink (from-option Nil (hash-map-lookup-str key back))) in
++  object
++    [ ("path", JStr d.path)
++    , ("sections", array (map (\p -> case p of
++        (s, text) -> object (append-list
++          [ ("level", number s.level), ("number", JStr text), ("id", optional s.id)
++          , ("title", JStr s.title), ("backlinks", linked (section-key d s)) ] (place s.at)))
++              n.sections))
++    , ("names", array (map (\t -> object (append-list
++        [("name", JStr t.name), ("kind", JStr (kind-name t.kind)), ("backlinks", linked (name-key d t.name))]
++            (place t.at))) d.names))
++    , ("chunks", array (map (show-chunk index d) d.chunks))
++    , ("numbered", array (map show-numbered n.things))
++    , ("footnotes", array (map (\t -> object
++        [("number", number t.number), ("path", JStr t.from.path), ("name", JStr t.name)]) n.notes))
++    , ("links", array (map (show-link index) n.links))
++    ]
++#+end_src
++
++There is one line for each document. So a tool can read them one by one, and ~grep~ works
++too. The order is that of the paths, and inside of a document it is that of the text. The
++output is the same on every run.
++
++The backlinks of a document come from all the others. So we number all of them, even if only
++one was asked for.
++
++#+name: f:show-chunk
++#+begin_src haskell
++show-chunk: Index -> Document -> Chunk -> Json
++show-chunk index d c = object (append-list
++  [ ("name", optional c.name), ("language", JStr c.language)
++  , ("file", optional (map-option (\f -> case f of (path, _) -> path) c.file))
++  , ("references", array (map (\r -> case r of
++      (written, at) -> object (append-list [("written", JStr written)
++          , ("target", show-target (resolve-name index d written))] (place at))) c.refs)) ]
++              (place c.at))
++#+end_src
++
++#+name: f:show-numbered
++#+begin_src haskell
++show-numbered: Numbered -> Json
++show-numbered t = object (append-list
++  [ ("kind", JStr (kind-name t.kind)), ("number", number t.number), ("name", optional t.name)
++  , ("path", JStr t.from.path) ] (place t.at))
++#+end_src
++
++#+name: f:show-link
++#+begin_src haskell
++show-link: Index -> NumberedLink -> Json
++show-link index l = object (append-list
++  [ ("number", number l.number), ("written", JStr l.written)
++  , ("target", show-target (resolve index l.from l.written)), ("path", JStr l.from.path) ]
++      (place l.at))
++#+end_src
++
++#+name: f:show-backlink
++#+begin_src haskell
++show-backlink: Backlink -> Json
++show-backlink b = object [("path", JStr b.from.path), ("link", number b.number)]
++#+end_src
++
++The number in a backlink is the number of the link in the document that it names.
++
++#+name: f:show-target
++#+begin_src haskell
++show-target: Target -> Json
++show-target target = case target of
++  Outside -> object [("outside", JBool True)]
++  ToSection d s -> object [("path", JStr d.path), ("id", optional s.id)]
++  ToName d n -> object [("path", JStr d.path), ("name", JStr n.name)]
++  _ -> JNull
++#+end_src
++
++The target of a broken link is ~null~. ~ldoc dump~ doesn't report any errors, because that
++is what ~ldoc check~ is for.
++
++#+name: f:place
++#+begin_src haskell
++place: Span -> List (String, Json)
++place at = [("start", number at.start), ("end", number at.end)]
++#+end_src
++
++A place is a pair of byte offsets, as in the JSON of ~ldoc check~. There are no line
++numbers. A tool that wants them has to read the file anyway.
++
++* Building JSON
++:PROPERTIES:
++:ID:       a57df7a3-a2c7-4f1a-bde3-6e0b743692aa
++:END:
++
++Cinch builds an object or an array out of single links. These functions make them from a
++list:
++
++#+name: f:object
++#+begin_src haskell
++object: List (String, Json) -> Json
++object entries = case entries of
++  Nil -> JObjEnd
++  Cons (key, value) rest -> JObj key value (object rest)
++#+end_src
++
++#+name: f:array
++#+begin_src haskell
++array: List Json -> Json
++array values = case values of
++  Nil -> JArrEnd
++  Cons v rest -> JArr v (array rest)
++#+end_src
++
++#+name: f:number
++#+begin_src haskell
++number: I64 -> Json
++number n = JNum (int-from-i64 n)
++#+end_src
++
++#+name: f:optional
++#+begin_src haskell
++optional: Option String -> Json
++optional s = case s of
++  Some x -> JStr x
++  None -> JNull
++#+end_src
++
++* Tests
++:PROPERTIES:
++:ID:       8199b546-7362-4796-b8b5-57f2d8e41618
++:END:
++
++#+name: module:dump_test
++#+header: :tangle tests/dump_test.cinch
++#+begin_src haskell
++import data/list
++import data/string
++import ldoc/dump
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++<<t:dump-tests>>
++<<ti:document>>
++<<ti:dump>>
++<<t:dump>>
++<<t:chosen>>
++#+end_src
++
++#+name: t:dump-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (append-list t-dump t-chosen)
++#+end_src
++
++#+name: ti:document
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src haskell
++#[diverges]
++ti-document: Document
++ti-document = sample "a.ldoc" id-a
++  "\n.code c name=one file=x\n<<two>>\n.end code\n\n<# ::one #> <# nobody #>\n"
++#+end_src
++
++#+name: ti:dump
++#+begin_src haskell
++ti-dump: String
++ti-dump = string-concat-all
++  [ "{\"path\":\"a.ldoc\""
++  , ",\"sections\":[{\"level\":1,\"number\":\"\",\"id\":\"3fK9aLm2QxZ8vR1tB7nYc0\",\"title\":\"T\""
++  , ",\"backlinks\":[],\"start\":0,\"end\":3}]"
++  , ",\"names\":[{\"name\":\"one\",\"kind\":\"chunk\",\"backlinks\":[{\"path\":\"a.ldoc\",\"link\":1}]"
++  , ",\"start\":45,\"end\":48}]"
++  , ",\"chunks\":[{\"name\":\"one\",\"language\":\"c\",\"file\":\"x\""
++  , ",\"references\":[{\"written\":\"two\",\"target\":null,\"start\":58,\"end\":61}]"
++  , ",\"start\":33,\"end\":37}]"
++  , ",\"numbered\":[],\"footnotes\":[]"
++  , ",\"links\":[{\"number\":1,\"written\":\"::one\",\"target\":{\"path\":\"a.ldoc\",\"name\":\"one\"}"
++  , ",\"path\":\"a.ldoc\",\"start\":78,\"end\":83}"
++  , ",{\"number\":2,\"written\":\"nobody\",\"target\":null,\"path\":\"a.ldoc\",\"start\":90,\"end\":96}]}\n"
++  ]
++#+end_src
++
++#+name: t:dump
++#+begin_src haskell
++#[diverges]
++t-dump: List Check
++t-dump = [expect "a small document" (dump (make-index True [ti-document]) [ti-document]) ti-dump]
++#+end_src
++
++#+name: t:chosen
++#+begin_src haskell
++#[diverges]
++t-chosen: List Check
++t-chosen =
++  let other = sample "b.ldoc" id-b "" in
++  [expect "only the chosen documents" (dump (make-index True [other, ti-document]) [ti-document]) ti-dump]
++#+end_src
+diff --git a/package.toml b/package.toml
+index 4b4ef9d..7fab0fb 100644
+--- a/package.toml
++++ b/package.toml
+@@ -5,10 +5,11 @@ version = "0.1.0"
+ modules = [
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
++  { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+diff --git a/src/ldoc/dump.cinch b/src/ldoc/dump.cinch
+new file mode 100644
+index 0000000..cf18ccc
+--- /dev/null
++++ b/src/ldoc/dump.cinch
+@@ -0,0 +1,96 @@
++import data/hash-map
++import data/json
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/numbers
++import ldoc/target
++import ldoc/text
++import text/json (print-json)
++
++export dump
++
++#[diverges]
++dump: Index -> List Document -> String
++dump index chosen =
++  let numbered = map (\d -> (d, numbers-of index d)) index.documents
++      back = backlinks index numbered
++      shown = hash-map-from-pairs (map (\d -> (d.home, True)) chosen)
++      wanted = filter (\p -> case p of (d, _) -> is-some (hash-map-lookup-str d.home shown)) numbered
++  in string-concat-all (concat-map (\p -> case p of
++    (d, n) -> [print-json (show-document index back d n), "\n"]) wanted)
++
++object: List (String, Json) -> Json
++object entries = case entries of
++  Nil -> JObjEnd
++  Cons (key, value) rest -> JObj key value (object rest)
++
++array: List Json -> Json
++array values = case values of
++  Nil -> JArrEnd
++  Cons v rest -> JArr v (array rest)
++
++number: I64 -> Json
++number n = JNum (int-from-i64 n)
++
++optional: Option String -> Json
++optional s = case s of
++  Some x -> JStr x
++  None -> JNull
++
++place: Span -> List (String, Json)
++place at = [("start", number at.start), ("end", number at.end)]
++
++show-target: Target -> Json
++show-target target = case target of
++  Outside -> object [("outside", JBool True)]
++  ToSection d s -> object [("path", JStr d.path), ("id", optional s.id)]
++  ToName d n -> object [("path", JStr d.path), ("name", JStr n.name)]
++  _ -> JNull
++
++#[diverges]
++show-document: Index -> HashMap String (List Backlink) -> Document -> Numbers -> Json
++show-document index back d n =
++  let linked = \key -> array (map show-backlink (from-option Nil (hash-map-lookup-str key back))) in
++  object
++    [ ("path", JStr d.path)
++    , ("sections", array (map (\p -> case p of
++        (s, text) -> object (append-list
++          [ ("level", number s.level), ("number", JStr text), ("id", optional s.id)
++          , ("title", JStr s.title), ("backlinks", linked (section-key d s)) ] (place s.at)))
++              n.sections))
++    , ("names", array (map (\t -> object (append-list
++        [("name", JStr t.name), ("kind", JStr (kind-name t.kind)), ("backlinks", linked (name-key d t.name))]
++            (place t.at))) d.names))
++    , ("chunks", array (map (show-chunk index d) d.chunks))
++    , ("numbered", array (map show-numbered n.things))
++    , ("footnotes", array (map (\t -> object
++        [("number", number t.number), ("path", JStr t.from.path), ("name", JStr t.name)]) n.notes))
++    , ("links", array (map (show-link index) n.links))
++    ]
++
++show-backlink: Backlink -> Json
++show-backlink b = object [("path", JStr b.from.path), ("link", number b.number)]
++
++show-numbered: Numbered -> Json
++show-numbered t = object (append-list
++  [ ("kind", JStr (kind-name t.kind)), ("number", number t.number), ("name", optional t.name)
++  , ("path", JStr t.from.path) ] (place t.at))
++
++show-link: Index -> NumberedLink -> Json
++show-link index l = object (append-list
++  [ ("number", number l.number), ("written", JStr l.written)
++  , ("target", show-target (resolve index l.from l.written)), ("path", JStr l.from.path) ]
++      (place l.at))
++
++show-chunk: Index -> Document -> Chunk -> Json
++show-chunk index d c = object (append-list
++  [ ("name", optional c.name), ("language", JStr c.language)
++  , ("file", optional (map-option (\f -> case f of (path, _) -> path) c.file))
++  , ("references", array (map (\r -> case r of
++      (written, at) -> object (append-list [("written", JStr written)
++          , ("target", show-target (resolve-name index d written))] (place at))) c.refs)) ]
++              (place c.at))
+diff --git a/src/main.cinch b/src/main.cinch
+index 52bdb8d..127d941 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -7,10 +7,11 @@ import data/string
+ import effect/file
+ import effect/fs
+ import effect/process
+ import ldoc/chunks
+ import ldoc/diagnostic
++import ldoc/dump
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/index
+ import ldoc/input
+@@ -36,18 +37,19 @@ warn s =
+ main: [IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+     Cons "check" rest -> with-flag "--json" rest check
++    Cons "dump" rest -> dump-all rest
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+ 
+ #[diverges]
+ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-flag flag args run =
+   let given = elem flag args
+@@ -200,10 +202,16 @@ problems-in index graph d =
+   if not d.usable then d.problems
+   else concat
+     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
+     , link-problems index d, reference-problems index d ]
+ 
++#[diverges]
++dump-all: List String -> [IO] Int
++dump-all files = with-index files (\root index chosen -> do
++  _ <- say (dump index chosen)
++  True)
++
+ missing-files: Option String -> List FileUse -> [IO] List Diagnostic
+ missing-files root uses = case (root, uses) of
+   (Some top, Cons u rest) -> do
+     more <- missing-files root rest
+     case missing-file top u of
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 567fdc0..5ee3d63 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -147,10 +147,16 @@
+ (check "a file outside of the sources is compared with the project"
+        ["../draft.ldoc:1:1: error[duplicate-id]"]
+        (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
+ (fs/delete (str workspace "/doc/copy.ldoc"))
+ 
++(let [{:keys [exit out err]} (ldoc "dump")]
++  (check "dump prints one line for each document, in order"
++         [0 ["doc/part/good.ldoc" "doc/z.ldoc"] ""]
++         [exit (map second (re-seq #"(?m)^\{\"path\":\"([^\"]+)\"" out)) err])
++  (check "dump of one file" (last (str/split-lines out)) (str/trim (:out (ldoc "dump" "doc/z.ldoc")))))
++
+ (fs/create-sym-link (str workspace "/linked") "doc")
+ (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+ (check "a source that is a symbolic link is an error"
+        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        (select-keys (ldoc "check") [:exit :out :err]))
+diff --git a/tests/dump_test.cinch b/tests/dump_test.cinch
+new file mode 100644
+index 0000000..492c9da
+--- /dev/null
++++ b/tests/dump_test.cinch
+@@ -0,0 +1,42 @@
++import data/list
++import data/string
++import ldoc/dump
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (append-list t-dump t-chosen)
++
++#[diverges]
++ti-document: Document
++ti-document = sample "a.ldoc" id-a
++  "\n.code c name=one file=x\n<<two>>\n.end code\n\n<# ::one #> <# nobody #>\n"
++
++ti-dump: String
++ti-dump = string-concat-all
++  [ "{\"path\":\"a.ldoc\""
++  , ",\"sections\":[{\"level\":1,\"number\":\"\",\"id\":\"3fK9aLm2QxZ8vR1tB7nYc0\",\"title\":\"T\""
++  , ",\"backlinks\":[],\"start\":0,\"end\":3}]"
++  , ",\"names\":[{\"name\":\"one\",\"kind\":\"chunk\",\"backlinks\":[{\"path\":\"a.ldoc\",\"link\":1}]"
++  , ",\"start\":45,\"end\":48}]"
++  , ",\"chunks\":[{\"name\":\"one\",\"language\":\"c\",\"file\":\"x\""
++  , ",\"references\":[{\"written\":\"two\",\"target\":null,\"start\":58,\"end\":61}]"
++  , ",\"start\":33,\"end\":37}]"
++  , ",\"numbered\":[],\"footnotes\":[]"
++  , ",\"links\":[{\"number\":1,\"written\":\"::one\",\"target\":{\"path\":\"a.ldoc\",\"name\":\"one\"}"
++  , ",\"path\":\"a.ldoc\",\"start\":78,\"end\":83}"
++  , ",{\"number\":2,\"written\":\"nobody\",\"target\":null,\"path\":\"a.ldoc\",\"start\":90,\"end\":96}]}\n"
++  ]
++
++#[diverges]
++t-dump: List Check
++t-dump = [expect "a small document" (dump (make-index True [ti-document]) [ti-document]) ti-dump]
++
++#[diverges]
++t-chosen: List Check
++t-chosen =
++  let other = sample "b.ldoc" id-b "" in
++  [expect "only the chosen documents" (dump (make-index True [other, ti-document]) [ti-document]) ti-dump]
+-- 
+2.56.1
+

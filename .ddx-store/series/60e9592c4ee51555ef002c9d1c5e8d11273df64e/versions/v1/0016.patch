@@ -1,0 +1,117 @@
+From de197541f45f878b3a7f7ff97e54ebbf838470ef Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:54:13 +1100
+Subject: [PATCH] ldoc-design-cinch: measure the speed of Phase 2
+
+Run the program from before this series and the one from the end of it on
+the same documents. Also let `make bench` measure the model, which is the
+largest new part.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ bench/speed.cinch     |  3 +++
+ ldoc-code.org         |  3 +++
+ ldoc-design-cinch.org | 29 +++++++++++++++++++++++++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/bench/speed.cinch b/bench/speed.cinch
+index 8a0520d..aacaead 100644
+--- a/bench/speed.cinch
++++ b/bench/speed.cinch
+@@ -9,10 +9,11 @@ import effect/clock
+ import effect/fs
+ import effect/process
+ import ldoc/event
+ import ldoc/format
+ import ldoc/input
++import ldoc/model
+ import ldoc/parser
+ 
+ #[diverges]
+ main: [IO r] Int
+ main = case process-args of
+@@ -21,10 +22,12 @@ main = case process-args of
+     Ok bs -> do
+       _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
+       _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
+       _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
+       _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
++      let source = Source { path = path, home = path }
++      _ <- measure "model" bs (\u -> let d = read-document source bs in length-of d.names 0)
+       let log = parse bs
+       let events = reverse log.events
+       _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+       0
+   _ -> 2
+diff --git a/ldoc-code.org b/ldoc-code.org
+index f74e173..0a286fd 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -1282,10 +1282,11 @@ import effect/clock
+ import effect/fs
+ import effect/process
+ import ldoc/event
+ import ldoc/format
+ import ldoc/input
++import ldoc/model
+ import ldoc/parser
+ 
+ <<bench:main>>
+ <<bench:measure>>
+ <<bench:fastest>>
+@@ -1302,10 +1303,12 @@ main = case process-args of
+     Ok bs -> do
+       _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
+       _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
+       _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
+       _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
++      let source = Source { path = path, home = path }
++      _ <- measure "model" bs (\u -> let d = read-document source bs in length-of d.names 0)
+       let log = parse bs
+       let events = reverse log.events
+       _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+       0
+   _ -> 2
+diff --git a/ldoc-design-cinch.org b/ldoc-design-cinch.org
+index 3ee3e15..cf0ebc0 100644
+--- a/ldoc-design-cinch.org
++++ b/ldoc-design-cinch.org
+@@ -510,5 +510,34 @@ we keep it possible with these rules:
+ 
+   - Any piece of text parses, even without a title or an ID. What only makes sense for a whole
+     file is checked by ~parse-document~, and not by ~parse~. There is one exception: ~parse~ does
+     report a heading without an ID. That problem has a code of its own, ~missing-id~, so a
+     caller can leave it out. The formatter already does this.
++
++** How fast it is after Phase 2
++:PROPERTIES:
++:ID:       9a7d2a34-7f43-4b52-8ec5-b0c3b1d0f6aa
++:END:
++
++The new checks make ~ldoc check~ 30 to 45% slower. We ran the program from the end of Phase
++1 and the one with all the checks right after each other, on the same files:
++
++#+name: tbl:phase2-speed
++#+caption: The best of several runs, on one thread. The large project has ten copies of Lilac's documents, each with IDs of its own.
++| Command                   | Lilac's documents, 1.9 MB | Large project, 19 MB |
++|---------------------------+---------------------------+----------------------|
++| ~ldoc check~ in Phase 1   | 65 ms                     | 652 ms               |
++| ~ldoc check~ in Phase 2   | 83 ms                     | 949 ms               |
++| ~ldoc dump~               | 123 ms                    | 1360 ms              |
++
++These numbers can't be compared with
++[[id:982bf3bb-789a-4efc-827d-b5dbea9ac5ff][those above]]. The computer was slower this time,
++and we don't know why. The parser of Phase 1 alone took almost twice as long as in that
++table.
++
++The time grows evenly with the size of the project. Most of it is still spent in the parser.
++For the largest document, parsing takes 21 ms, and building the model from the events takes
++another 9 ms.
++
++There is one case that is slow. A message about a repeated name or ID counts the lines up to
++the first place, from the top of the file. With thousands of such errors in one huge file,
++this takes several seconds.
+-- 
+2.56.1
+

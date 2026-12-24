@@ -1,0 +1,740 @@
+From 4213ca23edd750111f0e254fb016eca474b703ab Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:34:55 +1100
+Subject: [PATCH] references: check footnotes, fragments, contents and limits
+
+These are all the other ways to refer to something, apart from chunks and
+links. Each footnote needs a reference, and each reference a footnote. A
+".use" line must name a fragment, and give a value to each of its
+parameters. The entries of the site tree must exist.
+
+Also enforce "heading-depth" and "list-depth", which the parser only reads,
+and say clearly that we don't support citations yet.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org               |   4 +-
+ ldoc-links.org              | 384 ++++++++++++++++++++++++++++++++++++
+ package.toml                |   1 +
+ src/ldoc/references.cinch   | 136 +++++++++++++
+ src/main.cinch              |   3 +-
+ tests/references_test.cinch |  83 ++++++++
+ 6 files changed, 609 insertions(+), 2 deletions(-)
+ create mode 100644 src/ldoc/references.cinch
+ create mode 100644 tests/references_test.cinch
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index fb2d76c..1d5b854 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -60,10 +60,11 @@ modules = [
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
++  { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+@@ -99,10 +100,11 @@ import ldoc/input
+ import ldoc/links
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
++import ldoc/references
+ import ldoc/report
+ import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
+ <<f:warn>>
+@@ -461,11 +463,11 @@ check-each json root index graph ds failed = case ds of
+ problems-in: Index -> Graph -> Document -> List Diagnostic
+ problems-in index graph d =
+   if not d.usable then d.problems
+   else concat
+     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
+-    , link-problems index d ]
++    , link-problems index d, reference-problems index d ]
+ #+end_src
+ 
+ If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
+ report nothing else about it.
+ 
+diff --git a/ldoc-links.org b/ldoc-links.org
+index 0baf99a..12e1fb4 100644
+--- a/ldoc-links.org
++++ b/ldoc-links.org
+@@ -532,5 +532,389 @@ t-files =
+         "\n.figure ../b.svg\n<# file:c.txt #> <# file:/etc #> <# file:../../../x #>\n"
+       paths = map (\u -> from-option "outside" u.path) (files-of d)
+   in [expect "files are looked up from the document's directory" (string-join paths " ")
+       "doc/b.svg doc/part/c.txt outside outside"]
+ #+end_src
++
++* Other references
++:PROPERTIES:
++:ID:       8ccb7a85-1247-4195-94d7-09579922d10e
++:END:
++
++#+name: module:references
++#+header: :tangle src/ldoc/references.cinch
++#+begin_src haskell
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/path
++import data/string
++import ldoc/diagnostic
++import ldoc/index
++import ldoc/links
++import ldoc/model
++import ldoc/target
++import ldoc/text
++
++export reference-problems
++
++<<f:reference-problems>>
++<<f:complaint>>
++<<f:footnote-problems>>
++<<f:unknown-footnote>>
++<<f:use-problems>>
++<<f:parameter-problems>>
++<<f:extra-parameter>>
++<<f:outside-fragment>>
++<<f:stray-parameter>>
++<<f:unknown-parameters>>
++<<f:contents-problems>>
++<<f:bad-entry>>
++<<f:depth-problems>>
++<<f:too-deep>>
++<<f:bad-print>>
++#+end_src
++
++#+name: f:reference-problems
++#+begin_src haskell
++#[diverges]
++reference-problems: Index -> Document -> List Diagnostic
++reference-problems index d =
++  let marks = all-marks d in
++  concat
++    [ footnote-problems d marks
++    , concat-map (use-problems index d) marks
++    , filter-map stray-parameter (concat-map outside-fragment d.marks)
++    , concat-map unknown-parameters d.fragments
++    , contents-problems index d
++    , depth-problems d
++    , filter-map bad-print d.prints
++    ]
++#+end_src
++
++#+name: f:complaint
++#+begin_src haskell
++complaint: String -> Span -> List String -> Diagnostic
++complaint code at parts = problem code at.start at.end (string-concat-all parts)
++#+end_src
++
++** Footnotes
++:PROPERTIES:
++:ID:       9236ade3-f132-4998-bc72-7f643810e01a
++:END:
++
++#+name: f:footnote-problems
++#+begin_src haskell
++footnote-problems: Document -> List Mark -> List Diagnostic
++footnote-problems d marks =
++  let references = filter-map (\m -> case m of
++        NoteRef name at -> Some (name, at)
++        _ -> None) marks
++      used = foldl (\m r -> case r of (name, _) -> hash-map-insert-str name True m) hash-map-empty
++          references
++      is-footnote = \name -> case find-name name d of
++        Some n -> is-kind FootnoteName n.kind
++        None -> False
++      missing = filter (\r -> case r of (name, _) -> not (is-footnote name)) references
++      unused = filter (\n -> is-kind FootnoteName n.kind
++          && is-none (hash-map-lookup-str n.name used)) d.names
++  in if d.broken then Nil
++    else append-list
++      (map unknown-footnote missing)
++      (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
++          unused)
++#+end_src
++
++#+name: f:unknown-footnote
++#+begin_src haskell
++unknown-footnote: (String, Span) -> Diagnostic
++unknown-footnote reference = case reference of
++  (name, at) -> complaint "unknown-footnote" at ["there is no footnote \"", name, "\" in this document"]
++#+end_src
++
++A footnote that nothing refers to is an error, because no reader would ever see it. If the
++document has syntax errors, we skip this check. The missing half may be in the part that got
++lost.
++
++** Fragments
++:PROPERTIES:
++:ID:       d7490eac-562f-43f7-89ff-57650aca9ae1
++:END:
++
++#+name: f:use-problems
++#+begin_src haskell
++use-problems: Index -> Document -> Mark -> List Diagnostic
++use-problems index d m = case m of
++  Used written at given -> case resolve-name index d written of
++    Broken code message -> [problem code at.start at.end message]
++    ToName e n -> case fragment-named e n of
++      None -> [complaint "wrong-kind" at ["\"", n.name, "\" is a ", kind-name n.kind, ", not a fragment"]]
++      Some f -> parameter-problems f at given
++    _ -> Nil
++  _ -> Nil
++#+end_src
++
++#+name: f:parameter-problems
++#+begin_src haskell
++parameter-problems: Fragment -> Span -> List (String, Span, List Mark) -> List Diagnostic
++parameter-problems f at given =
++  let names = map (\g -> case g of (name, _, _) -> name) given
++      extra = filter (\g -> case g of (name, _, _) -> not (elem name f.parameters)) given
++      missing = filter (\p -> not (elem p names)) f.parameters
++  in append-list
++    (map extra-parameter extra)
++    (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
++#+end_src
++
++#+name: f:extra-parameter
++#+begin_src haskell
++extra-parameter: (String, Span, List Mark) -> Diagnostic
++extra-parameter given = case given of
++  (name, at, _) ->
++      complaint "unknown-parameter" at ["this fragment has no parameter \"", name, "\""]
++#+end_src
++
++Each parameter of a fragment needs a value. There are no default values.
++
++#+name: f:stray-parameter
++#+begin_src haskell
++stray-parameter: Mark -> Option Diagnostic
++stray-parameter m = case m of
++  Hole _ at -> Some (complaint "stray-parameter" at ["a parameter can only stand inside a fragment"])
++  _ -> None
++#+end_src
++
++#+name: f:outside-fragment
++#+begin_src haskell
++outside-fragment: Mark -> List Mark
++outside-fragment m = case m of
++  Used _ _ given -> concat-map (\g -> case g of (_, _, marks) -> marks) given
++  _ -> [m]
++#+end_src
++
++#+name: f:unknown-parameters
++#+begin_src haskell
++unknown-parameters: Fragment -> List Diagnostic
++unknown-parameters f = filter-map (\m -> case m of
++  Hole name at | not (elem name f.parameters) ->
++    Some (complaint "unknown-parameter" at ["\"", name, "\" is not in the \"params\" of this fragment"])
++  _ -> None) f.marks
++#+end_src
++
++~stray-parameter~ gets the marks that aren't in any fragment, including the values of ~use~
++lines. A value belongs to the document that the ~use~ line is in, so it can't hold a
++parameter either.
++
++** The site tree
++:PROPERTIES:
++:ID:       cb10b75b-fec6-43fe-bbc6-82c3a002ab4f
++:END:
++
++#+name: f:contents-problems
++#+begin_src haskell
++contents-problems: Index -> Document -> List Diagnostic
++contents-problems index d =
++  let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
++  case d.contents of
++    Nil -> Nil
++    Cons at more ->
++      if not is-index then [complaint "stray-contents" at ["only a file named \"index.ldoc\" can hold \"contents\""]]
++      else append-list
++        (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
++        (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
++#+end_src
++
++#+name: f:bad-entry
++#+begin_src haskell
++bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
++bad-entry index d entry = case entry of
++  (written, at) ->
++    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written
++        known = case beside d.home file of
++          Some path -> is-some (hash-map-lookup-str path index.homes)
++          None -> False
++    in if known then None
++      else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
++#+end_src
++
++An entry that ends in a slash is a directory, and stands for the ~index.ldoc~ in it.
++
++*Q15:* Nothing tells you about a document that no ~contents~ mentions. It's easy to forget
++the entry for a new file, so a warning would help. But some files are left out on purpose,
++such as Lilac's old design documents. So there has to be a way to say so. Should we add a
++setting such as ~.unlisted~, or leave this for the phase that builds the site?
++
++** Limits
++:PROPERTIES:
++:ID:       ba309fff-84d2-4ce5-b82f-8afc51b1d789
++:END:
++
++#+name: f:depth-problems
++#+begin_src haskell
++depth-problems: Document -> List Diagnostic
++depth-problems d = append-list
++  (case lookup "heading-depth" d.limits of
++    None -> Nil
++    Some most -> map (\s -> too-deep "headings" most s.at)
++        (filter (\s -> most < s.level) (sections-of d)))
++  (case lookup "list-depth" d.limits of
++    None -> Nil
++    Some most -> map (\l -> case l of (_, at) -> too-deep "lists" most at)
++        (filter (\l -> case l of (depth, _) -> most < depth) d.lists))
++#+end_src
++
++#+name: f:too-deep
++#+begin_src haskell
++too-deep: String -> I64 -> Span -> Diagnostic
++too-deep what most at =
++  complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
++#+end_src
++
++There is no limit unless the document sets one.
++
++** Printed lists
++:PROPERTIES:
++:ID:       900e4a75-9dcc-4a0a-b801-51de29e66520
++:END:
++
++#+name: f:bad-print
++#+begin_src haskell
++bad-print: (String, Span) -> Option Diagnostic
++bad-print p = case p of
++  ("glossary", _) -> None
++  ("bibliography", at) -> Some (complaint "citation" at ["citations are not supported yet"])
++  (what, at) -> Some (complaint "bad-print" at ["ldoc can't print \"", what, "\", only a glossary"])
++#+end_src
++
++Citations are left for later. Until then, asking for a bibliography is an error, and not an
++empty page.
++
++** Tests
++:PROPERTIES:
++:ID:       2368e747-ace5-4d31-892a-644ecf566170
++:END:
++
++#+name: module:references_test
++#+header: :tangle tests/references_test.cinch
++#+begin_src haskell
++import data/list
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/references
++import ldoc/samples
++import ldoc/testing
++
++<<t:references-tests>>
++<<f:reference-check>>
++<<t:footnotes>>
++<<ti:fragment>>
++<<t:uses>>
++<<f:contents>>
++<<t:contents>>
++<<t:depths>>
++<<t:prints>>
++#+end_src
++
++#+name: t:references-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
++#+end_src
++
++#+name: f:reference-check
++#+begin_src haskell
++#[diverges]
++reference-check: (String, String, String) -> Check
++reference-check c = case c of
++  (what, body, want) ->
++    let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
++#+end_src
++
++#+name: t:footnotes
++#+begin_src haskell
++#[diverges]
++t-footnotes: List Check
++t-footnotes = map reference-check
++  [ ("a footnote", "\nText.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
++  , ("two references to it", "\nText.<#fn x #> Text.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
++  , ("a reference to nothing", "\nText.<#fn x #>\n", "4 unknown-footnote")
++  , ("a reference to a table", "\nText.<#fn x #>\n\n.table name=x\n.end table\n", "4 unknown-footnote")
++  , ("a footnote that nothing refers to", "\n.footnote x\nMore.\n.end footnote\n", "4 unused-footnote")
++  ]
++#+end_src
++
++#+name: ti:fragment
++#+begin_src haskell
++ti-fragment: String
++ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
++#+end_src
++
++#+name: t:uses
++#+begin_src haskell
++#[diverges]
++t-uses: List Check
++t-uses = map reference-check
++  [ ("a use", string-concat ti-fragment ".use f a=x b=y\n", "")
++  , ("a missing value", string-concat ti-fragment ".use f a=x\n", "7 missing-parameter")
++  , ("a value for nothing", string-concat ti-fragment ".use f a=x b=y c=z\n", "7 unknown-parameter")
++  , ("a use of nothing", ".use f\n", "3 unknown-name")
++  , ("a use of a table", "\n.table name=f\n.end table\n.use f\n", "6 wrong-kind")
++  , ("a parameter that isn't declared",
++      "\n.fragment name=f\n<#param a #>\n.end fragment\n", "5 unknown-parameter")
++  , ("a parameter outside of a fragment", "\n<#param a #>\n", "4 stray-parameter")
++  ]
++#+end_src
++
++#+name: t:contents
++#+begin_src haskell
++#[diverges]
++t-contents: List Check
++t-contents =
++  [ expect "good entries" (contents "doc/index.ldoc" "\n.contents\nb.ldoc\npart/\n.end contents\n") ""
++  , expect "an entry that isn't there"
++      (contents "doc/index.ldoc" "\n.contents\nc.ldoc\nb.ldoc/\n.end contents\n")
++      "5 unknown-document, 6 unknown-document"
++  , expect "in another file" (contents "doc/a.ldoc" "\n.contents\nb.ldoc\n.end contents\n")
++      "4 stray-contents"
++  , expect "twice" (contents "doc/index.ldoc"
++      "\n.contents\nb.ldoc\n.end contents\n.contents\npart/\n.end contents\n") "7 stray-contents"
++  ]
++#+end_src
++
++#+name: f:contents
++#+begin_src haskell
++#[diverges]
++contents: String -> String -> String
++contents home body =
++  let d = sample home id-a body
++      others = [sample "doc/b.ldoc" id-b "", sample "doc/part/index.ldoc" id-c ""]
++  in codes d (reference-problems (make-index True (Cons d others)) d)
++#+end_src
++
++#+name: t:depths
++#+begin_src haskell
++#[diverges]
++t-depths: List Check
++t-depths =
++  let heading = string-concat-all ["\n== S\n.id ", id-b, "\n"]
++      nested = "\n  - a\n\n      - b\n"
++  in map reference-check
++    [ ("headings that fit", string-concat ".heading-depth 2\n" heading, "")
++    , ("a heading that is too deep", string-concat ".heading-depth 1\n" heading, "5 too-deep")
++    , ("lists that fit", string-concat ".list-depth 2\n" nested, "")
++    , ("a list that is too deep", string-concat ".list-depth 1\n" nested, "7 too-deep")
++    ]
++#+end_src
++
++#+name: t:prints
++#+begin_src haskell
++#[diverges]
++t-prints: List Check
++t-prints = map reference-check
++  [ ("a glossary", "\n.print glossary\n", "")
++  , ("a bibliography", "\n.print bibliography\n", "4 citation")
++  , ("something else", "\n.print money\n", "4 bad-print")
++  ]
++#+end_src
+diff --git a/package.toml b/package.toml
+index 083bf6b..9eada87 100644
+--- a/package.toml
++++ b/package.toml
+@@ -16,10 +16,11 @@ modules = [
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
++  { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+diff --git a/src/ldoc/references.cinch b/src/ldoc/references.cinch
+new file mode 100644
+index 0000000..05d00a6
+--- /dev/null
++++ b/src/ldoc/references.cinch
+@@ -0,0 +1,136 @@
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/path
++import data/string
++import ldoc/diagnostic
++import ldoc/index
++import ldoc/links
++import ldoc/model
++import ldoc/target
++import ldoc/text
++
++export reference-problems
++
++#[diverges]
++reference-problems: Index -> Document -> List Diagnostic
++reference-problems index d =
++  let marks = all-marks d in
++  concat
++    [ footnote-problems d marks
++    , concat-map (use-problems index d) marks
++    , filter-map stray-parameter (concat-map outside-fragment d.marks)
++    , concat-map unknown-parameters d.fragments
++    , contents-problems index d
++    , depth-problems d
++    , filter-map bad-print d.prints
++    ]
++
++complaint: String -> Span -> List String -> Diagnostic
++complaint code at parts = problem code at.start at.end (string-concat-all parts)
++
++footnote-problems: Document -> List Mark -> List Diagnostic
++footnote-problems d marks =
++  let references = filter-map (\m -> case m of
++        NoteRef name at -> Some (name, at)
++        _ -> None) marks
++      used = foldl (\m r -> case r of (name, _) -> hash-map-insert-str name True m) hash-map-empty
++          references
++      is-footnote = \name -> case find-name name d of
++        Some n -> is-kind FootnoteName n.kind
++        None -> False
++      missing = filter (\r -> case r of (name, _) -> not (is-footnote name)) references
++      unused = filter (\n -> is-kind FootnoteName n.kind
++          && is-none (hash-map-lookup-str n.name used)) d.names
++  in if d.broken then Nil
++    else append-list
++      (map unknown-footnote missing)
++      (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
++          unused)
++
++unknown-footnote: (String, Span) -> Diagnostic
++unknown-footnote reference = case reference of
++  (name, at) -> complaint "unknown-footnote" at ["there is no footnote \"", name, "\" in this document"]
++
++use-problems: Index -> Document -> Mark -> List Diagnostic
++use-problems index d m = case m of
++  Used written at given -> case resolve-name index d written of
++    Broken code message -> [problem code at.start at.end message]
++    ToName e n -> case fragment-named e n of
++      None -> [complaint "wrong-kind" at ["\"", n.name, "\" is a ", kind-name n.kind, ", not a fragment"]]
++      Some f -> parameter-problems f at given
++    _ -> Nil
++  _ -> Nil
++
++parameter-problems: Fragment -> Span -> List (String, Span, List Mark) -> List Diagnostic
++parameter-problems f at given =
++  let names = map (\g -> case g of (name, _, _) -> name) given
++      extra = filter (\g -> case g of (name, _, _) -> not (elem name f.parameters)) given
++      missing = filter (\p -> not (elem p names)) f.parameters
++  in append-list
++    (map extra-parameter extra)
++    (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
++
++extra-parameter: (String, Span, List Mark) -> Diagnostic
++extra-parameter given = case given of
++  (name, at, _) ->
++      complaint "unknown-parameter" at ["this fragment has no parameter \"", name, "\""]
++
++outside-fragment: Mark -> List Mark
++outside-fragment m = case m of
++  Used _ _ given -> concat-map (\g -> case g of (_, _, marks) -> marks) given
++  _ -> [m]
++
++stray-parameter: Mark -> Option Diagnostic
++stray-parameter m = case m of
++  Hole _ at -> Some (complaint "stray-parameter" at ["a parameter can only stand inside a fragment"])
++  _ -> None
++
++unknown-parameters: Fragment -> List Diagnostic
++unknown-parameters f = filter-map (\m -> case m of
++  Hole name at | not (elem name f.parameters) ->
++    Some (complaint "unknown-parameter" at ["\"", name, "\" is not in the \"params\" of this fragment"])
++  _ -> None) f.marks
++
++contents-problems: Index -> Document -> List Diagnostic
++contents-problems index d =
++  let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
++  case d.contents of
++    Nil -> Nil
++    Cons at more ->
++      if not is-index then [complaint "stray-contents" at ["only a file named \"index.ldoc\" can hold \"contents\""]]
++      else append-list
++        (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
++        (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
++
++bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
++bad-entry index d entry = case entry of
++  (written, at) ->
++    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written
++        known = case beside d.home file of
++          Some path -> is-some (hash-map-lookup-str path index.homes)
++          None -> False
++    in if known then None
++      else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
++
++depth-problems: Document -> List Diagnostic
++depth-problems d = append-list
++  (case lookup "heading-depth" d.limits of
++    None -> Nil
++    Some most -> map (\s -> too-deep "headings" most s.at)
++        (filter (\s -> most < s.level) (sections-of d)))
++  (case lookup "list-depth" d.limits of
++    None -> Nil
++    Some most -> map (\l -> case l of (_, at) -> too-deep "lists" most at)
++        (filter (\l -> case l of (depth, _) -> most < depth) d.lists))
++
++too-deep: String -> I64 -> Span -> Diagnostic
++too-deep what most at =
++  complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
++
++bad-print: (String, Span) -> Option Diagnostic
++bad-print p = case p of
++  ("glossary", _) -> None
++  ("bibliography", at) -> Some (complaint "citation" at ["citations are not supported yet"])
++  (what, at) -> Some (complaint "bad-print" at ["ldoc can't print \"", what, "\", only a glossary"])
+diff --git a/src/main.cinch b/src/main.cinch
+index b3d8ca3..52bdb8d 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -17,10 +17,11 @@ import ldoc/input
+ import ldoc/links
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
++import ldoc/references
+ import ldoc/report
+ import text/string-builder (fd-write-all-span)
+ 
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+@@ -197,11 +198,11 @@ check-each json root index graph ds failed = case ds of
+ problems-in: Index -> Graph -> Document -> List Diagnostic
+ problems-in index graph d =
+   if not d.usable then d.problems
+   else concat
+     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
+-    , link-problems index d ]
++    , link-problems index d, reference-problems index d ]
+ 
+ missing-files: Option String -> List FileUse -> [IO] List Diagnostic
+ missing-files root uses = case (root, uses) of
+   (Some top, Cons u rest) -> do
+     more <- missing-files root rest
+diff --git a/tests/references_test.cinch b/tests/references_test.cinch
+new file mode 100644
+index 0000000..71a854a
+--- /dev/null
++++ b/tests/references_test.cinch
+@@ -0,0 +1,83 @@
++import data/list
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/references
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
++
++#[diverges]
++reference-check: (String, String, String) -> Check
++reference-check c = case c of
++  (what, body, want) ->
++    let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
++
++#[diverges]
++t-footnotes: List Check
++t-footnotes = map reference-check
++  [ ("a footnote", "\nText.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
++  , ("two references to it", "\nText.<#fn x #> Text.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
++  , ("a reference to nothing", "\nText.<#fn x #>\n", "4 unknown-footnote")
++  , ("a reference to a table", "\nText.<#fn x #>\n\n.table name=x\n.end table\n", "4 unknown-footnote")
++  , ("a footnote that nothing refers to", "\n.footnote x\nMore.\n.end footnote\n", "4 unused-footnote")
++  ]
++
++ti-fragment: String
++ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
++
++#[diverges]
++t-uses: List Check
++t-uses = map reference-check
++  [ ("a use", string-concat ti-fragment ".use f a=x b=y\n", "")
++  , ("a missing value", string-concat ti-fragment ".use f a=x\n", "7 missing-parameter")
++  , ("a value for nothing", string-concat ti-fragment ".use f a=x b=y c=z\n", "7 unknown-parameter")
++  , ("a use of nothing", ".use f\n", "3 unknown-name")
++  , ("a use of a table", "\n.table name=f\n.end table\n.use f\n", "6 wrong-kind")
++  , ("a parameter that isn't declared",
++      "\n.fragment name=f\n<#param a #>\n.end fragment\n", "5 unknown-parameter")
++  , ("a parameter outside of a fragment", "\n<#param a #>\n", "4 stray-parameter")
++  ]
++
++#[diverges]
++contents: String -> String -> String
++contents home body =
++  let d = sample home id-a body
++      others = [sample "doc/b.ldoc" id-b "", sample "doc/part/index.ldoc" id-c ""]
++  in codes d (reference-problems (make-index True (Cons d others)) d)
++
++#[diverges]
++t-contents: List Check
++t-contents =
++  [ expect "good entries" (contents "doc/index.ldoc" "\n.contents\nb.ldoc\npart/\n.end contents\n") ""
++  , expect "an entry that isn't there"
++      (contents "doc/index.ldoc" "\n.contents\nc.ldoc\nb.ldoc/\n.end contents\n")
++      "5 unknown-document, 6 unknown-document"
++  , expect "in another file" (contents "doc/a.ldoc" "\n.contents\nb.ldoc\n.end contents\n")
++      "4 stray-contents"
++  , expect "twice" (contents "doc/index.ldoc"
++      "\n.contents\nb.ldoc\n.end contents\n.contents\npart/\n.end contents\n") "7 stray-contents"
++  ]
++
++#[diverges]
++t-depths: List Check
++t-depths =
++  let heading = string-concat-all ["\n== S\n.id ", id-b, "\n"]
++      nested = "\n  - a\n\n      - b\n"
++  in map reference-check
++    [ ("headings that fit", string-concat ".heading-depth 2\n" heading, "")
++    , ("a heading that is too deep", string-concat ".heading-depth 1\n" heading, "5 too-deep")
++    , ("lists that fit", string-concat ".list-depth 2\n" nested, "")
++    , ("a list that is too deep", string-concat ".list-depth 1\n" nested, "7 too-deep")
++    ]
++
++#[diverges]
++t-prints: List Check
++t-prints = map reference-check
++  [ ("a glossary", "\n.print glossary\n", "")
++  , ("a bibliography", "\n.print bibliography\n", "4 citation")
++  , ("something else", "\n.print money\n", "4 bad-print")
++  ]
+-- 
+2.56.1
+

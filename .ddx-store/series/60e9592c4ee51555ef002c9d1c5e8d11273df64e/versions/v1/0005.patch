@@ -1,0 +1,151 @@
+From 08f2cdb3b46e9714e53d4e60aea71fb78896ec29 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:20:08 +1100
+Subject: [PATCH] project: tell a missing project file from a broken one
+
+find-project() gave the same kind of error in both cases. That was fine as
+long as only a command without any file names called it. But soon `ldoc
+check FILE` will read the project as well, to see where the links of that
+file lead. It still has to work without a project. It shouldn't quietly go
+on if ldoc.toml has a typo in it, though.
+
+Return None if there is no project file. There is no change yet in what the
+commands do.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org          | 10 +++++++++-
+ ldoc-project.org       | 10 ++++++----
+ src/ldoc/project.cinch |  7 +++----
+ src/main.cinch         |  6 +++++-
+ 4 files changed, 23 insertions(+), 10 deletions(-)
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index b750322..996c872 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -98,10 +98,11 @@ import text/string-builder (fd-write-all-span)
+ <<f:warn>>
+ <<f:main>>
+ <<f:usage>>
+ <<f:with-options>>
+ <<f:project-files>>
++<<f:no-project>>
+ <<f:check-all>>
+ <<f:each>>
+ <<f:check-one>>
+ <<f:unreadable>>
+ <<f:problems-in>>
+@@ -208,11 +209,18 @@ stands for the standard input, as in many Unix tools.
+ #+begin_src haskell
+ #[diverges]
+ project-files: [IO] Result String (List String)
+ project-files = case find-project "." of
+   Err e -> Err e
+-  Ok project -> find-documents project
++  Ok None -> Err no-project
++  Ok (Some project) -> find-documents project
++#+end_src
++
++#+name: f:no-project
++#+begin_src haskell
++no-project: String
++no-project = "there is no ldoc.toml in this directory or in one above it"
+ #+end_src
+ 
+ Without any file names, a command works on the whole [[id:87312099-4e36-46b4-a875-32a1810c3744][project]].
+ 
+ #+name: f:each
+diff --git a/ldoc-project.org b/ldoc-project.org
+index 7b79dfc..b2511f5 100644
+--- a/ldoc-project.org
++++ b/ldoc-project.org
+@@ -133,29 +133,31 @@ toml-problem e = case e of
+ :END:
+ 
+ #+name: f:find-project
+ #+begin_src haskell
+ #[diverges]
+-find-project: String -> [IO] Result String Project
++find-project: String -> [IO] Result String (Option Project)
+ find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+   Ok bs -> case string-from-bytes bs of
+     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
+     Some text -> case read-settings text of
+       Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
+-      Ok sources -> Ok (Project { root = dir, sources = sources })
++      Ok sources -> Ok (Some (Project { root = dir, sources = sources }))
+   Err NotFound -> case fs-canonicalize (path-from-string dir) of
+-    Ok here | path-to-string here == "/" ->
+-        Err "there is no ldoc.toml in this directory or in one above it"
++    Ok here | path-to-string here == "/" -> Ok None
+     Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
+     Err _ -> Err (string-concat "can't read the directory " dir)
+   Err _ -> Err (string-concat "can't read " (join dir settings-file))
+ #+end_src
+ 
+ You can run ldoc in any directory of a project. It looks for the project file in the
+ current directory, then in the one above it, and so on. The search ends at the root of the
+ file system.
+ 
++If there is no project file at all, the result is ~None~, and not an error. A command that got the names of
++some files can do without a project. But a project file with a mistake in it is always an error.
++
+ #+name: f:join
+ #+begin_src haskell
+ join: String -> String -> String
+ join dir name =
+   if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index c51107e..1d6da2e 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -51,20 +51,19 @@ toml-problem e = case e of
+   TomlDateTime line ->
+       string-concat-all ["line ", string-from-nat line, ": this is not a valid date or time"]
+   TomlNotRepresentable what -> what
+ 
+ #[diverges]
+-find-project: String -> [IO] Result String Project
++find-project: String -> [IO] Result String (Option Project)
+ find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+   Ok bs -> case string-from-bytes bs of
+     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
+     Some text -> case read-settings text of
+       Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
+-      Ok sources -> Ok (Project { root = dir, sources = sources })
++      Ok sources -> Ok (Some (Project { root = dir, sources = sources }))
+   Err NotFound -> case fs-canonicalize (path-from-string dir) of
+-    Ok here | path-to-string here == "/" ->
+-        Err "there is no ldoc.toml in this directory or in one above it"
++    Ok here | path-to-string here == "/" -> Ok None
+     Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
+     Err _ -> Err (string-concat "can't read the directory " dir)
+   Err _ -> Err (string-concat "can't read " (join dir settings-file))
+ 
+ join: String -> String -> String
+diff --git a/src/main.cinch b/src/main.cinch
+index 2028363..2287bc8 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -62,11 +62,15 @@ with-options flag args run =
+ 
+ #[diverges]
+ project-files: [IO] Result String (List String)
+ project-files = case find-project "." of
+   Err e -> Err e
+-  Ok project -> find-documents project
++  Ok None -> Err no-project
++  Ok (Some project) -> find-documents project
++
++no-project: String
++no-project = "there is no ldoc.toml in this directory or in one above it"
+ 
+ #[diverges]
+ check-all: Bool -> List String -> [IO] Int
+ check-all json files = do
+   failed <- each (check-one json) files 0
+-- 
+2.56.1
+

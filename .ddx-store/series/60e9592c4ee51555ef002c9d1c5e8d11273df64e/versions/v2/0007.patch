@@ -1,0 +1,1315 @@
+From fdb85a2e1722a1c37d7b4dbc2973177a509451f1 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:26:17 +1100
+Subject: [PATCH] index: find IDs and files that are used twice
+
+`ldoc check` looked at one file after the other. So it couldn't notice that
+two documents have the same ID, or that two chunks are tangled to the same
+file. In the second case, whichever chunk came last would win.
+
+Read all documents of the project first, build an index of them, and check
+each document against it. This also holds for `ldoc check FILE`, which now
+reads the whole project, but still reports only on that file. Without a
+project file it checks what one file can tell.
+
+The path of a tangled file must also stay inside of the project.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile               |   1 +
+ index.org              |   2 +
+ ldoc-code.org          | 261 ++++++++++++++++++++++++++++-----
+ ldoc-index.org         | 322 +++++++++++++++++++++++++++++++++++++++++
+ ldoc-model.org         |   4 +-
+ package.toml           |   1 +
+ src/ldoc/index.cinch   | 115 +++++++++++++++
+ src/main.cinch         | 143 ++++++++++++++----
+ tests/cli_test.bb      |  32 +++-
+ tests/index_test.cinch |  45 ++++++
+ 10 files changed, 850 insertions(+), 76 deletions(-)
+ create mode 100644 ldoc-index.org
+ create mode 100644 src/ldoc/index.cinch
+ create mode 100644 tests/index_test.cinch
+
+diff --git a/Makefile b/Makefile
+index 4919d1a..574e35b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -8,10 +8,11 @@ org_files = \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+ 	ldoc-project.org \
+ 	ldoc-model.org \
++	ldoc-index.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/index.org b/index.org
+index ba7f1b1..0bd82b3 100644
+--- a/index.org
++++ b/index.org
+@@ -15,10 +15,11 @@ ldoc-code.org
+ ldoc-source.org
+ ldoc-parser.org
+ ldoc-format.org
+ ldoc-project.org
+ ldoc-model.org
++ldoc-index.org
+ ldoc-random.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+@@ -67,10 +68,11 @@ org_files = \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+ 	ldoc-project.org \
+ 	ldoc-model.org \
++	ldoc-index.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 417f6b4..f2f6675 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -52,10 +52,11 @@ modules = [
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
++  { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+@@ -87,10 +88,11 @@ import effect/fs
+ import effect/process
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
++import ldoc/index
+ import ldoc/input
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+@@ -99,18 +101,30 @@ import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
+ <<f:warn>>
+ <<f:main>>
+ <<f:usage>>
++<<f:with-flag>>
+ <<f:with-options>>
+-<<f:project-files>>
+ <<f:no-project>>
+-<<f:check-all>>
++<<f:project-files>>
+ <<f:each>>
+-<<f:check-one>>
+ <<f:unreadable>>
+ <<f:show-problems>>
++<<data:Choice>>
++<<data:Workspace>>
++<<f:find-workspace>>
++<<f:home-in>>
++<<f:choose>>
++<<f:with-homes>>
++<<f:real-home>>
++<<data:Reading>>
++<<f:read-choices>>
++<<f:with-index>>
++<<f:check>>
++<<f:check-each>>
++<<f:problems-in>>
+ <<f:format-all>>
+ <<f:format-one>>
+ <<f:read-input>>
+ <<f:read-all>>
+ <<f:store>>
+@@ -131,11 +145,11 @@ import text/string-builder (fd-write-all-span)
+ #[diverges]
+ main: [IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+-    Cons "check" rest -> with-options "--json" rest check-all
++    Cons "check" rest -> with-flag "--json" rest check
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+       _ <- warn usage
+       2
+@@ -179,35 +193,42 @@ about a file that is missing.
+ ** Options and files
+ :PROPERTIES:
+ :ID:       73ab977f-1116-4604-9555-295bf4e81810
+ :END:
+ 
+-#+name: f:with-options
++#+name: f:with-flag
+ #+begin_src haskell
+ #[diverges]
+-with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+-with-options flag args run =
++with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
++with-flag flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+       unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+   in case unknown of
+     Some a -> do
+       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+-    None -> case files of
+-      Nil -> case project-files of
+-        Err e -> do
+-          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+-          2
+-        Ok found -> run given found
+-      _ -> run given files
++    None -> run given files
+ #+end_src
+ 
+ Each command has a single option, which is either there or not. So this is all the option
+-parsing that we need. An option that we don't know is an error, because a typo in
+-~--check~ would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It
+-stands for the standard input, as in many Unix tools.
++parsing that we need. An option that we don't know is an error, because a typo in ~--check~
++would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It stands for
++the standard input, as in many Unix tools.
++
++#+name: f:with-options
++#+begin_src haskell
++#[diverges]
++with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
++with-options flag args run = with-flag flag args (\given files -> case files of
++  Nil -> case project-files of
++    Err e -> do
++      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++      2
++    Ok found -> run given found
++  _ -> run given files)
++#+end_src
+ 
+ #+name: f:project-files
+ #+begin_src haskell
+ #[diverges]
+ project-files: [IO] Result String (List String)
+@@ -221,11 +242,14 @@ project-files = case find-project "." of
+ #+begin_src haskell
+ no-project: String
+ no-project = "there is no ldoc.toml in this directory or in one above it"
+ #+end_src
+ 
+-Without any file names, a command works on the whole [[id:87312099-4e36-46b4-a875-32a1810c3744][project]].
++Without any file names, ~ldoc fmt~ works on the whole
++[[id:87312099-4e36-46b4-a875-32a1810c3744][project]]. With them, it doesn't need a project
++at all. This is different for ~ldoc check~ (see
++[[id:c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26][Reading the project]]).
+ 
+ #+name: f:each
+ #+begin_src haskell
+ each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+ each f files failed = case files of
+@@ -250,46 +274,189 @@ show-problems print json path bs ps = case ps of
+ #+end_src
+ 
+ The result says whether the file is good. A file with nothing but warnings is.
+ 
+ The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
+-[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
++[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes
++[[f:warn]].
+ 
+ #+name: f:unreadable
+ #+begin_src haskell
+ unreadable: String -> [IO] Bool
+ unreadable path = do
+   _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   False
+ #+end_src
+ 
++** Reading the project
++:PROPERTIES:
++:ID:       c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26
++:END:
++
++A link can lead to any document of the project. So even if you ask ldoc to check a single
++file, it has to read all of them. It only reports the problems of that one file, though.
++
++#+name: f:with-index
++#+begin_src haskell
++#[diverges]
++with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
++with-index files run = case find-workspace files of
++  Err e -> do
++    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++    2
++  Ok w -> do
++    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
++    let index = make-index (is-some w.root && is-empty r.unread) r.documents
++    ok <- run index r.chosen
++    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
++#+end_src
++
++A command such as ~ldoc check~ passes in the function that does its work. This function gets
++[[id:7a04252e-4870-4428-b12d-86b424643326][the index]] of all the documents, and the list of
++those that were asked for.
++
++#+name: data:Workspace
++#+begin_src haskell
++data Workspace = { root: Option String, choices: List Choice }
++#+end_src
++
++#+name: data:Choice
++#+begin_src haskell
++data Choice = { source: Source, chosen: Bool }
++#+end_src
++
++#+name: f:find-workspace
++#+begin_src haskell
++#[diverges]
++find-workspace: List String -> [IO] Result String Workspace
++find-workspace files = case find-project "." of
++  Err e -> Err e
++  Ok None -> case files of
++    Nil -> Err no-project
++    _ ->
++      let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
++      in Ok (Workspace { root = None, choices = choices })
++  Ok (Some project) -> case find-documents project of
++    Err e -> Err e
++    Ok found -> do
++      given <- with-homes project.root files Nil
++      let homes = map (home-in project.root) found
++      let known = map (choose files given) (zip found homes)
++      let others = filter (\s -> not (elem s.home homes)) given
++      let extra = map (\s -> Choice { source = s, chosen = True }) others
++      Ok (Workspace { root = Some project.root, choices = append-list known extra })
++#+end_src
++
++If there is no project, we take the files that were given, and leave out everything that
++needs the others. If there is a project, but a given file isn't among its documents, we add
++it. This way you can check a draft before you put it in its place.
++
++#+name: f:with-homes
++#+begin_src haskell
++with-homes: String -> List String -> List Source -> [IO] List Source
++with-homes root files acc = case files of
++  Nil -> reverse acc
++  Cons f rest -> do
++    home <- real-home root f
++    with-homes root rest (Cons (Source { path = f, home = home }) acc)
++#+end_src
++
++#+name: f:real-home
++#+begin_src haskell
++real-home: String -> String -> [IO] String
++real-home root path =
++  case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
++    (Ok top, Ok file) ->
++      let inside = string-concat (path-to-string top) "/"
++          real = path-to-string file
++      in if string-has-prefix inside real
++        then string-slice real (string-length inside) (string-length real) else path
++    _ -> path
++#+end_src
++
++#+name: f:home-in
++#+begin_src haskell
++home-in: String -> String -> String
++home-in root path =
++  if root == "." then path
++  else string-slice path (string-length root + 1) (string-length path)
++#+end_src
++
++#+name: f:choose
++#+begin_src haskell
++choose: List String -> List Source -> (String, String) -> Choice
++choose files given document = case document of
++  (path, home) -> case find (\s -> s.home == home) given of
++    Some s -> Choice { source = s, chosen = True }
++    None -> Choice { source = Source { path = path, home = home }, chosen = is-empty files }
++#+end_src
++
++There are many ways to write the path of a file, such as ~a.ldoc~ and ~../doc/a.ldoc~. We
++ask the operating system for the real path of each given file, and take the part inside of
++the project. This is how we recognize it among the documents that we found. In the messages,
++we use the path that was given.
++
++#+name: data:Reading
++#+begin_src haskell
++data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
++#+end_src
++
++#+name: f:read-choices
++#+begin_src haskell
++#[diverges]
++read-choices: List Choice -> Reading -> [IO] Reading
++read-choices choices r = case choices of
++  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
++  Cons c rest -> case fs-read (path-from-string c.source.path) of
++    Ok bs ->
++      let d = read-document c.source bs in
++      read-choices rest (Reading { ..r, documents = Cons d r.documents
++          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
++    Err _ -> do
++      _ <- unreadable c.source.path
++      read-choices rest (Reading { ..r, unread = Cons c r.unread })
++#+end_src
++
++If one of the project's files can't be read, we say so and go on. But then we can't claim
++that an ID doesn't exist, so the index is no longer ~whole~.
++
+ ** ~ldoc check~
+ :PROPERTIES:
+ :ID:       abf0f3fb-713c-4c00-ac5f-c684161bd478
+ :END:
+ 
+-#+name: f:check-all
++#+name: f:check
+ #+begin_src haskell
+ #[diverges]
+-check-all: Bool -> List String -> [IO] Int
+-check-all json files = do
+-  failed <- each (check-one json) files 0
+-  if failed == 0 then 0 else 1
++check: Bool -> List String -> [IO] Int
++check json files = with-index files (\index chosen -> do
++  failed <- check-each json index chosen 0
++  failed == 0)
+ #+end_src
+ 
+-#+name: f:check-one
++#+name: f:check-each
+ #+begin_src haskell
+ #[diverges]
+-check-one: Bool -> String -> [IO] Bool
+-check-one json path = case fs-read (path-from-string path) of
+-  Err _ -> unreadable path
+-  Ok bs ->
+-    let d = read-document (Source { path = path, home = path }) bs in
+-    show-problems say json path bs d.problems
++check-each: Bool -> Index -> List Document -> Nat -> [IO] Nat
++check-each json index ds failed = case ds of
++  Nil -> failed
++  Cons d rest -> do
++    ok <- show-problems say json d.path d.original (problems-in index d)
++    check-each json index rest (if ok then failed else failed + 1)
+ #+end_src
+ 
+-[[id:16cf492a-1859-4958-a131-a6b2251b5157][The model]] holds the messages of the parser, and those about names.
++#+name: f:problems-in
++#+begin_src haskell
++#[diverges]
++problems-in: Index -> Document -> List Diagnostic
++problems-in index d =
++  if not d.usable then d.problems
++  else concat [d.problems, repeated-ids index d, repeated-outputs index d]
++#+end_src
++
++If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
++report nothing else about it.
+ 
+ ** ~ldoc fmt~
+ :PROPERTIES:
+ :ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+ :END:
+@@ -922,11 +1089,14 @@ The three rewritten documents are formatted already, so formatting must not chan
+ #+begin_src clojure
+ (fs/delete-tree workspace)
+ (fs/create-dirs (str workspace "/doc/part"))
+ (fs/create-dirs (str workspace "/other"))
+ 
+-(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
++(defn document [digit body]
++  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
++
++(def good (document 0 "Text.\n"))
+ 
+ (write-file "doc/part/good.ldoc" good)
+ (write-file "other/bad.ldoc" "text\n")
+ 
+ (check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+@@ -936,30 +1106,43 @@ The three rewritten documents are formatted already, so formatting must not chan
+        {:exit 0 :out ""}
+        (select-keys (ldoc "check") [:exit :out]))
+ (check "check finds the project from a directory inside of it" 0
+        (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+ 
+-(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+-(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
++(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
++(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
+ (write-file "doc/part/.hidden.ldoc" "text\n")
+ (let [{:keys [exit out]} (ldoc "check")]
+   (check "check with errors" 1 exit)
+   (check "every error is reported, in the order of the files"
+          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+           "doc/z.ldoc:6:1: error[unclosed-element]"]
+          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+ (check "check --json prints one object for each error" 3
+        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
++(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
++(check "check of a file that isn't there"
++       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
++       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
++
++(defn codes [dir & args]
++  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
++                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
++
++(write-file "doc/copy.ldoc" good)
++(check "a problem with another document is reported in the file that was asked for"
++       ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
++(check "a file outside of the sources is compared with the project"
++       ["../draft.ldoc:1:1: error[duplicate-id]"]
++       (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
++(fs/delete (str workspace "/doc/copy.ldoc"))
++
+ (fs/create-sym-link (str workspace "/linked") "doc")
+ (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+ (check "a source that is a symbolic link is an error"
+        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        (select-keys (ldoc "check") [:exit :out :err]))
+-(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+-(check "check of a file that isn't there"
+-       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+-       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ #+end_src
+ 
+ #+name: cli:summary
+ #+begin_src clojure
+ (fs/delete-tree workspace)
+diff --git a/ldoc-index.org b/ldoc-index.org
+new file mode 100644
+index 0000000..37947d9
+--- /dev/null
++++ b/ldoc-index.org
+@@ -0,0 +1,322 @@
++:PROPERTIES:
++:ID:       7a04252e-4870-4428-b12d-86b424643326
++:END:
++#+title: The index
++
++[[id:16cf492a-1859-4958-a131-a6b2251b5157][The model]] knows one document. This module puts the models of all
++documents side by side, and builds the tables that cover the whole project. There are only
++two kinds of names that are [[id:324d71b9-4e30-4fb0-8b9a-a072a4cead6e][global]]: IDs, and
++the paths of the files that are tangled.
++
++#+name: module:index
++#+header: :tangle src/ldoc/index.cinch
++#+begin_src haskell
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import data/unicode
++import ldoc/ascii
++import ldoc/diagnostic
++import ldoc/model
++import ldoc/project
++import ldoc/text
++
++export Place (..), Output (..), Index (..), make-index, repeated-ids, repeated-outputs
++
++<<data:Place>>
++<<data:Output>>
++<<data:Index>>
++<<f:make-index>>
++<<f:insert-first>>
++<<f:add-ids>>
++<<f:repeated-ids>>
++<<f:repeats>>
++<<f:is-same>>
++<<f:add-repeated>>
++<<f:add-lost>>
++<<f:lost-from>>
++<<f:outputs-of>>
++<<f:output-path>>
++<<f:folded>>
++<<f:add-outputs>>
++<<f:repeated-outputs>>
++<<f:bad-output>>
++#+end_src
++
++#+name: data:Index
++#+begin_src haskell
++data Index =
++  { documents: List Document, whole: Bool, broken: Bool
++  , ids: HashMap String Place, repeated: HashMap String Bool, lost: HashMap String Bool
++  , homes: HashMap String Document, outputs: HashMap String Output }
++#+end_src
++
++#+name: f:make-index
++#+begin_src haskell
++#[diverges]
++make-index: Bool -> List Document -> Index
++make-index whole ds =
++  let ids = foldl add-ids hash-map-empty ds in
++  Index
++    { documents = ds, whole = whole, broken = any (\d -> d.broken) ds
++    , ids = ids, repeated = foldl (add-repeated ids) hash-map-empty ds
++    , lost = foldl add-lost hash-map-empty (filter (\d -> d.broken) ds)
++    , homes = foldl (\m d -> hash-map-insert-str d.home d m) hash-map-empty ds
++    , outputs = foldl add-outputs hash-map-empty ds }
++#+end_src
++
++~whole~ says if we have read all the documents of a project. If it's false, we were only
++given a few files, and we can't say that an ID doesn't exist. ~broken~ says if any document
++has a mistake in its syntax. ~homes~ finds a document by its path.
++
++We use ~HashMap~ for all tables, and not Cinch's ~Map~. A ~Map~ is a search tree that is
++never balanced. Names and paths often arrive in alphabetical order, and that would turn the
++tree into a long list. A ~HashMap~ gives its entries back in no useful order, so we never
++ask it for a list. The order of our output always comes from the documents.
++
++* IDs
++:PROPERTIES:
++:ID:       1e3ea9ce-915e-4eaf-92b2-f691022d64e7
++:END:
++
++#+name: data:Place
++#+begin_src haskell
++data Place = { document: Document, section: Section }
++#+end_src
++
++#+name: f:add-ids
++#+begin_src haskell
++add-ids: HashMap String Place -> Document -> HashMap String Place
++add-ids ids d = foldl (\m s -> case s.id of
++  None -> m
++  Some id -> insert-first id (Place { document = d, section = s }) m) ids (sections-of d)
++#+end_src
++
++#+name: f:insert-first
++#+begin_src haskell
++insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
++insert-first key v m = case hash-map-lookup-str key m of
++  None -> hash-map-insert-str key v m
++  Some _ -> m
++#+end_src
++
++If two headings have the same ID, the table keeps the first. "First" means the order of the
++paths, and then the order in the file, so it's the same on every run.
++
++#+name: f:repeated-ids
++#+begin_src haskell
++repeated-ids: Index -> Document -> List Diagnostic
++repeated-ids index d = map (\r -> case r of
++  (s, first) -> problem "duplicate-id" s.at.start s.at.end (string-concat-all
++    ["this heading has the same ID as the one at "
++    , place-text first.document first.section.at.start])) (repeats index.ids d)
++#+end_src
++
++#+name: f:repeats
++#+begin_src haskell
++repeats: HashMap String Place -> Document -> List (Section, Place)
++repeats ids d = filter-map (\s -> case s.id of
++  None -> None
++  Some id -> case hash-map-lookup-str id ids of
++    Some first | not (is-same d s.at first.document first.section.at) -> Some (s, first)
++    _ -> None) (sections-of d)
++#+end_src
++
++#+name: f:is-same
++#+begin_src haskell
++is-same: Document -> Span -> Document -> Span -> Bool
++is-same d a e b = eq-i64 a.start b.start && d.home == e.home
++#+end_src
++
++This makes it easy to find the others. A heading is a repeat if the table leads to another
++heading. This looks at only one document and the finished table, so several threads could do
++it at the same time.
++
++#+name: f:add-repeated
++#+begin_src haskell
++add-repeated: HashMap String Place -> HashMap String Bool -> Document -> HashMap String Bool
++add-repeated ids found d = foldl (\m r -> case r of
++  (s, _) -> hash-map-insert-str (from-option "" s.id) True m) found (repeats ids d)
++#+end_src
++
++~repeated~ remembers these IDs. We can't know which of the two headings a link to such an ID
++means. If we just took the first, one wrong copy of a heading could give an error at every
++link to the original. So we don't check these links until the ID is unique again.
++
++** Lost headings
++:PROPERTIES:
++:ID:       566ba01a-0322-4c04-9b5c-70aa38b6c376
++:END:
++
++#+name: f:add-lost
++#+begin_src haskell
++#[diverges]
++add-lost: HashMap String Bool -> Document -> HashMap String Bool
++add-lost ids d = lost-from d.source 0 (bytes-len-i64 d.source) ids
++#+end_src
++
++#+name: f:lost-from
++#+begin_src haskell
++#[diverges]
++lost-from: Bytes -> I64 -> I64 -> HashMap String Bool -> HashMap String Bool
++lost-from bs pos end ids = with (add = WrappingAddI64) in
++  if end <= pos then ids
++  else
++    let eol = line-end bs pos end
++        next = if starts-with bs pos eol (string-to-bytes ".id ")
++          then hash-map-insert-str (slice-string bs (span-of (pos + 4) (trimmed-end bs (pos + 4) eol)))
++              True ids
++          else ids
++    in lost-from bs (eol + 1) end next
++#+end_src
++
++Say that somebody forgets an ~.end code~. The chunk then runs to the end of the file, and
++all the headings after it are lost. Without this table, every link to one of them would be
++reported as broken, all over the project. So we go through each broken document once more,
++and collect everything that looks like an ID, wherever it stands. A link to such an ID isn't
++reported.
++
++* Tangled files
++:PROPERTIES:
++:ID:       064ff479-5b3c-4895-aa20-3e3e2457fd41
++:END:
++
++#+name: data:Output
++#+begin_src haskell
++data Output = { document: Document, path: String, at: Span }
++#+end_src
++
++#+name: f:add-outputs
++#+begin_src haskell
++add-outputs: HashMap String Output -> Document -> HashMap String Output
++add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
++#+end_src
++
++#+name: f:folded
++#+begin_src haskell
++folded: String -> String
++folded s = pack (map unicode-to-lower (unpack s))
++#+end_src
++
++Two paths that only differ in letter case are the same file on macOS and on Windows. So the
++table is searched by the path in lowercase letters.
++
++#+name: f:outputs-of
++#+begin_src haskell
++outputs-of: Document -> List Output
++outputs-of d = filter-map (\c -> case c.file of
++  None -> None
++  Some (written, at) -> case output-path written of
++    None -> None
++    Some path -> Some (Output { document = d, path = path, at = at })) d.chunks
++#+end_src
++
++#+name: f:output-path
++#+begin_src haskell
++output-path: String -> Option String
++output-path written = case normal-path written of
++  Some path | not (path == "." || written == "" || string-has-suffix "/" written) -> Some path
++  _ -> None
++#+end_src
++
++The path of a tangled file is seen from the project's directory. It must lead to a file
++inside of the project, because otherwise building somebody else's project could overwrite
++your files.
++
++#+name: f:repeated-outputs
++#+begin_src haskell
++repeated-outputs: Index -> Document -> List Diagnostic
++repeated-outputs index d = append-list (concat-map bad-output d.chunks)
++  (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
++    Some first | not (is-same d o.at first.document first.at) ->
++      let there = place-text first.document first.at.start in
++      Some (problem "duplicate-file" o.at.start o.at.end (string-concat-all
++        (if o.path == first.path then ["the chunk at ", there, " is tangled to this file too"]
++          else ["the chunk at ", there, " is tangled to \"", first.path
++              , "\", which is the same file on some systems"])))
++    _ -> None) (outputs-of d))
++#+end_src
++
++#+name: f:bad-output
++#+begin_src haskell
++bad-output: Chunk -> List Diagnostic
++bad-output c = case c.file of
++  Some (written, at) | is-none (output-path written) ->
++    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
++  _ -> Nil
++#+end_src
++
++* Tests
++:PROPERTIES:
++:ID:       95355576-9ad0-42cc-895e-3be05d872721
++:END:
++
++#+name: module:index_test
++#+header: :tangle tests/index_test.cinch
++#+begin_src haskell
++import data/list
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++<<t:index-tests>>
++<<t:ids>>
++<<f:tangled>>
++<<t:outputs>>
++#+end_src
++
++#+name: t:index-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (append-list t-ids t-outputs)
++#+end_src
++
++#+name: t:ids
++#+begin_src haskell
++#[diverges]
++t-ids: List Check
++t-ids =
++  let one = sample "a.ldoc" id-a (string-concat-all ["\n== S\n.id ", id-b, "\n"])
++      other = sample "b.ldoc" id-c ""
++      copy = sample "c.ldoc" id-b ""
++      twice = sample "d.ldoc" id-c (string-concat-all ["\n== S\n.id ", id-c, "\n"])
++      ids = \ds d -> codes d (repeated-ids (make-index True ds) d)
++  in
++  [ expect "different IDs" (ids [one, other] other) ""
++  , expect "the first of two" (ids [one, copy] one) ""
++  , expect "the second of two" (ids [one, copy] copy) "1 duplicate-id"
++  , expect "the same ID in one document" (ids [twice] twice) "4 duplicate-id"
++  ]
++#+end_src
++
++#+name: t:outputs
++#+begin_src haskell
++#[diverges]
++t-outputs: List Check
++t-outputs =
++  let one = tangled "a.ldoc" "src/main.c"
++      outputs = \path -> let d = tangled "b.ldoc" path in codes d (repeated-outputs (make-index True [one, d]) d)
++  in
++  [ expect "different files" (outputs "src/other.c") ""
++  , expect "the same file" (outputs "src/main.c") "4 duplicate-file"
++  , expect "the same file, spelled differently" (outputs "./src/x/../main.c") "4 duplicate-file"
++  , expect "the same file on some systems" (outputs "src/Main.c") "4 duplicate-file"
++  , expect "a file outside of the project" (outputs "../main.c") "4 bad-path"
++  , expect "an absolute path" (outputs "/etc/passwd") "4 bad-path"
++  , expect "a directory" (outputs "src/") "4 bad-path"
++  ]
++#+end_src
++
++#+name: f:tangled
++#+begin_src haskell
++#[diverges]
++tangled: String -> String -> Document
++tangled home path =
++  sample home id-a (string-concat-all ["\n.code c file=", path, "\n.end code\n"])
++#+end_src
+diff --git a/ldoc-model.org b/ldoc-model.org
+index 28f4054..24f5928 100644
+--- a/ldoc-model.org
++++ b/ldoc-model.org
+@@ -6,12 +6,12 @@
+ The parser gives us a long list of events. That is all we need to print a document again,
+ but it's hard to ask questions of it, such as "which chunks are there, and what do they
+ use?". So this module goes through the events once, and sorts them into tables. We call the
+ tables of one document its /model/.
+ 
+-The model never looks at another document. The checks that need more than one document use
+-the models of all of them.
++The model never looks at another document. That comes later, in
++[[id:7a04252e-4870-4428-b12d-86b424643326][The index]].
+ 
+ #+name: module:model
+ #+header: :tangle src/ldoc/model.cinch
+ #+begin_src haskell
+ import data/bytes
+diff --git a/package.toml b/package.toml
+index e05a4d8..cb1f3c3 100644
+--- a/package.toml
++++ b/package.toml
+@@ -8,10 +8,11 @@ modules = [
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
++  { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+diff --git a/src/ldoc/index.cinch b/src/ldoc/index.cinch
+new file mode 100644
+index 0000000..541d800
+--- /dev/null
++++ b/src/ldoc/index.cinch
+@@ -0,0 +1,115 @@
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import data/unicode
++import ldoc/ascii
++import ldoc/diagnostic
++import ldoc/model
++import ldoc/project
++import ldoc/text
++
++export Place (..), Output (..), Index (..), make-index, repeated-ids, repeated-outputs
++
++data Place = { document: Document, section: Section }
++
++data Output = { document: Document, path: String, at: Span }
++
++data Index =
++  { documents: List Document, whole: Bool, broken: Bool
++  , ids: HashMap String Place, repeated: HashMap String Bool, lost: HashMap String Bool
++  , homes: HashMap String Document, outputs: HashMap String Output }
++
++#[diverges]
++make-index: Bool -> List Document -> Index
++make-index whole ds =
++  let ids = foldl add-ids hash-map-empty ds in
++  Index
++    { documents = ds, whole = whole, broken = any (\d -> d.broken) ds
++    , ids = ids, repeated = foldl (add-repeated ids) hash-map-empty ds
++    , lost = foldl add-lost hash-map-empty (filter (\d -> d.broken) ds)
++    , homes = foldl (\m d -> hash-map-insert-str d.home d m) hash-map-empty ds
++    , outputs = foldl add-outputs hash-map-empty ds }
++
++insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
++insert-first key v m = case hash-map-lookup-str key m of
++  None -> hash-map-insert-str key v m
++  Some _ -> m
++
++add-ids: HashMap String Place -> Document -> HashMap String Place
++add-ids ids d = foldl (\m s -> case s.id of
++  None -> m
++  Some id -> insert-first id (Place { document = d, section = s }) m) ids (sections-of d)
++
++repeated-ids: Index -> Document -> List Diagnostic
++repeated-ids index d = map (\r -> case r of
++  (s, first) -> problem "duplicate-id" s.at.start s.at.end (string-concat-all
++    ["this heading has the same ID as the one at "
++    , place-text first.document first.section.at.start])) (repeats index.ids d)
++
++repeats: HashMap String Place -> Document -> List (Section, Place)
++repeats ids d = filter-map (\s -> case s.id of
++  None -> None
++  Some id -> case hash-map-lookup-str id ids of
++    Some first | not (is-same d s.at first.document first.section.at) -> Some (s, first)
++    _ -> None) (sections-of d)
++
++is-same: Document -> Span -> Document -> Span -> Bool
++is-same d a e b = eq-i64 a.start b.start && d.home == e.home
++
++add-repeated: HashMap String Place -> HashMap String Bool -> Document -> HashMap String Bool
++add-repeated ids found d = foldl (\m r -> case r of
++  (s, _) -> hash-map-insert-str (from-option "" s.id) True m) found (repeats ids d)
++
++#[diverges]
++add-lost: HashMap String Bool -> Document -> HashMap String Bool
++add-lost ids d = lost-from d.source 0 (bytes-len-i64 d.source) ids
++
++#[diverges]
++lost-from: Bytes -> I64 -> I64 -> HashMap String Bool -> HashMap String Bool
++lost-from bs pos end ids = with (add = WrappingAddI64) in
++  if end <= pos then ids
++  else
++    let eol = line-end bs pos end
++        next = if starts-with bs pos eol (string-to-bytes ".id ")
++          then hash-map-insert-str (slice-string bs (span-of (pos + 4) (trimmed-end bs (pos + 4) eol)))
++              True ids
++          else ids
++    in lost-from bs (eol + 1) end next
++
++outputs-of: Document -> List Output
++outputs-of d = filter-map (\c -> case c.file of
++  None -> None
++  Some (written, at) -> case output-path written of
++    None -> None
++    Some path -> Some (Output { document = d, path = path, at = at })) d.chunks
++
++output-path: String -> Option String
++output-path written = case normal-path written of
++  Some path | not (path == "." || written == "" || string-has-suffix "/" written) -> Some path
++  _ -> None
++
++folded: String -> String
++folded s = pack (map unicode-to-lower (unpack s))
++
++add-outputs: HashMap String Output -> Document -> HashMap String Output
++add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
++
++repeated-outputs: Index -> Document -> List Diagnostic
++repeated-outputs index d = append-list (concat-map bad-output d.chunks)
++  (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
++    Some first | not (is-same d o.at first.document first.at) ->
++      let there = place-text first.document first.at.start in
++      Some (problem "duplicate-file" o.at.start o.at.end (string-concat-all
++        (if o.path == first.path then ["the chunk at ", there, " is tangled to this file too"]
++          else ["the chunk at ", there, " is tangled to \"", first.path
++              , "\", which is the same file on some systems"])))
++    _ -> None) (outputs-of d))
++
++bad-output: Chunk -> List Diagnostic
++bad-output c = case c.file of
++  Some (written, at) | is-none (output-path written) ->
++    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
++  _ -> Nil
+diff --git a/src/main.cinch b/src/main.cinch
+index c98cade..b1cd6e0 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -9,10 +9,11 @@ import effect/fs
+ import effect/process
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
++import ldoc/index
+ import ldoc/input
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+@@ -31,69 +32,59 @@ warn s =
+ #[diverges]
+ main: [IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+-    Cons "check" rest -> with-options "--json" rest check-all
++    Cons "check" rest -> with-flag "--json" rest check
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+ usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+ 
+ #[diverges]
+-with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+-with-options flag args run =
++with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
++with-flag flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+       unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+   in case unknown of
+     Some a -> do
+       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+-    None -> case files of
+-      Nil -> case project-files of
+-        Err e -> do
+-          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+-          2
+-        Ok found -> run given found
+-      _ -> run given files
++    None -> run given files
++
++#[diverges]
++with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
++with-options flag args run = with-flag flag args (\given files -> case files of
++  Nil -> case project-files of
++    Err e -> do
++      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++      2
++    Ok found -> run given found
++  _ -> run given files)
++
++no-project: String
++no-project = "there is no ldoc.toml in this directory or in one above it"
+ 
+ #[diverges]
+ project-files: [IO] Result String (List String)
+ project-files = case find-project "." of
+   Err e -> Err e
+   Ok None -> Err no-project
+   Ok (Some project) -> find-documents project
+ 
+-no-project: String
+-no-project = "there is no ldoc.toml in this directory or in one above it"
+-
+-#[diverges]
+-check-all: Bool -> List String -> [IO] Int
+-check-all json files = do
+-  failed <- each (check-one json) files 0
+-  if failed == 0 then 0 else 1
+-
+ each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+ each f files failed = case files of
+   Nil -> failed
+   Cons path rest -> do
+     ok <- f path
+     each f rest (if ok then failed else failed + 1)
+ 
+-#[diverges]
+-check-one: Bool -> String -> [IO] Bool
+-check-one json path = case fs-read (path-from-string path) of
+-  Err _ -> unreadable path
+-  Ok bs ->
+-    let d = read-document (Source { path = path, home = path }) bs in
+-    show-problems say json path bs d.problems
+-
+ unreadable: String -> [IO] Bool
+ unreadable path = do
+   _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   False
+ 
+@@ -103,10 +94,108 @@ show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+     not (any is-error ps)
+ 
++data Choice = { source: Source, chosen: Bool }
++
++data Workspace = { root: Option String, choices: List Choice }
++
++#[diverges]
++find-workspace: List String -> [IO] Result String Workspace
++find-workspace files = case find-project "." of
++  Err e -> Err e
++  Ok None -> case files of
++    Nil -> Err no-project
++    _ ->
++      let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
++      in Ok (Workspace { root = None, choices = choices })
++  Ok (Some project) -> case find-documents project of
++    Err e -> Err e
++    Ok found -> do
++      given <- with-homes project.root files Nil
++      let homes = map (home-in project.root) found
++      let known = map (choose files given) (zip found homes)
++      let others = filter (\s -> not (elem s.home homes)) given
++      let extra = map (\s -> Choice { source = s, chosen = True }) others
++      Ok (Workspace { root = Some project.root, choices = append-list known extra })
++
++home-in: String -> String -> String
++home-in root path =
++  if root == "." then path
++  else string-slice path (string-length root + 1) (string-length path)
++
++choose: List String -> List Source -> (String, String) -> Choice
++choose files given document = case document of
++  (path, home) -> case find (\s -> s.home == home) given of
++    Some s -> Choice { source = s, chosen = True }
++    None -> Choice { source = Source { path = path, home = home }, chosen = is-empty files }
++
++with-homes: String -> List String -> List Source -> [IO] List Source
++with-homes root files acc = case files of
++  Nil -> reverse acc
++  Cons f rest -> do
++    home <- real-home root f
++    with-homes root rest (Cons (Source { path = f, home = home }) acc)
++
++real-home: String -> String -> [IO] String
++real-home root path =
++  case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
++    (Ok top, Ok file) ->
++      let inside = string-concat (path-to-string top) "/"
++          real = path-to-string file
++      in if string-has-prefix inside real
++        then string-slice real (string-length inside) (string-length real) else path
++    _ -> path
++
++data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
++
++#[diverges]
++read-choices: List Choice -> Reading -> [IO] Reading
++read-choices choices r = case choices of
++  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
++  Cons c rest -> case fs-read (path-from-string c.source.path) of
++    Ok bs ->
++      let d = read-document c.source bs in
++      read-choices rest (Reading { ..r, documents = Cons d r.documents
++          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
++    Err _ -> do
++      _ <- unreadable c.source.path
++      read-choices rest (Reading { ..r, unread = Cons c r.unread })
++
++#[diverges]
++with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
++with-index files run = case find-workspace files of
++  Err e -> do
++    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++    2
++  Ok w -> do
++    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
++    let index = make-index (is-some w.root && is-empty r.unread) r.documents
++    ok <- run index r.chosen
++    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
++
++#[diverges]
++check: Bool -> List String -> [IO] Int
++check json files = with-index files (\index chosen -> do
++  failed <- check-each json index chosen 0
++  failed == 0)
++
++#[diverges]
++check-each: Bool -> Index -> List Document -> Nat -> [IO] Nat
++check-each json index ds failed = case ds of
++  Nil -> failed
++  Cons d rest -> do
++    ok <- show-problems say json d.path d.original (problems-in index d)
++    check-each json index rest (if ok then failed else failed + 1)
++
++#[diverges]
++problems-in: Index -> Document -> List Diagnostic
++problems-in index d =
++  if not d.usable then d.problems
++  else concat [d.problems, repeated-ids index d, repeated-outputs index d]
++
+ #[diverges]
+ format-all: Bool -> List String -> [IO] Int
+ format-all check files = do
+   failed <- each (format-one check) files 0
+   if failed == 0 then 0 else 1
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 0b5fa95..b9b8f51 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -86,11 +86,14 @@
+ 
+ (fs/delete-tree workspace)
+ (fs/create-dirs (str workspace "/doc/part"))
+ (fs/create-dirs (str workspace "/other"))
+ 
+-(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
++(defn document [digit body]
++  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
++
++(def good (document 0 "Text.\n"))
+ 
+ (write-file "doc/part/good.ldoc" good)
+ (write-file "other/bad.ldoc" "text\n")
+ 
+ (check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+@@ -100,29 +103,42 @@
+        {:exit 0 :out ""}
+        (select-keys (ldoc "check") [:exit :out]))
+ (check "check finds the project from a directory inside of it" 0
+        (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+ 
+-(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+-(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
++(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
++(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
+ (write-file "doc/part/.hidden.ldoc" "text\n")
+ (let [{:keys [exit out]} (ldoc "check")]
+   (check "check with errors" 1 exit)
+   (check "every error is reported, in the order of the files"
+          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+           "doc/z.ldoc:6:1: error[unclosed-element]"]
+          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+ (check "check --json prints one object for each error" 3
+        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+-(fs/create-sym-link (str workspace "/linked") "doc")
+-(write-file "ldoc.toml" "sources = [\"linked\"]\n")
+-(check "a source that is a symbolic link is an error"
+-       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+-       (select-keys (ldoc "check") [:exit :out :err]))
+ (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+ (check "check of a file that isn't there"
+        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ 
++(defn codes [dir & args]
++  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
++                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
++
++(write-file "doc/copy.ldoc" good)
++(check "a problem with another document is reported in the file that was asked for"
++       ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
++(check "a file outside of the sources is compared with the project"
++       ["../draft.ldoc:1:1: error[duplicate-id]"]
++       (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
++(fs/delete (str workspace "/doc/copy.ldoc"))
++
++(fs/create-sym-link (str workspace "/linked") "doc")
++(write-file "ldoc.toml" "sources = [\"linked\"]\n")
++(check "a source that is a symbolic link is an error"
++       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
++       (select-keys (ldoc "check") [:exit :out :err]))
++
+ (fs/delete-tree workspace)
+ (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+ (System/exit (if (zero? @failures) 0 1))
+diff --git a/tests/index_test.cinch b/tests/index_test.cinch
+new file mode 100644
+index 0000000..306f073
+--- /dev/null
++++ b/tests/index_test.cinch
+@@ -0,0 +1,45 @@
++import data/list
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (append-list t-ids t-outputs)
++
++#[diverges]
++t-ids: List Check
++t-ids =
++  let one = sample "a.ldoc" id-a (string-concat-all ["\n== S\n.id ", id-b, "\n"])
++      other = sample "b.ldoc" id-c ""
++      copy = sample "c.ldoc" id-b ""
++      twice = sample "d.ldoc" id-c (string-concat-all ["\n== S\n.id ", id-c, "\n"])
++      ids = \ds d -> codes d (repeated-ids (make-index True ds) d)
++  in
++  [ expect "different IDs" (ids [one, other] other) ""
++  , expect "the first of two" (ids [one, copy] one) ""
++  , expect "the second of two" (ids [one, copy] copy) "1 duplicate-id"
++  , expect "the same ID in one document" (ids [twice] twice) "4 duplicate-id"
++  ]
++
++#[diverges]
++tangled: String -> String -> Document
++tangled home path =
++  sample home id-a (string-concat-all ["\n.code c file=", path, "\n.end code\n"])
++
++#[diverges]
++t-outputs: List Check
++t-outputs =
++  let one = tangled "a.ldoc" "src/main.c"
++      outputs = \path -> let d = tangled "b.ldoc" path in codes d (repeated-outputs (make-index True [one, d]) d)
++  in
++  [ expect "different files" (outputs "src/other.c") ""
++  , expect "the same file" (outputs "src/main.c") "4 duplicate-file"
++  , expect "the same file, spelled differently" (outputs "./src/x/../main.c") "4 duplicate-file"
++  , expect "the same file on some systems" (outputs "src/Main.c") "4 duplicate-file"
++  , expect "a file outside of the project" (outputs "../main.c") "4 bad-path"
++  , expect "an absolute path" (outputs "/etc/passwd") "4 bad-path"
++  , expect "a directory" (outputs "src/") "4 bad-path"
++  ]
+-- 
+2.56.1
+

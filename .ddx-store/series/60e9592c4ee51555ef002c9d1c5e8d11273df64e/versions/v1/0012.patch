@@ -1,0 +1,777 @@
+From 3b538f36deabcaf10c46b04011373fc2c2612ac1 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:36:12 +1100
+Subject: [PATCH] numbers: count sections, figures and footnotes, and collect
+ backlinks
+
+Weaving will need the number of every section, figure, table, equation and
+footnote before it writes the first page. A fragment makes this a bit
+tricky: what is in it counts anew each time that it is used, with the
+values of that use.
+
+Also collect the links that lead to each heading and name, so that a page
+can link back.
+
+Nothing uses these numbers yet. The next commit prints them.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile                 |   1 +
+ index.org                |   2 +
+ ldoc-code.org            |   1 +
+ ldoc-numbers.org         | 427 +++++++++++++++++++++++++++++++++++++++
+ package.toml             |   1 +
+ src/ldoc/numbers.cinch   | 136 +++++++++++++
+ tests/numbers_test.cinch |  86 ++++++++
+ 7 files changed, 654 insertions(+)
+ create mode 100644 ldoc-numbers.org
+ create mode 100644 src/ldoc/numbers.cinch
+ create mode 100644 tests/numbers_test.cinch
+
+diff --git a/Makefile b/Makefile
+index e6cef55..5f26c62 100644
+--- a/Makefile
++++ b/Makefile
+@@ -11,10 +11,11 @@ org_files = \
+ 	ldoc-project.org \
+ 	ldoc-model.org \
+ 	ldoc-index.org \
+ 	ldoc-links.org \
+ 	ldoc-chunks.org \
++	ldoc-numbers.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/index.org b/index.org
+index 9d9dfff..7f68931 100644
+--- a/index.org
++++ b/index.org
+@@ -18,10 +18,11 @@ ldoc-format.org
+ ldoc-project.org
+ ldoc-model.org
+ ldoc-index.org
+ ldoc-links.org
+ ldoc-chunks.org
++ldoc-numbers.org
+ ldoc-random.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+@@ -73,10 +74,11 @@ org_files = \
+ 	ldoc-project.org \
+ 	ldoc-model.org \
+ 	ldoc-index.org \
+ 	ldoc-links.org \
+ 	ldoc-chunks.org \
++	ldoc-numbers.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 1d5b854..ddc170d 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -57,10 +57,11 @@ modules = [
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
++  { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+diff --git a/ldoc-numbers.org b/ldoc-numbers.org
+new file mode 100644
+index 0000000..cc3d98f
+--- /dev/null
++++ b/ldoc-numbers.org
+@@ -0,0 +1,427 @@
++:PROPERTIES:
++:ID:       40aa9b97-034c-4b01-9aa7-3852d2ea80fe
++:END:
++#+title: Numbers
++
++Sections, figures, tables, equations and footnotes have numbers. A page must show the same
++number at the figure and in the text that refers to it. So we give out all the numbers in
++one pass, before anything is woven.
++
++#+name: module:numbers
++#+header: :tangle src/ldoc/numbers.cinch
++#+begin_src haskell
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/target
++import ldoc/text
++
++export Numbers (..), Numbered (..), Note (..), NumberedLink (..), numbers-of
++export Backlink (..), backlinks, target-key, section-key
++
++<<data:Numbered>>
++<<data:Note>>
++<<data:NumberedLink>>
++<<data:Numbers>>
++<<data:Context>>
++<<f:numbers-of>>
++<<f:count-marks>>
++<<f:count-mark>>
++<<f:next-number>>
++<<f:next-link>>
++<<f:count-section>>
++<<f:next-levels>>
++<<f:grown>>
++<<f:nat-from-i64-or-zero>>
++<<f:count-note>>
++<<data:Backlink>>
++<<f:section-key>>
++<<f:target-key>>
++<<f:backlinks>>
++<<f:links-from>>
++<<f:first-uses>>
++#+end_src
++
++* The result
++:PROPERTIES:
++:ID:       795a0b12-06d8-4b79-ba13-a58880ee375c
++:END:
++
++#+name: data:Numbers
++#+begin_src haskell
++data Numbers =
++  { levels: List I64, sections: List (Section, String), things: List Numbered, notes: List Note
++  , links: List NumberedLink }
++#+end_src
++
++#+name: data:Numbered
++#+begin_src haskell
++data Numbered = { kind: Kind, number: I64, name: Option String, from: Document, at: Span }
++#+end_src
++
++#+name: data:Note
++#+begin_src haskell
++data Note = { number: I64, name: String, from: Document }
++#+end_src
++
++#+name: data:NumberedLink
++#+begin_src haskell
++data NumberedLink = { number: I64, written: String, from: Document, at: Span }
++#+end_src
++
++~from~ is the document where a thing is written. With fragments, this isn't always the
++document that shows it.
++
++Links are numbered too. The number is not for the reader.
++[[id:c7aea593-d72c-4f65-85a7-ee59f9b94c1d][A backlink]] needs it, to lead to the exact place of the link on the
++page.
++
++* Counting
++:PROPERTIES:
++:ID:       5a7db465-b217-40a4-980c-e9e2b84eb4fd
++:END:
++
++#+name: f:numbers-of
++#+begin_src haskell
++#[diverges]
++numbers-of: Index -> Document -> Numbers
++numbers-of index d =
++  let start = Numbers { levels = Nil, sections = Nil, things = Nil, notes = Nil, links = Nil }
++      n = count-marks index (Context { document = d, reader = d, given = Nil }) d.marks start
++  in Numbers { ..n, sections = reverse n.sections, things = reverse n.things
++      , notes = reverse n.notes, links = reverse n.links }
++#+end_src
++
++#+name: f:count-marks
++#+begin_src haskell
++#[diverges]
++count-marks: Index -> Context -> List Mark -> Numbers -> Numbers
++count-marks index c marks n = foldl (\m mark -> count-mark index c mark m) n marks
++#+end_src
++
++#+name: f:count-mark
++#+begin_src haskell
++#[diverges]
++count-mark: Index -> Context -> Mark -> Numbers -> Numbers
++count-mark index c mark n = case mark of
++  Titled s -> count-section s n
++  Counted kind name at -> Numbers { ..n, things = Cons (Numbered { kind = kind
++      , number = next-number (\t -> is-kind kind t.kind) n.things, name = name, from = c.document, at = at })
++      n.things }
++  NoteRef name _ -> count-note c.document name n
++  LinkTo written at -> Numbers { ..n, links = Cons (NumberedLink
++      { number = next-link n.links, written = written, from = c.document, at = at }) n.links }
++  Used written _ given -> case resolve-name index c.document written of
++    ToName d f -> case fragment-named d f of
++      Some fragment ->
++        count-marks index (Context { document = d, reader = c.document, given = given })
++            fragment.marks n
++      None -> n
++    _ -> n
++  Hole name _ -> case find (\g -> case g of (given, _, _) -> given == name) c.given of
++    Some (_, _, marks) ->
++      count-marks index (Context { document = c.reader, reader = c.reader, given = Nil }) marks n
++    None -> n
++#+end_src
++
++We go through the marks in the order of the text. At a ~use~ line, we go on with the marks
++of the fragment, as if its text stood right there. So a figure in a fragment gets a new
++number each time the fragment is used, and the numbers on a page never have gaps.
++
++#+name: data:Context
++#+begin_src haskell
++data Context = { document: Document, reader: Document, given: List (String, Span, List Mark) }
++#+end_src
++
++The ~Context~ says where we are. Inside of a fragment, ~document~ is where the fragment is
++defined. A link such as ~::table~ means a name in that document. ~reader~ is the document
++that uses the fragment, and ~given~ has the values for its parameters. When we get to a
++parameter, we go through the marks of its value, and those belong to the ~reader~.
++
++This can't run forever, because the grammar doesn't allow ~use~ in a fragment.
++
++#+name: f:next-number
++#+begin_src haskell
++next-number: (Numbered -> Bool) -> List Numbered -> I64
++next-number wanted things = case find wanted things of
++  Some t -> wrapping-add-i64 t.number 1
++  None -> 1
++#+end_src
++
++#+name: f:next-link
++#+begin_src haskell
++next-link: List NumberedLink -> I64
++next-link links = case links of
++  Cons l _ -> wrapping-add-i64 l.number 1
++  Nil -> 1
++#+end_src
++
++The newest entry is at the front of the list. So the first figure that we find is the last
++one we counted.
++
++** Sections
++:PROPERTIES:
++:ID:       fd27f4d3-4454-47d6-9e7e-bc3de312dd60
++:END:
++
++#+name: f:count-section
++#+begin_src haskell
++count-section: Section -> Numbers -> Numbers
++count-section s n =
++  if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
++  else
++    let levels = next-levels (wrapping-sub-i64 s.level 1) n.levels
++        number = string-join (map string-from-i64 (reverse levels)) "."
++    in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
++#+end_src
++
++#+name: f:next-levels
++#+begin_src haskell
++next-levels: I64 -> List I64 -> List I64
++next-levels depth levels =
++  let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
++  if have < depth then grown (wrapping-sub-i64 depth have) levels
++  else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
++    Cons n rest -> Cons (wrapping-add-i64 n 1) rest
++    Nil -> Nil
++#+end_src
++
++#+name: f:grown
++#+begin_src haskell
++grown: I64 -> List I64 -> List I64
++grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
++#+end_src
++
++#+name: f:nat-from-i64-or-zero
++#+begin_src haskell
++nat-from-i64-or-zero: I64 -> Nat
++nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
++#+end_src
++
++~levels~ holds the current number of each level, and the deepest level comes first. In
++section 2.1.3 it is ~[3, 1, 2]~. The next level-3 heading makes it ~[1, 2]~ first, by
++dropping what is deeper, and then ~[2, 2]~. The title has no number.
++
++** Footnotes
++:PROPERTIES:
++:ID:       86bfae13-d2e8-4a4f-be95-b4686795e6ea
++:END:
++
++#+name: f:count-note
++#+begin_src haskell
++count-note: Document -> String -> Numbers -> Numbers
++count-note d name n =
++  if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
++  else
++    let number = case n.notes of
++          Cons t _ -> wrapping-add-i64 t.number 1
++          Nil -> 1
++    in Numbers { ..n, notes = Cons (Note { number = number, name = name, from = d }) n.notes }
++#+end_src
++
++A footnote gets its number at the first reference to it. So the numbers go up in the text,
++in whatever order the footnotes are written.
++
++* Backlinks
++:PROPERTIES:
++:ID:       c7aea593-d72c-4f65-85a7-ee59f9b94c1d
++:END:
++
++#+name: data:Backlink
++#+begin_src haskell
++data Backlink = { from: Document, number: I64 }
++#+end_src
++
++#+name: f:backlinks
++#+begin_src haskell
++#[diverges]
++backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
++backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
++    (reverse all)
++#+end_src
++
++#+name: f:links-from
++#+begin_src haskell
++#[diverges]
++links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
++    HashMap String (List Backlink)
++links-from index d links m =
++  let once = first-uses links hash-map-empty in
++  foldl (\acc l -> case target-key (resolve index l.from l.written) of
++    None -> acc
++    Some key ->
++      let before = from-option Nil (hash-map-lookup-str key acc) in
++      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
++          m (reverse once)
++#+end_src
++
++A backlink leads from a thing to one of the links that lead there. The table has a list of
++them for each thing.
++
++#+name: f:first-uses
++#+begin_src haskell
++first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
++first-uses links seen = case links of
++  Nil -> Nil
++  Cons l rest ->
++    let key = string-concat-all [l.from.home, "#", string-from-i64 l.at.start] in
++    case hash-map-lookup-str key seen of
++      Some _ -> first-uses rest seen
++      None -> Cons l (first-uses rest (hash-map-insert-str key True seen))
++#+end_src
++
++If a document uses a fragment ten times, then the page shows each link in it ten times. A
++list of ten backlinks to the same page would only be noise. So we take the first one of
++them.
++
++#+name: f:target-key
++#+begin_src haskell
++target-key: Target -> Option String
++target-key target = case target of
++  ToSection d s -> Some (section-key d s)
++  ToName d n -> Some (name-key d n.name)
++  _ -> None
++#+end_src
++
++#+name: f:section-key
++#+begin_src haskell
++section-key: Document -> Section -> String
++section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
++#+end_src
++
++* Tests
++:PROPERTIES:
++:ID:       b49aed26-b913-454a-a5f0-e1c6fb3dbd0a
++:END:
++
++#+name: module:numbers_test
++#+header: :tangle tests/numbers_test.cinch
++#+begin_src haskell
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/numbers
++import ldoc/samples
++import ldoc/testing
++
++<<t:numbers-tests>>
++<<f:numbers>>
++<<t:section-numbers>>
++<<f:show-things>>
++<<t:things>>
++<<ti:shared>>
++<<ti:reader>>
++<<t:fragments>>
++<<t:backlinks>>
++#+end_src
++
++#+name: t:numbers-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-section-numbers, t-things, t-fragments, t-backlinks])
++#+end_src
++
++#+name: f:numbers
++#+begin_src haskell
++#[diverges]
++numbers: List Document -> Document -> Numbers
++numbers ds d = numbers-of (make-index True ds) d
++#+end_src
++
++#+name: t:section-numbers
++#+begin_src haskell
++#[diverges]
++t-section-numbers: List Check
++t-section-numbers =
++  let d = sample "a.ldoc" id-a "\n== A\n\n=== B\n\n=== C\n\n== D\n\n=== E\n"
++      n = numbers [d] d
++      shown = map (\p -> case p of (s, number) -> string-join [s.title, number] " ") n.sections
++  in [expect "sections" (string-join shown ", ") "T , A 1, B 1.1, C 1.2, D 2, E 2.1"]
++#+end_src
++
++#+name: t:things
++#+begin_src haskell
++#[diverges]
++t-things: List Check
++t-things =
++  let d = sample "a.ldoc" id-a (string-concat-all
++        [ "\n.figure a\n.table\n.end table\n.figure b name=b\n"
++        , ".math\nx\n.end math\n.math name=c\ny\n.end math\n" ])
++      notes = sample "a.ldoc" id-a (string-concat-all
++        [ "\n.footnote x\nText.\n.end footnote\n.footnote y\nText.\n.end footnote\n"
++        , "\n<#fn y #> <#fn x #> <#fn y #>\n" ])
++      n = numbers [notes] notes
++  in
++  [ expect "figures, tables and equations" (show-things (numbers [d] d))
++      "figure 1, table 1, figure 2, equation 1"
++  , expect "footnotes count in the order of their references"
++      (string-join (map (\t -> t.name) n.notes) " ") "y x"
++  ]
++#+end_src
++
++#+name: f:show-things
++#+begin_src haskell
++show-things: Numbers -> String
++show-things n = string-join (map (\t -> string-concat-all
++  [kind-name t.kind, " ", string-from-i64 t.number]) n.things) ", "
++#+end_src
++
++#+name: ti:shared
++#+begin_src haskell
++#[diverges]
++ti-shared: Document
++ti-shared = sample "b.ldoc" id-b (string-concat-all
++  [ "\n.fragment name=f params=p\n.figure a\n\n<#param p #> <# ::t #> <#fn x #>\n.end fragment\n"
++  , ".table name=t\n.end table\n.footnote x\nText.\n.end footnote\n" ])
++#+end_src
++
++#+name: ti:reader
++#+begin_src haskell
++#[diverges]
++ti-reader: Document
++ti-reader = sample "a.ldoc" id-a (string-concat-all
++  [ ".alias b ", id-b, "\n\n.figure c\n.use b::f p=\"<# b #>\"\n.use b::f p=x\n.figure d\n"
++  , "\n<#fn y #>\n\n.footnote y\nText.\n.end footnote\n" ])
++#+end_src
++
++#+name: t:fragments
++#+begin_src haskell
++#[diverges]
++t-fragments: List Check
++t-fragments =
++  let n = numbers [ti-reader, ti-shared] ti-reader
++      home = numbers [ti-reader, ti-shared] ti-shared
++  in
++  [ expect "a figure in a fragment counts at each use" (show-things n)
++      "figure 1, figure 2, figure 3, figure 4"
++  , expect "but not where the fragment is defined" (show-things home) "table 1"
++  , expect "links, with those of the argument" (string-join (map (\l -> l.written) n.links) " ")
++      "b ::t ::t"
++  , expect "footnotes of the fragment come along"
++      (string-join (map (\t -> string-concat-all [t.from.home, " ", t.name]) n.notes) ", ")
++      "b.ldoc x, a.ldoc y"
++  ]
++#+end_src
++
++#+name: t:backlinks
++#+begin_src haskell
++#[diverges]
++t-backlinks: List Check
++t-backlinks =
++  let ds = [ti-reader, ti-shared]
++      index = make-index True ds
++      back = backlinks index (map (\d -> (d, numbers-of index d)) ds)
++      seen = \key -> string-join (map (\b -> string-concat-all
++        [b.from.home, " ", string-from-i64 b.number]) (from-option Nil (hash-map-lookup-str key back)))
++            ", "
++  in [ expect "a link in a fragment counts once for each reader" (seen (name-key ti-shared "t"))
++      "a.ldoc 2" ]
++#+end_src
+diff --git a/package.toml b/package.toml
+index 9eada87..4b4ef9d 100644
+--- a/package.toml
++++ b/package.toml
+@@ -13,10 +13,11 @@ modules = [
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
++  { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+diff --git a/src/ldoc/numbers.cinch b/src/ldoc/numbers.cinch
+new file mode 100644
+index 0000000..0653cb0
+--- /dev/null
++++ b/src/ldoc/numbers.cinch
+@@ -0,0 +1,136 @@
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/target
++import ldoc/text
++
++export Numbers (..), Numbered (..), Note (..), NumberedLink (..), numbers-of
++export Backlink (..), backlinks, target-key, section-key
++
++data Numbered = { kind: Kind, number: I64, name: Option String, from: Document, at: Span }
++
++data Note = { number: I64, name: String, from: Document }
++
++data NumberedLink = { number: I64, written: String, from: Document, at: Span }
++
++data Numbers =
++  { levels: List I64, sections: List (Section, String), things: List Numbered, notes: List Note
++  , links: List NumberedLink }
++
++data Context = { document: Document, reader: Document, given: List (String, Span, List Mark) }
++
++#[diverges]
++numbers-of: Index -> Document -> Numbers
++numbers-of index d =
++  let start = Numbers { levels = Nil, sections = Nil, things = Nil, notes = Nil, links = Nil }
++      n = count-marks index (Context { document = d, reader = d, given = Nil }) d.marks start
++  in Numbers { ..n, sections = reverse n.sections, things = reverse n.things
++      , notes = reverse n.notes, links = reverse n.links }
++
++#[diverges]
++count-marks: Index -> Context -> List Mark -> Numbers -> Numbers
++count-marks index c marks n = foldl (\m mark -> count-mark index c mark m) n marks
++
++#[diverges]
++count-mark: Index -> Context -> Mark -> Numbers -> Numbers
++count-mark index c mark n = case mark of
++  Titled s -> count-section s n
++  Counted kind name at -> Numbers { ..n, things = Cons (Numbered { kind = kind
++      , number = next-number (\t -> is-kind kind t.kind) n.things, name = name, from = c.document, at = at })
++      n.things }
++  NoteRef name _ -> count-note c.document name n
++  LinkTo written at -> Numbers { ..n, links = Cons (NumberedLink
++      { number = next-link n.links, written = written, from = c.document, at = at }) n.links }
++  Used written _ given -> case resolve-name index c.document written of
++    ToName d f -> case fragment-named d f of
++      Some fragment ->
++        count-marks index (Context { document = d, reader = c.document, given = given })
++            fragment.marks n
++      None -> n
++    _ -> n
++  Hole name _ -> case find (\g -> case g of (given, _, _) -> given == name) c.given of
++    Some (_, _, marks) ->
++      count-marks index (Context { document = c.reader, reader = c.reader, given = Nil }) marks n
++    None -> n
++
++next-number: (Numbered -> Bool) -> List Numbered -> I64
++next-number wanted things = case find wanted things of
++  Some t -> wrapping-add-i64 t.number 1
++  None -> 1
++
++next-link: List NumberedLink -> I64
++next-link links = case links of
++  Cons l _ -> wrapping-add-i64 l.number 1
++  Nil -> 1
++
++count-section: Section -> Numbers -> Numbers
++count-section s n =
++  if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
++  else
++    let levels = next-levels (wrapping-sub-i64 s.level 1) n.levels
++        number = string-join (map string-from-i64 (reverse levels)) "."
++    in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
++
++next-levels: I64 -> List I64 -> List I64
++next-levels depth levels =
++  let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
++  if have < depth then grown (wrapping-sub-i64 depth have) levels
++  else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
++    Cons n rest -> Cons (wrapping-add-i64 n 1) rest
++    Nil -> Nil
++
++grown: I64 -> List I64 -> List I64
++grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
++
++nat-from-i64-or-zero: I64 -> Nat
++nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
++
++count-note: Document -> String -> Numbers -> Numbers
++count-note d name n =
++  if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
++  else
++    let number = case n.notes of
++          Cons t _ -> wrapping-add-i64 t.number 1
++          Nil -> 1
++    in Numbers { ..n, notes = Cons (Note { number = number, name = name, from = d }) n.notes }
++
++data Backlink = { from: Document, number: I64 }
++
++section-key: Document -> Section -> String
++section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
++
++target-key: Target -> Option String
++target-key target = case target of
++  ToSection d s -> Some (section-key d s)
++  ToName d n -> Some (name-key d n.name)
++  _ -> None
++
++#[diverges]
++backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
++backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
++    (reverse all)
++
++#[diverges]
++links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
++    HashMap String (List Backlink)
++links-from index d links m =
++  let once = first-uses links hash-map-empty in
++  foldl (\acc l -> case target-key (resolve index l.from l.written) of
++    None -> acc
++    Some key ->
++      let before = from-option Nil (hash-map-lookup-str key acc) in
++      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
++          m (reverse once)
++
++first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
++first-uses links seen = case links of
++  Nil -> Nil
++  Cons l rest ->
++    let key = string-concat-all [l.from.home, "#", string-from-i64 l.at.start] in
++    case hash-map-lookup-str key seen of
++      Some _ -> first-uses rest seen
++      None -> Cons l (first-uses rest (hash-map-insert-str key True seen))
+diff --git a/tests/numbers_test.cinch b/tests/numbers_test.cinch
+new file mode 100644
+index 0000000..95e0e03
+--- /dev/null
++++ b/tests/numbers_test.cinch
+@@ -0,0 +1,86 @@
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/numbers
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-section-numbers, t-things, t-fragments, t-backlinks])
++
++#[diverges]
++numbers: List Document -> Document -> Numbers
++numbers ds d = numbers-of (make-index True ds) d
++
++#[diverges]
++t-section-numbers: List Check
++t-section-numbers =
++  let d = sample "a.ldoc" id-a "\n== A\n\n=== B\n\n=== C\n\n== D\n\n=== E\n"
++      n = numbers [d] d
++      shown = map (\p -> case p of (s, number) -> string-join [s.title, number] " ") n.sections
++  in [expect "sections" (string-join shown ", ") "T , A 1, B 1.1, C 1.2, D 2, E 2.1"]
++
++show-things: Numbers -> String
++show-things n = string-join (map (\t -> string-concat-all
++  [kind-name t.kind, " ", string-from-i64 t.number]) n.things) ", "
++
++#[diverges]
++t-things: List Check
++t-things =
++  let d = sample "a.ldoc" id-a (string-concat-all
++        [ "\n.figure a\n.table\n.end table\n.figure b name=b\n"
++        , ".math\nx\n.end math\n.math name=c\ny\n.end math\n" ])
++      notes = sample "a.ldoc" id-a (string-concat-all
++        [ "\n.footnote x\nText.\n.end footnote\n.footnote y\nText.\n.end footnote\n"
++        , "\n<#fn y #> <#fn x #> <#fn y #>\n" ])
++      n = numbers [notes] notes
++  in
++  [ expect "figures, tables and equations" (show-things (numbers [d] d))
++      "figure 1, table 1, figure 2, equation 1"
++  , expect "footnotes count in the order of their references"
++      (string-join (map (\t -> t.name) n.notes) " ") "y x"
++  ]
++
++#[diverges]
++ti-shared: Document
++ti-shared = sample "b.ldoc" id-b (string-concat-all
++  [ "\n.fragment name=f params=p\n.figure a\n\n<#param p #> <# ::t #> <#fn x #>\n.end fragment\n"
++  , ".table name=t\n.end table\n.footnote x\nText.\n.end footnote\n" ])
++
++#[diverges]
++ti-reader: Document
++ti-reader = sample "a.ldoc" id-a (string-concat-all
++  [ ".alias b ", id-b, "\n\n.figure c\n.use b::f p=\"<# b #>\"\n.use b::f p=x\n.figure d\n"
++  , "\n<#fn y #>\n\n.footnote y\nText.\n.end footnote\n" ])
++
++#[diverges]
++t-fragments: List Check
++t-fragments =
++  let n = numbers [ti-reader, ti-shared] ti-reader
++      home = numbers [ti-reader, ti-shared] ti-shared
++  in
++  [ expect "a figure in a fragment counts at each use" (show-things n)
++      "figure 1, figure 2, figure 3, figure 4"
++  , expect "but not where the fragment is defined" (show-things home) "table 1"
++  , expect "links, with those of the argument" (string-join (map (\l -> l.written) n.links) " ")
++      "b ::t ::t"
++  , expect "footnotes of the fragment come along"
++      (string-join (map (\t -> string-concat-all [t.from.home, " ", t.name]) n.notes) ", ")
++      "b.ldoc x, a.ldoc y"
++  ]
++
++#[diverges]
++t-backlinks: List Check
++t-backlinks =
++  let ds = [ti-reader, ti-shared]
++      index = make-index True ds
++      back = backlinks index (map (\d -> (d, numbers-of index d)) ds)
++      seen = \key -> string-join (map (\b -> string-concat-all
++        [b.from.home, " ", string-from-i64 b.number]) (from-option Nil (hash-map-lookup-str key back)))
++            ", "
++  in [ expect "a link in a fragment counts once for each reader" (seen (name-key ti-shared "t"))
++      "a.ldoc 2" ]
+-- 
+2.56.1
+

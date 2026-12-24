@@ -1,0 +1,211 @@
+From 64956a7cde9cdaa3696e05175bfe567d930b5584 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:18:59 +1100
+Subject: [PATCH] text: move line-of here from the outline printer
+
+The checks that come next name a second place in their messages, such as
+the first of two headings with the same ID. So they need the number of a
+line, and they have nothing to do with outlines.
+
+There should be no functional change.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-parser.org        | 19 +------------------
+ ldoc-source.org        | 23 ++++++++++++++++++++++-
+ src/ldoc/outline.cinch | 11 +----------
+ src/ldoc/text.cinch    | 11 ++++++++++-
+ 4 files changed, 34 insertions(+), 30 deletions(-)
+
+diff --git a/ldoc-parser.org b/ldoc-parser.org
+index b6826af..a489b5a 100644
+--- a/ldoc-parser.org
++++ b/ldoc-parser.org
+@@ -171,22 +171,20 @@ import text/builder
+ import ldoc/ascii
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/text
+ 
+-export outline, line-of
++export outline
+ 
+ <<data:Tree>>
+ <<f:leaf>>
+ <<f:quoted>>
+ <<f:escape>>
+ <<f:escape-char>>
+ <<f:outline>>
+ <<f:error-line>>
+ <<f:by-place>>
+-<<f:line-of>>
+-<<f:count-lines>>
+ <<f:render>>
+ <<f:flush>>
+ <<f:trees>>
+ <<f:simple>>
+ <<f:on-heading>>
+@@ -241,25 +239,10 @@ by-place a b =
+   if a.span.start < b.span.start then LT
+   else if b.span.start < a.span.start then GT
+   else EQ
+ #+end_src
+ 
+-#+name: f:line-of
+-#+begin_src haskell
+-line-of: Bytes -> I64 -> I64
+-line-of bs at = count-lines bs 0 at 1
+-#+end_src
+-
+-#+name: f:count-lines
+-#+begin_src haskell
+-#[diverges]
+-count-lines: Bytes -> I64 -> I64 -> I64 -> I64
+-count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
+-  None -> n
+-  Some at -> count-lines bs (at + 1) end (n + 1)
+-#+end_src
+-
+ #+name: f:render
+ #+begin_src haskell
+ render: Nat -> Tree -> Builder -> Builder
+ render depth t b =
+   foldl (\acc k -> render (depth + 1) k acc)
+diff --git a/ldoc-source.org b/ldoc-source.org
+index 532b219..aab6e0f 100644
+--- a/ldoc-source.org
++++ b/ldoc-source.org
+@@ -25,11 +25,11 @@ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, byte-at, slice, slice-string
+ export starts-with, find-byte, find-text, skip-byte, skip-while
+-export line-end, trimmed-end, is-blank
++export line-of, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ <<data:Span>>
+ <<f:span-of>>
+ <<f:span-length>>
+@@ -40,10 +40,12 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
+ <<f:starts-with>>
+ <<f:find-byte>>
+ <<f:find-text>>
+ <<f:skip-byte>>
+ <<f:skip-while>>
++<<f:line-of>>
++<<f:count-lines>>
+ <<f:line-end>>
+ <<f:trimmed-end>>
+ <<f:is-blank-byte>>
+ <<f:is-lower>>
+ <<f:is-name-byte>>
+@@ -206,10 +208,29 @@ is-blank: Bytes -> I64 -> I64 -> Bool
+ is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
+ #+end_src
+ 
+ A line that holds only spaces and tabs is as blank as an empty one.
+ 
++#+name: f:line-of
++#+begin_src haskell
++line-of: Bytes -> I64 -> I64
++line-of bs at = count-lines bs 0 at 1
++#+end_src
++
++#+name: f:count-lines
++#+begin_src haskell
++#[diverges]
++count-lines: Bytes -> I64 -> I64 -> I64 -> I64
++count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
++  None -> n
++  Some at -> count-lines bs (at + 1) end (n + 1)
++#+end_src
++
++~line-of~ gives the number of the line that holds the offset ~at~. It counts from the top of the file every
++time, so it is only for the rare case. That is a message that names a second place,
++such as "already the name of a chunk in line 12".
++
+ ** Kinds of bytes
+ :PROPERTIES:
+ :ID:       0cc83004-0589-4225-a3de-f98586f112d3
+ :END:
+ 
+diff --git a/src/ldoc/outline.cinch b/src/ldoc/outline.cinch
+index 1e8dd6c..4ed4b22 100644
+--- a/src/ldoc/outline.cinch
++++ b/src/ldoc/outline.cinch
+@@ -7,11 +7,11 @@ import text/builder
+ import ldoc/ascii
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/text
+ 
+-export outline, line-of
++export outline
+ 
+ data Tree = { label: String, plain: String, kids: List Tree }
+ 
+ leaf: String -> String -> Tree
+ leaf kind text =
+@@ -43,19 +43,10 @@ by-place: Diagnostic -> Diagnostic -> Ordering
+ by-place a b =
+   if a.span.start < b.span.start then LT
+   else if b.span.start < a.span.start then GT
+   else EQ
+ 
+-line-of: Bytes -> I64 -> I64
+-line-of bs at = count-lines bs 0 at 1
+-
+-#[diverges]
+-count-lines: Bytes -> I64 -> I64 -> I64 -> I64
+-count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
+-  None -> n
+-  Some at -> count-lines bs (at + 1) end (n + 1)
+-
+ render: Nat -> Tree -> Builder -> Builder
+ render depth t b =
+   foldl (\acc k -> render (depth + 1) k acc)
+     (builder-add-line (string-concat (string-repeat (2 * depth) " ") t.label) b) t.kids
+ 
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index 17d2a20..d210fea 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -2,11 +2,11 @@ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, byte-at, slice, slice-string
+ export starts-with, find-byte, find-text, skip-byte, skip-while
+-export line-end, trimmed-end, is-blank
++export line-of, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ data Span = { start: I64, end: I64 }
+ 
+ span-of: I64 -> I64 -> Span
+@@ -58,10 +58,19 @@ skip-byte bs pos end b = skip-while (\x -> eq-u8 x b) bs pos end
+ skip-while: (U8 -> Bool) -> Bytes -> I64 -> I64 -> I64
+ skip-while p bs pos end =
+   if pos < end && p (byte-at bs pos) then skip-while p bs (wrapping-add-i64 pos 1) end
+   else pos
+ 
++line-of: Bytes -> I64 -> I64
++line-of bs at = count-lines bs 0 at 1
++
++#[diverges]
++count-lines: Bytes -> I64 -> I64 -> I64 -> I64
++count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
++  None -> n
++  Some at -> count-lines bs (at + 1) end (n + 1)
++
+ line-end: Bytes -> I64 -> I64 -> I64
+ line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
+ 
+ #[diverges]
+ trimmed-end: Bytes -> I64 -> I64 -> I64
+-- 
+2.56.1
+

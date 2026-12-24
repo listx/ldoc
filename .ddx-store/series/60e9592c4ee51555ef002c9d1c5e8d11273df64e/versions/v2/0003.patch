@@ -1,0 +1,339 @@
+From ff6fe2e4646c8446dc59b7da3a9e93f08b86effa Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:17:34 +1100
+Subject: [PATCH] diagnostic: add warnings
+
+Until now, every message was an error, and so `ldoc check` failed for each
+of them. Some of the checks that come next are only suspicions. For
+example, a chunk that nothing uses may be dead code, or an example that is
+only there to be read.
+
+Give each message a severity. A warning is printed like an error, but it
+doesn't change the exit status. The JSON output says which kind it is in a
+new key, "severity".
+
+Nothing gives a warning yet. The check for unused chunks will be the first.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org             |  4 ++-
+ ldoc-source.org           | 60 ++++++++++++++++++++++++++++++++++-----
+ src/ldoc/diagnostic.cinch | 21 ++++++++++++--
+ src/ldoc/report.cinch     |  6 ++--
+ src/main.cinch            |  2 +-
+ tests/report_test.cinch   |  9 ++++--
+ 6 files changed, 86 insertions(+), 16 deletions(-)
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 694b369..b750322 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -234,13 +234,15 @@ and doesn't stop at the first one.
+ show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+ show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+-    False
++    not (any is-error ps)
+ #+end_src
+ 
++The result says whether the file is good. A file with nothing but warnings is.
++
+ The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
+ [[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
+ 
+ #+name: f:unreadable
+ #+begin_src haskell
+diff --git a/ldoc-source.org b/ldoc-source.org
+index 781d558..532b219 100644
+--- a/ldoc-source.org
++++ b/ldoc-source.org
+@@ -435,30 +435,65 @@ position, and the line of source that it is about.
+ #+header: :tangle src/ldoc/diagnostic.cinch
+ #+begin_src haskell
+ import data/machine
+ import ldoc/text
+ 
+-export Diagnostic (..), problem
++export Severity (..), Diagnostic (..), problem, warning, is-error, severity-name
+ 
++<<data:Severity>>
+ <<data:Diagnostic>>
+ <<f:problem>>
++<<f:warning>>
++<<f:is-error>>
++<<f:severity-name>>
+ #+end_src
+ 
+ #+name: data:Diagnostic
+ #+begin_src haskell
+-data Diagnostic = { code: String, span: Span, message: String }
++data Diagnostic = { severity: Severity, code: String, span: Span, message: String }
+ #+end_src
+ 
++#+name: data:Severity
++#+begin_src haskell
++data Severity
++  | Error
++  | Warning
++#+end_src
++
++An /error/ is a mistake, and ldoc can't build the document until it's fixed. A /warning/ is about
++something that may be fine, such as a chunk that nothing uses. It is printed like an error, but
++~ldoc check~ doesn't fail because of it.
++
+ The ~code~ is a short name in kebab case, such as ~unclosed-element~. It stays the
+ same when we find better words for the ~message~, so that a script can look for
+ it, and so can a person with a search engine.
+ 
+ #+name: f:problem
+ #+begin_src haskell
+ problem: String -> I64 -> I64 -> String -> Diagnostic
+ problem code start end message =
+-  Diagnostic { code = code, span = span-of start end, message = message }
++  Diagnostic { severity = Error, code = code, span = span-of start end, message = message }
++#+end_src
++
++#+name: f:warning
++#+begin_src haskell
++warning: String -> I64 -> I64 -> String -> Diagnostic
++warning code start end message = Diagnostic { ..problem code start end message, severity = Warning }
++#+end_src
++
++#+name: f:is-error
++#+begin_src haskell
++is-error: Diagnostic -> Bool
++is-error d = case d.severity of
++  Error -> True
++  Warning -> False
++#+end_src
++
++#+name: f:severity-name
++#+begin_src haskell
++severity-name: Diagnostic -> String
++severity-name d = if is-error d then "error" else "warning"
+ #+end_src
+ 
+ ** Finding the line
+ :PROPERTIES:
+ :ID:       5e98cc91-8b46-459b-a5cd-9267accb85d6
+@@ -599,11 +634,12 @@ show-terminal path bs d place =
+       number = string-from-i64 place.line
+       margin = string-repeat (string-length number) " "
+       source = slice-string bs shown
+       before = padding (slice-string bs (span-of shown.start d.span.start))
+   in string-concat-all
+-    [ path, ":", number, ":", string-from-i64 column, ": error[", d.code, "]: ", d.message, "\n"
++    [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
++    , d.message, "\n"
+     , margin, " |\n"
+     , number, " | ", source, "\n"
+     , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+     ]
+ #+end_src
+@@ -663,18 +699,19 @@ show-json path bs d place =
+   let last = place-of bs d.span.end place
+       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+       number = \key n rest -> JObj key (JNum n) rest
+   in string-concat (print-json
+     (JObj "path" (JStr path)
++    (JObj "severity" (JStr (severity-name d))
+     (JObj "code" (JStr d.code)
+     (JObj "message" (JStr d.message)
+     (number "line" (int-from-i64 place.line)
+     (number "column" (column place d.span.start)
+     (number "end_line" (int-from-i64 last.line)
+     (number "end_column" (column last d.span.end)
+     (number "start" (int-from-i64 d.span.start)
+-    (number "end" (int-from-i64 d.span.end) JObjEnd)))))))))) "\n"
++    (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
+ #+end_src
+ 
+ For tools, there is one JSON object on each line. Tools want the end of the error
+ too, and many of them want offsets instead of columns, so there are both. A reader
+ that sees a key it doesn't know should ignore it, so that we can add more later.
+@@ -694,21 +731,22 @@ import ldoc/report
+ import ldoc/testing
+ 
+ <<t:report-tests>>
+ <<ti:file>>
+ <<t:terminal>>
++<<t:warning>>
+ <<t:order>>
+ <<f:early>>
+ <<f:late>>
+ <<t:json>>
+ <<t:long-line>>
+ #+end_src
+ 
+ #+name: t:report-tests
+ #+begin_src haskell
+ main: [IO] Int
+-main = run-checks [t-terminal, t-order, t-json, t-long-line]
++main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
+ #+end_src
+ 
+ #+name: ti:file
+ #+begin_src haskell
+ ti-file: Bytes
+@@ -732,16 +770,24 @@ t-terminal = expect "a problem in the terminal"
+     , ""
+     , ""
+     ] "\n")
+ #+end_src
+ 
++#+name: t:warning
++#+begin_src haskell
++t-warning: Check
++t-warning = expect-that "a warning says that it is one"
++  (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
++      (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
++#+end_src
++
+ #+name: t:json
+ #+begin_src haskell
+ t-json: Check
+ t-json = expect "a problem as JSON"
+   (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
+-  "{\"path\":\"a.ldoc\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
++  "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
+ #+end_src
+ 
+ #+name: t:order
+ #+begin_src haskell
+ t-order: Check
+diff --git a/src/ldoc/diagnostic.cinch b/src/ldoc/diagnostic.cinch
+index 4fd7893..f4e069f 100644
+--- a/src/ldoc/diagnostic.cinch
++++ b/src/ldoc/diagnostic.cinch
+@@ -1,10 +1,25 @@
+ import data/machine
+ import ldoc/text
+ 
+-export Diagnostic (..), problem
++export Severity (..), Diagnostic (..), problem, warning, is-error, severity-name
+ 
+-data Diagnostic = { code: String, span: Span, message: String }
++data Severity
++  | Error
++  | Warning
++
++data Diagnostic = { severity: Severity, code: String, span: Span, message: String }
+ 
+ problem: String -> I64 -> I64 -> String -> Diagnostic
+ problem code start end message =
+-  Diagnostic { code = code, span = span-of start end, message = message }
++  Diagnostic { severity = Error, code = code, span = span-of start end, message = message }
++
++warning: String -> I64 -> I64 -> String -> Diagnostic
++warning code start end message = Diagnostic { ..problem code start end message, severity = Warning }
++
++is-error: Diagnostic -> Bool
++is-error d = case d.severity of
++  Error -> True
++  Warning -> False
++
++severity-name: Diagnostic -> String
++severity-name d = if is-error d then "error" else "warning"
+diff --git a/src/ldoc/report.cinch b/src/ldoc/report.cinch
+index d9fe688..6c2947d 100644
+--- a/src/ldoc/report.cinch
++++ b/src/ldoc/report.cinch
+@@ -65,11 +65,12 @@ show-terminal path bs d place =
+       number = string-from-i64 place.line
+       margin = string-repeat (string-length number) " "
+       source = slice-string bs shown
+       before = padding (slice-string bs (span-of shown.start d.span.start))
+   in string-concat-all
+-    [ path, ":", number, ":", string-from-i64 column, ": error[", d.code, "]: ", d.message, "\n"
++    [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
++    , d.message, "\n"
+     , margin, " |\n"
+     , number, " | ", source, "\n"
+     , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+     ]
+ 
+@@ -96,13 +97,14 @@ show-json path bs d place =
+   let last = place-of bs d.span.end place
+       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+       number = \key n rest -> JObj key (JNum n) rest
+   in string-concat (print-json
+     (JObj "path" (JStr path)
++    (JObj "severity" (JStr (severity-name d))
+     (JObj "code" (JStr d.code)
+     (JObj "message" (JStr d.message)
+     (number "line" (int-from-i64 place.line)
+     (number "column" (column place d.span.start)
+     (number "end_line" (int-from-i64 last.line)
+     (number "end_column" (column last d.span.end)
+     (number "start" (int-from-i64 d.span.start)
+-    (number "end" (int-from-i64 d.span.end) JObjEnd)))))))))) "\n"
++    (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
+diff --git a/src/main.cinch b/src/main.cinch
+index 19d6ae1..2028363 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -100,11 +100,11 @@ problems-in bs = case input-problems bs of
+ show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+ show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+-    False
++    not (any is-error ps)
+ 
+ #[diverges]
+ format-all: Bool -> List String -> [IO] Int
+ format-all check files = do
+   failed <- each (format-one check) files 0
+diff --git a/tests/report_test.cinch b/tests/report_test.cinch
+index c3bd7b9..3635984 100644
+--- a/tests/report_test.cinch
++++ b/tests/report_test.cinch
+@@ -3,11 +3,11 @@ import data/string
+ import ldoc/diagnostic
+ import ldoc/report
+ import ldoc/testing
+ 
+ main: [IO] Int
+-main = run-checks [t-terminal, t-order, t-json, t-long-line]
++main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
+ 
+ ti-file: Bytes
+ ti-file = string-to-bytes "first line\nna\u{ef}ve <#b text\n"
+ 
+ t-terminal: Check
+@@ -20,10 +20,15 @@ t-terminal = expect "a problem in the terminal"
+     , "  |       ^^^^^^^^"
+     , ""
+     , ""
+     ] "\n")
+ 
++t-warning: Check
++t-warning = expect-that "a warning says that it is one"
++  (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
++      (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
++
+ t-order: Check
+ t-order = expect-that "problems are sorted by position"
+   (terminal-report "a" ti-file [late, early] == terminal-report "a" ti-file [early, late])
+ 
+ early: Diagnostic
+@@ -33,11 +38,11 @@ late: Diagnostic
+ late = problem "late" 18 20 "x"
+ 
+ t-json: Check
+ t-json = expect "a problem as JSON"
+   (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
+-  "{\"path\":\"a.ldoc\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
++  "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
+ 
+ t-long-line: Check
+ t-long-line = expect-that "the source of a long line is cut"
+   (string-length (terminal-report "a" (string-to-bytes (string-repeat 5000 "word "))
+     [problem "x" 20000 20004 "x"]) < 500)
+-- 
+2.56.1
+

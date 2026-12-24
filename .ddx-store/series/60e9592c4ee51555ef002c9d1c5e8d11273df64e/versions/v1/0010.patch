@@ -1,0 +1,862 @@
+From 198d70e4579154e2b1be2abc9887325433a5b562 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:32:30 +1100
+Subject: [PATCH] links: report broken links, aliases and files
+
+This is the check that we wanted the index for in the first place. A link
+to a heading, a name, a document or a file of the project must lead
+somewhere, wherever it stands: in prose, in a caption, in a footnote, or
+in a value that is passed to a fragment.
+
+If an alias stands for an unknown ID, we only report the alias, and not
+each link that uses it.
+
+Links to web pages and to commits aren't looked up. That would need the
+network or a copy of the history.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org          |  98 ++++++++++++++---
+ ldoc-links.org         | 243 +++++++++++++++++++++++++++++++++++++++++
+ ldoc-project.org       |   2 +-
+ package.toml           |   1 +
+ src/ldoc/links.cinch   |  74 +++++++++++++
+ src/ldoc/project.cinch |   2 +-
+ src/main.cinch         |  54 +++++++--
+ tests/cli_test.bb      |  20 +++-
+ tests/links_test.cinch |  56 ++++++++++
+ 9 files changed, 520 insertions(+), 30 deletions(-)
+ create mode 100644 src/ldoc/links.cinch
+ create mode 100644 tests/links_test.cinch
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 48e70a6..fb2d76c 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -55,10 +55,11 @@ modules = [
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
++  { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+@@ -93,10 +94,11 @@ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/index
+ import ldoc/input
++import ldoc/links
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
+@@ -124,10 +126,13 @@ import text/string-builder (fd-write-all-span)
+ <<f:read-choices>>
+ <<f:with-index>>
+ <<f:check>>
+ <<f:check-each>>
+ <<f:problems-in>>
++<<f:missing-files>>
++<<f:missing-file>>
++<<f:is-directory>>
+ <<f:format-all>>
+ <<f:format-one>>
+ <<f:read-input>>
+ <<f:read-all>>
+ <<f:store>>
+@@ -299,19 +304,19 @@ A link can lead to any document of the project. So even if you ask ldoc to check
+ file, it has to read all of them. It only reports the problems of that one file, though.
+ 
+ #+name: f:with-index
+ #+begin_src haskell
+ #[diverges]
+-with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
++with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
+ with-index files run = case find-workspace files of
+   Err e -> do
+     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+     2
+   Ok w -> do
+     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+     let index = make-index (is-some w.root && is-empty r.unread) r.documents
+-    ok <- run index r.chosen
++    ok <- run w.root index r.chosen
+     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ #+end_src
+ 
+ A command such as ~ldoc check~ passes in the function that does its work. This function gets
+ [[id:7a04252e-4870-4428-b12d-86b424643326][the index]] of all the documents, and the list of
+@@ -429,40 +434,95 @@ that an ID doesn't exist, so the index is no longer ~whole~.
+ 
+ #+name: f:check
+ #+begin_src haskell
+ #[diverges]
+ check: Bool -> List String -> [IO] Int
+-check json files = with-index files (\index chosen -> do
++check json files = with-index files (\root index chosen -> do
+   let graph = make-graph index
+-  failed <- check-each json index graph chosen 0
++  failed <- check-each json root index graph chosen 0
+   failed == 0)
+ #+end_src
+ 
+ #+name: f:check-each
+ #+begin_src haskell
+ #[diverges]
+-check-each: Bool -> Index -> Graph -> List Document -> Nat -> [IO] Nat
+-check-each json index graph ds failed = case ds of
++check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
++check-each json root index graph ds failed = case ds of
+   Nil -> failed
+   Cons d rest -> do
+-    ok <- show-problems say json d.path d.original (problems-in index graph d)
+-    check-each json index graph rest (if ok then failed else failed + 1)
++    files <- if d.usable then missing-files root (files-of d) else Nil
++    let found = append-list files (problems-in index graph d)
++    ok <- show-problems say json d.path d.original found
++    check-each json root index graph rest (if ok then failed else failed + 1)
+ #+end_src
+ 
+ #+name: f:problems-in
+ #+begin_src haskell
+ #[diverges]
+ problems-in: Index -> Graph -> Document -> List Diagnostic
+ problems-in index graph d =
+   if not d.usable then d.problems
+   else concat
+-    [d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d]
++    [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
++    , link-problems index d ]
+ #+end_src
+ 
+ If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
+ report nothing else about it.
+ 
++*** Files
++:PROPERTIES:
++:ID:       9b626b42-5bcb-42ec-88df-e7e5cc795fe0
++:END:
++
++#+name: f:missing-files
++#+begin_src haskell
++missing-files: Option String -> List FileUse -> [IO] List Diagnostic
++missing-files root uses = case (root, uses) of
++  (Some top, Cons u rest) -> do
++    more <- missing-files root rest
++    case missing-file top u of
++      Some p -> Cons p more
++      None -> more
++  _ -> Nil
++#+end_src
++
++#+name: f:missing-file
++#+begin_src haskell
++missing-file: String -> FileUse -> [IO] Option Diagnostic
++missing-file root u =
++  let bad = \code message -> Some (problem code u.at.start u.at.end message)
++      outside = bad "bad-path" "this path doesn't lead to a file of the project"
++  in case u.path of
++    None -> outside
++    Some path -> case (fs-canonicalize (path-from-string root)
++        , fs-canonicalize (path-from-string (join root path))) of
++      (Ok top, Ok real) ->
++        let base = path-to-string top
++            file = path-to-string real
++        in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
++          else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
++          else None
++      _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
++#+end_src
++
++These are the images and ~file:~ links of a document. We ask the system for the real path of
++each. This way, a symbolic link can't lead out of the project unnoticed. Without a project
++file we don't know where the project ends, so we don't check them.
++
++#+name: f:is-directory
++#+begin_src haskell
++is-directory: String -> [IO] Bool
++is-directory path = case fs-stat (path-from-string path) of
++  Ok stat -> case file-stat-kind stat of
++    StatDir -> True
++    _ -> False
++  Err _ -> False
++#+end_src
++
++A link may lead to a directory, but an image can't be one.
++
+ ** ~ldoc fmt~
+ :PROPERTIES:
+ :ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+ :END:
+ 
+@@ -1099,10 +1159,14 @@ The three rewritten documents are formatted already, so formatting must not chan
+ (defn document [digit body]
+   (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+ 
+ (def good (document 0 "Text.\n"))
+ 
++(defn codes [dir & args]
++  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
++                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
++
+ (write-file "doc/part/good.ldoc" good)
+ (write-file "other/bad.ldoc" "text\n")
+ 
+ (check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+ 
+@@ -1120,12 +1184,22 @@ The three rewritten documents are formatted already, so formatting must not chan
+   (check "check with errors" 1 exit)
+   (check "every error is reported, in the order of the files"
+          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+           "doc/z.ldoc:6:1: error[unclosed-element]"]
+          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+-(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
++(write-file "doc/pic.svg" "")
++(write-file "secret" "")
++(fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
++(write-file "doc/z.ldoc"
++            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
++                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
+ (fs/delete (str workspace "/doc/b.ldoc"))
++(check "files that a document mentions"
++       ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
++        "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
++       (codes "."))
++(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+ (check "a warning is shown, but it isn't a failure"
+        [0 true]
+        (let [{:keys [exit out]} (ldoc "check")]
+          [exit (str/starts-with? out "doc/z.ldoc:4:2: warning[unused-chunk]")]))
+ (check "check --json prints one object for each problem" 1
+@@ -1133,14 +1207,10 @@ The three rewritten documents are formatted already, so formatting must not chan
+ (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+ (check "check of a file that isn't there"
+        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ 
+-(defn codes [dir & args]
+-  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+-                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
+-
+ (write-file "doc/copy.ldoc" good)
+ (check "a problem with another document is reported in the file that was asked for"
+        ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
+ (check "a file outside of the sources is compared with the project"
+        ["../draft.ldoc:1:1: error[duplicate-id]"]
+diff --git a/ldoc-links.org b/ldoc-links.org
+index 6275837..0baf99a 100644
+--- a/ldoc-links.org
++++ b/ldoc-links.org
+@@ -289,5 +289,248 @@ t-unsure =
+       (show-target (resolve (make-index True [ti-here, ti-other, copy]) ti-here id-c)) "unsure"
+   , expect "without the whole project"
+       (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
+   ]
+ #+end_src
++
++* Checking links
++:PROPERTIES:
++:ID:       3b4638e2-6ede-46e7-a2dd-3e146149e807
++:END:
++
++#+name: module:links
++#+header: :tangle src/ldoc/links.cinch
++#+begin_src haskell
++import data/list
++import data/option
++import data/path
++import data/string
++import ldoc/diagnostic
++import ldoc/index
++import ldoc/model
++import ldoc/target
++import ldoc/project
++import ldoc/text
++
++export link-problems, all-marks, FileUse (..), files-of, beside
++
++<<f:all-marks>>
++<<f:flat>>
++<<f:link-problems>>
++<<f:bad-link>>
++<<f:alias-problems>>
++<<f:bad-alias>>
++<<data:FileUse>>
++<<f:files-of>>
++<<f:linked-file>>
++<<f:beside>>
++#+end_src
++
++#+name: f:link-problems
++#+begin_src haskell
++#[diverges]
++link-problems: Index -> Document -> List Diagnostic
++link-problems index d = append-list (alias-problems index d.aliases Nil)
++  (filter-map (bad-link index d) (all-marks d))
++#+end_src
++
++#+name: f:bad-link
++#+begin_src haskell
++bad-link: Index -> Document -> Mark -> Option Diagnostic
++bad-link index d m = case m of
++  LinkTo written at -> case resolve index d written of
++    Broken code message -> Some (problem code at.start at.end message)
++    ToName _ n | is-kind FragmentName n.kind -> Some (problem "wrong-kind" at.start at.end
++      (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
++    _ -> None
++  _ -> None
++#+end_src
++
++A fragment is only shown where it is used. So a link to its name has no place to go to.
++
++** All marks of a document
++:PROPERTIES:
++:ID:       74a182f0-ed70-4af7-a857-fc0f3999e6fd
++:END:
++
++#+name: f:all-marks
++#+begin_src haskell
++all-marks: Document -> List Mark
++all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
++#+end_src
++
++#+name: f:flat
++#+begin_src haskell
++flat: List Mark -> List Mark
++flat marks = concat-map (\m -> case m of
++  Used _ _ given -> Cons m (concat-map (\g -> case g of (_, _, inner) -> flat inner) given)
++  _ -> [m]) marks
++#+end_src
++
++A link in a fragment is checked in the document that holds the fragment, and only there. The
++values of a ~use~ line are markup too, so we look into them as well.
++
++** Aliases
++:PROPERTIES:
++:ID:       0f37a3e9-2bba-485b-b483-acf1cadd6fa1
++:END:
++
++#+name: f:alias-problems
++#+begin_src haskell
++alias-problems: Index -> List Alias -> List String -> List Diagnostic
++alias-problems index aliases seen = case aliases of
++  Nil -> Nil
++  Cons a rest ->
++    let more = alias-problems index rest (Cons a.name seen) in
++    case bad-alias index a seen of
++      Some (code, message) -> Cons (problem code a.at.start a.at.end message) more
++      None -> more
++#+end_src
++
++#+name: f:bad-alias
++#+begin_src haskell
++bad-alias: Index -> Alias -> List String -> Option (String, String)
++bad-alias index a seen =
++  if elem a.name seen
++      then Some ("repeated-alias", string-concat-all ["the alias \"", a.name, "\" is given twice"])
++  else if is-reserved a.name then Some ("bad-alias", "an alias can't look like another kind of target")
++  else case find-id index a.id of
++    Broken code message -> Some (code, message)
++    ToSection _ s | not (s.level == 1) ->
++        Some ("bad-alias", "an alias stands for a document, and this is the ID of a heading")
++    _ -> None
++#+end_src
++
++** Files
++:PROPERTIES:
++:ID:       3edb72af-3d3b-4b8c-bf3a-8d6afd64aeac
++:END:
++
++#+name: data:FileUse
++#+begin_src haskell
++data FileUse = { path: Option String, is-image: Bool, at: Span }
++#+end_src
++
++#+name: f:files-of
++#+begin_src haskell
++files-of: Document -> List FileUse
++files-of d = append-list
++  (map (\i -> case i of
++    (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
++  (filter-map (linked-file d) (all-marks d))
++#+end_src
++
++#+name: f:linked-file
++#+begin_src haskell
++linked-file: Document -> Mark -> Option FileUse
++linked-file d m = case m of
++  LinkTo written at -> case file-target written of
++    Some path -> Some (FileUse { path = beside d.home path, is-image = False, at = at })
++    None -> None
++  _ -> None
++#+end_src
++
++This only collects the files that a document mentions. This module doesn't touch the disk,
++so [[id:9b626b42-5bcb-42ec-88df-e7e5cc795fe0][the main program]] looks if they are there.
++
++#+name: f:beside
++#+begin_src haskell
++beside: String -> String -> Option String
++beside home written =
++  if written == "" || path-is-absolute (path-from-string written) then None
++  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
++#+end_src
++
++*Q14:* The grammar doesn't say where the path of an image or of a ~file:~ link starts. Here
++it starts at the directory of the document, as in HTML and Markdown. The ~file=~ of a chunk
++is different: it starts at the project's directory. If a document moves, its images usually
++move with it, but the program that it describes stays where it is. Should we keep these two
++rules?
++
++If the path leads out of the project, the result is ~None~.
++
++** Tests
++:PROPERTIES:
++:ID:       5812a243-7eab-4020-a40d-1ca853e99944
++:END:
++
++#+name: module:links_test
++#+header: :tangle tests/links_test.cinch
++#+begin_src haskell
++import data/list
++import data/option
++import data/string
++import ldoc/links
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++<<t:links-tests>>
++<<f:link-check>>
++<<t:links>>
++<<t:aliases>>
++<<t:files>>
++#+end_src
++
++#+name: t:links-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-links, t-aliases, t-files])
++#+end_src
++
++#+name: t:links
++#+begin_src haskell
++#[diverges]
++t-links: List Check
++t-links = map link-check
++  [ ("good links", string-concat-all ["\n<# ", id-b, " #> <# https://example.org #>\n"], "")
++  , ("in a list item", "\n  - <# nobody #>\n", "4 unknown-alias")
++  , ("in a caption", "\n.caption\n<# nobody #>\n.end caption\n.table\n.end table\n", "5 unknown-alias")
++  , ("in a table", "\n.table\n| <# nobody #> |\n.end table\n", "5 unknown-alias")
++  , ("in a footnote", "\n.footnote x\n<# nobody #>\n.end footnote\n", "5 unknown-alias")
++  , ("in a term", "\n  - <# nobody x #> :: Text.\n", "4 unknown-alias")
++  , ("in bold text", "\n<##b <# nobody #> ##>\n", "4 unknown-alias")
++  , ("in a fragment", "\n.fragment name=f\n<# nobody #>\n.end fragment\n", "5 unknown-alias")
++  , ("in an argument", "\n.use f a=\"<# nobody #>\"\n", "4 unknown-alias")
++  , ("to a fragment", "\n.fragment name=f\nText.\n.end fragment\n\n<# ::f #>\n", "8 wrong-kind")
++  ]
++#+end_src
++
++#+name: f:link-check
++#+begin_src haskell
++#[diverges]
++link-check: (String, String, String) -> Check
++link-check c = case c of
++  (what, body, want) ->
++    let d = sample "a.ldoc" id-a body
++        other = sample "b.ldoc" id-b (string-concat-all ["\n== Part\n.id ", id-c, "\n"])
++    in expect what (codes d (link-problems (make-index True [d, other]) d)) want
++#+end_src
++
++#+name: t:aliases
++#+begin_src haskell
++#[diverges]
++t-aliases: List Check
++t-aliases = map link-check
++  [ ("a good alias", string-concat-all [".alias b ", id-b, "\n"], "")
++  , ("an alias for nothing", ".alias b 0000000000000000000000\n\n<# b #> <# b::x #>\n", "3 unknown-id")
++  , ("an alias for a heading", string-concat-all [".alias b ", id-c, "\n"], "3 bad-alias")
++  , ("an alias like an ID", string-concat-all [".alias ", id-c, " ", id-b, "\n"], "3 bad-alias")
++  , ("an alias like a scheme", string-concat-all [".alias http:x ", id-b, "\n"], "3 bad-alias")
++  , ("an alias that is given twice",
++      string-concat-all [".alias b ", id-b, "\n.alias b ", id-b, "\n"], "4 repeated-alias")
++  ]
++#+end_src
++
++#+name: t:files
++#+begin_src haskell
++#[diverges]
++t-files: List Check
++t-files =
++  let d = sample "doc/part/a.ldoc" id-a
++        "\n.figure ../b.svg\n<# file:c.txt #> <# file:/etc #> <# file:../../../x #>\n"
++      paths = map (\u -> from-option "outside" u.path) (files-of d)
++  in [expect "files are looked up from the document's directory" (string-join paths " ")
++      "doc/b.svg doc/part/c.txt outside outside"]
++#+end_src
+diff --git a/ldoc-project.org b/ldoc-project.org
+index b2511f5..576e806 100644
+--- a/ldoc-project.org
++++ b/ldoc-project.org
+@@ -15,11 +15,11 @@ import data/result
+ import data/string
+ import effect/file
+ import effect/fs
+ import text/toml
+ 
+-export Project (..), read-settings, find-project, find-documents, normal-path
++export Project (..), read-settings, find-project, find-documents, normal-path, join
+ 
+ <<data:Project>>
+ <<f:settings-file>>
+ <<f:read-settings>>
+ <<f:sources-of>>
+diff --git a/package.toml b/package.toml
+index cad709e..083bf6b 100644
+--- a/package.toml
++++ b/package.toml
+@@ -11,10 +11,11 @@ modules = [
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
++  { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+diff --git a/src/ldoc/links.cinch b/src/ldoc/links.cinch
+new file mode 100644
+index 0000000..4ca98c0
+--- /dev/null
++++ b/src/ldoc/links.cinch
+@@ -0,0 +1,74 @@
++import data/list
++import data/option
++import data/path
++import data/string
++import ldoc/diagnostic
++import ldoc/index
++import ldoc/model
++import ldoc/target
++import ldoc/project
++import ldoc/text
++
++export link-problems, all-marks, FileUse (..), files-of, beside
++
++all-marks: Document -> List Mark
++all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
++
++flat: List Mark -> List Mark
++flat marks = concat-map (\m -> case m of
++  Used _ _ given -> Cons m (concat-map (\g -> case g of (_, _, inner) -> flat inner) given)
++  _ -> [m]) marks
++
++#[diverges]
++link-problems: Index -> Document -> List Diagnostic
++link-problems index d = append-list (alias-problems index d.aliases Nil)
++  (filter-map (bad-link index d) (all-marks d))
++
++bad-link: Index -> Document -> Mark -> Option Diagnostic
++bad-link index d m = case m of
++  LinkTo written at -> case resolve index d written of
++    Broken code message -> Some (problem code at.start at.end message)
++    ToName _ n | is-kind FragmentName n.kind -> Some (problem "wrong-kind" at.start at.end
++      (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
++    _ -> None
++  _ -> None
++
++alias-problems: Index -> List Alias -> List String -> List Diagnostic
++alias-problems index aliases seen = case aliases of
++  Nil -> Nil
++  Cons a rest ->
++    let more = alias-problems index rest (Cons a.name seen) in
++    case bad-alias index a seen of
++      Some (code, message) -> Cons (problem code a.at.start a.at.end message) more
++      None -> more
++
++bad-alias: Index -> Alias -> List String -> Option (String, String)
++bad-alias index a seen =
++  if elem a.name seen
++      then Some ("repeated-alias", string-concat-all ["the alias \"", a.name, "\" is given twice"])
++  else if is-reserved a.name then Some ("bad-alias", "an alias can't look like another kind of target")
++  else case find-id index a.id of
++    Broken code message -> Some (code, message)
++    ToSection _ s | not (s.level == 1) ->
++        Some ("bad-alias", "an alias stands for a document, and this is the ID of a heading")
++    _ -> None
++
++data FileUse = { path: Option String, is-image: Bool, at: Span }
++
++files-of: Document -> List FileUse
++files-of d = append-list
++  (map (\i -> case i of
++    (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
++  (filter-map (linked-file d) (all-marks d))
++
++linked-file: Document -> Mark -> Option FileUse
++linked-file d m = case m of
++  LinkTo written at -> case file-target written of
++    Some path -> Some (FileUse { path = beside d.home path, is-image = False, at = at })
++    None -> None
++  _ -> None
++
++beside: String -> String -> Option String
++beside home written =
++  if written == "" || path-is-absolute (path-from-string written) then None
++  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index 1d6da2e..110f393 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -4,11 +4,11 @@ import data/result
+ import data/string
+ import effect/file
+ import effect/fs
+ import text/toml
+ 
+-export Project (..), read-settings, find-project, find-documents, normal-path
++export Project (..), read-settings, find-project, find-documents, normal-path, join
+ 
+ data Project = { root: String, sources: List String }
+ 
+ settings-file: String
+ settings-file = "ldoc.toml"
+diff --git a/src/main.cinch b/src/main.cinch
+index 04e9cd9..b3d8ca3 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -12,10 +12,11 @@ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/index
+ import ldoc/input
++import ldoc/links
+ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
+@@ -162,42 +163,77 @@ read-choices choices r = case choices of
+     Err _ -> do
+       _ <- unreadable c.source.path
+       read-choices rest (Reading { ..r, unread = Cons c r.unread })
+ 
+ #[diverges]
+-with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
++with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
+ with-index files run = case find-workspace files of
+   Err e -> do
+     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+     2
+   Ok w -> do
+     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+     let index = make-index (is-some w.root && is-empty r.unread) r.documents
+-    ok <- run index r.chosen
++    ok <- run w.root index r.chosen
+     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ 
+ #[diverges]
+ check: Bool -> List String -> [IO] Int
+-check json files = with-index files (\index chosen -> do
++check json files = with-index files (\root index chosen -> do
+   let graph = make-graph index
+-  failed <- check-each json index graph chosen 0
++  failed <- check-each json root index graph chosen 0
+   failed == 0)
+ 
+ #[diverges]
+-check-each: Bool -> Index -> Graph -> List Document -> Nat -> [IO] Nat
+-check-each json index graph ds failed = case ds of
++check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
++check-each json root index graph ds failed = case ds of
+   Nil -> failed
+   Cons d rest -> do
+-    ok <- show-problems say json d.path d.original (problems-in index graph d)
+-    check-each json index graph rest (if ok then failed else failed + 1)
++    files <- if d.usable then missing-files root (files-of d) else Nil
++    let found = append-list files (problems-in index graph d)
++    ok <- show-problems say json d.path d.original found
++    check-each json root index graph rest (if ok then failed else failed + 1)
+ 
+ #[diverges]
+ problems-in: Index -> Graph -> Document -> List Diagnostic
+ problems-in index graph d =
+   if not d.usable then d.problems
+   else concat
+-    [d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d]
++    [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
++    , link-problems index d ]
++
++missing-files: Option String -> List FileUse -> [IO] List Diagnostic
++missing-files root uses = case (root, uses) of
++  (Some top, Cons u rest) -> do
++    more <- missing-files root rest
++    case missing-file top u of
++      Some p -> Cons p more
++      None -> more
++  _ -> Nil
++
++missing-file: String -> FileUse -> [IO] Option Diagnostic
++missing-file root u =
++  let bad = \code message -> Some (problem code u.at.start u.at.end message)
++      outside = bad "bad-path" "this path doesn't lead to a file of the project"
++  in case u.path of
++    None -> outside
++    Some path -> case (fs-canonicalize (path-from-string root)
++        , fs-canonicalize (path-from-string (join root path))) of
++      (Ok top, Ok real) ->
++        let base = path-to-string top
++            file = path-to-string real
++        in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
++          else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
++          else None
++      _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
++
++is-directory: String -> [IO] Bool
++is-directory path = case fs-stat (path-from-string path) of
++  Ok stat -> case file-stat-kind stat of
++    StatDir -> True
++    _ -> False
++  Err _ -> False
+ 
+ #[diverges]
+ format-all: Bool -> List String -> [IO] Int
+ format-all check files = do
+   failed <- each (format-one check) files 0
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 103f4d4..567fdc0 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -91,10 +91,14 @@
+ (defn document [digit body]
+   (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+ 
+ (def good (document 0 "Text.\n"))
+ 
++(defn codes [dir & args]
++  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
++                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
++
+ (write-file "doc/part/good.ldoc" good)
+ (write-file "other/bad.ldoc" "text\n")
+ 
+ (check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+ 
+@@ -112,12 +116,22 @@
+   (check "check with errors" 1 exit)
+   (check "every error is reported, in the order of the files"
+          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+           "doc/z.ldoc:6:1: error[unclosed-element]"]
+          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+-(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
++(write-file "doc/pic.svg" "")
++(write-file "secret" "")
++(fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
++(write-file "doc/z.ldoc"
++            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
++                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
+ (fs/delete (str workspace "/doc/b.ldoc"))
++(check "files that a document mentions"
++       ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
++        "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
++       (codes "."))
++(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+ (check "a warning is shown, but it isn't a failure"
+        [0 true]
+        (let [{:keys [exit out]} (ldoc "check")]
+          [exit (str/starts-with? out "doc/z.ldoc:4:2: warning[unused-chunk]")]))
+ (check "check --json prints one object for each problem" 1
+@@ -125,14 +139,10 @@
+ (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+ (check "check of a file that isn't there"
+        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ 
+-(defn codes [dir & args]
+-  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+-                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
+-
+ (write-file "doc/copy.ldoc" good)
+ (check "a problem with another document is reported in the file that was asked for"
+        ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
+ (check "a file outside of the sources is compared with the project"
+        ["../draft.ldoc:1:1: error[duplicate-id]"]
+diff --git a/tests/links_test.cinch b/tests/links_test.cinch
+new file mode 100644
+index 0000000..ab9f01e
+--- /dev/null
++++ b/tests/links_test.cinch
+@@ -0,0 +1,56 @@
++import data/list
++import data/option
++import data/string
++import ldoc/links
++import ldoc/index
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-links, t-aliases, t-files])
++
++#[diverges]
++link-check: (String, String, String) -> Check
++link-check c = case c of
++  (what, body, want) ->
++    let d = sample "a.ldoc" id-a body
++        other = sample "b.ldoc" id-b (string-concat-all ["\n== Part\n.id ", id-c, "\n"])
++    in expect what (codes d (link-problems (make-index True [d, other]) d)) want
++
++#[diverges]
++t-links: List Check
++t-links = map link-check
++  [ ("good links", string-concat-all ["\n<# ", id-b, " #> <# https://example.org #>\n"], "")
++  , ("in a list item", "\n  - <# nobody #>\n", "4 unknown-alias")
++  , ("in a caption", "\n.caption\n<# nobody #>\n.end caption\n.table\n.end table\n", "5 unknown-alias")
++  , ("in a table", "\n.table\n| <# nobody #> |\n.end table\n", "5 unknown-alias")
++  , ("in a footnote", "\n.footnote x\n<# nobody #>\n.end footnote\n", "5 unknown-alias")
++  , ("in a term", "\n  - <# nobody x #> :: Text.\n", "4 unknown-alias")
++  , ("in bold text", "\n<##b <# nobody #> ##>\n", "4 unknown-alias")
++  , ("in a fragment", "\n.fragment name=f\n<# nobody #>\n.end fragment\n", "5 unknown-alias")
++  , ("in an argument", "\n.use f a=\"<# nobody #>\"\n", "4 unknown-alias")
++  , ("to a fragment", "\n.fragment name=f\nText.\n.end fragment\n\n<# ::f #>\n", "8 wrong-kind")
++  ]
++
++#[diverges]
++t-aliases: List Check
++t-aliases = map link-check
++  [ ("a good alias", string-concat-all [".alias b ", id-b, "\n"], "")
++  , ("an alias for nothing", ".alias b 0000000000000000000000\n\n<# b #> <# b::x #>\n", "3 unknown-id")
++  , ("an alias for a heading", string-concat-all [".alias b ", id-c, "\n"], "3 bad-alias")
++  , ("an alias like an ID", string-concat-all [".alias ", id-c, " ", id-b, "\n"], "3 bad-alias")
++  , ("an alias like a scheme", string-concat-all [".alias http:x ", id-b, "\n"], "3 bad-alias")
++  , ("an alias that is given twice",
++      string-concat-all [".alias b ", id-b, "\n.alias b ", id-b, "\n"], "4 repeated-alias")
++  ]
++
++#[diverges]
++t-files: List Check
++t-files =
++  let d = sample "doc/part/a.ldoc" id-a
++        "\n.figure ../b.svg\n<# file:c.txt #> <# file:/etc #> <# file:../../../x #>\n"
++      paths = map (\u -> from-option "outside" u.path) (files-of d)
++  in [expect "files are looked up from the document's directory" (string-join paths " ")
++      "doc/b.svg doc/part/c.txt outside outside"]
+-- 
+2.56.1
+

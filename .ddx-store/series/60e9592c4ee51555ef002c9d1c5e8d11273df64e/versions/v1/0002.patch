@@ -1,0 +1,190 @@
+From dae7577276e2932f532a3a97b186cb9947a84ea9 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:16:05 +1100
+Subject: [PATCH] parser: read a reference to a name that holds a ">"
+
+The grammar only forbids ">>" in a name, but the parser gave up at the
+first ">". So it took a reference such as
+
+    <<f:href->id>>
+
+for plain code, without a word. Tangling would then have copied it into
+the program as it is. We found this one in Lilac's fe.org, because the new
+check for unused chunks (which comes later in this series) said that
+nothing uses "f:href->id".
+
+Read up to the first ">>" on the line instead. Also say in the grammar that
+a name can't hold "<<", because no reference could ever name it.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ experiments/grammar/check.bb |  2 +-
+ ldoc-grammar.org             | 18 +++++++++++++++++-
+ ldoc-parser.org              | 25 ++++++++++---------------
+ src/ldoc/parser.cinch        | 18 ++++++++----------
+ 4 files changed, 36 insertions(+), 27 deletions(-)
+
+diff --git a/experiments/grammar/check.bb b/experiments/grammar/check.bb
+index 3183647..ce1e505 100755
+--- a/experiments/grammar/check.bb
++++ b/experiments/grammar/check.bb
+@@ -75,11 +75,11 @@
+     {:name nm :known (some? (spec nm)) :arg arg :sets good :label (str/join " " (remove nil? (concat [nm arg] (when-not (= nm "use") good))))}))
+ (defn setting [d k] (some #(second (re-matches (re-pattern (str k "=(.*)")) %)) (:sets d)))
+ (defn raw-line [l refs?]
+   (if-not refs? (str "raw " (q l))
+     (loop [s l parts []]
+-      (if-let [[m pre r lab] (re-find #"^(.*?)(?:<<([^<>]+)>>|\(ref:([^)]+)\))" s)]
++      (if-let [[m pre r lab] (re-find #"^(.*?)(?:<<((?:(?!<<|>>).)+?)>>|\(ref:([^)]+)\))" s)]
+         (recur (subs s (count m)) (cond-> parts (seq pre) (conj (q pre)) r (conj (str "ref " (q r))) lab (conj (str "label " (q lab)))))
+         (str "raw " (str/join " " (cond-> parts (or (seq s) (empty? parts)) (conj (q s)))))))))
+ (defn row [l ln]
+   (if (str/starts-with? l "|-") (node "separator")
+     (loop [s (subs l 1) cells []]
+diff --git a/ldoc-grammar.org b/ldoc-grammar.org
+index d98b2ab..5523d37 100644
+--- a/ldoc-grammar.org
++++ b/ldoc-grammar.org
+@@ -645,10 +645,26 @@ code c
+   raw "x = 1 << 2; // " label "shift"
+ code c refs=off
+   raw "<<header>>"
+ #+end_src
+ 
++The name in a reference ends at the first ~>>~ on the line. A single ~>~ is part of the name, and
++a space next to the brackets means that this is not a reference:
++
++#+name: ex:env-6
++#+header: :noweb off
++#+begin_src txt
++.code c
++<<id->name>>
++x = a << b >> c;
++.end code
++--->
++code c
++  raw ref "id->name"
++  raw "x = a << b >> c;"
++#+end_src
++
+ ** Structural environments
+ 
+ The body of every other environment is ldoc markup. Such environments nest, and
+ each closing line is checked against the environment that was opened last. A
+ closing line that names an outer environment closes everything inside it as well,
+@@ -1101,11 +1117,11 @@ error 1: a backslash must stand in front of a punctuation character (write "\\"
+ Chunks, figures, tables, equations, glossary terms, footnotes, fragments and line
+ labels have names. A name
+ 
+   - holds at least one character, and doesn't start or end with a space,
+ 
+-  - doesn't hold ~::~, ~>>~, braces, or a line break, and
++  - doesn't hold ~::~, ~<<~, ~>>~, braces, or a line break, and
+ 
+   - is compared after Unicode normalization (NFC).
+ 
+ All the names in one document share one namespace.
+ 
+diff --git a/ldoc-parser.org b/ldoc-parser.org
+index 4539dd6..b6826af 100644
+--- a/ldoc-parser.org
++++ b/ldoc-parser.org
+@@ -1407,11 +1407,10 @@ export parse, parse-document, sections
+ <<f:verbatim>>
+ <<f:raw>>
+ <<f:code>>
+ <<f:code-end>>
+ <<f:reference>>
+-<<f:is-name-byte>>
+ <<f:label>>
+ <<f:closes-comment>>
+ #+end_src
+ 
+ #+name: f:parse
+@@ -2384,20 +2383,23 @@ This is the other loop that looks at every byte, next to [[f:plain-end]]. It doe
+ breaks. A reference and a label must each end on the line that they start on, but
+ their own functions see to that.
+ 
+ #+name: f:reference
+ #+begin_src haskell
++#[diverges]
+ reference: Bytes -> I64 -> I64 -> Option I64
+-reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+-  let close = skip-while is-name-byte bs start end in
+-  if start < close && starts-with bs close end (string-to-bytes ">>")
+-    && not (eq-u8 (byte-at bs start) ascii-space)
+-        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+-  else None
++reference bs start end = with (sub = WrappingSubI64) in
++  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
++    Some close | start < close
++        && not (eq-u8 (byte-at bs start) ascii-space)
++        && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
++        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
++    _ -> None
+ #+end_src
+ 
+-The name can't start or end with a space. This is what tells ~<<name>>~ from the shift
++The name ends at the first ~>>~ on the line. It can hold a single ~>~, as in ~f:id->name~. But
++it can't start or end with a space. This is what tells ~<<name>>~ from the shift
+ operators in ~a << b >> c~.
+ 
+ #+name: f:label
+ #+begin_src haskell
+ label: Bytes -> I64 -> I64 -> Option I64
+@@ -2405,17 +2407,10 @@ label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol
+   Some close | start < close
+       && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+   _ -> None
+ #+end_src
+ 
+-#+name: f:is-name-byte
+-#+begin_src haskell
+-is-name-byte: U8 -> Bool
+-is-name-byte b =
+-  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
+-#+end_src
+-
+ #+name: f:closes-comment
+ #+begin_src haskell
+ closes-comment: U8 -> Bool
+ closes-comment b = is-blank-byte b || is-punctuation b
+ #+end_src
+diff --git a/src/ldoc/parser.cinch b/src/ldoc/parser.cinch
+index 497da15..a8f5b11 100644
+--- a/src/ldoc/parser.cinch
++++ b/src/ldoc/parser.cinch
+@@ -673,21 +673,19 @@ code-end bs pos end =
+     let b = bytes-get-u8-at bs pos in
+     if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
+     else code-end bs (wrapping-add-i64 pos 1) end
+   else end
+ 
++#[diverges]
+ reference: Bytes -> I64 -> I64 -> Option I64
+-reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+-  let close = skip-while is-name-byte bs start end in
+-  if start < close && starts-with bs close end (string-to-bytes ">>")
+-    && not (eq-u8 (byte-at bs start) ascii-space)
+-        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+-  else None
+-
+-is-name-byte: U8 -> Bool
+-is-name-byte b =
+-  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
++reference bs start end = with (sub = WrappingSubI64) in
++  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
++    Some close | start < close
++        && not (eq-u8 (byte-at bs start) ascii-space)
++        && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
++        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
++    _ -> None
+ 
+ label: Bytes -> I64 -> I64 -> Option I64
+ label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
+   Some close | start < close
+       && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+-- 
+2.56.1
+

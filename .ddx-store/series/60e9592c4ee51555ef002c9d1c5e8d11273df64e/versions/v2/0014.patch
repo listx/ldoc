@@ -1,0 +1,258 @@
+From 44bd1beb7f1390173ae5a84c6b08e7d9662257b5 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:48:24 +1100
+Subject: [PATCH] convert: leave no errors in Lilac's documents
+
+The new checks found two problems in the converted documents, and both came
+from the converter:
+
+  1) "parse.org" has a literal "<<quux\n>>" in a block that also has
+     references. This is the second case of its kind. Such a text now goes
+     into a small chunk with refs=off, and so does the first one, "<<two>>"
+     in "cli.org".
+
+  2) "index.org" links to a quote by its name. Quotes have no names in
+     ldoc, so the link becomes plain text.
+
+All 31 documents pass `ldoc check` with these changes. compare.bb still
+finds that all code blocks are the same.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ experiments/convert/compare.bb | 10 ++++++--
+ experiments/convert/convert.bb | 40 ++++++++++++++++++++++++++++---
+ ldoc-grammar.org               | 44 +++++++++++++++++++++++++++-------
+ 3 files changed, 81 insertions(+), 13 deletions(-)
+
+diff --git a/experiments/convert/compare.bb b/experiments/convert/compare.bb
+index 2336658..8bdbce1 100644
+--- a/experiments/convert/compare.bb
++++ b/experiments/convert/compare.bb
+@@ -72,10 +72,16 @@
+ ;; ldoc
+ 
+ (defn aliases [text]
+   (into {} (map (comp vec rest) (re-seq #"(?m)^\.alias (\S+) (\S+)$" text))))
+ 
++;; The converter puts a literal "<<x>>" into a small chunk. This puts it back.
++(defn without-literals [text]
++  (let [chunk #"(?m)^\.code txt name=\"(literal \d+)\" refs=off\n(.*)\n\.end code\n\n?"]
++    (reduce (fn [t [_ name literal]] (str/replace t (str "<<" name ">>") literal))
++            (str/replace text chunk "") (re-seq chunk text))))
++
+ (defn ldoc-open [line]
+   (when (str/starts-with? line ".code ")
+     (let [end (or (second (re-find #" end=(\S+)" line)) "code")]
+       #(= (str/trimr %) (str ".end " end)))))
+ 
+@@ -111,11 +117,11 @@
+             (if i (recur (drop i a) (drop j b) found) found)))))
+ 
+ (defn compare-doc [org]
+   (let [path (str/replace (str (fs/relativize org-dir org)) #"\.org$" "")
+         org-text (slurp (str org))
+-        ldoc-text (slurp (str ldoc-dir "/" path ".ldoc"))
++        ldoc-text (without-literals (slurp (str ldoc-dir "/" path ".ldoc")))
+         doc (second (re-find #"(?m)^:ID: +(\S+)" org-text))
+         known (aliases ldoc-text)
+         o (split-blocks org-open (str/split-lines org-text))
+         l (split-blocks ldoc-open (str/split-lines ldoc-text))
+         index? (= "index" (str (fs/file-name path)))
+@@ -123,11 +129,11 @@
+         ;; #+header: :shebang is a first line in ldoc
+         ldoc-blocks (map (fn [org b]
+                            (let [added? (and (str/starts-with? (str (first b)) "#!") (not (str/starts-with? org "#!")))]
+                              (ldoc-code known (if added? (rest b) b))))
+                          (concat org-blocks (repeat "")) (:blocks l))
+-        ;; "@<<" is a literal "<<" in Lilac, and ldoc can't write that yet
++        ;; "@<<" is a literal "<<" in Lilac
+         same? (fn [a b] (or (= a b) (= (str/replace a "@<<" "<<") b)))
+         same (count (filter true? (map same? org-blocks ldoc-blocks)))
+         ow (words (org-prose (:prose o)))
+         lw (words (ldoc-prose known (:prose l)))]
+     {:escaped (count (filter (fn [[a b]] (and (not= a b) (same? a b))) (map vector org-blocks ldoc-blocks)))
+diff --git a/experiments/convert/convert.bb b/experiments/convert/convert.bb
+index 95d2ff5..fa3b4e8 100644
+--- a/experiments/convert/convert.bb
++++ b/experiments/convert/convert.bb
+@@ -100,13 +100,28 @@
+         s (str "[cite:" (str/join ";" (for [{:strs [id locator]} cites]
+                                         (str "@" id (when locator (str " " (str/join " " locator)))))) "]")]
+     (note "a citation became code:" s)
+     [:element (code s)]))
+ 
++(defn named-quote? [{:strs [tag contents]}]
++  (when-let [[oid nm] (and (string? contents) (str/starts-with? contents "id:") (split-target contents))]
++    (some #(and (= "CBlock" (get % "tag"))
++                (= ["quote" nm] (map (get-in % ["contents" "meta"]) ["__block_type" "name"])))
++          (when nm (:cells (docs (get heading-doc oid oid)))))))
++
+ (defn link [{:strs [target name]}]
+-  (if (= "LinkTargetFootnote" (get target "tag"))
++  (cond
++    (= "LinkTargetFootnote" (get target "tag"))
+     [:element (element "fn" (get target "contents"))]
++
++    ;; quotes have no names in ldoc
++    (named-quote? target)
++    (let [text (str/join (map #(get % "body") name))]
++      (note "a link to a quote became text:" text)
++      [:text text])
++
++    :else
+     (let [to (target-of target)
+           text (str/join (map #(get % "body") name))
+           braced (if (re-find #"[ {}]" to) (str "{" to "}") to)
+           repeats? (or (and (not *in-term*) (= text to))
+                        (str/blank? text) (= text (get target "contents"))
+@@ -191,10 +206,22 @@
+   (let [ls (prose-lines (prose caption))]
+     (when (seq ls) (concat [".caption"] ls [".end caption"]))))
+ 
+ (def literal #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>|\(ref:[^)\n]+\)")
+ 
++;; A chunk with references can't hold a literal "<<x>>". So that text goes into a small chunk of
++;; its own, which has refs=off.
++(def literals (atom []))
++
++(defn literal-reference [text]
++  (when-not (some #{text} @literals) (swap! literals conj text))
++  (str "<<literal " (inc (.indexOf @literals text)) ">>"))
++
++(defn literal-chunks [before]
++  (mapcat (fn [n text] ["" (str ".code txt name=\"literal " (inc n) "\" refs=off") text ".end code"])
++          (iterate inc before) (drop before @literals)))
++
+ (defn body-text [tokens refs?]
+   (str/join (for [{:strs [tag contents]} tokens]
+               (case tag
+                 "BTokenString" contents
+                 ;; ldoc adds the blank line between two references on its own
+@@ -211,20 +238,26 @@
+         tokens? (some #(= "BTokenLinkTarget" (get % "tag")) body)
+         off? (boolean (and (not tokens?) (or (= "off" (get meta "noweb")) (= "off" (get meta "line-label"))
+                                              (re-find literal strings))))
+         ;; ldoc has one switch, and refs=off is only needed if the text holds something to switch off
+         off? (and off? (some? (re-find #"<<|\(ref:" strings)))
++        before (count @literals)
++        body (if tokens?
++               (map (fn [t] (if (= "BTokenString" (get t "tag")) (update t "contents" str/replace #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>" literal-reference) t)) body)
++               body)
+         text (body-text body true)
+         text (if-let [s (get meta "shebang")] (str s "\n" text) text)
+         ends (first (remove (fn [e] (some #(= (str/trimr %) (str ".end " (or e "code"))) (str/split-lines text)))
+                             [nil "SAMPLE" "OUTER"]))]
+-    (when (and tokens? (re-find literal strings)) (note "text that looks like a reference or label:" (get meta "name") (re-find literal strings)))
++    (when (and tokens? (re-find #"\(ref:[^)\n]+\)" strings)) (note "text that looks like a label:" (get meta "name")))
++    (when (< before (count @literals)) (note "a literal reference went into a chunk of its own:" (str/join " " (drop before @literals))))
+     (when (= "tangle" (get meta "line-label")) (note "\":line-label tangle\" is lost:" (get meta "name")))
+     (concat [(directive "code" lang (setting "name" (get meta "name")) (setting "file" (get meta "tangle"))
+                         (when (get meta "shebang") "mode=755") (when (get meta "collapsed") "collapsed")
+                         (when (get meta "hidden") "hidden") (when off? "refs=off") (setting "end" ends))
+-             text (str ".end " (or ends "code"))])))
++             text (str ".end " (or ends "code"))]
++            (literal-chunks before))))
+ 
+ (defn index-paths [{:strs [body]}]
+   (concat [".contents"]
+           (for [line (str/split-lines (body-text body false)) :when (seq line)]
+             (if (str/ends-with? line ".org") (str/replace line #"\.org$" ".ldoc") (str line "/")))
+@@ -347,10 +380,11 @@
+                   :else (recur more lists pending later rich (doall (add ls))))))))))
+ 
+ (defn document [doc]
+   (binding [*doc* doc]
+     (reset! used-aliases #{})
++    (reset! literals [])
+     (let [body (doall (convert (:cells doc)))
+           aliases (sort (for [oid @used-aliases] (str ".alias " (:alias (docs oid)) " " (base62 oid))))]
+       (str/replace (str/join "\n" (concat [(str "= " (escape (:title doc))) (str ".id " (base62 (:oid doc)))] aliases [""] body))
+                    #"\n+$" "\n"))))
+ 
+diff --git a/ldoc-grammar.org b/ldoc-grammar.org
+index e777322..ddfba5b 100644
+--- a/ldoc-grammar.org
++++ b/ldoc-grammar.org
+@@ -1198,14 +1198,18 @@ It turned up three cases that we hadn't covered:
+ :PROPERTIES:
+ :ID:       3d7f478b-0ee3-4f9e-94b6-ead45642578d
+ :END:
+ 
+ The real converter is [[file:experiments/convert/convert.bb][convert.bb]]. It reads Lilac's archive, and so it covers everything
+-that Lilac can parse. All 31 of Lilac's documents come out without an error, and
+-~ldoc fmt~ has nothing to change in them, apart from one empty line.
++that Lilac can parse. All 31 of Lilac's documents come out without an error. This includes
++the errors that need the whole project, such as broken links. ~ldoc fmt~ has nothing to
++change in them, apart from one empty line.
+ 
+-[[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1878
++~ldoc check~ does give six warnings about [[id:3dbe4784-597b-4f01-bf8e-0030a6f3e0cf][chunks that nothing uses]]. They are examples that
++don't need their name.
++
++[[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1876
+ code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see
+ [[id:70044517-188f-4714-816c-cbae69d44a59][A literal reference in code]]). The prose has the same words in the same order, apart from ten places. In all
+ ten the converter had to change something:
+ 
+   - The two tables in list items moved below their lists, as above.
+@@ -1215,10 +1219,13 @@ ten the converter had to change something:
+   - The four citations became code, and both bibliographies are left out, because ldoc has no
+     citations yet.
+ 
+   - The header of one table has two line breaks inside of its cells. They became spaces.
+ 
++The link to the Developer Certificate of Origin in ~index.org~ is plain text now. It leads to a
++quote with a name, and quotes have no names in ldoc.
++
+ Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
+ 
+ * Details that came up later
+ :PROPERTIES:
+ :ID:       5370cc40-357d-423d-8491-502c2fd0e768
+@@ -1248,16 +1255,37 @@ directive, where an extra space is an error.
+ :ID:       70044517-188f-4714-816c-cbae69d44a59
+ :END:
+ 
+ In Lilac, ~@<<~ in a block stands for a plain ~<<~. ldoc only has ~refs=off~, which turns off
+ every reference in the chunk. So a chunk can't hold both a reference or a line label, and a
+-text that looks like a reference. This happens once in Lilac's documents. The test
+-~t:cli-tangle~ in ~cli.org~ has line labels, and a string that holds ~@<<two>>~.
++text that looks like a reference. This happens twice in Lilac's documents. In both cases it
++is in a test, inside of a string: ~<<two>>~ in ~cli.org~, and ~<<quux\n>>~ in ~parse.org~.
+ 
+-ldoc has no way to write a single literal ~<<~ for now. We could take over ~@<<~, but
+-then code that holds ~@<<~ itself would be harder to write. The one chunk that needs it can be
+-split in two, so we wait until a second case turns up.
++There is a way to write this without any new syntax. The text goes into a small chunk of its
++own, which has ~refs=off~:
++
++#+name: ex:literal-reference
++#+header: :noweb off
++#+begin_src txt
++.code c
++<<setup>>
++print("<<literal two>>");
++.end code
++
++.code txt name="literal two" refs=off
++<<two>>
++.end code
++--->
++code c
++  raw ref "setup"
++  raw "print(\"" ref "literal two" "\");"
++code txt name="literal two" refs=off
++  raw "<<two>>"
++#+end_src
++
++The converter does this for both cases. We could also have added an escape such as ~@<<~. But
++then code that holds ~@<<~ itself would be harder to write, and the small chunk is enough.
+ 
+ ** Line labels in tangled files
+ 
+ Lilac removes a line label from the tangled file, unless the block has ~:line-label tangle~.
+ Eight blocks in ~build.org~ use it, because a linter complains about the empty comment that
+-- 
+2.56.1
+

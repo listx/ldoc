@@ -1,0 +1,1834 @@
+From d394e66462f43154d6ec9e13d8d9589c89f09ed9 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 14:21:36 +1100
+Subject: [PATCH] model: sort the events of a document into tables
+
+A list of events is all that the formatter needs. But a check such as
+"every reference leads to a chunk" has to look things up, and the events
+are the wrong form for that.
+
+Add the model of a document: its headings, names, chunks, fragments,
+aliases, and everything in it that refers to something else. The commits
+that follow only look at these tables.
+
+This already lets `ldoc check` find a few more mistakes: a name that is
+used twice in a document, a name that breaks the rules of the grammar, and
+a footnote, a term or a line label inside of a fragment.
+
+Also test the parser with short snippets, and with a target that ldoc
+doesn't know. ddx is going to use it like that.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile                |   1 +
+ index.org               |   2 +
+ ldoc-code.org           |  19 +-
+ ldoc-model.org          | 953 ++++++++++++++++++++++++++++++++++++++++
+ ldoc-parser.org         |  39 +-
+ package.toml            |   2 +
+ src/ldoc/model.cinch    | 410 +++++++++++++++++
+ src/main.cinch          |  11 +-
+ tests/model_test.cinch  |  79 ++++
+ tests/parser_test.cinch |  22 +-
+ tests/samples.cinch     |  25 ++
+ 11 files changed, 1542 insertions(+), 21 deletions(-)
+ create mode 100644 ldoc-model.org
+ create mode 100644 src/ldoc/model.cinch
+ create mode 100644 tests/model_test.cinch
+ create mode 100644 tests/samples.cinch
+
+diff --git a/Makefile b/Makefile
+index 54b9d0c..4919d1a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -7,10 +7,11 @@ org_files = \
+ 	ldoc-code.org \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+ 	ldoc-project.org \
++	ldoc-model.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/index.org b/index.org
+index 0abdf90..ba7f1b1 100644
+--- a/index.org
++++ b/index.org
+@@ -14,10 +14,11 @@ ldoc-grammar.org
+ ldoc-code.org
+ ldoc-source.org
+ ldoc-parser.org
+ ldoc-format.org
+ ldoc-project.org
++ldoc-model.org
+ ldoc-random.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+@@ -65,10 +66,11 @@ org_files = \
+ 	ldoc-code.org \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+ 	ldoc-project.org \
++	ldoc-model.org \
+ 	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 996c872..417f6b4 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -53,14 +53,16 @@ modules = [
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
++  { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
++  { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+ ]
+ #+end_src
+ 
+@@ -86,10 +88,11 @@ import effect/process
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/input
++import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
+ import text/string-builder (fd-write-all-span)
+@@ -103,11 +106,10 @@ import text/string-builder (fd-write-all-span)
+ <<f:no-project>>
+ <<f:check-all>>
+ <<f:each>>
+ <<f:check-one>>
+ <<f:unreadable>>
+-<<f:problems-in>>
+ <<f:show-problems>>
+ <<f:format-all>>
+ <<f:format-one>>
+ <<f:read-input>>
+ <<f:read-all>>
+@@ -278,23 +280,16 @@ check-all json files = do
+ #+begin_src haskell
+ #[diverges]
+ check-one: Bool -> String -> [IO] Bool
+ check-one json path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+-  Ok bs -> show-problems say json path bs (problems-in bs)
++  Ok bs ->
++    let d = read-document (Source { path = path, home = path }) bs in
++    show-problems say json path bs d.problems
+ #+end_src
+ 
+-#+name: f:problems-in
+-#+begin_src haskell
+-#[diverges]
+-problems-in: Bytes -> List Diagnostic
+-problems-in bs = case input-problems bs of
+-  Nil -> let log = parse-document bs in log.problems
+-  ps -> ps
+-#+end_src
+-
+-A file that breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]] isn't parsed.
++[[id:16cf492a-1859-4958-a131-a6b2251b5157][The model]] holds the messages of the parser, and those about names.
+ 
+ ** ~ldoc fmt~
+ :PROPERTIES:
+ :ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+ :END:
+diff --git a/ldoc-model.org b/ldoc-model.org
+new file mode 100644
+index 0000000..28f4054
+--- /dev/null
++++ b/ldoc-model.org
+@@ -0,0 +1,953 @@
++:PROPERTIES:
++:ID:       16cf492a-1859-4958-a131-a6b2251b5157
++:END:
++#+title: The model
++
++The parser gives us a long list of events. That is all we need to print a document again,
++but it's hard to ask questions of it, such as "which chunks are there, and what do they
++use?". So this module goes through the events once, and sorts them into tables. We call the
++tables of one document its /model/.
++
++The model never looks at another document. The checks that need more than one document use
++the models of all of them.
++
++#+name: module:model
++#+header: :tangle src/ldoc/model.cinch
++#+begin_src haskell
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/ascii
++import ldoc/diagnostic
++import ldoc/event
++import ldoc/input
++import ldoc/parser
++import ldoc/text
++
++export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Chunk (..), Fragment (..)
++export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
++export all-marks
++
++<<data:Kind>>
++<<f:kind-name>>
++<<f:is-kind>>
++<<data:Named>>
++<<data:Section>>
++<<data:Mark>>
++<<data:Chunk>>
++<<data:Fragment>>
++<<data:Alias>>
++<<data:Source>>
++<<data:Document>>
++<<data:Frame>>
++<<data:Draft>>
++<<f:read-document>>
++<<f:repaired>>
++<<f:in-order>>
++<<f:update>>
++<<f:add-mark>>
++<<f:add-name>>
++<<f:is-fragment>>
++<<f:push>>
++<<f:fill>>
++<<f:word-of>>
++<<f:give-id>>
++<<f:metadata>>
++<<f:digits>>
++<<f:open-node>>
++<<f:open-list>>
++<<f:depth-of>>
++<<f:first-place>>
++<<data:Given>>
++<<f:settings>>
++<<f:given-in>>
++<<f:unescaped>>
++<<f:without-backslashes>>
++<<f:setting-of>>
++<<f:argument-in>>
++<<f:open-environment>>
++<<f:words-in>>
++<<f:split-blanks>>
++<<f:enter>>
++<<f:leave>>
++<<f:close-frame>>
++<<f:sections-of>>
++<<f:find-name>>
++<<f:fragment-named>>
++<<f:name-table>>
++<<f:bad-name>>
++<<f:name-key>>
++<<f:all-marks>>
++<<f:flat>>
++<<f:place-text>>
++#+end_src
++
++* What a document holds
++:PROPERTIES:
++:ID:       85d43545-4ae8-4ee1-925b-7f107ec3ffc9
++:END:
++
++#+name: data:Source
++#+begin_src haskell
++data Source = { path: String, home: String }
++#+end_src
++
++#+name: data:Document
++#+begin_src haskell
++data Document =
++  { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
++  , names: List Named, table: HashMap String Named, chunks: List Chunk
++  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64)
++  , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
++  , contents: List Span, entries: List (String, Span), marks: List Mark
++  , problems: List Diagnostic }
++#+end_src
++
++~path~ is the path that we print in messages, so it's the one that you typed. ~home~ is the
++path seen from the project's directory. It is the same wherever ldoc runs, so we use it to
++tell documents apart, and to look up the files that a document mentions.
++
++~marks~, ~names~ and ~chunks~ are explained below. ~aliases~, ~limits~, ~images~, ~prints~,
++~contents~ and ~entries~ hold what the directives of these names say. ~lists~ has the depth
++of each list. ~problems~ has the messages of the parser, and those that we find here.
++
++** Names
++:PROPERTIES:
++:ID:       b3f7c383-d51c-4b48-98bb-ecfd83dc3a4b
++:END:
++
++#+name: data:Named
++#+begin_src haskell
++data Named = { name: String, kind: Kind, at: Span }
++#+end_src
++
++#+name: data:Kind
++#+begin_src haskell
++data Kind
++  | ChunkName
++  | FigureName
++  | TableName
++  | EquationName
++  | TermEntry
++  | FootnoteName
++  | FragmentName
++  | LineLabel
++#+end_src
++
++#+name: f:kind-name
++#+begin_src haskell
++kind-name: Kind -> String
++kind-name kind = case kind of
++  ChunkName -> "chunk"
++  FigureName -> "figure"
++  TableName -> "table"
++  EquationName -> "equation"
++  TermEntry -> "term"
++  FootnoteName -> "footnote"
++  FragmentName -> "fragment"
++  LineLabel -> "line label"
++#+end_src
++
++#+name: f:is-kind
++#+begin_src haskell
++is-kind: Kind -> Kind -> Bool
++is-kind a b = kind-name a == kind-name b
++#+end_src
++
++All the names of a document share one namespace, whatever they belong to. ~at~ is the place
++where the name is written.
++
++** Marks
++:PROPERTIES:
++:ID:       c751460a-6492-49a5-b218-83da906d923e
++:END:
++
++#+name: data:Mark
++#+begin_src haskell
++data Mark
++  | Titled Section
++  | Counted Kind (Option String) Span
++  | NoteRef String Span
++  | LinkTo String Span
++  | Used String Span (List (String, Span, List Mark))
++  | Hole String Span
++#+end_src
++
++Some things need to stay in the order of the text: headings, whatever gets a number, and
++whatever refers to something else. We call them /marks/. They are the document without its
++prose, so to speak.
++
++~Titled~ is a heading, ~Counted~ is a figure, a table or an equation, and ~LinkTo~ is a link
++with its target as it is written. ~NoteRef~ is a reference to a footnote.
++
++A ~Used~ is a ~use~ line. Each value on such a line is markup, so it has marks of its own. A
++~Hole~ is the place in a fragment where one of these values goes.
++
++#+name: data:Section
++#+begin_src haskell
++data Section = { level: I64, at: Span, id: Option String, title: String }
++#+end_src
++
++#+name: data:Fragment
++#+begin_src haskell
++data Fragment = { at: Span, parameters: List String, marks: List Mark }
++#+end_src
++
++A fragment shows nothing where it stands. So its marks aren't among those of the document.
++Whoever wants them has to go through [[data:Fragment][the fragments]].
++
++** Chunks and aliases
++
++#+name: data:Chunk
++#+begin_src haskell
++data Chunk =
++  { name: Option String, at: Span, language: String, file: Option (String, Span)
++  , refs: List (String, Span) }
++#+end_src
++
++#+name: data:Alias
++#+begin_src haskell
++data Alias = { name: String, id: String, at: Span }
++#+end_src
++
++* Filling the tables
++:PROPERTIES:
++:ID:       b1eaba3f-ac6c-48ac-933d-24cf7c5c9407
++:END:
++
++#+name: f:read-document
++#+begin_src haskell
++#[diverges]
++read-document: Source -> Bytes -> Document
++read-document from bs =
++  let wrong = input-problems bs
++      fixed = case wrong of
++        Nil -> bs
++        _ -> repaired bs
++      log = parse-document fixed
++      other = any (\d -> not (d.code == "missing-id")) log.problems
++      empty = Document
++        { path = from.path, home = from.home, original = bs, source = fixed
++        , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
++        , fragments = Nil, aliases = Nil, limits = Nil, lists = Nil, images = Nil, prints = Nil
++        , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
++      draft = fill fixed (reverse log.events)
++        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, refs = Nil })
++      full = in-order draft.document
++      (table, repeats) = name-table full
++      problems = case wrong of
++        Nil -> concat [log.problems, full.problems, concat-map bad-name full.names, repeats]
++        _ -> wrong
++  in Document { ..full, table = table, problems = problems }
++#+end_src
++
++A file that breaks an [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rule]] is a special
++case. We only report that rule, because anything else could be a consequence of it. But
++other documents may link to this one, and those links are fine. So we still fill the tables,
++from a copy without the Windows line endings and the byte-order mark:
++
++#+name: f:repaired
++#+begin_src haskell
++repaired: Bytes -> Bytes
++repaired bs =
++  let unix = unix-line-endings bs
++      n = bytes-len-i64 unix
++  in if starts-with unix 0 n (bytes-from-u8s [239, 187, 191]) then slice unix (span-of 3 n) else unix
++#+end_src
++
++The two fields ~usable~ and ~broken~ tell the later checks what they can expect. A document
++is ~usable~ if it follows the input rules. It is ~broken~ if there is any mistake in its
++syntax. Then something may be missing from its tables (see
++[[id:5d0b1b0c-7a55-4c5e-9d0e-3b8f5f0f6a12][A mistake is reported once]]). A heading without
++an ID doesn't count, because nothing else gets lost by it.
++
++#+name: data:Draft
++#+begin_src haskell
++data Draft =
++  { document: Document, frames: List Frame, outer: List (List Mark), words: Option (List String)
++  , given: List (String, Span, List Mark), refs: List (String, Span) }
++#+end_src
++
++#+name: data:Frame
++#+begin_src haskell
++data Frame
++  | Plain
++  | InList
++  | InTitle I64 Span
++  | InTerm I64
++  | InChunk Chunk
++  | InFragment Span (List String)
++  | InUse String Span
++  | InArgument String Span
++#+end_src
++
++The ~Draft~ is what we know while we are still reading. The parser tells us that something
++ends, but not what. So ~frames~ holds one entry for everything that is open. The other
++fields collect the parts of something that isn't complete yet:
++
++  - ~words~ is the text of the heading or the glossary term that we are in.
++
++  - ~refs~ has the references of the chunk that we are in.
++
++  - ~given~ has the values of the ~use~ line that we are in.
++
++  - ~outer~ has the marks that we put aside when we entered a fragment or a value. The marks
++    inside go into an empty list first.
++
++#+name: f:fill
++#+begin_src haskell
++#[diverges]
++fill: Bytes -> List Event -> Draft -> Draft
++fill bs es draft = case es of
++  Nil -> draft
++  Cons e rest -> case e of
++    Open Paragraph -> fill bs rest (push Plain draft)
++    Open node -> open-node bs node rest draft
++    Close -> fill bs rest (close-frame draft)
++    Id s -> fill bs rest (give-id (slice-string bs s) draft)
++    Ref s -> fill bs rest (Draft { ..draft, refs = Cons (slice-string bs s, s) draft.refs })
++    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s draft)
++    FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
++    Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
++    Entry s -> fill bs rest (update
++        (\d -> Document { ..d, entries = Cons (slice-string bs s, s) d.entries }) draft)
++    Meta key value -> fill bs rest (update (metadata bs (slice-string bs key) value) draft)
++    _ -> case draft.words of
++      None -> fill bs rest draft
++      Some words -> fill bs rest (Draft { ..draft, words = Some (Cons (word-of bs e) words) })
++#+end_src
++
++Nearly all events are plain text, and we don't need those. The first case is only there
++because paragraphs are so common.
++
++#+name: f:word-of
++#+begin_src haskell
++word-of: Bytes -> Event -> String
++word-of bs e = case e of
++  Text s -> slice-string bs s
++  Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
++  Break -> " "
++  Code s -> slice-string bs s
++  Math s -> slice-string bs s
++  Equation s -> slice-string bs s
++  _ -> ""
++#+end_src
++
++#+name: f:give-id
++#+begin_src haskell
++give-id: String -> Draft -> Draft
++give-id id draft = update (\d -> case d.marks of
++  Cons (Titled s) rest ->
++      Document { ..d, marks = Cons (Titled (Section { ..s, id = Some id })) rest }
++  _ -> d) draft
++#+end_src
++
++#+name: f:push
++#+begin_src haskell
++push: Frame -> Draft -> Draft
++push frame draft = Draft { ..draft, frames = Cons frame draft.frames }
++#+end_src
++
++#+name: f:update
++#+begin_src haskell
++update: (Document -> Document) -> Draft -> Draft
++update f draft = Draft { ..draft, document = f draft.document }
++#+end_src
++
++#+name: f:add-mark
++#+begin_src haskell
++add-mark: Mark -> Draft -> Draft
++add-mark m draft = update (\d -> Document { ..d, marks = Cons m d.marks }) draft
++#+end_src
++
++#+name: f:in-order
++#+begin_src haskell
++in-order: Document -> Document
++in-order d = Document
++  { ..d, names = reverse d.names, chunks = reverse d.chunks, fragments = reverse d.fragments
++  , aliases = reverse d.aliases, lists = reverse d.lists, images = reverse d.images
++  , contents = reverse d.contents, entries = reverse d.entries, marks = reverse d.marks }
++#+end_src
++
++Everything is added to the front of a list, because that is cheap. ~in-order~ turns the
++lists around at the end.
++
++#+name: f:add-name
++#+begin_src haskell
++add-name: Kind -> String -> Span -> Draft -> Draft
++add-name kind name at draft =
++  let named = Named { name = name, kind = kind, at = at }
++      trapped = any is-fragment draft.frames
++      p = problem "bad-fragment" at.start at.end
++          (string-concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
++  in update (\d -> Document { ..d, names = Cons named d.names
++      , problems = if trapped then Cons p d.problems else d.problems }) draft
++#+end_src
++
++#+name: f:is-fragment
++#+begin_src haskell
++is-fragment: Frame -> Bool
++is-fragment frame = case frame of
++  InFragment _ _ -> True
++  _ -> False
++#+end_src
++
++The parser already rejects a ~name=~ inside of a fragment. But a footnote, a glossary term
++and a line label have names too, and using the fragment twice would create them twice.
++
++** What opens
++:PROPERTIES:
++:ID:       84ab6df6-7627-4f5d-8eef-862dd5457cf1
++:END:
++
++#+name: f:open-node
++#+begin_src haskell
++#[diverges]
++open-node: Bytes -> Node -> List Event -> Draft -> Draft
++open-node bs node rest draft = case node of
++  Heading level pos ->
++    let eol = line-end bs pos (bytes-len-i64 bs) in
++    fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
++  TermName ->
++    fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
++  Link target -> fill bs rest (push Plain (add-mark (LinkTo (slice-string bs target) target) draft))
++  Argument name ->
++    fill bs rest (push (InArgument (slice-string bs name) name) (enter draft))
++  UnorderedList -> fill bs rest (open-list rest draft)
++  OrderedList -> fill bs rest (open-list rest draft)
++  Glossary -> fill bs rest (open-list rest draft)
++  Environment name -> case settings bs rest Nil of
++    (given, after) -> fill bs after (open-environment (slice-string bs name) name given draft)
++  _ -> fill bs rest (push Plain draft)
++#+end_src
++
++#+name: f:open-environment
++#+begin_src haskell
++open-environment: String -> Span -> List Given -> Draft -> Draft
++open-environment kind at given draft =
++  let argument = argument-in given
++      named = \k d -> case setting-of "name" given of
++        Some g -> add-name k g.value g.at d
++        None -> d
++      counted = \k d -> add-mark (Counted k (map-option (\g -> g.value) (setting-of "name" given)) at) d
++  in case kind of
++    "code" -> push (InChunk (Chunk
++          { name = map-option (\g -> g.value) (setting-of "name" given), at = at
++          , language = from-option "" (map-option (\g -> g.value) argument)
++          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given), refs = Nil }))
++        (named ChunkName (Draft { ..draft, refs = Nil }))
++    "figure" -> push Plain (counted FigureName (named FigureName (case argument of
++      Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft
++      None -> draft)))
++    "table" -> push Plain (counted TableName (named TableName draft))
++    "math" -> push Plain (case setting-of "name" given of
++      Some _ -> counted EquationName (named EquationName draft)
++      None -> draft)
++    "footnote" -> push Plain (case argument of
++      Some g -> add-name FootnoteName g.value g.at draft
++      None -> draft)
++    "fragment" ->
++      let parameters = case setting-of "params" given of
++            Some g -> words-in g.value
++            None -> Nil
++          where-at = case setting-of "name" given of
++            Some g -> g.at
++            None -> at
++      in push (InFragment where-at parameters) (enter (named FragmentName draft))
++    "use" -> push (case argument of
++      Some g -> InUse g.value g.at
++      None -> Plain) (Draft { ..draft, given = Nil })
++    "contents" -> push Plain (update (\d -> Document { ..d, contents = Cons at d.contents }) draft)
++    "print" -> push Plain (case argument of
++      Some g -> update (\d -> Document { ..d, prints = Cons (g.value, g.at) d.prints }) draft
++      None -> draft)
++    _ -> push Plain draft
++#+end_src
++
++An equation without a name has no number either, so there is nothing to note down.
++
++#+name: f:enter
++#+begin_src haskell
++enter: Draft -> Draft
++enter draft =
++  let inner = update (\d -> Document { ..d, marks = Nil }) draft
++      doc = draft.document
++  in Draft { ..inner, outer = Cons doc.marks draft.outer }
++#+end_src
++
++#+name: f:open-list
++#+begin_src haskell
++open-list: List Event -> Draft -> Draft
++open-list rest draft =
++  let depth = depth-of draft.frames 1
++      at = first-place rest
++      place = span-of at (wrapping-add-i64 at 1)
++  in push InList (update (\d -> Document { ..d, lists = Cons (depth, place) d.lists }) draft)
++#+end_src
++
++#+name: f:depth-of
++#+begin_src haskell
++depth-of: List Frame -> I64 -> I64
++depth-of frames n = case frames of
++  Nil -> n
++  Cons InList rest -> depth-of rest (wrapping-add-i64 n 1)
++  Cons _ rest -> depth-of rest n
++#+end_src
++
++#+name: f:first-place
++#+begin_src haskell
++first-place: List Event -> I64
++first-place es = case es of
++  Nil -> 0
++  Cons e rest -> case e of
++    Text s -> s.start
++    Escaped at -> at
++    Code s -> s.start
++    Math s -> s.start
++    Equation s -> s.start
++    FootnoteRef s -> s.start
++    Parameter s -> s.start
++    Open (Link s) -> s.start
++    _ -> first-place rest
++#+end_src
++
++The event that opens a list has no position. We only need one for the message about a list
++that is too deep, so we take the place of the first text in it.
++
++** What closes
++
++#+name: f:close-frame
++#+begin_src haskell
++close-frame: Draft -> Draft
++close-frame draft = case draft.frames of
++  Nil -> draft
++  Cons frame rest ->
++    let popped = Draft { ..draft, frames = rest }
++        words = string-concat-all (reverse (from-option Nil draft.words))
++        quiet = Draft { ..popped, words = None }
++    in case frame of
++      Plain -> popped
++      InList -> popped
++      InTitle level at -> add-mark
++          (Titled (Section { level = level, at = at, id = None, title = words })) quiet
++      InTerm start -> add-name TermEntry words (span-of start (wrapping-add-i64 start 1)) quiet
++      InChunk chunk -> update (\d -> Document
++          { ..d, chunks = Cons (Chunk { ..chunk, refs = reverse draft.refs }) d.chunks }) popped
++      InFragment at parameters -> case leave popped of
++        (marks, back) -> update (\d -> Document { ..d, fragments =
++            Cons (Fragment { at = at, parameters = parameters, marks = marks }) d.fragments }) back
++      InUse name at -> add-mark (Used name at (reverse draft.given)) popped
++      InArgument name at -> case leave popped of
++        (marks, back) -> Draft { ..back, given = Cons (name, at, marks) back.given }
++#+end_src
++
++#+name: f:leave
++#+begin_src haskell
++leave: Draft -> (List Mark, Draft)
++leave draft =
++  let doc = draft.document in case draft.outer of
++    Nil -> (Nil, draft)
++    Cons marks rest ->
++      let back = update (\d -> Document { ..d, marks = marks }) draft in
++      (reverse doc.marks, Draft { ..back, outer = rest })
++#+end_src
++
++** Settings
++:PROPERTIES:
++:ID:       4ecec087-765d-4680-ba9c-bb63a8fdf55a
++:END:
++
++#+name: data:Given
++#+begin_src haskell
++data Given = { key: String, value: String, at: Span }
++#+end_src
++
++#+name: f:settings
++#+begin_src haskell
++#[diverges]
++settings: Bytes -> List Event -> List Given -> (List Given, List Event)
++settings bs es acc = case es of
++  Cons (Setting s) rest -> settings bs rest (Cons (given-in bs s) acc)
++  _ -> (reverse acc, es)
++#+end_src
++
++#+name: f:given-in
++#+begin_src haskell
++given-in: Bytes -> Span -> Given
++given-in bs s = with (add = WrappingAddI64) in
++  let key-end = skip-while is-name-byte bs s.start s.end
++      has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
++      start = if has-key then key-end + 1 else s.start
++      key = if has-key then slice-string bs (span-of s.start key-end) else ""
++      quoted = eq-u8 (byte-at bs start) ascii-double-quote
++      at = if quoted then span-of (start + 1) (wrapping-sub-i64 s.end 1) else span-of start s.end
++      raw = slice-string bs at
++  in Given { key = key, value = if quoted then unescaped raw else raw, at = at }
++#+end_src
++
++#+name: f:setting-of
++#+begin_src haskell
++setting-of: String -> List Given -> Option Given
++setting-of key given = find (\g -> g.key == key) given
++#+end_src
++
++#+name: f:argument-in
++#+begin_src haskell
++argument-in: List Given -> Option Given
++argument-in given = case given of
++  Cons g _ | g.key == "" -> Some g
++  _ -> None
++#+end_src
++
++The parser gives us each word of a directive line as it is written, such as
++~name="my chunk"~. Here we take it apart. The key of an argument is empty.
++
++#+name: f:unescaped
++#+begin_src haskell
++unescaped: String -> String
++unescaped s = if string-has-substring "\\" s then pack (without-backslashes (unpack s)) else s
++#+end_src
++
++#+name: f:without-backslashes
++#+begin_src haskell
++without-backslashes: List Char -> List Char
++without-backslashes cs = case cs of
++  Cons c rest | char-code c == 92 -> case rest of
++    Cons d more -> Cons d (without-backslashes more)
++    Nil -> Nil
++  Cons c rest -> Cons c (without-backslashes rest)
++  Nil -> Nil
++#+end_src
++
++In a quoted value, a backslash stands in front of a quote or of another backslash.
++
++#+name: f:words-in
++#+begin_src haskell
++words-in: String -> List String
++words-in s = map pack (filter (\w -> not (is-empty w)) (split-blanks (unpack s) Nil))
++#+end_src
++
++#+name: f:split-blanks
++#+begin_src haskell
++split-blanks: List Char -> List Char -> List (List Char)
++split-blanks cs word = case cs of
++  Nil -> [reverse word]
++  Cons c rest ->
++    if char-code c == 32 then Cons (reverse word) (split-blanks rest Nil)
++    else split-blanks rest (Cons c word)
++#+end_src
++
++#+name: f:metadata
++#+begin_src haskell
++metadata: Bytes -> String -> Span -> Document -> Document
++metadata bs key value d = case key of
++  "alias" ->
++    let eol = value.end
++        name-end = skip-while (\b -> not (is-blank-byte b)) bs value.start eol
++        id = skip-while is-blank-byte bs name-end eol
++        alias = Alias { name = slice-string bs (span-of value.start name-end)
++            , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
++    in Document { ..d, aliases = Cons alias d.aliases }
++  "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
++  "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
++  _ -> d
++#+end_src
++
++#+name: f:digits
++#+begin_src haskell
++digits: Bytes -> I64 -> I64 -> I64 -> I64
++digits bs pos end n = with (add = WrappingAddI64) in
++  if end <= pos || 1000000 < n then n
++  else digits bs (pos + 1) end
++    (wrapping-mul-i64 n 10 + (u8-to-i64 (byte-at bs pos) + -48))
++#+end_src
++
++The parser has already checked that a depth is a number. We stop reading it once it's larger
++than any document could need.
++
++* Looking things up
++:PROPERTIES:
++:ID:       fa9305de-8faf-4357-984d-efc2c37b8124
++:END:
++
++#+name: f:name-table
++#+begin_src haskell
++name-table: Document -> (HashMap String Named, List Diagnostic)
++name-table d = foldl (\acc n -> case acc of
++  (table, ps) -> case hash-map-lookup-str n.name table of
++    None -> (hash-map-insert-str n.name n table, ps)
++    Some first -> (table, Cons (problem "duplicate-name" n.at.start n.at.end
++        (string-concat-all
++            ["\"", n.name, "\" is already the name of a ", kind-name first.kind, " in line "
++            , string-from-i64 (line-of d.source first.at.start)])) ps)) (hash-map-empty, Nil) d.names
++#+end_src
++
++If a name is given twice, the first one stays in the table. The message stands at the second
++one, and names the line of the first.
++
++#+name: f:bad-name
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src haskell
++bad-name: Named -> List Diagnostic
++bad-name n =
++  let bad = \why -> [problem "bad-name" n.at.start n.at.end why] in
++  if n.name == "" then bad "a name holds at least one character"
++  else if string-has-prefix " " n.name || string-has-suffix " " n.name
++      then bad "a name can't start or end with a space"
++  else case find (\s -> string-has-substring s n.name) ["::", "<<", ">>", "{", "}"] of
++    Some s -> bad (string-concat-all ["a name can't hold \"", s, "\""])
++    None -> Nil
++#+end_src
++
++These are the rules from [[id:9dfb96d3-2683-40e0-a365-1a89685c3898][the grammar]]. We only
++check them here, because the parser doesn't look into the values of settings.
++
++The grammar says that names are compared after Unicode normalization (NFC), because an
++accented letter can be one character, or a letter followed by an accent. We don't do this
++yet, since Cinch's library has no normalization. For now we compare the bytes. If the two
++spellings meet, the link is reported as broken, so nothing goes wrong without a message.
++
++#+name: f:find-name
++#+begin_src haskell
++find-name: String -> Document -> Option Named
++find-name name d = hash-map-lookup-str name d.table
++#+end_src
++
++#+name: f:sections-of
++#+begin_src haskell
++sections-of: Document -> List Section
++sections-of d = filter-map (\m -> case m of
++  Titled s -> Some s
++  _ -> None) d.marks
++#+end_src
++
++#+name: f:fragment-named
++#+begin_src haskell
++fragment-named: Document -> Named -> Option Fragment
++fragment-named d n = find (\f -> eq-i64 f.at.start n.at.start) d.fragments
++#+end_src
++
++#+name: f:name-key
++#+begin_src haskell
++name-key: Document -> String -> String
++name-key d name = string-concat-all [d.home, "::", name]
++#+end_src
++
++#+name: f:place-text
++#+begin_src haskell
++place-text: Document -> I64 -> String
++place-text d at = string-concat-all [d.path, ":", string-from-i64 (line-of d.source at)]
++#+end_src
++
++#+name: f:all-marks
++#+begin_src haskell
++all-marks: Document -> List Mark
++all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
++#+end_src
++
++#+name: f:flat
++#+begin_src haskell
++flat: List Mark -> List Mark
++flat marks = concat-map (\m -> case m of
++  Used _ _ given -> Cons m (concat-map (\g -> case g of (_, _, inner) -> flat inner) given)
++  _ -> [m]) marks
++#+end_src
++
++This also gives the marks in the fragments, and those in the values of ~use~ lines, which
++are markup too. The checks need all of them. A mark in a fragment belongs to the document
++that holds the fragment, no matter where it is used.
++
++* Tests
++:PROPERTIES:
++:ID:       0cfa521c-b913-4c9a-9aa9-3b8daeb95756
++:END:
++
++The tests of the model and of everything after it need small documents. This module makes
++them. Each document gets a title and an ID, and so the text of a test starts in line 3.
++
++#+name: module:samples
++#+header: :tangle tests/samples.cinch
++#+begin_src haskell
++import data/list
++import data/string
++import ldoc/diagnostic
++import ldoc/model
++import ldoc/text
++
++export sample, id-a, id-b, id-c, codes
++
++<<f:id-a>>
++<<f:id-b>>
++<<f:id-c>>
++<<f:sample>>
++<<f:codes>>
++#+end_src
++
++#+name: f:id-a
++#+begin_src haskell
++id-a: String
++id-a = "3fK9aLm2QxZ8vR1tB7nYc0"
++#+end_src
++
++#+name: f:id-b
++#+begin_src haskell
++id-b: String
++id-b = "7Hq2pXw9LmA4cE6tR0zK1s"
++#+end_src
++
++#+name: f:id-c
++#+begin_src haskell
++id-c: String
++id-c = "0abcdefghijklmnopqrstu"
++#+end_src
++
++#+name: f:sample
++#+begin_src haskell
++#[diverges]
++sample: String -> String -> String -> Document
++sample home id body = read-document (Source { path = home, home = home })
++  (string-to-bytes (string-concat-all ["= T\n.id ", id, "\n", body]))
++#+end_src
++
++#+name: f:codes
++#+begin_src haskell
++codes: Document -> List Diagnostic -> String
++codes d ps = string-join (map (\p ->
++  string-concat-all [string-from-i64 (line-of d.source p.span.start), " ", p.code]) ps) ", "
++#+end_src
++
++~codes~ shows the messages in a short form, such as ~4 bad-name~, with the number of the
++line.
++
++#+name: module:model_test
++#+header: :tangle tests/model_test.cinch
++#+begin_src haskell
++import data/list
++import data/option
++import data/string
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++<<t:model-tests>>
++<<f:names>>
++<<f:names-in>>
++<<t:names>>
++<<f:name-check>>
++<<t:sections>>
++<<t:name-errors>>
++<<f:name-error-check>>
++<<t:settings>>
++<<t:unusable>>
++#+end_src
++
++#+name: t:model-tests
++#+begin_src haskell
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable])
++#+end_src
++
++#+name: t:names
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src haskell
++#[diverges]
++t-names: List Check
++t-names = map name-check
++  [ ("a chunk", "\n.code c name=one\n.end code\n", "chunk one")
++  , ("a line label", "\n.code c\nx(); // (ref:here)\n.end code\n", "line label here")
++  , ("a term with markup", "\n  - `a` \\<# <#b b #> :: Text.\n", "term a <# b")
++  , ("a footnote", "\n.footnote x\nText.\n.end footnote\n", "footnote x")
++  , ("a figure", "\n.figure a.svg name=\"fig:a b\"\n", "figure fig:a b")
++  , ("a table", "\n.table name=t\n| a |\n.end table\n", "table t")
++  , ("an equation", "\n.math name=e\nx\n.end math\n", "equation e")
++  , ("a fragment", "\n.fragment name=f\nText.\n.end fragment\n", "fragment f")
++  , ("things without a name", "\n.code c\n.end code\n.figure a.svg\n.math\nx\n.end math\n", "")
++  ]
++#+end_src
++
++#+name: f:name-check
++#+begin_src haskell
++#[diverges]
++name-check: (String, String, String) -> Check
++name-check c = case c of
++  (what, body, want) -> expect what (names body) want
++#+end_src
++
++#+name: f:names
++#+begin_src haskell
++#[diverges]
++names: String -> String
++names body = string-join
++  (map (\n -> string-concat-all [kind-name n.kind, " ", n.name]) (names-in body)) ", "
++#+end_src
++
++#+name: f:names-in
++#+begin_src haskell
++#[diverges]
++names-in: String -> List Named
++names-in body = let d = sample "a.ldoc" id-a body in d.names
++#+end_src
++
++#+name: t:sections
++#+begin_src haskell
++#[diverges]
++t-sections: List Check
++t-sections =
++  let d = sample "a.ldoc" id-a (string-concat-all ["\n== One <#i two #>\n.id ", id-b, "\n"])
++      show = \s -> string-join [string-from-i64 s.level, from-option "no ID" s.id, s.title] " "
++  in [expect "sections" (string-join (map show (sections-of d)) ", ")
++      (string-concat-all ["1 ", id-a, " T, 2 ", id-b, " One two"])]
++#+end_src
++
++#+name: t:name-errors
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src haskell
++#[diverges]
++t-name-errors: List Check
++t-name-errors = map name-error-check
++  [ ("a name that is used twice", "\n.table name=t\n.end table\n.math name=t\nx\n.end math\n",
++      "6 duplicate-name")
++  , ("a label like a chunk", "\n.code c name=a\nx // (ref:a)\n.end code\n", "5 duplicate-name")
++  , ("an empty name", "\n.table name=\"\"\n.end table\n", "4 bad-name")
++  , ("a space at the end", "\n.table name=\"t \"\n.end table\n", "4 bad-name")
++  , ("two colons", "\n.table name=a::b\n.end table\n", "4 bad-name")
++  , ("a single colon", "\n.table name=a:b\n.end table\n", "")
++  , ("a name in a fragment", "\n.fragment name=f\n.footnote x\nText.\n.end footnote\n.end fragment\n",
++      "5 bad-fragment")
++  ]
++#+end_src
++
++#+name: f:name-error-check
++#+begin_src haskell
++#[diverges]
++name-error-check: (String, String, String) -> Check
++name-error-check c = case c of
++  (what, body, want) -> let d = sample "a.ldoc" id-a body in expect what (codes d d.problems) want
++#+end_src
++
++#+name: t:settings
++#+begin_src haskell
++#[diverges]
++t-settings: List Check
++t-settings =
++  [ expect "a quoted name" (names "\n.table name=\"a \\\"b\\\" \\\\ c\"\n.end table\n")
++      "table a \"b\" \\ c" ]
++#+end_src
++
++#+name: t:unusable
++#+begin_src haskell
++#[diverges]
++t-unusable: List Check
++t-unusable =
++  let d = sample "a.ldoc" id-a "\r\n.table name=t\r\n.end table\r\n" in
++  [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
++  , expect-that "but the names are still known" (is-some (find-name "t" d))
++  ]
++#+end_src
+diff --git a/ldoc-parser.org b/ldoc-parser.org
+index a489b5a..96b0764 100644
+--- a/ldoc-parser.org
++++ b/ldoc-parser.org
+@@ -2496,26 +2496,29 @@ import data/list
+ import data/string
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/parser
+ import ldoc/testing
++import ldoc/text
+ 
+ <<t:parser-tests>>
+ <<ti:title>>
+ <<f:codes>>
+ <<t:documents>>
+ <<t:errors>>
+ <<f:error-check>>
+ <<t:sections>>
+ <<f:starts>>
++<<t:snippets>>
++<<f:targets>>
+ #+end_src
+ 
+ #+name: t:parser-tests
+ #+begin_src haskell
+ #[diverges]
+ main: [IO] Int
+-main = run-checks (concat [t-documents, t-errors, t-sections])
++main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
+ #+end_src
+ 
+ #+name: ti:title
+ #+begin_src haskell
+ ti-title: String
+@@ -2693,5 +2696,39 @@ probably right. This test compares their outlines of those documents.
+ (let [files (map #(str "experiments/grammar/" % ".ldoc") ["fe" "parse-lists" "parse-math"])
+       same (mapv compare-outlines files)]
+   (println (count files) "documents," (count (remove true? same)) "failed")
+   (System/exit (if (every? true? same) 0 1)))
+ #+end_src
++
++** The parser on its own
++:PROPERTIES:
++:ID:       0b1f7b4e-52a3-4e0e-8a53-6a3cf6f6f0a4
++:END:
++
++Other programs can use the parser for ldoc syntax inside of their own text (see
++[[id:b9a4f0f7-64f6-4a0a-9a56-0c3c6c1f7e5d][The parser stays a library]]). So a short piece of text must parse without a title, and a
++target that ldoc itself doesn't know is not the parser's business. These tests use nothing but the parser:
++
++#+name: t:snippets
++#+begin_src haskell
++#[diverges]
++t-snippets: List Check
++t-snippets =
++  [ expect "a target of another program" (targets "See <# patch:3:src/a.c:12 the loop #>.")
++      "patch:3:src/a.c:12"
++  , expect "an unknown name" (targets "  - <# nobody::nothing #>") "nobody::nothing"
++  , expect "markup without a title" (targets ".note\nText.\n.end note") ""
++  ]
++#+end_src
++
++#+name: f:targets
++#+begin_src haskell
++#[diverges]
++targets: String -> String
++targets text =
++  let bs = string-to-bytes text
++      log = parse bs
++      target = \e -> case e of
++        Open (Link s) -> Some (slice-string bs s)
++        _ -> None
++  in string-join (append-list (filter-map target log.events) (map (\p -> p.code) log.problems)) " "
++#+end_src
+diff --git a/package.toml b/package.toml
+index 52ce32e..e05a4d8 100644
+--- a/package.toml
++++ b/package.toml
+@@ -9,12 +9,14 @@ modules = [
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
++  { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
++  { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+ ]
+diff --git a/src/ldoc/model.cinch b/src/ldoc/model.cinch
+new file mode 100644
+index 0000000..5f12292
+--- /dev/null
++++ b/src/ldoc/model.cinch
+@@ -0,0 +1,410 @@
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/ascii
++import ldoc/diagnostic
++import ldoc/event
++import ldoc/input
++import ldoc/parser
++import ldoc/text
++
++export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Chunk (..), Fragment (..)
++export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
++export all-marks
++
++data Kind
++  | ChunkName
++  | FigureName
++  | TableName
++  | EquationName
++  | TermEntry
++  | FootnoteName
++  | FragmentName
++  | LineLabel
++
++kind-name: Kind -> String
++kind-name kind = case kind of
++  ChunkName -> "chunk"
++  FigureName -> "figure"
++  TableName -> "table"
++  EquationName -> "equation"
++  TermEntry -> "term"
++  FootnoteName -> "footnote"
++  FragmentName -> "fragment"
++  LineLabel -> "line label"
++
++is-kind: Kind -> Kind -> Bool
++is-kind a b = kind-name a == kind-name b
++
++data Named = { name: String, kind: Kind, at: Span }
++
++data Section = { level: I64, at: Span, id: Option String, title: String }
++
++data Mark
++  | Titled Section
++  | Counted Kind (Option String) Span
++  | NoteRef String Span
++  | LinkTo String Span
++  | Used String Span (List (String, Span, List Mark))
++  | Hole String Span
++
++data Chunk =
++  { name: Option String, at: Span, language: String, file: Option (String, Span)
++  , refs: List (String, Span) }
++
++data Fragment = { at: Span, parameters: List String, marks: List Mark }
++
++data Alias = { name: String, id: String, at: Span }
++
++data Source = { path: String, home: String }
++
++data Document =
++  { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
++  , names: List Named, table: HashMap String Named, chunks: List Chunk
++  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64)
++  , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
++  , contents: List Span, entries: List (String, Span), marks: List Mark
++  , problems: List Diagnostic }
++
++data Frame
++  | Plain
++  | InList
++  | InTitle I64 Span
++  | InTerm I64
++  | InChunk Chunk
++  | InFragment Span (List String)
++  | InUse String Span
++  | InArgument String Span
++
++data Draft =
++  { document: Document, frames: List Frame, outer: List (List Mark), words: Option (List String)
++  , given: List (String, Span, List Mark), refs: List (String, Span) }
++
++#[diverges]
++read-document: Source -> Bytes -> Document
++read-document from bs =
++  let wrong = input-problems bs
++      fixed = case wrong of
++        Nil -> bs
++        _ -> repaired bs
++      log = parse-document fixed
++      other = any (\d -> not (d.code == "missing-id")) log.problems
++      empty = Document
++        { path = from.path, home = from.home, original = bs, source = fixed
++        , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
++        , fragments = Nil, aliases = Nil, limits = Nil, lists = Nil, images = Nil, prints = Nil
++        , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
++      draft = fill fixed (reverse log.events)
++        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, refs = Nil })
++      full = in-order draft.document
++      (table, repeats) = name-table full
++      problems = case wrong of
++        Nil -> concat [log.problems, full.problems, concat-map bad-name full.names, repeats]
++        _ -> wrong
++  in Document { ..full, table = table, problems = problems }
++
++repaired: Bytes -> Bytes
++repaired bs =
++  let unix = unix-line-endings bs
++      n = bytes-len-i64 unix
++  in if starts-with unix 0 n (bytes-from-u8s [239, 187, 191]) then slice unix (span-of 3 n) else unix
++
++in-order: Document -> Document
++in-order d = Document
++  { ..d, names = reverse d.names, chunks = reverse d.chunks, fragments = reverse d.fragments
++  , aliases = reverse d.aliases, lists = reverse d.lists, images = reverse d.images
++  , contents = reverse d.contents, entries = reverse d.entries, marks = reverse d.marks }
++
++update: (Document -> Document) -> Draft -> Draft
++update f draft = Draft { ..draft, document = f draft.document }
++
++add-mark: Mark -> Draft -> Draft
++add-mark m draft = update (\d -> Document { ..d, marks = Cons m d.marks }) draft
++
++add-name: Kind -> String -> Span -> Draft -> Draft
++add-name kind name at draft =
++  let named = Named { name = name, kind = kind, at = at }
++      trapped = any is-fragment draft.frames
++      p = problem "bad-fragment" at.start at.end
++          (string-concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
++  in update (\d -> Document { ..d, names = Cons named d.names
++      , problems = if trapped then Cons p d.problems else d.problems }) draft
++
++is-fragment: Frame -> Bool
++is-fragment frame = case frame of
++  InFragment _ _ -> True
++  _ -> False
++
++push: Frame -> Draft -> Draft
++push frame draft = Draft { ..draft, frames = Cons frame draft.frames }
++
++#[diverges]
++fill: Bytes -> List Event -> Draft -> Draft
++fill bs es draft = case es of
++  Nil -> draft
++  Cons e rest -> case e of
++    Open Paragraph -> fill bs rest (push Plain draft)
++    Open node -> open-node bs node rest draft
++    Close -> fill bs rest (close-frame draft)
++    Id s -> fill bs rest (give-id (slice-string bs s) draft)
++    Ref s -> fill bs rest (Draft { ..draft, refs = Cons (slice-string bs s, s) draft.refs })
++    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s draft)
++    FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
++    Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
++    Entry s -> fill bs rest (update
++        (\d -> Document { ..d, entries = Cons (slice-string bs s, s) d.entries }) draft)
++    Meta key value -> fill bs rest (update (metadata bs (slice-string bs key) value) draft)
++    _ -> case draft.words of
++      None -> fill bs rest draft
++      Some words -> fill bs rest (Draft { ..draft, words = Some (Cons (word-of bs e) words) })
++
++word-of: Bytes -> Event -> String
++word-of bs e = case e of
++  Text s -> slice-string bs s
++  Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
++  Break -> " "
++  Code s -> slice-string bs s
++  Math s -> slice-string bs s
++  Equation s -> slice-string bs s
++  _ -> ""
++
++give-id: String -> Draft -> Draft
++give-id id draft = update (\d -> case d.marks of
++  Cons (Titled s) rest ->
++      Document { ..d, marks = Cons (Titled (Section { ..s, id = Some id })) rest }
++  _ -> d) draft
++
++metadata: Bytes -> String -> Span -> Document -> Document
++metadata bs key value d = case key of
++  "alias" ->
++    let eol = value.end
++        name-end = skip-while (\b -> not (is-blank-byte b)) bs value.start eol
++        id = skip-while is-blank-byte bs name-end eol
++        alias = Alias { name = slice-string bs (span-of value.start name-end)
++            , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
++    in Document { ..d, aliases = Cons alias d.aliases }
++  "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
++  "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
++  _ -> d
++
++digits: Bytes -> I64 -> I64 -> I64 -> I64
++digits bs pos end n = with (add = WrappingAddI64) in
++  if end <= pos || 1000000 < n then n
++  else digits bs (pos + 1) end
++    (wrapping-mul-i64 n 10 + (u8-to-i64 (byte-at bs pos) + -48))
++
++#[diverges]
++open-node: Bytes -> Node -> List Event -> Draft -> Draft
++open-node bs node rest draft = case node of
++  Heading level pos ->
++    let eol = line-end bs pos (bytes-len-i64 bs) in
++    fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
++  TermName ->
++    fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
++  Link target -> fill bs rest (push Plain (add-mark (LinkTo (slice-string bs target) target) draft))
++  Argument name ->
++    fill bs rest (push (InArgument (slice-string bs name) name) (enter draft))
++  UnorderedList -> fill bs rest (open-list rest draft)
++  OrderedList -> fill bs rest (open-list rest draft)
++  Glossary -> fill bs rest (open-list rest draft)
++  Environment name -> case settings bs rest Nil of
++    (given, after) -> fill bs after (open-environment (slice-string bs name) name given draft)
++  _ -> fill bs rest (push Plain draft)
++
++open-list: List Event -> Draft -> Draft
++open-list rest draft =
++  let depth = depth-of draft.frames 1
++      at = first-place rest
++      place = span-of at (wrapping-add-i64 at 1)
++  in push InList (update (\d -> Document { ..d, lists = Cons (depth, place) d.lists }) draft)
++
++depth-of: List Frame -> I64 -> I64
++depth-of frames n = case frames of
++  Nil -> n
++  Cons InList rest -> depth-of rest (wrapping-add-i64 n 1)
++  Cons _ rest -> depth-of rest n
++
++first-place: List Event -> I64
++first-place es = case es of
++  Nil -> 0
++  Cons e rest -> case e of
++    Text s -> s.start
++    Escaped at -> at
++    Code s -> s.start
++    Math s -> s.start
++    Equation s -> s.start
++    FootnoteRef s -> s.start
++    Parameter s -> s.start
++    Open (Link s) -> s.start
++    _ -> first-place rest
++
++data Given = { key: String, value: String, at: Span }
++
++#[diverges]
++settings: Bytes -> List Event -> List Given -> (List Given, List Event)
++settings bs es acc = case es of
++  Cons (Setting s) rest -> settings bs rest (Cons (given-in bs s) acc)
++  _ -> (reverse acc, es)
++
++given-in: Bytes -> Span -> Given
++given-in bs s = with (add = WrappingAddI64) in
++  let key-end = skip-while is-name-byte bs s.start s.end
++      has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
++      start = if has-key then key-end + 1 else s.start
++      key = if has-key then slice-string bs (span-of s.start key-end) else ""
++      quoted = eq-u8 (byte-at bs start) ascii-double-quote
++      at = if quoted then span-of (start + 1) (wrapping-sub-i64 s.end 1) else span-of start s.end
++      raw = slice-string bs at
++  in Given { key = key, value = if quoted then unescaped raw else raw, at = at }
++
++unescaped: String -> String
++unescaped s = if string-has-substring "\\" s then pack (without-backslashes (unpack s)) else s
++
++without-backslashes: List Char -> List Char
++without-backslashes cs = case cs of
++  Cons c rest | char-code c == 92 -> case rest of
++    Cons d more -> Cons d (without-backslashes more)
++    Nil -> Nil
++  Cons c rest -> Cons c (without-backslashes rest)
++  Nil -> Nil
++
++setting-of: String -> List Given -> Option Given
++setting-of key given = find (\g -> g.key == key) given
++
++argument-in: List Given -> Option Given
++argument-in given = case given of
++  Cons g _ | g.key == "" -> Some g
++  _ -> None
++
++open-environment: String -> Span -> List Given -> Draft -> Draft
++open-environment kind at given draft =
++  let argument = argument-in given
++      named = \k d -> case setting-of "name" given of
++        Some g -> add-name k g.value g.at d
++        None -> d
++      counted = \k d -> add-mark (Counted k (map-option (\g -> g.value) (setting-of "name" given)) at) d
++  in case kind of
++    "code" -> push (InChunk (Chunk
++          { name = map-option (\g -> g.value) (setting-of "name" given), at = at
++          , language = from-option "" (map-option (\g -> g.value) argument)
++          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given), refs = Nil }))
++        (named ChunkName (Draft { ..draft, refs = Nil }))
++    "figure" -> push Plain (counted FigureName (named FigureName (case argument of
++      Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft
++      None -> draft)))
++    "table" -> push Plain (counted TableName (named TableName draft))
++    "math" -> push Plain (case setting-of "name" given of
++      Some _ -> counted EquationName (named EquationName draft)
++      None -> draft)
++    "footnote" -> push Plain (case argument of
++      Some g -> add-name FootnoteName g.value g.at draft
++      None -> draft)
++    "fragment" ->
++      let parameters = case setting-of "params" given of
++            Some g -> words-in g.value
++            None -> Nil
++          where-at = case setting-of "name" given of
++            Some g -> g.at
++            None -> at
++      in push (InFragment where-at parameters) (enter (named FragmentName draft))
++    "use" -> push (case argument of
++      Some g -> InUse g.value g.at
++      None -> Plain) (Draft { ..draft, given = Nil })
++    "contents" -> push Plain (update (\d -> Document { ..d, contents = Cons at d.contents }) draft)
++    "print" -> push Plain (case argument of
++      Some g -> update (\d -> Document { ..d, prints = Cons (g.value, g.at) d.prints }) draft
++      None -> draft)
++    _ -> push Plain draft
++
++words-in: String -> List String
++words-in s = map pack (filter (\w -> not (is-empty w)) (split-blanks (unpack s) Nil))
++
++split-blanks: List Char -> List Char -> List (List Char)
++split-blanks cs word = case cs of
++  Nil -> [reverse word]
++  Cons c rest ->
++    if char-code c == 32 then Cons (reverse word) (split-blanks rest Nil)
++    else split-blanks rest (Cons c word)
++
++enter: Draft -> Draft
++enter draft =
++  let inner = update (\d -> Document { ..d, marks = Nil }) draft
++      doc = draft.document
++  in Draft { ..inner, outer = Cons doc.marks draft.outer }
++
++leave: Draft -> (List Mark, Draft)
++leave draft =
++  let doc = draft.document in case draft.outer of
++    Nil -> (Nil, draft)
++    Cons marks rest ->
++      let back = update (\d -> Document { ..d, marks = marks }) draft in
++      (reverse doc.marks, Draft { ..back, outer = rest })
++
++close-frame: Draft -> Draft
++close-frame draft = case draft.frames of
++  Nil -> draft
++  Cons frame rest ->
++    let popped = Draft { ..draft, frames = rest }
++        words = string-concat-all (reverse (from-option Nil draft.words))
++        quiet = Draft { ..popped, words = None }
++    in case frame of
++      Plain -> popped
++      InList -> popped
++      InTitle level at -> add-mark
++          (Titled (Section { level = level, at = at, id = None, title = words })) quiet
++      InTerm start -> add-name TermEntry words (span-of start (wrapping-add-i64 start 1)) quiet
++      InChunk chunk -> update (\d -> Document
++          { ..d, chunks = Cons (Chunk { ..chunk, refs = reverse draft.refs }) d.chunks }) popped
++      InFragment at parameters -> case leave popped of
++        (marks, back) -> update (\d -> Document { ..d, fragments =
++            Cons (Fragment { at = at, parameters = parameters, marks = marks }) d.fragments }) back
++      InUse name at -> add-mark (Used name at (reverse draft.given)) popped
++      InArgument name at -> case leave popped of
++        (marks, back) -> Draft { ..back, given = Cons (name, at, marks) back.given }
++
++sections-of: Document -> List Section
++sections-of d = filter-map (\m -> case m of
++  Titled s -> Some s
++  _ -> None) d.marks
++
++find-name: String -> Document -> Option Named
++find-name name d = hash-map-lookup-str name d.table
++
++fragment-named: Document -> Named -> Option Fragment
++fragment-named d n = find (\f -> eq-i64 f.at.start n.at.start) d.fragments
++
++name-table: Document -> (HashMap String Named, List Diagnostic)
++name-table d = foldl (\acc n -> case acc of
++  (table, ps) -> case hash-map-lookup-str n.name table of
++    None -> (hash-map-insert-str n.name n table, ps)
++    Some first -> (table, Cons (problem "duplicate-name" n.at.start n.at.end
++        (string-concat-all
++            ["\"", n.name, "\" is already the name of a ", kind-name first.kind, " in line "
++            , string-from-i64 (line-of d.source first.at.start)])) ps)) (hash-map-empty, Nil) d.names
++
++bad-name: Named -> List Diagnostic
++bad-name n =
++  let bad = \why -> [problem "bad-name" n.at.start n.at.end why] in
++  if n.name == "" then bad "a name holds at least one character"
++  else if string-has-prefix " " n.name || string-has-suffix " " n.name
++      then bad "a name can't start or end with a space"
++  else case find (\s -> string-has-substring s n.name) ["::", "<<", ">>", "{", "}"] of
++    Some s -> bad (string-concat-all ["a name can't hold \"", s, "\""])
++    None -> Nil
++
++name-key: Document -> String -> String
++name-key d name = string-concat-all [d.home, "::", name]
++
++all-marks: Document -> List Mark
++all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
++
++flat: List Mark -> List Mark
++flat marks = concat-map (\m -> case m of
++  Used _ _ given -> Cons m (concat-map (\g -> case g of (_, _, inner) -> flat inner) given)
++  _ -> [m]) marks
++
++place-text: Document -> I64 -> String
++place-text d at = string-concat-all [d.path, ":", string-from-i64 (line-of d.source at)]
+diff --git a/src/main.cinch b/src/main.cinch
+index 2287bc8..c98cade 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -10,10 +10,11 @@ import effect/process
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/format
+ import ldoc/id
+ import ldoc/input
++import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
+ import text/string-builder (fd-write-all-span)
+@@ -85,23 +86,19 @@ each f files failed = case files of
+ 
+ #[diverges]
+ check-one: Bool -> String -> [IO] Bool
+ check-one json path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+-  Ok bs -> show-problems say json path bs (problems-in bs)
++  Ok bs ->
++    let d = read-document (Source { path = path, home = path }) bs in
++    show-problems say json path bs d.problems
+ 
+ unreadable: String -> [IO] Bool
+ unreadable path = do
+   _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   False
+ 
+-#[diverges]
+-problems-in: Bytes -> List Diagnostic
+-problems-in bs = case input-problems bs of
+-  Nil -> let log = parse-document bs in log.problems
+-  ps -> ps
+-
+ #[diverges]
+ show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+ show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+diff --git a/tests/model_test.cinch b/tests/model_test.cinch
+new file mode 100644
+index 0000000..66925e4
+--- /dev/null
++++ b/tests/model_test.cinch
+@@ -0,0 +1,79 @@
++import data/list
++import data/option
++import data/string
++import ldoc/model
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable])
++
++#[diverges]
++names: String -> String
++names body = string-join
++  (map (\n -> string-concat-all [kind-name n.kind, " ", n.name]) (names-in body)) ", "
++
++#[diverges]
++names-in: String -> List Named
++names-in body = let d = sample "a.ldoc" id-a body in d.names
++
++#[diverges]
++t-names: List Check
++t-names = map name-check
++  [ ("a chunk", "\n.code c name=one\n.end code\n", "chunk one")
++  , ("a line label", "\n.code c\nx(); // (ref:here)\n.end code\n", "line label here")
++  , ("a term with markup", "\n  - `a` \\<# <#b b #> :: Text.\n", "term a <# b")
++  , ("a footnote", "\n.footnote x\nText.\n.end footnote\n", "footnote x")
++  , ("a figure", "\n.figure a.svg name=\"fig:a b\"\n", "figure fig:a b")
++  , ("a table", "\n.table name=t\n| a |\n.end table\n", "table t")
++  , ("an equation", "\n.math name=e\nx\n.end math\n", "equation e")
++  , ("a fragment", "\n.fragment name=f\nText.\n.end fragment\n", "fragment f")
++  , ("things without a name", "\n.code c\n.end code\n.figure a.svg\n.math\nx\n.end math\n", "")
++  ]
++
++#[diverges]
++name-check: (String, String, String) -> Check
++name-check c = case c of
++  (what, body, want) -> expect what (names body) want
++
++#[diverges]
++t-sections: List Check
++t-sections =
++  let d = sample "a.ldoc" id-a (string-concat-all ["\n== One <#i two #>\n.id ", id-b, "\n"])
++      show = \s -> string-join [string-from-i64 s.level, from-option "no ID" s.id, s.title] " "
++  in [expect "sections" (string-join (map show (sections-of d)) ", ")
++      (string-concat-all ["1 ", id-a, " T, 2 ", id-b, " One two"])]
++
++#[diverges]
++t-name-errors: List Check
++t-name-errors = map name-error-check
++  [ ("a name that is used twice", "\n.table name=t\n.end table\n.math name=t\nx\n.end math\n",
++      "6 duplicate-name")
++  , ("a label like a chunk", "\n.code c name=a\nx // (ref:a)\n.end code\n", "5 duplicate-name")
++  , ("an empty name", "\n.table name=\"\"\n.end table\n", "4 bad-name")
++  , ("a space at the end", "\n.table name=\"t \"\n.end table\n", "4 bad-name")
++  , ("two colons", "\n.table name=a::b\n.end table\n", "4 bad-name")
++  , ("a single colon", "\n.table name=a:b\n.end table\n", "")
++  , ("a name in a fragment", "\n.fragment name=f\n.footnote x\nText.\n.end footnote\n.end fragment\n",
++      "5 bad-fragment")
++  ]
++
++#[diverges]
++name-error-check: (String, String, String) -> Check
++name-error-check c = case c of
++  (what, body, want) -> let d = sample "a.ldoc" id-a body in expect what (codes d d.problems) want
++
++#[diverges]
++t-settings: List Check
++t-settings =
++  [ expect "a quoted name" (names "\n.table name=\"a \\\"b\\\" \\\\ c\"\n.end table\n")
++      "table a \"b\" \\ c" ]
++
++#[diverges]
++t-unusable: List Check
++t-unusable =
++  let d = sample "a.ldoc" id-a "\r\n.table name=t\r\n.end table\r\n" in
++  [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
++  , expect-that "but the names are still known" (is-some (find-name "t" d))
++  ]
+diff --git a/tests/parser_test.cinch b/tests/parser_test.cinch
+index f5f5de2..3bd043f 100644
+--- a/tests/parser_test.cinch
++++ b/tests/parser_test.cinch
+@@ -2,14 +2,15 @@ import data/list
+ import data/string
+ import ldoc/diagnostic
+ import ldoc/event
+ import ldoc/parser
+ import ldoc/testing
++import ldoc/text
+ 
+ #[diverges]
+ main: [IO] Int
+-main = run-checks (concat [t-documents, t-errors, t-sections])
++main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
+ 
+ ti-title: String
+ ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
+ 
+ #[diverges]
+@@ -61,5 +62,24 @@ t-sections =
+   ]
+ 
+ #[diverges]
+ starts: String -> String
+ starts text = string-join (map string-from-i64 (sections (string-to-bytes text))) " "
++
++#[diverges]
++t-snippets: List Check
++t-snippets =
++  [ expect "a target of another program" (targets "See <# patch:3:src/a.c:12 the loop #>.")
++      "patch:3:src/a.c:12"
++  , expect "an unknown name" (targets "  - <# nobody::nothing #>") "nobody::nothing"
++  , expect "markup without a title" (targets ".note\nText.\n.end note") ""
++  ]
++
++#[diverges]
++targets: String -> String
++targets text =
++  let bs = string-to-bytes text
++      log = parse bs
++      target = \e -> case e of
++        Open (Link s) -> Some (slice-string bs s)
++        _ -> None
++  in string-join (append-list (filter-map target log.events) (map (\p -> p.code) log.problems)) " "
+diff --git a/tests/samples.cinch b/tests/samples.cinch
+new file mode 100644
+index 0000000..ee8992c
+--- /dev/null
++++ b/tests/samples.cinch
+@@ -0,0 +1,25 @@
++import data/list
++import data/string
++import ldoc/diagnostic
++import ldoc/model
++import ldoc/text
++
++export sample, id-a, id-b, id-c, codes
++
++id-a: String
++id-a = "3fK9aLm2QxZ8vR1tB7nYc0"
++
++id-b: String
++id-b = "7Hq2pXw9LmA4cE6tR0zK1s"
++
++id-c: String
++id-c = "0abcdefghijklmnopqrstu"
++
++#[diverges]
++sample: String -> String -> String -> Document
++sample home id body = read-document (Source { path = home, home = home })
++  (string-to-bytes (string-concat-all ["= T\n.id ", id, "\n", body]))
++
++codes: Document -> List Diagnostic -> String
++codes d ps = string-join (map (\p ->
++  string-concat-all [string-from-i64 (line-of d.source p.span.start), " ", p.code]) ps) ", "
+-- 
+2.56.1
+
