@@ -30,12 +30,13 @@ import ldoc/project
 import ldoc/target
 import ldoc/text
 
-export Site (..), make-site, Page (..), make-page
+export Site (..), make-site, shown-documents, Page (..), make-page
 export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
 
 <<data:Site>>
 <<data:Caller>>
 <<f:make-site>>
+<<f:shown-documents>>
 <<f:add-numbers>>
 <<f:add-labels>>
 <<f:labels-in>>
@@ -47,6 +48,7 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 <<f:outside-address>>
 <<f:commit-address>>
 <<f:section-address>>
+<<f:place-on>>
 <<f:name-address>>
 <<f:label-text>>
 <<f:number-of>>
@@ -91,7 +93,7 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 
 .code cinch name=data:Site
 data Site =
-  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+  { settings: Settings, published: Bool, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
@@ -100,23 +102,36 @@ data Site =
 
 .code cinch name=f:make-site
 #[diverges]
-make-site: Settings -> Index -> HashMap String Bool -> Site
-make-site settings index files =
+make-site: Bool -> Settings -> Index -> HashMap String Bool -> Site
+make-site published settings index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
-      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+      shown = shown-documents published index
+      is-shown = \d -> not (published && d.is-draft)
+      with-children = map (\d -> (d, filter is-shown (children-of index d))) (filter (\d -> not (is-empty d.entries)) shown)
   in Site
-    { settings = settings, index = index, files = files
+    { settings = settings, published = published, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
     , things = foldl add-numbers hash-map-empty numbered
     , labels = foldl add-labels hash-map-empty index.documents
-    , links = backlinks index numbered
-    , callers = foldl (add-callers index) hash-map-empty index.documents
+    , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
+    , callers = foldl (add-callers index) hash-map-empty shown
     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
     , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
     , parents = foldl add-parents hash-map-empty with-children
-    , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+    , glossary = if wants-all then concat-map terms-in shown else Nil }
+.end code
+
+A document can say that it is a draft.
+The published site leaves out its page, and everything that would lead there: its place in the menu, its links to other pages, and its glossary terms.
+But we still need its titles and numbers, because another document may link to it.
+Such a link is only text then.
+
+.code cinch name=f:shown-documents
+shown-documents: Bool -> Index -> List Document
+shown-documents published index =
+  if published then filter (\d -> not d.is-draft) index.documents else index.documents
 .end code
 
 `files` has the files that the documents link to.
@@ -167,7 +182,7 @@ If `href` is empty, there is nothing to link to, and only the text is shown.
 address-of: Site -> String -> Document -> String -> Address
 address-of site path d written = case resolve site.index d written of
   Outside -> outside-address site path d written
-  ToSection e s -> section-address path e s
+  ToSection e s -> section-address site path e s
   ToName e n -> name-address site path d e n
   _ -> Address { shown = written, is-code = True, href = "", outside = False }
 .end code
@@ -207,11 +222,19 @@ A link to a commit needs the <# ldoc-project setting #> `commits`.
 Without it, the link is only text, too.
 
 .code cinch name=f:section-address
-section-address: String -> Document -> Section -> Address
-section-address path d s = Address
+section-address: Site -> String -> Document -> Section -> Address
+section-address site path d s = Address
   { shown = s.title, is-code = False, outside = False
-  , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
+  , href = place-on site path d (section-anchor s) }
 .end code
+
+.code cinch name=f:place-on
+place-on: Site -> String -> Document -> String -> String
+place-on site path d anchor =
+  if site.published && d.is-draft then "" else with-anchor (relative path (page-path d.home)) anchor
+.end code
+
+The page of a draft isn't on the published site, so there is no address to give.
 
 .code cinch name=f:with-anchor
 with-anchor: String -> String -> String
@@ -233,7 +256,7 @@ name-address site path from d n =
         LineLabel -> (label-text site from d n.name, True)
         _ -> (n.name, False)
   in Address { shown = shown, is-code = is-code, outside = False
-      , href = with-anchor (relative path (page-path d.home)) (name-anchor n.kind number n.name) }
+      , href = place-on site path d (name-anchor n.kind number n.name) }
 .end code
 
 .code cinch name=f:number-of
@@ -545,7 +568,7 @@ Each of its places has what the link leads to, and where the link stands.
 #[diverges]
 backlink-groups: Site -> String -> Document -> List Below
 backlink-groups site path d =
-  let of-section = \s -> map (\b -> (section-address path d s, b))
+  let of-section = \s -> map (\b -> (section-address site path d s, b))
           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
       of-name = \n -> map (\b -> (name-address site path d d n, b))
           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
@@ -731,7 +754,7 @@ ti-site =
 .code cinch name=f:page-of
 #[diverges]
 page-of: String -> Option Page
-page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
+page-of home = map-option (make-page (make-site False defaults (make-index True ti-site) hash-map-empty))
   (find (\d -> d.home == home) ti-site)
 .end code
 

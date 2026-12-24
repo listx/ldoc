@@ -85,6 +85,29 @@ The note.
 (check "weaving again changes nothing" {:exit 0 :out "" :err ""}
        (select-keys (weave) [:exit :out :err]))
 
+(let [page #(str workspace "/out/doc/" %)
+      draft-id "7Hq2pXw9LmA4cE6tR0zK1s"
+      guide (slurp (str workspace "/doc/guide.ldoc"))
+      start (slurp (str workspace "/index.ldoc"))]
+  (write-file "doc/plans.txt" "secret")
+  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
+                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
+  (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
+  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
+  (check "a draft is on the site" [0 true true]
+         [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
+          (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])
+  (check "but not if it is published" [0 false false]
+         [(:exit (weave "--publish")) (fs/exists? (page "draft.html")) (fs/exists? (page "plans.txt"))])
+  (check "and nothing leads to it" ["" ""]
+         (for [name ["guide.html" "../index.html"]]
+           (str/join " " (re-seq #"draft\.html|Not ready" (slurp (page name))))))
+  (check "but the text of the link is still there" true (str/includes? (slurp (page "guide.html")) "the draft</span>"))
+  (fs/delete (str workspace "/doc/draft.ldoc"))
+  (write-file "doc/guide.ldoc" guide)
+  (write-file "index.ldoc" start)
+  (check "without it, the site is as before" 0 (:exit (weave))))
+
 (write-file "out/index.html" "mine")
 (let [{:keys [exit out err]} (weave)]
   (check "a page that somebody changed is left alone" [1 "" "mine"]

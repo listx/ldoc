@@ -68,14 +68,14 @@ main = case process-args of
     Cons "outline" files -> outlines files
     Cons "serve" rest -> serve rest
     Cons "tangle" rest -> with-flag "--force" rest tangle
-    Cons "weave" rest -> with-flag "--force" rest weave
+    Cons "weave" rest -> weave rest
     Cons "where" rest -> where-is rest
     _ -> do
       _ <- warn usage
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -744,19 +744,26 @@ outlines files = case files of
       outlines rest
 
 #[diverges]
-weave: Bool -> List String -> [IO] Int
-weave force files = case files of
+weave: List String -> [IO] Int
+weave args =
+  let published = elem "--publish" args
+      others = filter (\a -> not (a == "--publish")) args
+  in with-flag "--force" others (weave-all published)
+
+#[diverges]
+weave-all: Bool -> Bool -> List String -> [IO] Int
+weave-all published force files = case files of
   Nil -> with-world Nil (\w -> case w.project of
-    Some p -> weave-project force p w
+    Some p -> weave-project published force p w
     None -> False)
   _ -> do
     _ <- warn "ldoc: weaving always works on the whole project\n"
     2
 
 #[diverges]
-weave-project: Bool -> Project -> World -> [IO] Bool
-weave-project force project w = do
-  made <- make-files project w
+weave-project: Bool -> Bool -> Project -> World -> [IO] Bool
+weave-project published force project w = do
+  made <- make-files published project w
   case made of
     Err e -> do
       _ <- warn e
@@ -766,8 +773,8 @@ weave-project force project w = do
       report-stored "weave" project.root stored
 
 #[diverges]
-make-files: Project -> World -> [IO] Result String (List Wanted)
-make-files project w = do
+make-files: Bool -> Project -> World -> [IO] Result String (List Wanted)
+make-files published project w = do
   let index = w.index
   p <- planned w
   found <- all-problems (Some project.root) w p index.documents
@@ -775,12 +782,12 @@ make-files project w = do
   if not (errors == "") then Err errors
     else if not index.whole then Err "ldoc: without these files, there is no site\n"
     else do
-      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
+      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files published index) Nil)
       case linked of
         Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
         Ok contents -> do
           files <- timed w.passes "pages" (\u ->
-            site-files (is-alone w.passes "pages") project.settings index contents)
+            site-files (is-alone w.passes "pages") published project.settings index contents)
           case clash-in files of
             Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
             None -> Ok files
@@ -904,12 +911,12 @@ rebuild: Server -> [IO] Server
 rebuild server = do
   opened <- open-world Nil
   let linked = case opened of
-        Ok w -> linked-files w.index
+        Ok w -> linked-files False w.index
         Err _ -> server.linked
   made <- case opened of
     Err e -> Err e
     Ok w -> case w.project of
-      Some project -> make-files project w
+      Some project -> make-files False project w
       None -> Err no-project
   stored <- case made of
     Err e -> Err e

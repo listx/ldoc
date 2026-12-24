@@ -19,24 +19,25 @@ import ldoc/theme
 export site-files, linked-files, clash-in
 
 #[diverges]
-site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
-site-files alone settings index linked =
+site-files: Bool -> Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+site-files alone published settings index linked =
   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
-      site = make-site settings index present
+      site = make-site published settings index present
       css = string-to-bytes stylesheet
       style = style-path css
       file = \path bs -> wanted (join settings.site path) None bs
       page = \d -> file (page-path d.home) (layout style (make-page site d))
-      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
+      shown = shown-documents published index
+      pages = if alone then map page shown else parMap (\d -> page d) shown
   in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
 
 style-path: Bytes -> String
 style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
 
 #[diverges]
-linked-files: Index -> List String
-linked-files index =
-  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
+linked-files: Bool -> Index -> List String
+linked-files published index =
+  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) (shown-documents published index)
       distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
   in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
 
