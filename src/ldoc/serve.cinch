@@ -1,0 +1,131 @@
+import data/bytes
+import data/bytes/build (bytes-concat)
+import data/bytes/utf8 (utf8-valid)
+import data/hash-map
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/text
+import text/http
+import text/json (print-json)
+
+export Status (..), next-status, Reply (..), reply-to, send-file, send-reply
+
+data Status = { number: I64, problem: String, files: HashMap String I64 }
+
+next-status: Status -> List String -> List String -> String -> Status
+next-status old files written problem =
+  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map-empty files }
+  else
+    let number = wrapping-add-i64 old.number 1
+        kept = foldl (keep old) hash-map-empty files
+    in Status { number = number, problem = problem
+        , files = foldl (\m path -> hash-map-insert-str path number m) kept written }
+
+keep: Status -> HashMap String I64 -> String -> HashMap String I64
+keep old m path = hash-map-insert-str path (from-option old.number (hash-map-lookup-str path old.files)) m
+
+data Reply
+  | Changes String
+  | SendFile String
+  | Moved String
+  | Missing
+  | Refused Nat String
+
+reply-to: Status -> HttpWireRequest -> Reply
+reply-to status r =
+  if not (is-local (req-host r)) then Refused 403 "this server only answers to localhost"
+  else if not (req-method r == "GET" || req-method r == "HEAD") then Refused 405 "this server only knows GET and HEAD"
+  else if req-path r == "/.ldoc/changes" then Changes (changes status
+    (from-option "" (req-query-param r "page"))
+    (from-option 0 (read-number (from-option "" (req-query-param r "after")))))
+  else find-file status (req-path r)
+
+is-local: String -> Bool
+is-local host =
+  any (\name -> host == name || string-has-prefix (string-concat name ":") host) ["localhost", "127.0.0.1"]
+
+find-file: Status -> String -> Reply
+find-file status path =
+  let name = string-slice path 1 (string-length path)
+      has = \file -> is-some (hash-map-lookup-str file status.files)
+      page = string-concat name "index.html"
+  in if (name == "" || string-has-suffix "/" name) && has page then SendFile page
+    else if has name then SendFile name
+    else if has (string-concat name "/index.html") then Moved (string-concat path "/")
+    else Missing
+
+changes: Status -> String -> I64 -> String
+changes status page after =
+  let path = case find-file status page of
+        SendFile file -> file
+        _ -> ""
+      reload = case hash-map-lookup-str path status.files of
+        Some n -> after < n
+        None -> False
+  in print-json (JObj "number" (JNum (int-from-i64 status.number))
+    (JObj "reload" (JBool reload) (JObj "problem" (JStr status.problem) JObjEnd)))
+
+send-reply: Status -> Reply -> HttpWireResponse
+send-reply status reply = case reply of
+  Changes text -> send 200 "application/json" (string-to-bytes text)
+  Moved path -> http-response-redirect 302 path
+  Refused code message -> http-response-error code message
+  _ -> send-page status 404 (string-to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
+
+send-page: Status -> Nat -> Bytes -> HttpWireResponse
+send-page status code bs = send code "text/html; charset=utf-8" (bytes-concat [bs, string-to-bytes (with-script status)])
+
+send-file: Status -> String -> Bytes -> HttpWireResponse
+send-file status path bs =
+  if string-has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
+
+send: Nat -> String -> Bytes -> HttpWireResponse
+send code kind bs = resp-with-header (resp-with-header (http-response-bytes code kind bs)
+  "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
+
+with-script: Status -> String
+with-script status = string-concat-all
+  ["<script>\nlet seen = ", string-from-i64 status.number, ";\n", script, "</script>\n"]
+
+type-of: String -> Bytes -> String
+type-of path bs =
+  let known = find (\p -> case p of (ending, _) -> string-has-suffix ending path)
+        [ (".css", "text/css; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png")
+        , (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")
+        , (".avif", "image/avif"), (".pdf", "application/pdf") ]
+  in case known of
+    Some (_, kind) -> kind
+    None -> if utf8-valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
+
+script: String
+script = <<~'JS'
+function show(problem) {
+  let box = document.getElementById("ldoc-problem");
+  if (!box) {
+    box = document.createElement("pre");
+    box.id = "ldoc-problem";
+    box.style.cssText = "position: fixed; inset: auto 0 0 0; z-index: 9; margin: 0; padding: 1rem; " +
+      "max-height: 60vh; overflow: auto; background: #300; color: #fdd; border-top: 3px solid #e44; " +
+      "font: 14px/1.4 monospace; white-space: pre-wrap;";
+    document.body.append(box);
+  }
+  box.textContent = problem;
+  box.hidden = problem === "";
+}
+
+async function ask() {
+  try {
+    const page = encodeURIComponent(location.pathname);
+    const answer = await fetch(`/.ldoc/changes?after=${seen}&page=${page}`);
+    const { number, reload, problem } = await answer.json();
+    if (reload) return location.reload();
+    seen = number;
+    show(problem);
+  } catch {}
+  setTimeout(ask, document.hidden ? 2000 : 250);
+}
+ask();
+JS
