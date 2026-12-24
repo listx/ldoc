@@ -143,6 +143,7 @@ import text/string-builder (fd-write-all-span)
 <<f:warn>>
 <<f:main>>
 <<f:usage>>
+<<version>>
 <<f:with-flag>>
 <<f:with-options>>
 <<f:no-project>>
@@ -261,6 +262,12 @@ main = case process-args of
     Cons "tangle" rest -> with-flag "--force" rest tangle
     Cons "weave" rest -> weave rest
     Cons "where" rest -> where-is rest
+    Cons "--version" Nil -> do
+      _ <- say (string-concat-all ["ldoc ", version, "\n"])
+      0
+    Cons "--help" Nil -> do
+      _ <- say usage
+      0
     _ -> do
       _ <- warn usage
       2
@@ -272,8 +279,16 @@ That leaves 1 for "I did what you asked, and found problems", so that a script c
 
 .code cinch name=f:usage
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n       ldoc --version\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 .end code
+
+.code cinch name=version
+version: String
+version = "0.1.0"
+.end code
+
+The same number is in <# ::package.toml `package.toml` #> and in <# index::ldoc.toml `ldoc.toml` #>.
+<# ::t:cli-version A test #> makes sure that nobody forgets one of them.
 
 .code cinch name=f:say
 say: String -> [IO] Unit
@@ -1755,6 +1770,7 @@ It checks the exit status and the output of each command.
 
 <<cli:helpers>>
 <<t:cli-usage>>
+<<t:cli-version>>
 <<t:cli-fmt>>
 <<t:cli-fmt-input>>
 <<t:cli-fmt-documents>>
@@ -1784,6 +1800,15 @@ The program runs in an empty temporary directory, so that a test can't touch the
 (let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+.end code
+
+.code clojure name=t:cli-version
+(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
+  (check "the version is the same everywhere"
+         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
+         [(:out (ldoc "--version")) (version "ldoc.toml")]))
+(let [{:keys [exit out]} (ldoc "--help")]
+  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
 .end code
 
 .code clojure name=t:cli-fmt
