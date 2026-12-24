@@ -1,0 +1,150 @@
+From 75ed784d702541d6b38a50378148d7152c06e519 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 11:35:49 +1100
+Subject: [PATCH] ldoc: write down the answers from the review
+
+The review of the Phase 1 series answered the five open questions in the
+grammar and in the Cinch design. Replace each question with what we
+decided. The parser already does what the answers to the first two ask
+for, so no code changes.
+
+The two answers about tangling (no escape for a literal "<<" yet, and no
+empty comment left behind by a line label) are for Phase 3.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-design-cinch.org | 12 ++++-------
+ ldoc-grammar.org      | 47 ++++++++++++++++++-------------------------
+ 2 files changed, 24 insertions(+), 35 deletions(-)
+
+diff --git a/ldoc-design-cinch.org b/ldoc-design-cinch.org
+index e162ee4..8871cef 100644
+--- a/ldoc-design-cinch.org
++++ b/ldoc-design-cinch.org
+@@ -432,14 +432,10 @@ Where the time goes:
+   - The rest is spread thinly, with no function above 6%.
+ 
+ Writing the events into one flat piece of memory would remove most of the first part. In a small
+ test with 1.1 million events, making and freeing the list took 67 ms, and writing the
+ same numbers to a flat buffer took 28 ms. But even if the first part went away altogether, the parser
+-would only reach about 110 MB/s. So we need more than that, and we should first
+-decide how much speed we need.
++would only reach about 110 MB/s, so we would need more than that.
+ 
+-*Q1:* Is 65 MB/s fine for now? We recommend to go on with Phase 2, and to come back to
+-this when ldoc uses several threads. All readers of the events go through the list
+-only once, so we can still change how it is stored. But the more code reads events, the more
+-there is to change.
+-
+-*A1:*
++This speed is fine for now. We go on with Phase 2, and come back to it when ldoc uses several
++threads. All readers of the events go through the list only once, so we can still change how it
++is stored. But the more code reads events, the more there is to change.
+diff --git a/ldoc-grammar.org b/ldoc-grammar.org
+index 61f1d05..d98b2ab 100644
+--- a/ldoc-grammar.org
++++ b/ldoc-grammar.org
+@@ -1185,12 +1185,12 @@ It turned up three cases that we hadn't covered:
+ The real converter is [[file:experiments/convert/convert.bb][convert.bb]]. It reads Lilac's archive, and so it covers everything
+ that Lilac can parse. All 31 of Lilac's documents come out without an error, and
+ ~ldoc fmt~ has nothing to change in them, apart from one empty line.
+ 
+ [[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1878
+-code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see Q11
+-below). The prose has the same words in the same order, apart from ten places. In all
++code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see
++[[id:70044517-188f-4714-816c-cbae69d44a59][A literal reference in code]]). The prose has the same words in the same order, apart from ten places. In all
+ ten the converter had to change something:
+ 
+   - The two tables in list items moved below their lists, as above.
+ 
+   - Three empty list items got the text "(empty)", and a numbered equation got a name.
+@@ -1200,64 +1200,57 @@ ten the converter had to change something:
+ 
+   - The header of one table has two line breaks inside of its cells. They became spaces.
+ 
+ Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
+ 
+-* Questions from writing the parser
++* Details that came up later
+ :PROPERTIES:
+ :ID:       5370cc40-357d-423d-8491-502c2fd0e768
+ :END:
+ 
+-The parser had to decide some things that this document doesn't settle. It takes the
+-most cautious reading that we could think of, and each of these is easy to change.
++Writing the parser and converting Lilac's documents raised some points that the sections
++above leave open. This is what we decided.
+ 
+ ** What can follow a line label
+ 
+ A line label stands in a comment at the end of a line. But ldoc doesn't know what a
+ comment looks like in each language, and in some of them a comment has an end, as in
+ ~/* (ref:x) */~. So something may have to follow the label.
+ 
+-*Q9:* Is it right that only punctuation and blanks may follow a line label? If anything
+-else follows, the parser takes the text ~(ref:x)~ as part of the code. This happens
+-once in Lilac's documents, inside of an error message about line labels, and there it
+-is what we want.
+-
+-*A9:*
++Only punctuation and blanks may follow a line label. If anything else follows, the text
++~(ref:x)~ is part of the code. This happens once in Lilac's documents, inside of an
++error message about line labels, and there it is what we want.
+ 
+ ** Extra blanks in a list item
+ 
+-*Q10:* The parser accepts more than one space after a list marker and around the ~::~
+-of a glossary item, and the formatter removes the extra ones. Is this fine, or should it
+-be an error, as it is between the words of a directive?
+-
+-*A10:*
++There can be more than one space after a list marker, and around the ~::~ of a glossary
++item. The formatter removes the extra ones. This is less strict than between the words of a
++directive, where an extra space is an error.
+ 
+ ** A literal reference in code
++:PROPERTIES:
++:ID:       70044517-188f-4714-816c-cbae69d44a59
++:END:
+ 
+ In Lilac, ~@<<~ in a block stands for a plain ~<<~. ldoc only has ~refs=off~, which turns off
+ every reference in the chunk. So a chunk can't hold both a reference or a line label, and a
+ text that looks like a reference. This happens once in Lilac's documents. The test
+ ~t:cli-tangle~ in ~cli.org~ has line labels, and a string that holds ~@<<two>>~.
+ 
+-*Q11:* Should ldoc have a way to write a single literal ~<<~, as Lilac does? We could take
+-over ~@<<~. We recommend to wait until a second case turns up, because the escape
+-would make code that holds ~@<<~ itself harder to write. The one chunk can be split
+-in two.
+-
+-*A11:*
++ldoc has no way to write a single literal ~<<~ for now. We could take over ~@<<~, but
++then code that holds ~@<<~ itself would be harder to write. The one chunk that needs it can be
++split in two, so we wait until a second case turns up.
+ 
+ ** Line labels in tangled files
+ 
+ Lilac removes a line label from the tangled file, unless the block has ~:line-label tangle~.
+ Eight blocks in ~build.org~ use it, because a linter complains about the empty comment that
+ stays behind.
+ 
+-*Q12:* What should ldoc do with the comment? We recommend to remove the
+-comment character along with the label when nothing else is in the comment. Then no setting is needed.
+-This has to be settled before tangling, in Phase 3.
+-
+-*A12:*
++ldoc has no such setting. When it removes a label and nothing else is in the comment, it
++removes the comment character too, so that no empty comment stays behind. This is part of
++tangling, which comes in Phase 3.
+ 
+ * Not covered yet
+ 
+   - Citations. ~<#cite x #>~ is reserved, and using it is an error for now.
+ 
+
+base-commit: 0afd7e846dda6eadd15520bfd14debbcfd8b5196
+-- 
+2.56.1
+

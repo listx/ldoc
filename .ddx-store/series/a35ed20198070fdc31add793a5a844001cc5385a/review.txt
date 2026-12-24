@@ -1,0 +1,900 @@
+series a35ed20198070fdc31add793a5a844001cc5385a
+author noreply@anthropic.com
+
+v1 on 0afd7e8
+  cover letter:
+    ldoc: use both standard streams, and write down the answers
+    
+    This is the follow-up to the Phase 1 stack that I promised in its
+    threads. It is based on "next", because it changes files that aren't on
+    "main" yet.
+    
+    In the review you asked whether Cinch really can't write to the standard
+    error stream. It can, and it can read the standard input as well. I had
+    missed both. [patch 2] and [patch 3] add what we left out because of
+    that. [patch 1] replaces the five questions in the documents with your
+    answers, and has nothing to do with the other two.
+    
+    Look hardest at [patch 2]. It decides which text goes where. The errors
+    that "ldoc check" finds stay on the standard output, because they are its
+    result, and only messages about ldoc's own trouble move. Compilers mostly
+    do it the other way, and linters do it like this. I'll open a thread on
+    it.
+    
+    In [patch 3], "ldoc fmt -" prints its input back even if nothing had to
+    change. A caller has to look at the exit status before it uses the
+    output, because there is no output if the text has errors.
+    
+    Release notes:
+      Print messages about ldoc's own trouble to the standard error stream ([patch 2])
+      Format the standard input with "ldoc fmt -" ([patch 3])
+    
+      [patch 1] ldoc: write down the answers from the review
+      [patch 2] ldoc: send messages to the standard error stream
+      [patch 3] ldoc: format the standard input
+  1 75ed784
+  2 668ba31
+  3 b12ce17
+
+thread 4ee3954 on v1 2:668ba31 ldoc-code.org:154-155 (new), answered
+  4ee3954 noreply@anthropic.com:
+  │ Please answer this: should the errors that "ldoc check" finds stay on
+  │ standard output? I recommend yes, because they are the result of the
+  │ command, and "ldoc check | less" then works. Only messages about ldoc's
+  │ own trouble, such as a file it can't read, go to standard error.
+  └── cdc9024 linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this: should the errors that "ldoc check" finds stay on
+      │ > standard output? I recommend yes, because they are the result of the
+      │ > command, and "ldoc check | less" then works. Only messages about ldoc's
+      │ > own trouble, such as a file it can't read, go to standard error.
+      │ 
+      │ SGTM
+      └── 62ff5f6 noreply@anthropic.com:
+            Thanks. The code and the document already say this, so nothing changes.
+
+v1 of a35ed20, by noreply@anthropic.com
+
+cover letter
+    1  ldoc: use both standard streams, and write down the answers
+    2  
+    3  This is the follow-up to the Phase 1 stack that I promised in its
+    4  threads. It is based on "next", because it changes files that aren't on
+    5  "main" yet.
+    6  
+    7  In the review you asked whether Cinch really can't write to the standard
+    8  error stream. It can, and it can read the standard input as well. I had
+    9  missed both. [patch 2] and [patch 3] add what we left out because of
+   10  that. [patch 1] replaces the five questions in the documents with your
+   11  answers, and has nothing to do with the other two.
+   12  
+   13  Look hardest at [patch 2]. It decides which text goes where. The errors
+   14  that "ldoc check" finds stay on the standard output, because they are its
+   15  result, and only messages about ldoc's own trouble move. Compilers mostly
+   16  do it the other way, and linters do it like this. I'll open a thread on
+   17  it.
+   18  
+   19  In [patch 3], "ldoc fmt -" prints its input back even if nothing had to
+   20  change. A caller has to look at the exit status before it uses the
+   21  output, because there is no output if the text has errors.
+   22  
+   23  Release notes:
+   24    Print messages about ldoc's own trouble to the standard error stream ([patch 2])
+   25    Format the standard input with "ldoc fmt -" ([patch 3])
+   26  
+   27    [patch 1] ldoc: write down the answers from the review
+   28    [patch 2] ldoc: send messages to the standard error stream
+   29    [patch 3] ldoc: format the standard input
+
+commit 1 of 3: 75ed784
+    1  ldoc: write down the answers from the review
+    2  
+    3  The review of the Phase 1 series answered the five open questions in the
+    4  grammar and in the Cinch design. Replace each question with what we
+    5  decided. The parser already does what the answers to the first two ask
+    6  for, so no code changes.
+    7  
+    8  The two answers about tangling (no escape for a literal "<<" yet, and no
+    9  empty comment left behind by a line label) are for Phase 3.
+   10  
+   11  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   12  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-design-cinch.org @@
+  434   434  Writing the events into one flat piece of memory would remove most of the first part. In a small
+  435   435  test with 1.1 million events, making and freeing the list took 67 ms, and writing the
+  436   436  same numbers to a flat buffer took 28 ms. But even if the first part went away altogether, the parser
+  437       -would only reach about 110 MB/s. So we need more than that, and we should first
+  438       -decide how much speed we need.
+        437 +would only reach about 110 MB/s, so we would need more than that.
+  439   438  
+  440       -*Q1:* Is 65 MB/s fine for now? We recommend to go on with Phase 2, and to come back to
+  441       -this when ldoc uses several threads. All readers of the events go through the list
+  442       -only once, so we can still change how it is stored. But the more code reads events, the more
+  443       -there is to change.
+  444       -
+  445       -*A1:*
+        439 +This speed is fine for now. We go on with Phase 2, and come back to it when ldoc uses several
+        440 +threads. All readers of the events go through the list only once, so we can still change how it
+        441 +is stored. But the more code reads events, the more there is to change.
+
+@@ ldoc-grammar.org @@
+ 1187  1187  ~ldoc fmt~ has nothing to change in them, apart from one empty line.
+ 1188  1188  
+ 1189  1189  [[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1878
+ 1190       -code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see Q11
+ 1191       -below). The prose has the same words in the same order, apart from ten places. In all
+       1190 +code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see
+       1191 +[[id:70044517-188f-4714-816c-cbae69d44a59][A literal reference in code]]). The prose has the same words in the same order, apart from ten places. In all
+ 1192  1192  ten the converter had to change something:
+ 1193  1193  
+ 1194  1194    - The two tables in list items moved below their lists, as above.
+
+@@ ldoc-grammar.org @@
+ 1202  1202  
+ 1203  1203  Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
+ 1204  1204  
+ 1205       -* Questions from writing the parser
+       1205 +* Details that came up later
+ 1206  1206  :PROPERTIES:
+ 1207  1207  :ID:       5370cc40-357d-423d-8491-502c2fd0e768
+ 1208  1208  :END:
+ 1209  1209  
+ 1210       -The parser had to decide some things that this document doesn't settle. It takes the
+ 1211       -most cautious reading that we could think of, and each of these is easy to change.
+       1210 +Writing the parser and converting Lilac's documents raised some points that the sections
+       1211 +above leave open. This is what we decided.
+ 1212  1212  
+ 1213  1213  ** What can follow a line label
+ 1214  1214  
+
+@@ ldoc-grammar.org @@
+ 1216  1216  comment looks like in each language, and in some of them a comment has an end, as in
+ 1217  1217  ~/* (ref:x) */~. So something may have to follow the label.
+ 1218  1218  
+ 1219       -*Q9:* Is it right that only punctuation and blanks may follow a line label? If anything
+ 1220       -else follows, the parser takes the text ~(ref:x)~ as part of the code. This happens
+ 1221       -once in Lilac's documents, inside of an error message about line labels, and there it
+ 1222       -is what we want.
+ 1223       -
+ 1224       -*A9:*
+       1219 +Only punctuation and blanks may follow a line label. If anything else follows, the text
+       1220 +~(ref:x)~ is part of the code. This happens once in Lilac's documents, inside of an
+       1221 +error message about line labels, and there it is what we want.
+ 1225  1222  
+ 1226  1223  ** Extra blanks in a list item
+ 1227  1224  
+ 1228       -*Q10:* The parser accepts more than one space after a list marker and around the ~::~
+ 1229       -of a glossary item, and the formatter removes the extra ones. Is this fine, or should it
+ 1230       -be an error, as it is between the words of a directive?
+ 1231       -
+ 1232       -*A10:*
+       1225 +There can be more than one space after a list marker, and around the ~::~ of a glossary
+       1226 +item. The formatter removes the extra ones. This is less strict than between the words of a
+       1227 +directive, where an extra space is an error.
+ 1233  1228  
+ 1234  1229  ** A literal reference in code
+       1230 +:PROPERTIES:
+       1231 +:ID:       70044517-188f-4714-816c-cbae69d44a59
+       1232 +:END:
+ 1235  1233  
+ 1236  1234  In Lilac, ~@<<~ in a block stands for a plain ~<<~. ldoc only has ~refs=off~, which turns off
+ 1237  1235  every reference in the chunk. So a chunk can't hold both a reference or a line label, and a
+ 1238  1236  text that looks like a reference. This happens once in Lilac's documents. The test
+ 1239  1237  ~t:cli-tangle~ in ~cli.org~ has line labels, and a string that holds ~@<<two>>~.
+ 1240  1238  
+ 1241       -*Q11:* Should ldoc have a way to write a single literal ~<<~, as Lilac does? We could take
+ 1242       -over ~@<<~. We recommend to wait until a second case turns up, because the escape
+ 1243       -would make code that holds ~@<<~ itself harder to write. The one chunk can be split
+ 1244       -in two.
+ 1245       -
+ 1246       -*A11:*
+       1239 +ldoc has no way to write a single literal ~<<~ for now. We could take over ~@<<~, but
+       1240 +then code that holds ~@<<~ itself would be harder to write. The one chunk that needs it can be
+       1241 +split in two, so we wait until a second case turns up.
+ 1247  1242  
+ 1248  1243  ** Line labels in tangled files
+ 1249  1244  
+
+@@ ldoc-grammar.org @@
+ 1251  1246  Eight blocks in ~build.org~ use it, because a linter complains about the empty comment that
+ 1252  1247  stays behind.
+ 1253  1248  
+ 1254       -*Q12:* What should ldoc do with the comment? We recommend to remove the
+ 1255       -comment character along with the label when nothing else is in the comment. Then no setting is needed.
+ 1256       -This has to be settled before tangling, in Phase 3.
+ 1257       -
+ 1258       -*A12:*
+       1249 +ldoc has no such setting. When it removes a label and nothing else is in the comment, it
+       1250 +removes the comment character too, so that no empty comment stays behind. This is part of
+       1251 +tangling, which comes in Phase 3.
+ 1259  1252  
+ 1260  1253  * Not covered yet
+ 1261  1254  
+
+commit 2 of 3: 668ba31
+    1  ldoc: send messages to the standard error stream
+    2  
+    3  ldoc printed everything to its standard output, because we thought that
+    4  Cinch couldn't write anywhere else. It can. Cinch's own tools do it, with
+    5  "sys-write 2".
+    6  
+    7  Send every message about why ldoc couldn't do its work to the standard
+    8  error stream, such as a file that it can't read or an option that it
+    9  doesn't know. The errors that "ldoc check" finds stay on the standard
+   10  output, because they are what the user asked for. When "ldoc fmt" refuses
+   11  a file because of such errors, they go to the standard error stream.
+   12  
+   13  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   14  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   91    91  import ldoc/parser
+   92    92  import ldoc/project
+   93    93  import ldoc/report
+         94 +import text/string-builder (fd-write-all-span)
+   94    95  
+   95    96  <<f:say>>
+         97 +<<f:warn>>
+   96    98  <<f:main>>
+   97    99  <<f:usage>>
+   98   100  <<f:with-options>>
+
+@@ ldoc-code.org @@
+  128   130      Cons "fmt" rest -> with-options "--check" rest format-all
+  129   131      Cons "outline" files -> outlines files
+  130   132      _ -> do
+  131       -      _ <- say usage
+        133 +      _ <- warn usage
+  132   134        2
+  133   135  #+end_src
+  134   136  
+
+@@ ldoc-code.org @@
+  149   151  say s = ioWrite (string-to-bytes s)
+  150   152  #+end_src
+  151   153  
+  152       -Everything goes to the standard output, error messages included, because the
+  153       -Cinch runtime can't write to the standard error stream yet.
+        154 +This is for what the user asked for, such as the errors that ~ldoc check~ finds. A message
+        155 +about why ldoc couldn't do its work goes to the standard error stream instead:
+
+    thread 4ee3954 on v1 2:668ba31 ldoc-code.org:154-155 (new), answered
+      4ee3954 noreply@anthropic.com:
+      │ Please answer this: should the errors that "ldoc check" finds stay on
+      │ standard output? I recommend yes, because they are the result of the
+      │ command, and "ldoc check | less" then works. Only messages about ldoc's
+      │ own trouble, such as a file it can't read, go to standard error.
+      └── cdc9024 linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this: should the errors that "ldoc check" finds stay on
+          │ > standard output? I recommend yes, because they are the result of the
+          │ > command, and "ldoc check | less" then works. Only messages about ldoc's
+          │ > own trouble, such as a file it can't read, go to standard error.
+          │ 
+          │ SGTM
+          └── 62ff5f6 noreply@anthropic.com:
+                Thanks. The code and the document already say this, so nothing changes.
+        156 +
+        157 +#+name: f:warn
+        158 +#+begin_src haskell
+        159 +#[diverges]
+        160 +warn: String -> [IO] Unit
+        161 +warn s =
+        162 +  let bs = string-to-bytes s
+        163 +  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
+        164 +#+end_src
+        165 +
+        166 +The 2 is the number that Unix gives to that stream. If writing to it fails, there is
+        167 +nobody left to tell, so we ignore the result.
+        168 +
+        169 +This way a script can read the output of ~ldoc check --json~ without tripping over a message
+        170 +about a file that is missing.
+  154   171  
+  155   172  ** Options and files
+  156   173  :PROPERTIES:
+
+@@ ldoc-code.org @@
+  167   184        unknown = find (\a -> string-has-prefix "-" a) files
+  168   185    in case unknown of
+  169   186      Some a -> do
+  170       -      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+        187 +      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+  171   188        2
+  172   189      None -> case files of
+  173   190        Nil -> case project-files of
+  174   191          Err e -> do
+  175       -          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+        192 +          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+  176   193            2
+  177   194          Ok found -> run given found
+  178   195        _ -> run given files
+
+@@ ldoc-code.org @@
+  209   226  #+name: f:show-problems
+  210   227  #+begin_src haskell
+  211   228  #[diverges]
+  212       -show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+  213       -show-problems json path bs ps = case ps of
+        229 +show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+        230 +show-problems print json path bs ps = case ps of
+  214   231    Nil -> True
+  215   232    _ -> do
+  216       -    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+        233 +    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+  217   234      False
+  218   235  #+end_src
+  219   236  
+        237 +The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
+        238 +[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
+        239 +
+  220   240  #+name: f:unreadable
+  221   241  #+begin_src haskell
+  222   242  unreadable: String -> [IO] Bool
+  223   243  unreadable path = do
+  224       -  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+        244 +  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+  225   245    False
+  226   246  #+end_src
+  227   247  
+
+@@ ldoc-code.org @@
+  245   265  check-one: Bool -> String -> [IO] Bool
+  246   266  check-one json path = case fs-read (path-from-string path) of
+  247   267    Err _ -> unreadable path
+  248       -  Ok bs -> show-problems json path bs (problems-in bs)
+        268 +  Ok bs -> show-problems say json path bs (problems-in bs)
+  249   269  #+end_src
+  250   270  
+  251   271  #+name: f:problems-in
+
+@@ ldoc-code.org @@
+  285   305    Ok raw ->
+  286   306      let bs = unix-line-endings raw in
+  287   307      case input-problems bs of
+  288       -      Cons p ps -> show-problems False path bs (Cons p ps)
+        308 +      Cons p ps -> show-problems warn False path bs (Cons p ps)
+  289   309        Nil ->
+  290   310          let log = parse-document bs
+  291   311              fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+  292   312          in case fatal of
+  293       -          Cons p ps -> show-problems False path bs (Cons p ps)
+        313 +          Cons p ps -> show-problems warn False path bs (Cons p ps)
+  294   314            Nil -> do
+  295   315              let events = reverse log.events
+  296   316              ids <- fresh-ids (missing-ids events) Nil
+
+@@ ldoc-code.org @@
+  348   368  #+begin_src haskell
+  349   369  would-damage: String -> [IO] Bool
+  350   370  would-damage path = do
+  351       -  _ <- say (string-concat-all
+        371 +  _ <- warn (string-concat-all
+  352   372      ["ldoc: this is a bug in ldoc: formatting ", path,
+  353   373          " would change its meaning, so it is left alone\n"])
+  354   374    False
+
+@@ ldoc-code.org @@
+  398   418  #+begin_src haskell
+  399   419  unwritable: String -> [IO] Bool
+  400   420  unwritable path = do
+  401       -  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+        421 +  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
+  402   422    False
+  403   423  #+end_src
+  404   424  
+
+@@ ldoc-code.org @@
+  764   784  
+  765   785  #+name: t:cli-usage
+  766   786  #+begin_src clojure
+  767       -(let [{:keys [exit out]} (ldoc)]
+        787 +(let [{:keys [exit out err]} (ldoc)]
+  768   788    (check "without a command, the exit status is 2" 2 exit)
+  769       -  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+        789 +  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+  770   790  #+end_src
+  771   791  
+  772   792  #+name: t:cli-fmt
+
+@@ ldoc-code.org @@
+  801   821         (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+  802   822  
+  803   823  (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+  804       -(check "a file with errors is left alone"
+  805       -       [1 "= Title\n\n\n<#b open\n"]
+  806       -       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+        824 +(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
+        825 +  (check "a file with errors is left alone"
+        826 +         [1 "= Title\n\n\n<#b open\n"]
+        827 +         [exit (read-file "bad.ldoc")])
+        828 +  (check "fmt says why on the standard error stream"
+        829 +         ["" true]
+        830 +         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+  807   831  (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+  808   832  #+end_src
+  809   833  
+
+@@ ldoc-code.org @@
+  851   875  (fs/create-sym-link (str workspace "/linked") "doc")
+  852   876  (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+  853   877  (check "a source that is a symbolic link is an error"
+  854       -       {:exit 2 :out "ldoc: can't read linked\n"}
+  855       -       (select-keys (ldoc "check") [:exit :out]))
+        878 +       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        879 +       (select-keys (ldoc "check") [:exit :out :err]))
+  856   880  (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+  857       -(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+        881 +(check "check of a file that isn't there"
+        882 +       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+        883 +       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+  858   884  #+end_src
+  859   885  
+  860   886  #+name: cli:summary
+
+@@ ldoc-random.org @@
+  233   233      (when-not (#{0 1} exit)
+  234   234        (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
+  235   235      (when (= "fmt" (first args))
+  236       -      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
+        236 +      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
+  237   237      out))
+  238   238  #+end_src
+  239   239  
+
+@@ src/main.cinch @@
+   15    15  import ldoc/parser
+   16    16  import ldoc/project
+   17    17  import ldoc/report
+         18 +import text/string-builder (fd-write-all-span)
+   18    19  
+   19    20  say: String -> [IO] Unit
+   20    21  say s = ioWrite (string-to-bytes s)
+   21    22  
+         23 +#[diverges]
+         24 +warn: String -> [IO] Unit
+         25 +warn s =
+         26 +  let bs = string-to-bytes s
+         27 +  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
+         28 +
+   22    29  #[diverges]
+   23    30  main: [IO r] Int
+   24    31  main = case process-args of
+
+@@ src/main.cinch @@
+   28    35      Cons "fmt" rest -> with-options "--check" rest format-all
+   29    36      Cons "outline" files -> outlines files
+   30    37      _ -> do
+   31       -      _ <- say usage
+         38 +      _ <- warn usage
+   32    39        2
+   33    40  
+   34    41  usage: String
+
+@@ src/main.cinch @@
+   42    49        unknown = find (\a -> string-has-prefix "-" a) files
+   43    50    in case unknown of
+   44    51      Some a -> do
+   45       -      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+         52 +      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+   46    53        2
+   47    54      None -> case files of
+   48    55        Nil -> case project-files of
+   49    56          Err e -> do
+   50       -          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+         57 +          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+   51    58            2
+   52    59          Ok found -> run given found
+   53    60        _ -> run given files
+
+@@ src/main.cinch @@
+   75    82  check-one: Bool -> String -> [IO] Bool
+   76    83  check-one json path = case fs-read (path-from-string path) of
+   77    84    Err _ -> unreadable path
+   78       -  Ok bs -> show-problems json path bs (problems-in bs)
+         85 +  Ok bs -> show-problems say json path bs (problems-in bs)
+   79    86  
+   80    87  unreadable: String -> [IO] Bool
+   81    88  unreadable path = do
+   82       -  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+         89 +  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   83    90    False
+   84    91  
+   85    92  #[diverges]
+
+@@ src/main.cinch @@
+   89    96    ps -> ps
+   90    97  
+   91    98  #[diverges]
+   92       -show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+   93       -show-problems json path bs ps = case ps of
+         99 +show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+        100 +show-problems print json path bs ps = case ps of
+   94   101    Nil -> True
+   95   102    _ -> do
+   96       -    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+        103 +    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+   97   104      False
+   98   105  
+   99   106  #[diverges]
+
+@@ src/main.cinch @@
+  109   116    Ok raw ->
+  110   117      let bs = unix-line-endings raw in
+  111   118      case input-problems bs of
+  112       -      Cons p ps -> show-problems False path bs (Cons p ps)
+        119 +      Cons p ps -> show-problems warn False path bs (Cons p ps)
+  113   120        Nil ->
+  114   121          let log = parse-document bs
+  115   122              fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+  116   123          in case fatal of
+  117       -          Cons p ps -> show-problems False path bs (Cons p ps)
+        124 +          Cons p ps -> show-problems warn False path bs (Cons p ps)
+  118   125            Nil -> do
+  119   126              let events = reverse log.events
+  120   127              ids <- fresh-ids (missing-ids events) Nil
+
+@@ src/main.cinch @@
+  142   149  
+  143   150  would-damage: String -> [IO] Bool
+  144   151  would-damage path = do
+  145       -  _ <- say (string-concat-all
+        152 +  _ <- warn (string-concat-all
+  146   153      ["ldoc: this is a bug in ldoc: formatting ", path,
+  147   154          " would change its meaning, so it is left alone\n"])
+  148   155    False
+
+@@ src/main.cinch @@
+  182   189  
+  183   190  unwritable: String -> [IO] Bool
+  184   191  unwritable path = do
+  185       -  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+        192 +  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
+  186   193    False
+  187   194  
+  188   195  #[diverges]
+
+@@ tests/cli_test.bb @@
+   17    17      (swap! failures inc)
+   18    18      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+   19    19  
+   20       -(let [{:keys [exit out]} (ldoc)]
+         20 +(let [{:keys [exit out err]} (ldoc)]
+   21    21    (check "without a command, the exit status is 2" 2 exit)
+   22       -  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+         22 +  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+   23    23  
+   24    24  (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+   25    25  
+
+@@ tests/cli_test.bb @@
+   51    51         (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+   52    52  
+   53    53  (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+   54       -(check "a file with errors is left alone"
+   55       -       [1 "= Title\n\n\n<#b open\n"]
+   56       -       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+         54 +(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
+         55 +  (check "a file with errors is left alone"
+         56 +         [1 "= Title\n\n\n<#b open\n"]
+         57 +         [exit (read-file "bad.ldoc")])
+         58 +  (check "fmt says why on the standard error stream"
+         59 +         ["" true]
+         60 +         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+   57    61  (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+   58    62  
+   59    63  (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+
+@@ tests/cli_test.bb @@
+   93    97  (fs/create-sym-link (str workspace "/linked") "doc")
+   94    98  (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+   95    99  (check "a source that is a symbolic link is an error"
+   96       -       {:exit 2 :out "ldoc: can't read linked\n"}
+   97       -       (select-keys (ldoc "check") [:exit :out]))
+        100 +       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        101 +       (select-keys (ldoc "check") [:exit :out :err]))
+   98   102  (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+   99       -(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+        103 +(check "check of a file that isn't there"
+        104 +       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+        105 +       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+  100   106  
+  101   107  (fs/delete-tree workspace)
+  102   108  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+
+@@ tests/random_test.bb @@
+  118   118      (when-not (#{0 1} exit)
+  119   119        (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
+  120   120      (when (= "fmt" (first args))
+  121       -      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
+        121 +      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
+  122   122      out))
+  123   123  
+  124   124  (defn without-ids [outline]
+
+commit 3 of 3: b12ce17
+    1  ldoc: format the standard input
+    2  
+    3  The design says that "ldoc fmt" can format its standard input, but we
+    4  left that out because we found no way to read input of unknown length in
+    5  Cinch. "ioRead" does just that.
+    6  
+    7  "ldoc fmt -" prints the formatted text, for programs that hold a document
+    8  in memory. If the text has errors, it prints only those, on the standard
+    9  error stream, and exits with 1.
+   10  
+   11  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   12  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   75    75  #+header: :tangle src/main.cinch
+   76    76  #+begin_src haskell
+   77    77  import data/bytes
+         78 +import data/bytes/build (bytes-concat)
+   78    79  import data/list
+   79    80  import data/path
+   80    81  import data/result
+
+@@ ldoc-code.org @@
+  107   108  <<f:show-problems>>
+  108   109  <<f:format-all>>
+  109   110  <<f:format-one>>
+        111 +<<f:read-input>>
+        112 +<<f:read-all>>
+  110   113  <<f:store>>
+        114 +<<f:save>>
+  111   115  <<f:outline-without-ids>>
+  112   116  <<f:is-not-id>>
+  113   117  <<f:would-damage>>
+
+@@ ldoc-code.org @@
+  142   146  #+name: f:usage
+  143   147  #+begin_src haskell
+  144   148  usage: String
+  145       -usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+        149 +usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+  146   150  #+end_src
+  147   151  
+  148   152  #+name: f:say
+
+@@ ldoc-code.org @@
+  181   185  with-options flag args run =
+  182   186    let given = elem flag args
+  183   187        files = filter (\a -> not (a == flag)) args
+  184       -      unknown = find (\a -> string-has-prefix "-" a) files
+        188 +      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+  185   189    in case unknown of
+  186   190      Some a -> do
+  187   191        _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+
+@@ ldoc-code.org @@
+  197   201  
+  198   202  Each command has a single option, which is either there or not. So this is all the option
+  199   203  parsing that we need. An option that we don't know is an error, because a typo in
+  200       -~--check~ would otherwise make ~ldoc fmt~ change files.
+        204 +~--check~ would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It
+        205 +stands for the standard input, as in many Unix tools.
+  201   206  
+  202   207  #+name: f:project-files
+  203   208  #+begin_src haskell
+
+@@ ldoc-code.org @@
+  296   301  With ~--check~, no file is changed. The command only names the files that aren't formatted,
+  297   302  and exits with 1 if there are any. This is meant for a CI job.
+  298   303  
+        304 +The file name ~-~ stands for the standard input. Then the formatted text goes to the standard output,
+        305 +and no file is involved. This is for programs that hold a document in memory, such as an
+        306 +editor, and want to format it before they save it.
+        307 +
+  299   308  #+name: f:format-one
+  300   309  #+begin_src haskell
+  301   310  #[diverges]
+  302   311  format-one: Bool -> String -> [IO] Bool
+  303       -format-one check path = case fs-read (path-from-string path) of
+        312 +format-one check path = case read-input path of
+  304   313    Err _ -> unreadable path
+  305   314    Ok raw ->
+  306   315      let bs = unix-line-endings raw in
+
+@@ ldoc-code.org @@
+  321   330  don't want to write a guess into somebody's file. There are two exceptions, because the
+  322   331  formatter exists to repair these: a heading without an ID, and Windows line endings.
+  323   332  
+        333 +#+name: f:read-input
+        334 +#+begin_src haskell
+        335 +#[diverges]
+        336 +read-input: String -> [IO] Result FsError Bytes
+        337 +read-input path =
+        338 +  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+        339 +#+end_src
+        340 +
+        341 +#+name: f:read-all
+        342 +#+begin_src haskell
+        343 +#[diverges]
+        344 +read-all: List Bytes -> [IO] Bytes
+        345 +read-all chunks = case ioRead 65536 of
+        346 +  None -> bytes-concat (reverse chunks)
+        347 +  Some chunk -> read-all (Cons chunk chunks)
+        348 +#+end_src
+        349 +
+        350 +We can't know how long the standard input is, so we read it in pieces until it ends.
+        351 +
+  324   352  #+name: f:fresh-ids
+  325   353  #+begin_src haskell
+  326   354  fresh-ids: Nat -> List String -> [IO] List String
+
+@@ ldoc-code.org @@
+  336   364  #[diverges]
+  337   365  store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+  338   366  store check path raw old new =
+  339       -  if new == raw then True
+        367 +  if new == raw then (if check then True else save path raw new)
+  340   368    else if check then not-formatted path
+  341   369    else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+  342       -  else write-file path new
+        370 +  else save path raw new
+  343   371  #+end_src
+  344   372  
+  345   373  Before we replace a file, we parse the new text too, and compare the two outlines. They
+  346   374  must be the same, apart from the IDs. This costs some time, but only for files that change.
+  347   375  A bug in the formatter then leads to a message, and not to a damaged document.
+  348   376  
+        377 +#+name: f:save
+        378 +#+begin_src haskell
+        379 +save: String -> Bytes -> Bytes -> [IO] Bool
+        380 +save path raw new =
+        381 +  if path == "-" then do
+        382 +    _ <- ioWrite new
+        383 +    True
+        384 +  else if new == raw then True
+        385 +  else write-file path new
+        386 +#+end_src
+        387 +
+        388 +A file that is formatted already is left alone, so that its modification time stays the same. But
+        389 +text from the standard input is always printed, even if nothing changed. Otherwise a program that
+        390 +puts the output in place of its text would end up with nothing.
+        391 +
+        392 +If the text has errors, nothing goes to the standard output, and the exit status is 1. So such a
+        393 +program must look at the exit status before it uses the output.
+        394 +
+  349   395  #+name: f:outline-without-ids
+  350   396  #+begin_src haskell
+  351   397  #[diverges]
+
+@@ ldoc-code.org @@
+  757   803  <<cli:helpers>>
+  758   804  <<t:cli-usage>>
+  759   805  <<t:cli-fmt>>
+        806 +<<t:cli-fmt-input>>
+  760   807  <<t:cli-fmt-documents>>
+  761   808  <<t:cli-check>>
+  762   809  <<cli:summary>>
+
+@@ ldoc-code.org @@
+  831   878  (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+  832   879  #+end_src
+  833   880  
+        881 +The same goes for the standard input. The long text is there because a pipe
+        882 +hands it over in many pieces.
+        883 +
+        884 +#+name: t:cli-fmt-input
+        885 +#+begin_src clojure
+        886 +(defn ldoc-on [input & args]
+        887 +  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
+        888 +               [:exit :out :err]))
+        889 +
+        890 +(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
+        891 +      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
+        892 +  (check "fmt - prints the formatted text, and nothing else"
+        893 +         [0 true ""] [exit (some? (re-matches tidy out)) err])
+        894 +  (check "fmt - prints text that is formatted already"
+        895 +         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
+        896 +  (check "fmt - reads all of a long text"
+        897 +         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
+        898 +  (check "fmt --check - prints no text"
+        899 +         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
+        900 +         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
+        901 +(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+        902 +  (check "fmt - prints only errors for a text that has any"
+        903 +         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
+        904 +#+end_src
+        905 +
+  834   906  The three rewritten documents are formatted already, so formatting must not change them.
+  835   907  
+  836   908  #+name: t:cli-fmt-documents
+
+@@ src/main.cinch @@
+    1     1  import data/bytes
+          2 +import data/bytes/build (bytes-concat)
+    2     3  import data/list
+    3     4  import data/path
+    4     5  import data/result
+
+@@ src/main.cinch @@
+   39    40        2
+   40    41  
+   41    42  usage: String
+   42       -usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+         43 +usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+   43    44  
+   44    45  #[diverges]
+   45    46  with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+   46    47  with-options flag args run =
+   47    48    let given = elem flag args
+   48    49        files = filter (\a -> not (a == flag)) args
+   49       -      unknown = find (\a -> string-has-prefix "-" a) files
+         50 +      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+   50    51    in case unknown of
+   51    52      Some a -> do
+   52    53        _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+
+@@ src/main.cinch @@
+  111   112  
+  112   113  #[diverges]
+  113   114  format-one: Bool -> String -> [IO] Bool
+  114       -format-one check path = case fs-read (path-from-string path) of
+        115 +format-one check path = case read-input path of
+  115   116    Err _ -> unreadable path
+  116   117    Ok raw ->
+  117   118      let bs = unix-line-endings raw in
+
+@@ src/main.cinch @@
+  127   128              ids <- fresh-ids (missing-ids events) Nil
+  128   129              store check path raw bs (format bs events ids)
+  129   130  
+        131 +#[diverges]
+        132 +read-input: String -> [IO] Result FsError Bytes
+        133 +read-input path =
+        134 +  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+        135 +
+        136 +#[diverges]
+        137 +read-all: List Bytes -> [IO] Bytes
+        138 +read-all chunks = case ioRead 65536 of
+        139 +  None -> bytes-concat (reverse chunks)
+        140 +  Some chunk -> read-all (Cons chunk chunks)
+        141 +
+  130   142  #[diverges]
+  131   143  store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+  132   144  store check path raw old new =
+  133       -  if new == raw then True
+        145 +  if new == raw then (if check then True else save path raw new)
+  134   146    else if check then not-formatted path
+  135   147    else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+        148 +  else save path raw new
+        149 +
+        150 +save: String -> Bytes -> Bytes -> [IO] Bool
+        151 +save path raw new =
+        152 +  if path == "-" then do
+        153 +    _ <- ioWrite new
+        154 +    True
+        155 +  else if new == raw then True
+  136   156    else write-file path new
+  137   157  
+  138   158  #[diverges]
+
+@@ tests/cli_test.bb @@
+   60    60           [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+   61    61  (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+   62    62  
+         63 +(defn ldoc-on [input & args]
+         64 +  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
+         65 +               [:exit :out :err]))
+         66 +
+         67 +(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
+         68 +      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
+         69 +  (check "fmt - prints the formatted text, and nothing else"
+         70 +         [0 true ""] [exit (some? (re-matches tidy out)) err])
+         71 +  (check "fmt - prints text that is formatted already"
+         72 +         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
+         73 +  (check "fmt - reads all of a long text"
+         74 +         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
+         75 +  (check "fmt --check - prints no text"
+         76 +         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
+         77 +         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
+         78 +(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+         79 +  (check "fmt - prints only errors for a text that has any"
+         80 +         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
+         81 +
+   63    82  (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+   64    83    (check "the rewritten documents are formatted"
+   65    84           {:exit 0 :out ""}

@@ -1,0 +1,352 @@
+From b12ce17e1da121d623e53ed8f59b21a6ba6793e9 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 11:37:24 +1100
+Subject: [PATCH] ldoc: format the standard input
+
+The design says that "ldoc fmt" can format its standard input, but we
+left that out because we found no way to read input of unknown length in
+Cinch. "ioRead" does just that.
+
+"ldoc fmt -" prints the formatted text, for programs that hold a document
+in memory. If the text has errors, it prints only those, on the standard
+error stream, and exits with 1.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org     | 84 +++++++++++++++++++++++++++++++++++++++++++----
+ src/main.cinch    | 28 +++++++++++++---
+ tests/cli_test.bb | 19 +++++++++++
+ 3 files changed, 121 insertions(+), 10 deletions(-)
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 35580bc..694b369 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -73,10 +73,11 @@ The program looks at its first argument, and calls the function for that command
+ 
+ #+name: module:main
+ #+header: :tangle src/main.cinch
+ #+begin_src haskell
+ import data/bytes
++import data/bytes/build (bytes-concat)
+ import data/list
+ import data/path
+ import data/result
+ import data/string
+ import effect/file
+@@ -105,11 +106,14 @@ import text/string-builder (fd-write-all-span)
+ <<f:unreadable>>
+ <<f:problems-in>>
+ <<f:show-problems>>
+ <<f:format-all>>
+ <<f:format-one>>
++<<f:read-input>>
++<<f:read-all>>
+ <<f:store>>
++<<f:save>>
+ <<f:outline-without-ids>>
+ <<f:is-not-id>>
+ <<f:would-damage>>
+ <<f:not-formatted>>
+ <<f:fresh-ids>>
+@@ -140,11 +144,11 @@ did what you asked, and found problems", so that a script can tell the two
+ apart.
+ 
+ #+name: f:usage
+ #+begin_src haskell
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+ #+end_src
+ 
+ #+name: f:say
+ #+begin_src haskell
+ say: String -> [IO] Unit
+@@ -179,11 +183,11 @@ about a file that is missing.
+ #[diverges]
+ with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-options flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+-      unknown = find (\a -> string-has-prefix "-" a) files
++      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+   in case unknown of
+     Some a -> do
+       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+     None -> case files of
+@@ -195,11 +199,12 @@ with-options flag args run =
+       _ -> run given files
+ #+end_src
+ 
+ Each command has a single option, which is either there or not. So this is all the option
+ parsing that we need. An option that we don't know is an error, because a typo in
+-~--check~ would otherwise make ~ldoc fmt~ change files.
++~--check~ would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It
++stands for the standard input, as in many Unix tools.
+ 
+ #+name: f:project-files
+ #+begin_src haskell
+ #[diverges]
+ project-files: [IO] Result String (List String)
+@@ -294,15 +299,19 @@ format-all check files = do
+ #+end_src
+ 
+ With ~--check~, no file is changed. The command only names the files that aren't formatted,
+ and exits with 1 if there are any. This is meant for a CI job.
+ 
++The file name ~-~ stands for the standard input. Then the formatted text goes to the standard output,
++and no file is involved. This is for programs that hold a document in memory, such as an
++editor, and want to format it before they save it.
++
+ #+name: f:format-one
+ #+begin_src haskell
+ #[diverges]
+ format-one: Bool -> String -> [IO] Bool
+-format-one check path = case fs-read (path-from-string path) of
++format-one check path = case read-input path of
+   Err _ -> unreadable path
+   Ok raw ->
+     let bs = unix-line-endings raw in
+     case input-problems bs of
+       Cons p ps -> show-problems warn False path bs (Cons p ps)
+@@ -319,10 +328,29 @@ format-one check path = case fs-read (path-from-string path) of
+ 
+ We only format a file that has no errors. The parser has to guess after an error, and we
+ don't want to write a guess into somebody's file. There are two exceptions, because the
+ formatter exists to repair these: a heading without an ID, and Windows line endings.
+ 
++#+name: f:read-input
++#+begin_src haskell
++#[diverges]
++read-input: String -> [IO] Result FsError Bytes
++read-input path =
++  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
++#+end_src
++
++#+name: f:read-all
++#+begin_src haskell
++#[diverges]
++read-all: List Bytes -> [IO] Bytes
++read-all chunks = case ioRead 65536 of
++  None -> bytes-concat (reverse chunks)
++  Some chunk -> read-all (Cons chunk chunks)
++#+end_src
++
++We can't know how long the standard input is, so we read it in pieces until it ends.
++
+ #+name: f:fresh-ids
+ #+begin_src haskell
+ fresh-ids: Nat -> List String -> [IO] List String
+ fresh-ids n acc =
+   if n == 0 then acc
+@@ -334,20 +362,38 @@ fresh-ids n acc =
+ #+name: f:store
+ #+begin_src haskell
+ #[diverges]
+ store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+ store check path raw old new =
+-  if new == raw then True
++  if new == raw then (if check then True else save path raw new)
+   else if check then not-formatted path
+   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+-  else write-file path new
++  else save path raw new
+ #+end_src
+ 
+ Before we replace a file, we parse the new text too, and compare the two outlines. They
+ must be the same, apart from the IDs. This costs some time, but only for files that change.
+ A bug in the formatter then leads to a message, and not to a damaged document.
+ 
++#+name: f:save
++#+begin_src haskell
++save: String -> Bytes -> Bytes -> [IO] Bool
++save path raw new =
++  if path == "-" then do
++    _ <- ioWrite new
++    True
++  else if new == raw then True
++  else write-file path new
++#+end_src
++
++A file that is formatted already is left alone, so that its modification time stays the same. But
++text from the standard input is always printed, even if nothing changed. Otherwise a program that
++puts the output in place of its text would end up with nothing.
++
++If the text has errors, nothing goes to the standard output, and the exit status is 1. So such a
++program must look at the exit status before it uses the output.
++
+ #+name: f:outline-without-ids
+ #+begin_src haskell
+ #[diverges]
+ outline-without-ids: Bytes -> String
+ outline-without-ids bs =
+@@ -755,10 +801,11 @@ and the output of each command.
+          '[clojure.string :as str])
+ 
+ <<cli:helpers>>
+ <<t:cli-usage>>
+ <<t:cli-fmt>>
++<<t:cli-fmt-input>>
+ <<t:cli-fmt-documents>>
+ <<t:cli-check>>
+ <<cli:summary>>
+ #+end_src
+ 
+@@ -829,10 +876,35 @@ repository.
+          ["" true]
+          [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+ (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+ #+end_src
+ 
++The same goes for the standard input. The long text is there because a pipe
++hands it over in many pieces.
++
++#+name: t:cli-fmt-input
++#+begin_src clojure
++(defn ldoc-on [input & args]
++  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
++               [:exit :out :err]))
++
++(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
++      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
++  (check "fmt - prints the formatted text, and nothing else"
++         [0 true ""] [exit (some? (re-matches tidy out)) err])
++  (check "fmt - prints text that is formatted already"
++         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
++  (check "fmt - reads all of a long text"
++         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
++  (check "fmt --check - prints no text"
++         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
++         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
++(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
++  (check "fmt - prints only errors for a text that has any"
++         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
++#+end_src
++
+ The three rewritten documents are formatted already, so formatting must not change them.
+ 
+ #+name: t:cli-fmt-documents
+ #+begin_src clojure
+ (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+diff --git a/src/main.cinch b/src/main.cinch
+index ae0d411..19d6ae1 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -1,6 +1,7 @@
+ import data/bytes
++import data/bytes/build (bytes-concat)
+ import data/list
+ import data/path
+ import data/result
+ import data/string
+ import effect/file
+@@ -37,18 +38,18 @@ main = case process-args of
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+ 
+ #[diverges]
+ with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-options flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+-      unknown = find (\a -> string-has-prefix "-" a) files
++      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+   in case unknown of
+     Some a -> do
+       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+     None -> case files of
+@@ -109,11 +110,11 @@ format-all check files = do
+   failed <- each (format-one check) files 0
+   if failed == 0 then 0 else 1
+ 
+ #[diverges]
+ format-one: Bool -> String -> [IO] Bool
+-format-one check path = case fs-read (path-from-string path) of
++format-one check path = case read-input path of
+   Err _ -> unreadable path
+   Ok raw ->
+     let bs = unix-line-endings raw in
+     case input-problems bs of
+       Cons p ps -> show-problems warn False path bs (Cons p ps)
+@@ -125,16 +126,35 @@ format-one check path = case fs-read (path-from-string path) of
+           Nil -> do
+             let events = reverse log.events
+             ids <- fresh-ids (missing-ids events) Nil
+             store check path raw bs (format bs events ids)
+ 
++#[diverges]
++read-input: String -> [IO] Result FsError Bytes
++read-input path =
++  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
++
++#[diverges]
++read-all: List Bytes -> [IO] Bytes
++read-all chunks = case ioRead 65536 of
++  None -> bytes-concat (reverse chunks)
++  Some chunk -> read-all (Cons chunk chunks)
++
+ #[diverges]
+ store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+ store check path raw old new =
+-  if new == raw then True
++  if new == raw then (if check then True else save path raw new)
+   else if check then not-formatted path
+   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
++  else save path raw new
++
++save: String -> Bytes -> Bytes -> [IO] Bool
++save path raw new =
++  if path == "-" then do
++    _ <- ioWrite new
++    True
++  else if new == raw then True
+   else write-file path new
+ 
+ #[diverges]
+ outline-without-ids: Bytes -> String
+ outline-without-ids bs =
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 1e59fd5..0b5fa95 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -58,10 +58,29 @@
+   (check "fmt says why on the standard error stream"
+          ["" true]
+          [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+ (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+ 
++(defn ldoc-on [input & args]
++  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
++               [:exit :out :err]))
++
++(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
++      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
++  (check "fmt - prints the formatted text, and nothing else"
++         [0 true ""] [exit (some? (re-matches tidy out)) err])
++  (check "fmt - prints text that is formatted already"
++         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
++  (check "fmt - reads all of a long text"
++         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
++  (check "fmt --check - prints no text"
++         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
++         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
++(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
++  (check "fmt - prints only errors for a text that has any"
++         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
++
+ (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+   (check "the rewritten documents are formatted"
+          {:exit 0 :out ""}
+          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+ 
+-- 
+2.56.1
+

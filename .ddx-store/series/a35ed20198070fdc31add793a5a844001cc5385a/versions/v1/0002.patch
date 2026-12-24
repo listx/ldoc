@@ -1,0 +1,485 @@
+From 668ba31d617d27ab7babd826afd78c1ccfcf76cc Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 11:36:09 +1100
+Subject: [PATCH] ldoc: send messages to the standard error stream
+
+ldoc printed everything to its standard output, because we thought that
+Cinch couldn't write anywhere else. It can. Cinch's own tools do it, with
+"sys-write 2".
+
+Send every message about why ldoc couldn't do its work to the standard
+error stream, such as a file that it can't read or an option that it
+doesn't know. The errors that "ldoc check" finds stay on the standard
+output, because they are what the user asked for. When "ldoc fmt" refuses
+a file because of such errors, they go to the standard error stream.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.org        | 70 ++++++++++++++++++++++++++++++--------------
+ ldoc-random.org      |  2 +-
+ src/main.cinch       | 31 ++++++++++++--------
+ tests/cli_test.bb    | 22 +++++++++-----
+ tests/random_test.bb |  2 +-
+ 5 files changed, 83 insertions(+), 44 deletions(-)
+
+diff --git a/ldoc-code.org b/ldoc-code.org
+index 9bc85f4..35580bc 100644
+--- a/ldoc-code.org
++++ b/ldoc-code.org
+@@ -89,12 +89,14 @@ import ldoc/id
+ import ldoc/input
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
++import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
++<<f:warn>>
+ <<f:main>>
+ <<f:usage>>
+ <<f:with-options>>
+ <<f:project-files>>
+ <<f:check-all>>
+@@ -126,11 +128,11 @@ main = case process-args of
+   Ok args -> case args of
+     Cons "check" rest -> with-options "--json" rest check-all
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+-      _ <- say usage
++      _ <- warn usage
+       2
+ #+end_src
+ 
+ What ~main~ returns is the exit status of the program. We use 2 for a command
+ line that we can't make sense of, as many Unix tools do. That leaves 1 for "I
+@@ -147,12 +149,27 @@ usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE..
+ #+begin_src haskell
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+ #+end_src
+ 
+-Everything goes to the standard output, error messages included, because the
+-Cinch runtime can't write to the standard error stream yet.
++This is for what the user asked for, such as the errors that ~ldoc check~ finds. A message
++about why ldoc couldn't do its work goes to the standard error stream instead:
++
++#+name: f:warn
++#+begin_src haskell
++#[diverges]
++warn: String -> [IO] Unit
++warn s =
++  let bs = string-to-bytes s
++  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
++#+end_src
++
++The 2 is the number that Unix gives to that stream. If writing to it fails, there is
++nobody left to tell, so we ignore the result.
++
++This way a script can read the output of ~ldoc check --json~ without tripping over a message
++about a file that is missing.
+ 
+ ** Options and files
+ :PROPERTIES:
+ :ID:       73ab977f-1116-4604-9555-295bf4e81810
+ :END:
+@@ -165,16 +182,16 @@ with-options flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+       unknown = find (\a -> string-has-prefix "-" a) files
+   in case unknown of
+     Some a -> do
+-      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
++      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+     None -> case files of
+       Nil -> case project-files of
+         Err e -> do
+-          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
++          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+           2
+         Ok found -> run given found
+       _ -> run given files
+ #+end_src
+ 
+@@ -207,23 +224,26 @@ each f files failed = case files of
+ and doesn't stop at the first one.
+ 
+ #+name: f:show-problems
+ #+begin_src haskell
+ #[diverges]
+-show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+-show-problems json path bs ps = case ps of
++show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
++show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+-    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
++    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+     False
+ #+end_src
+ 
++The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
++[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
++
+ #+name: f:unreadable
+ #+begin_src haskell
+ unreadable: String -> [IO] Bool
+ unreadable path = do
+-  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
++  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   False
+ #+end_src
+ 
+ ** ~ldoc check~
+ :PROPERTIES:
+@@ -243,11 +263,11 @@ check-all json files = do
+ #+begin_src haskell
+ #[diverges]
+ check-one: Bool -> String -> [IO] Bool
+ check-one json path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+-  Ok bs -> show-problems json path bs (problems-in bs)
++  Ok bs -> show-problems say json path bs (problems-in bs)
+ #+end_src
+ 
+ #+name: f:problems-in
+ #+begin_src haskell
+ #[diverges]
+@@ -283,16 +303,16 @@ format-one: Bool -> String -> [IO] Bool
+ format-one check path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+   Ok raw ->
+     let bs = unix-line-endings raw in
+     case input-problems bs of
+-      Cons p ps -> show-problems False path bs (Cons p ps)
++      Cons p ps -> show-problems warn False path bs (Cons p ps)
+       Nil ->
+         let log = parse-document bs
+             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+         in case fatal of
+-          Cons p ps -> show-problems False path bs (Cons p ps)
++          Cons p ps -> show-problems warn False path bs (Cons p ps)
+           Nil -> do
+             let events = reverse log.events
+             ids <- fresh-ids (missing-ids events) Nil
+             store check path raw bs (format bs events ids)
+ #+end_src
+@@ -346,11 +366,11 @@ is-not-id e = case e of
+ 
+ #+name: f:would-damage
+ #+begin_src haskell
+ would-damage: String -> [IO] Bool
+ would-damage path = do
+-  _ <- say (string-concat-all
++  _ <- warn (string-concat-all
+     ["ldoc: this is a bug in ldoc: formatting ", path,
+         " would change its meaning, so it is left alone\n"])
+   False
+ #+end_src
+ 
+@@ -396,11 +416,11 @@ And the new file has to get the permissions of the old one.
+ 
+ #+name: f:unwritable
+ #+begin_src haskell
+ unwritable: String -> [IO] Bool
+ unwritable path = do
+-  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
++  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
+   False
+ #+end_src
+ 
+ ** ~ldoc outline~
+ :PROPERTIES:
+@@ -762,13 +782,13 @@ and the output of each command.
+ The program runs in an empty temporary directory, so that a test can't touch the
+ repository.
+ 
+ #+name: t:cli-usage
+ #+begin_src clojure
+-(let [{:keys [exit out]} (ldoc)]
++(let [{:keys [exit out err]} (ldoc)]
+   (check "without a command, the exit status is 2" 2 exit)
+-  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
++  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ #+end_src
+ 
+ #+name: t:cli-fmt
+ #+begin_src clojure
+ (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+@@ -799,13 +819,17 @@ repository.
+ (check "formatting again does nothing"
+        {:exit 0 :out ""}
+        (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+ 
+ (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+-(check "a file with errors is left alone"
+-       [1 "= Title\n\n\n<#b open\n"]
+-       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
++(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
++  (check "a file with errors is left alone"
++         [1 "= Title\n\n\n<#b open\n"]
++         [exit (read-file "bad.ldoc")])
++  (check "fmt says why on the standard error stream"
++         ["" true]
++         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+ (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+ #+end_src
+ 
+ The three rewritten documents are formatted already, so formatting must not change them.
+ 
+@@ -849,14 +873,16 @@ The three rewritten documents are formatted already, so formatting must not chan
+ (check "check --json prints one object for each error" 3
+        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+ (fs/create-sym-link (str workspace "/linked") "doc")
+ (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+ (check "a source that is a symbolic link is an error"
+-       {:exit 2 :out "ldoc: can't read linked\n"}
+-       (select-keys (ldoc "check") [:exit :out]))
++       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
++       (select-keys (ldoc "check") [:exit :out :err]))
+ (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+-(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
++(check "check of a file that isn't there"
++       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
++       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ #+end_src
+ 
+ #+name: cli:summary
+ #+begin_src clojure
+ (fs/delete-tree workspace)
+diff --git a/ldoc-random.org b/ldoc-random.org
+index 069df30..cdd6283 100644
+--- a/ldoc-random.org
++++ b/ldoc-random.org
+@@ -231,11 +231,11 @@ aren't valid UTF-8, so we work on bytes here:
+ (defn ldoc [dir & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
+     (when-not (#{0 1} exit)
+       (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
+     (when (= "fmt" (first args))
+-      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
++      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
+     out))
+ #+end_src
+ 
+ A run gets many files at once, because starting a program thousands of times would be slow.
+ If ldoc crashes, it ends with a status other than 0 and 1, and a run that takes longer than
+diff --git a/src/main.cinch b/src/main.cinch
+index 9b7c10b..ae0d411 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -13,24 +13,31 @@ import ldoc/id
+ import ldoc/input
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/report
++import text/string-builder (fd-write-all-span)
+ 
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+ 
++#[diverges]
++warn: String -> [IO] Unit
++warn s =
++  let bs = string-to-bytes s
++  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
++
+ #[diverges]
+ main: [IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+     Cons "check" rest -> with-options "--json" rest check-all
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "outline" files -> outlines files
+     _ -> do
+-      _ <- say usage
++      _ <- warn usage
+       2
+ 
+ usage: String
+ usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+ 
+@@ -40,16 +47,16 @@ with-options flag args run =
+   let given = elem flag args
+       files = filter (\a -> not (a == flag)) args
+       unknown = find (\a -> string-has-prefix "-" a) files
+   in case unknown of
+     Some a -> do
+-      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
++      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+       2
+     None -> case files of
+       Nil -> case project-files of
+         Err e -> do
+-          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
++          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+           2
+         Ok found -> run given found
+       _ -> run given files
+ 
+ #[diverges]
+@@ -73,29 +80,29 @@ each f files failed = case files of
+ 
+ #[diverges]
+ check-one: Bool -> String -> [IO] Bool
+ check-one json path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+-  Ok bs -> show-problems json path bs (problems-in bs)
++  Ok bs -> show-problems say json path bs (problems-in bs)
+ 
+ unreadable: String -> [IO] Bool
+ unreadable path = do
+-  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
++  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+   False
+ 
+ #[diverges]
+ problems-in: Bytes -> List Diagnostic
+ problems-in bs = case input-problems bs of
+   Nil -> let log = parse-document bs in log.problems
+   ps -> ps
+ 
+ #[diverges]
+-show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+-show-problems json path bs ps = case ps of
++show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
++show-problems print json path bs ps = case ps of
+   Nil -> True
+   _ -> do
+-    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
++    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+     False
+ 
+ #[diverges]
+ format-all: Bool -> List String -> [IO] Int
+ format-all check files = do
+@@ -107,16 +114,16 @@ format-one: Bool -> String -> [IO] Bool
+ format-one check path = case fs-read (path-from-string path) of
+   Err _ -> unreadable path
+   Ok raw ->
+     let bs = unix-line-endings raw in
+     case input-problems bs of
+-      Cons p ps -> show-problems False path bs (Cons p ps)
++      Cons p ps -> show-problems warn False path bs (Cons p ps)
+       Nil ->
+         let log = parse-document bs
+             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+         in case fatal of
+-          Cons p ps -> show-problems False path bs (Cons p ps)
++          Cons p ps -> show-problems warn False path bs (Cons p ps)
+           Nil -> do
+             let events = reverse log.events
+             ids <- fresh-ids (missing-ids events) Nil
+             store check path raw bs (format bs events ids)
+ 
+@@ -140,11 +147,11 @@ is-not-id e = case e of
+   Id _ -> False
+   _ -> True
+ 
+ would-damage: String -> [IO] Bool
+ would-damage path = do
+-  _ <- say (string-concat-all
++  _ <- warn (string-concat-all
+     ["ldoc: this is a bug in ldoc: formatting ", path,
+         " would change its meaning, so it is left alone\n"])
+   False
+ 
+ not-formatted: String -> [IO] Bool
+@@ -180,11 +187,11 @@ replace-file temporary target bs mode = case fs-write temporary bs of
+     Err e -> Err e
+     Ok _ -> fs-rename temporary target
+ 
+ unwritable: String -> [IO] Bool
+ unwritable path = do
+-  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
++  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
+   False
+ 
+ #[diverges]
+ outlines: List String -> [IO] Int
+ outlines files = case files of
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 73a67f3..1e59fd5 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -15,13 +15,13 @@
+ (defn check [what want got]
+   (when-not (= want got)
+     (swap! failures inc)
+     (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+ 
+-(let [{:keys [exit out]} (ldoc)]
++(let [{:keys [exit out err]} (ldoc)]
+   (check "without a command, the exit status is 2" 2 exit)
+-  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
++  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ 
+ (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+ 
+ (def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+ 
+@@ -49,13 +49,17 @@
+ (check "formatting again does nothing"
+        {:exit 0 :out ""}
+        (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+ 
+ (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+-(check "a file with errors is left alone"
+-       [1 "= Title\n\n\n<#b open\n"]
+-       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
++(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
++  (check "a file with errors is left alone"
++         [1 "= Title\n\n\n<#b open\n"]
++         [exit (read-file "bad.ldoc")])
++  (check "fmt says why on the standard error stream"
++         ["" true]
++         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
+ (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+ 
+ (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+   (check "the rewritten documents are formatted"
+          {:exit 0 :out ""}
+@@ -91,13 +95,15 @@
+ (check "check --json prints one object for each error" 3
+        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+ (fs/create-sym-link (str workspace "/linked") "doc")
+ (write-file "ldoc.toml" "sources = [\"linked\"]\n")
+ (check "a source that is a symbolic link is an error"
+-       {:exit 2 :out "ldoc: can't read linked\n"}
+-       (select-keys (ldoc "check") [:exit :out]))
++       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
++       (select-keys (ldoc "check") [:exit :out :err]))
+ (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+-(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
++(check "check of a file that isn't there"
++       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
++       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+ 
+ (fs/delete-tree workspace)
+ (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+ (System/exit (if (zero? @failures) 0 1))
+diff --git a/tests/random_test.bb b/tests/random_test.bb
+index 4ad47b6..afb8e27 100755
+--- a/tests/random_test.bb
++++ b/tests/random_test.bb
+@@ -116,11 +116,11 @@
+ (defn ldoc [dir & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
+     (when-not (#{0 1} exit)
+       (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
+     (when (= "fmt" (first args))
+-      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
++      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
+     out))
+ 
+ (defn without-ids [outline]
+   (->> (str/split-lines outline)
+        (remove #(re-find #"^error .*has no ID" %))
+-- 
+2.56.1
+
