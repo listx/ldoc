@@ -21,6 +21,46 @@
   (check "without a command, the exit status is 2" 2 exit)
   (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
 
+(def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+
+(def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+
+(defn write-file [name text]
+  (spit (str workspace "/" name) text))
+
+(defn read-file [name]
+  (slurp (str workspace "/" name)))
+
+(write-file "a.ldoc" untidy)
+(fs/set-posix-file-permissions (str workspace "/a.ldoc") "rw-------")
+(fs/create-sym-link (str workspace "/link.ldoc") "a.ldoc")
+
+(check "fmt --check finds an untidy file"
+       {:exit 1 :out "a.ldoc is not formatted\n"}
+       (select-keys (ldoc "fmt" "--check" "a.ldoc") [:exit :out]))
+(check "fmt --check changes nothing" untidy (read-file "a.ldoc"))
+(check "fmt formats a file through a link"
+       {:exit 0 :out "formatted link.ldoc\n"}
+       (select-keys (ldoc "fmt" "link.ldoc") [:exit :out]))
+(check "the file is tidy" true (some? (re-matches tidy (read-file "a.ldoc"))))
+(check "the link is still a link" true (fs/sym-link? (str workspace "/link.ldoc")))
+(check "the permissions are the same" "rw-------"
+       (fs/posix->str (fs/posix-file-permissions (str workspace "/a.ldoc"))))
+(check "formatting again does nothing"
+       {:exit 0 :out ""}
+       (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+
+(write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+(check "a file with errors is left alone"
+       [1 "= Title\n\n\n<#b open\n"]
+       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+(check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+
+(let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+  (check "the rewritten documents are formatted"
+         {:exit 0 :out ""}
+         (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+
 (fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
 (System/exit (if (zero? @failures) 0 1))

@@ -1,0 +1,50 @@
+import data/list
+import data/string
+import ldoc/event
+import ldoc/format
+import ldoc/parser
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat-map format-checks ti-formats)
+
+#[diverges]
+formatted: String -> String
+formatted text =
+  let bs = string-to-bytes text
+      log = parse bs
+      ids = ["1111111111111111111111", "2222222222222222222222"]
+  in from-option "" (string-from-bytes (format bs (reverse log.events) ids))
+
+#[diverges]
+format-checks: (String, String, String) -> List Check
+format-checks c = case c of
+  (name, before, after) ->
+    [ expect name (formatted before) after
+    , expect (string-concat name ", again") (formatted after) after
+    ]
+
+ti-formats: List (String, String, String)
+ti-formats =
+  [ ("blank lines", "\n\none  \ntwo\t\n\n\n\nthree\n\n", "one\ntwo\n\nthree\n")
+  , ("a missing ID", "== A\n\ntext\n", "== A\n.id 1111111111111111111111\n\ntext\n")
+  , ("an ID that is there", "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\ntext\n"
+    , "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\ntext\n")
+  , ("two missing IDs", "== A\n\n== B\n"
+    , "== A\n.id 1111111111111111111111\n\n== B\n.id 2222222222222222222222\n")
+  , ("nested lists", "  - a\n    more\n\n\n    para\n\n      + b\n\n  - c\n"
+    , "  - a\n    more\n\n    para\n\n      + b\n\n  - c\n")
+  , ("a glossary", "  - <#b a #>  ::  b\n", "  - <#b a #> :: b\n")
+  , ("an environment", ".quote\n\n\nWords.\n\n.end quote \nMore.\n"
+    , ".quote\nWords.\n.end quote\n\nMore.\n")
+  , ("a caption", ".caption\nWords.\n.end caption\n\n\n.figure a.svg\n"
+    , ".caption\nWords.\n.end caption\n.figure a.svg\n")
+  , ("a table", ".table\n|a|  b |\n|-----|\n| c || \n.end table\n"
+    , ".table\n| a | b |\n|-\n| c |  |\n.end table\n")
+  , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+  , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+  , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+  , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+  , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+  ]

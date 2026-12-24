@@ -6,7 +6,8 @@ org_files = \
 	ldoc-grammar.org \
 	ldoc-code.org \
 	ldoc-source.org \
-	ldoc-parser.org
+	ldoc-parser.org \
+	ldoc-format.org
 
 obj_files = $(org_files:%.org=%.lobj)
 

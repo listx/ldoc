@@ -1,0 +1,33 @@
+import data/bytes
+import data/list
+import data/nat
+import data/string
+import effect/random
+
+export id-from-bytes, new-id
+
+digits: String
+digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+id-from-bytes: Bytes -> String
+id-from-bytes bs = base62 22 (number bs 0 0) ""
+
+number: Bytes -> I64 -> Nat -> Nat
+number bs pos acc =
+  if 0 <= pos && pos < bytes-len-i64 bs then
+    number bs (wrapping-add-i64 pos 1) (acc * 256 + u32-to-nat (u8-to-u32 (bytes-get-u8-at bs pos)))
+  else acc
+
+base62: Nat -> Nat -> String -> String
+base62 width n acc =
+  if width == 0 then acc
+  else base62 (nat-sub width 1) (nat-div n 62)
+      (string-concat (digit (nat-rem n 62)) acc)
+
+digit: Nat -> String
+digit n = string-slice-bytes digits n (n + 1)
+
+new-id: [IO] String
+new-id = do
+  bs <- random-bytes 16
+  id-from-bytes bs
