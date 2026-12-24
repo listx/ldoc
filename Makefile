@@ -1,55 +1,30 @@
-org_files = \
-	index.org \
-	ldoc-design.org \
-	ldoc-design-cinch.org \
-	ldoc-syntax.org \
-	ldoc-grammar.org \
-	ldoc-code.org \
-	ldoc-source.org \
-	ldoc-parser.org \
-	ldoc-format.org \
-	ldoc-project.org \
-	ldoc-model.org \
-	ldoc-index.org \
-	ldoc-links.org \
-	ldoc-chunks.org \
-	ldoc-expand.org \
-	ldoc-store.org \
-	ldoc-map.org \
-	ldoc-numbers.org \
-	ldoc-dump.org \
-	ldoc-random.org
-
-obj_files = $(org_files:%.org=%.lobj)
-
-archive_file = hello-world.larc
-
-all: tangle weave lint
+all: check tangle lint
 .PHONY: all
 
-$(obj_files) &: $(org_files)
-	lilac compile $?
-	touch $(obj_files)
+TANGLER ?= build/tangler
 
-$(archive_file): $(obj_files)
-	lilac archive $^ --out-file $@
+build/tangler:
+	$(MAKE) build/ldoc
+	cp build/ldoc $@
 
-tangle: $(archive_file)
-	lilac tangle $< --out-dir .
+tangler: test
+	cp build/ldoc build/tangler
+.PHONY: tangler
+
+check: | $(TANGLER)
+	$(TANGLER) check
+.PHONY: check
+
+tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+	$(TANGLER) tangle
 	touch tangle
 
-weave: $(archive_file)
-	lilac weave $< --out-dir site --write-css --write-js
-	touch weave
-
-lint: $(archive_file)
-	lilac lint $<
-	touch lint
+lint: tangle
+	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
+.PHONY: lint
 
 clean:
-	rm -rf \
-		$(archive_file) \
-		$(obj_files)
+	rm -rf build tangle
 .PHONY: clean
 
 CINCH ?= cinch

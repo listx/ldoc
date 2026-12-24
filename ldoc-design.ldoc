@@ -1,0 +1,1915 @@
+= ldoc: design notes
+.id 3nV0RhyD8Im4VpgjKQ01ox
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+
+ldoc is the next generation of <# https://lilac.funloop.org Lilac #>.
+It is a literate programming tool and a static site generator for `.ldoc` ("lilac document") files, written in Rust.
+From one set of documents it produces two things: source files (<#i tangling #>) and a website (<#i weaving #>).
+
+This design is on hiatus.
+An experiment is under way to write ldoc in Cinch instead, as <# ldoc-design-cinch ldoc in Cinch #> describes.
+That design keeps everything in this one except the implementation language and what follows from it.
+This one stays as a separate, parallel design.
+
+This document states the current design.
+Everything that still needs a decision from the author is gathered in one section, <# 5qefhlnxXbXZ4qRM9W4dhj Decisions needed #>, and the rest of the text points there with a label such as D17 or P19.
+The order of work is in the <# 12eGLwrOkgqK0lGWtQtHJP Implementation plan #>.
+
+== Terms used in this document
+.id 5n5CvsnBxHu97Q1IFqVO5Y
+
+  - tangle :: To copy the code chunks out of the documents and assemble them into real source files that a compiler can read.
+
+  - detangle :: The reverse of tangling: to carry a change that was made in a tangled source file back into the chunks it came from.
+
+  - weave :: To turn the documents into pages for people to read.
+    For ldoc that means HTML.
+
+  - chunk :: A named piece of code inside a document.
+    A chunk can mention other chunks by name, and tangling replaces each mention with that chunk's text.
+
+  - root chunk :: A chunk that names a file.
+    Tangling writes one file for each root chunk.
+
+  - cell :: One block of a document: a paragraph, a heading, a list item, a table, a chunk.
+    Cells are separated by blank lines.
+
+  - fragment :: A piece of ldoc markup that is written once and shown in several places.
+    Showing content somewhere other than where it is written is called <#i transclusion #>.
+
+  - pass :: One complete sweep over the data that does one job, such as "parse every file" or "resolve every link". ldoc is a list of passes that run one after another.
+
+  - barrier :: The point between two passes where the first one has completely finished.
+    After a barrier, the results of the earlier pass are never changed again, so the next pass can read them from many threads without any locking.
+
+  - parse :: To read text and work out its structure: this line is a heading, these lines form a paragraph, this part of the paragraph is a link.
+
+  - span :: A way to point at a piece of source text without copying it: which file, the offset where the piece starts, and its length.
+
+  - parallel-for :: A loop whose iterations are handed out to several threads.
+    It only works if the iterations don't interfere with each other.
+
+  - serial tail :: The stretch at the end of a parallel pass where one thread is still busy with the largest item and all the other threads have nothing left to do.
+    Whatever can't be split across threads limits the total speedup: a job that is 10% serial can never be more than 10 times faster, however many cores it gets (this is Amdahl's law).
+
+  - directed acyclic graph (DAG) :: Things with arrows between them (chunk A uses chunk B) where following the arrows never leads back to where you started.
+
+  - topological order :: An order of the things in a DAG such that everything a thing points to comes before it.
+    Processing chunks in this order means that when you reach a chunk, everything it uses has already been handled.
+
+  - prefix sum :: A running total, used to find out where each piece of an output goes before any piece is written.
+    Say three chunks expand to 10, 30 and 20 bytes.
+    The running totals 0, 10 and 40 are the positions where each chunk starts in the output file, and the last total, 60, is the size of the file.
+    Because every position is known up front, the file's memory can be set aside once at exactly the right size, and three threads can copy the three chunks into it at the same moment without getting in each other's way.
+
+  - memoization :: Remembering the result of a function for a given input, so that the same input never has to be computed twice.
+
+  - fingerprint :: A short number (a hash, here 32 bytes) computed from some data, such that different data practically never gives the same number.
+    Comparing two fingerprints is a cheap way to ask whether two large things are identical.
+
+  - page cache :: The operating system's in-memory copy of recently used files.
+    Reading a file that is in the page cache doesn't touch the disk.
+
+  - system call :: A request from a program to the operating system, such as "open this file".
+    Each one costs on the order of a microsecond or more, which is thousands of times the cost of an ordinary instruction.
+
+  - cold build and warm build :: A warm build finds the `.ldoc/` directory that the previous build left behind (see <# 0kLMByfUIBYDXVekzFUc9g The cache #>).
+    A cold build doesn't, as on a fresh checkout or in CI.
+
+  - source map :: The record of where every part of every tangled file came from in the documents.
+
+  - language server :: A program that an editor starts in the background and asks questions such as "where is this defined?" and "what is wrong with this file?".
+    The questions and answers follow the Language Server Protocol (LSP), so one server works with every editor that speaks it.
+
+== Goals and non-goals
+.id 5PwwbiWy69zhWFGpyckVyo
+
+  - Speed is the primary design constraint.
+    The model is the mold linker: no serial work anywhere, and no pass that is slow by design.
+
+  - Literate programming comes first.
+    Code chunks are tangled into real source files, tests included, which ordinary tools (cargo, CI) compile and run.
+
+  - ldoc is also a static site generator.
+    It writes one `.html` file per `.ldoc` file, and HTML is the only output format.
+
+  - The focus is technical documentation.
+
+  - Documents and headings have stable IDs.
+    Links point at IDs, and backlinks come from the graph of links.
+
+  - A formatter for `.ldoc` is built in.
+
+  - ldoc brings its own editor support: a language server, and a major mode for Emacs.
+    There is no compatibility with Org mode, so none of Org's tooling can be relied on.
+
+  - Syntax highlighting, math and citations are handled by third-party open-source components.
+
+  - Changes made in tangled files can be carried back into the documents (detangling).
+    This comes late in the plan, but the design keeps the door open from the start.
+
+  - Results may be remembered between builds, as long as what is remembered is the result of a pure function (<# 0kLMByfUIBYDXVekzFUc9g The cache #>).
+
+  - The implementation language is Rust.
+
+Non-goals: reading Org files, output formats other than HTML, and running external programs during a build (see <# 2LD31y9Tqx1gZn5Aa5LhOk Invariants #>).
+
+=== Performance budget
+.id 6lAKMAO64PTqcmY1Qq5kNb
+
+There are three workloads.
+All are measured with the input files in the page cache.
+
+  + <#b Lilac's own documents #>, converted to ldoc: 17 files, 1.2 MB, with one file (`parse.org`) holding about 40% of the text.
+    Target: a full warm build (tangle and weave) in under 20 ms on one thread, and a cold build in under 200 ms.
+    For comparison, Lilac 0.3 takes 5.2 seconds for the same job on the author's 12-thread machine (measured in November 2026: `compile` 1.5 s, `archive` 0.3 s, `tangle` 0.25 s, `weave` 3.1 s).
+
+  + <#b Synthetic large site #>: 10k documents, 50 MB.
+    Target: under 100 ms on 8 cores for a warm build after a small edit, and under 1 s for a cold build.
+
+  + <#b Worst-shaped site #>: the same 50 MB in 10 files of 5 MB each.
+    This workload exists to catch the serial tail.
+    Target: within 1.5 times of workload 2.
+
+A generator for synthetic sites is built on day one, and CI tracks the wall time of each pass.
+
+=== Where the time goes
+.id 0vUCsXQHkpIVkq9iuWq0OB
+
+<# ::tbl:cost-model #> is a back-of-the-envelope model of a warm build for workload 2.
+
+.warning
+Every unit cost in this table is an assumption taken from experience with similar programs, not a measurement of ldoc, which doesn't exist yet.
+The figures are good to within a factor of two or three.
+Replacing them with measurements is the first job in the <# 12eGLwrOkgqK0lGWtQtHJP Implementation plan #>.
+.end warning
+
+.caption
+Estimated cost of a warm build of 10k documents (50 MB of text, of which 20 MB is code), on 8 cores.
+"Core time" is the work summed over all cores, and "wall time" is what the user waits.
+.end caption
+.table name=tbl:cost-model
+| Step | Assumed unit cost | Core time | Wall time |
+|-
+| Find and read 10k files | 15 µs per file | 150 ms | 20 ms |
+| Check encoding and parse 50 MB | 300 MB/s per core | 170 ms | 21 ms |
+| Resolve names, number things, tangle | 20 ns per table operation | 40 ms | 6 ms |
+| Highlighting, taken from the cache | fingerprint 20 MB, read 10 MB | 25 ms | 5 ms |
+| Render 150 MB of HTML | 1 GB/s per core | 150 ms | 19 ms |
+| Fingerprint the outputs, check the manifest | 2 GB/s per core, plus 2 µs per file | 95 ms | 12 ms |
+|-
+| Total |  | 630 ms | 83 ms |
+.end table
+
+Three things follow from the table.
+
+  + <#b A cold build is about ten times slower, and almost all of the difference is syntax highlighting. #> Highlighting 20 MB of code with tree-sitter (assuming 5 MB/s per core) is 4 seconds of core time, or half a second of waiting on 8 cores.
+    Writing 10k new files adds a few hundred milliseconds more.
+    The cache is what keeps everyday builds inside the budget, which is why the budget has a target for each kind of build.
+
+  + <#b A third of the warm build is spent talking to the filesystem. #> Opening a file is a system call that costs about as much as parsing 5 kB of text, so reading the inputs costs as much as parsing them.
+
+  + <#b Name resolution is the cheapest row. #> It should get the simplest design that works.
+
+== Decisions needed
+.id 5qefhlnxXbXZ4qRM9W4dhj
+
+This is the only section that asks the author for anything, and at the moment it asks for nothing.
+Everything up to D16 and P18 is answered, and the answers are part of the text.
+New questions go here, numbered from D17 and P19, so that no label ever means two things.
+
+== Architecture
+.id 1OEqVtTsQAeQNyBethMQrz
+
+The shape is taken from the mold linker (<# https://arxiv.org/abs/2608.23228 arXiv:2608.23228 #>).
+A linker has the same job as ldoc: read many inputs, resolve names across them, write many outputs. mold's lessons that carry over are these: run passes one at a time and make each pass a parallel loop; parse everything before resolving anything; let no meaning depend on the order of the inputs; and measure every pass.
+What mold does only because it writes a single file of several gigabytes (huge pages, preallocating and reusing the output file, forking to hide the exit time) is left out.
+
+=== Invariants
+.id 2LD31y9Tqx1gZn5Aa5LhOk
+
+These rules are what make ldoc fast and simple at the same time.
+A feature that would break one of them needs a very good reason.
+
+  + <#b What a file parses to depends only on the bytes of that file. #> It doesn't depend on other files, the configuration, or the order of anything.
+    This is why files can be parsed in parallel, why a long-running process may keep a parsed file until its bytes change, and why the formatter can work on one file alone.
+    It rules out includes of one document into another, and conditionals.
+
+  + <#b No meaning depends on the order in which files are found or processed. #> One name means one chunk: chunks that share a name are never joined together.
+    Two root chunks that name the same file are an error.
+
+  + <#b Nothing spans a heading. #> Every list, environment and paragraph ends at the next heading at the latest.
+    See <# 0ee6S51pLhXYwJZ6nhuUuZ Sections are independent #>.
+
+  + <#b Passes are separated by barriers. #> A pass may read everything that earlier passes produced, and may write only its own output.
+    No locks are needed, because nothing is read and written at the same time.
+
+  + <#b Rendering a page is a pure function of one explicit record. #> Everything a page needs from the rest of the site (the titles of its link targets, its backlinks, its place in the site tree) is collected into that record before rendering starts.
+    The renderer can't reach into global state.
+
+  + <#b The build is a function of a map from paths to bytes. #> The filesystem is one source of that map, an editor's unsaved buffers are another, and a test is a third.
+    So ldoc is a library first, and the command line, the language server and the tests are three users of it.
+
+  + <#b No pass repeats until nothing changes. #> For example, a link with no text shows the title of its target.
+    If that title contains a link, the link is stripped, as in Lilac.
+    Otherwise filling in titles could go round in circles.
+
+  + <#b The same inputs give the same bytes #>, whatever the number of threads.
+    See <# 28PVCVxj82UfCVqKJ1o6so Determinism #>.
+
+  + <#b ldoc never runs external programs. #> Programs that generate content run before the build (from make or CI) and write files that ldoc reads.
+    A build can't be made to execute code by the documents it reads.
+    The rule covers `git` as well, which two of Lilac's features call.
+    The version string comes in through a `--version-string` flag, and lint reads the list of tracked files from standard input (`git ls-files -z | ldoc lint`).
+    The `Makefile` that `ldoc init` generates does both.
+
+  + <#b Only the results of pure functions are cached #>, each under a fingerprint of everything the function was given.
+    See <# 0kLMByfUIBYDXVekzFUc9g The cache #>.
+
+=== Build pipeline
+.id 7FdCGLdK75uxNLJA4TqquB
+
+The passes run one at a time, in the order shown here.
+Each one is a parallel loop.
+
+.code txt name=ldoc-pipeline
+discover -> read -> parse -> index -> graphs      (shared front end)
+         -> lay out -> copy                       (tangled files, in memory)
+         -> number -> resolve links -> leaf work -> render    (pages, in memory)
+         -> commit                                (the only pass that writes)
+.end code
+
+  + <#b Discover #>: read the project file, then walk only the source directories it names, looking for `.ldoc` files.
+    The output directory is never walked.
+
+  + <#b Read #>: read each file fully into memory.
+    See <# 2fWnU36HrxkG5pTZt4CeN6 Reading and writing files #>.
+
+  + <#b Parse #>: one linear scan per section, sections in parallel.
+    See <# 5Pkwi6Ep5RIzVHLLnaEMWJ Parser #>.
+    Each document also builds the table of its own names here.
+
+  + <#b Index #>: build the two global tables, one for IDs and one for output paths, and report duplicates.
+    See <# 1Wv0WWzV92MXGKwWx62Bgc Name resolution #>.
+
+  + <#b Graphs #>: resolve chunk references to chunks.
+    Find cycles, undefined references and unused chunks.
+
+  + <#b Lay out #>: compute the size of every chunk's expansion and the position of every piece in every tangled file, and stop if a file would be too large.
+
+  + <#b Copy #>: fill the tangled files, and record the segments of the source map.
+    See <# 2ArSxD8SQ8VL5Y7utrkhdi Tangling #>.
+
+  + <#b Number #>: walk each document in reading order, stepping into fragments where they are used, and hand out section, figure, table, equation, footnote and link numbers.
+
+  + <#b Resolve links #>: look up each link's target, and fill in link text that comes from the target ("Figure 3", a heading's title).
+    This needs the numbers from the pass before.
+    Dangling links are reported here.
+    Then build the backlinks by sorting the list of (source, target) pairs by target.
+
+  + <#b Leaf work #>: highlight each tangled file, convert each formula, and format each document's citations.
+    These are the expensive pure functions, and the ones worth caching.
+
+  + <#b Render #>: one HTML page per document, in parallel, each from its own input record.
+
+  + <#b Commit #>: compare the fingerprints of all outputs with the manifest, write what changed, delete what is no longer produced, and write the new manifest, source map and cache.
+    See <# 4XlJi05CohuXa2WjGjZpO1 The output manifest #>.
+
+Outputs that nothing else reads (the search index, the sitemap, feeds) run next to rendering.
+
+=== Parser
+.id 5Pkwi6Ep5RIzVHLLnaEMWJ
+
+  - The parser doesn't build a tree.
+    It reports <#i events #> in source order: "a list item starts here", "text from offset 120 to 180", "a comment", "the item ends".
+    Whoever receives the events decides what to keep.
+    The compiler's receiver drops comments and blank lines and fills the compact arrays described in <# 1BqLNL10DZR94FSB1JAcdM Data layout and memory #>.
+    The formatter's receiver keeps everything and prints it back in canonical form.
+    In Rust the receiver is a generic parameter, so the compiler pays nothing for the formatter's needs. rust-analyzer and `pulldown-cmark` are built this way.
+
+  - The kind of a cell is decided by its first line, without backtracking (see <# 3YIbRqsJn6TLTKEvBxWTAH Cells and blank lines #>).
+    The parser carries a small state from one cell to the next: the text columns of the list items that are open (Lilac calls this the continuation indent), and the environments that are open.
+
+  - The parser never fails.
+    Text it can't make sense of becomes an error event that covers some range, and parsing continues at the next cell.
+    The language server depends on this, because the text in an editor is broken most of the time.
+
+  - Parsing should run at hundreds of MB/s per core.
+
+  - The parser is tested with three properties, on random input (<#i fuzzing #>) and on the real corpus:
+
+      - it never crashes and never loops forever
+
+      - formatting is stable: formatting an already-formatted file changes nothing
+
+      - formatting preserves meaning: a file and its formatted version compile to the same model, apart from source positions
+
+==== Sections are independent
+.id 0ee6S51pLhXYwJZ6nhuUuZ
+
+A heading ends everything that is open: paragraphs, lists, and environments (an unclosed one is an error, reported at the heading).
+So the text between two headings can be parsed knowing nothing about the text before it.
+
+There is one catch.
+A line that looks like a heading might sit inside a code chunk, where it is just code.
+So before splitting, one fast scan finds the verbatim environments.
+Each starts at a line that begins with `.code` or `.math` and runs to its closing line, which is `.end` unless the header names another one (see <# 5QM9P6vglSZis3BvozRs5W Environments #>).
+That scan is a plain byte search and runs at several GB/s, so it takes about 0.1 ms for Lilac's largest file.
+After it, the file is cut at the headings that are outside verbatim environments, and the pieces are parsed in parallel.
+
+This one rule pays three times:
+
+  - It removes the serial tail in the parse pass.
+    Lilac's `parse.org` becomes several hundred independent pieces instead of one 500 kB piece.
+
+  - It bounds error recovery.
+    One mistake can damage at most one section.
+
+  - It lets the language server re-parse only the section being edited.
+
+=== Name resolution
+.id 1Wv0WWzV92MXGKwWx62Bgc
+
+  - Every file is parsed fully before any name is resolved.
+
+  - Only two kinds of name are global: IDs (of documents and headings) and output paths.
+
+  - Everything else that has a name (chunks, figures, tables, equations, glossary terms, footnotes, line labels) lives in the table of its own document, which is built and checked for duplicates while the document is parsed.
+    Such a name can still be used from any other document, as the pair of a document ID and a name.
+    Resolving it takes two steps: find the document by its ID in the global table, then find the name in that document's table.
+
+  - The global tables are built without a shared map.
+    While parsing, each thread drops every ID definition into one of, say, 256 bins chosen by the ID's hash.
+    After the barrier, each bin is handed to one thread, which sorts it.
+    Equal IDs are then next to each other, so duplicates are found by comparing neighbours.
+    No two threads ever touch the same bin, so there are no locks, and the result can't depend on timing.
+
+  - Each parsed file reports exact counts, so every table is created at its final size.
+
+  - Facts such as "this chunk is used" or "this heading is linked to" are not stored as flags.
+    They follow from data that is built anyway: the chunk graph and the backlink table.
+
+  - Chunks that no root chunk reaches are dead code in a literate program, and get a warning.
+    So do documents that the site tree doesn't reach, unless they opt out.
+
+=== Data layout and memory
+.id 1BqLNL10DZR94FSB1JAcdM
+
+  - Nodes are stored in flat arrays and refer to each other by 32-bit index, not by pointer.
+    Cells form a flat list with explicit start and end markers for containers (as in Lilac), so that later passes are loops, not recursive walks.
+
+  - Text is referred to by span, not by Rust string slice.
+    A span is smaller than a slice, has no lifetime, and can be compared, hashed and saved.
+
+  - The 32-bit indices put limits on the input: no file over 4 GiB, and no more than 4 billion nodes in total.
+    These limits are checked when reading, and reported as ordinary errors.
+
+  - The allocator is mimalloc, with plain vectors per file. mold found its own arena allocator slower than mimalloc.
+
+  - The command-line program skips freeing memory at exit.
+    A long-running process (the language server, `serve`) frees memory between builds.
+
+=== Reading and writing files
+.id 2fWnU36HrxkG5pTZt4CeN6
+
+With many small files, the cost is the number of system calls, not the number of bytes.
+
+  - <#b Reading #>: open the file, ask for its size, read it in one call into a buffer of exactly that size, and close it.
+    Files are not memory-mapped: for files of a few kilobytes that is slower, and if an editor shortens a file while it is mapped, the process is killed.
+
+  - <#b Writing #>: write to a temporary file in the same directory and rename it over the target, so that a reader (a browser, the live-reload server, a compiler) never sees half a file.
+
+  - Nothing is forced onto the physical disk (`fsync`), because everything ldoc writes can be regenerated.
+
+  - Files in one directory share a lock inside the kernel, so writing 10k files to one directory from 8 threads is not 8 times faster.
+    Expect 2 to 4 times at best when every file has to be written.
+
+  - Each output directory is created once, up front, from the sorted list of output paths.
+
+=== The output manifest
+.id 4XlJi05CohuXa2WjGjZpO1
+
+After each successful build, ldoc writes `.ldoc/manifest`: a list of every file it produced, with the fingerprint of its contents.
+Deleting it is always safe.
+It buys four things:
+
+  + <#b Unchanged files are detected without reading them. #> The new fingerprint is compared with the recorded one.
+    To guard against files that changed behind ldoc's back, each file's size and modification time are checked against the manifest, which is one cheap system call per file.
+
+  + <#b Stale outputs are deleted. #> Whatever the last build wrote and this build doesn't produce is removed: the page of a deleted document, the source file of a renamed root chunk. ldoc only ever deletes files that it wrote itself, which matters because tangling writes into the repository next to files it doesn't own.
+
+  + <#b Hand-edited outputs are noticed. #> If a tangled file on disk no longer matches what ldoc last wrote, somebody edited it. ldoc then refuses to overwrite it and points to `ldoc detangle`, with a flag to overwrite anyway.
+
+  + <#b Lint is cheap. #> Lilac's check for "files tracked by Git that no chunk produces" is a comparison between the manifest and the list of tracked files that is piped into `ldoc lint`.
+
+Files that didn't change keep their modification time, which keeps rsync, deploys and cargo from redoing work.
+
+=== The cache
+.id 0kLMByfUIBYDXVekzFUc9g
+
+The `.ldoc/` directory holds the manifest, the source map and the cache.
+It is not committed, and deleting it only makes the next build a cold one.
+
+"Remembering things between builds" covers two very different techniques.
+
+  - <#b Dependency tracking. #> The tool records, for every result, which inputs it was computed from, and on the next run recomputes only what is affected by a change.
+    If one dependency goes unrecorded, the tool silently produces stale output, and the only cure is to delete the cache and try again. ldoc doesn't do this.
+
+  - <#b Memoizing a pure function. #> A pure function is one whose result depends on nothing but its arguments, such as "highlight this text as Rust".
+    Each result is stored under a fingerprint of the arguments.
+    A stored result can't be stale, because the same arguments always mean the same result.
+    The only way to get it wrong is to leave an argument out of the fingerprint.
+    This is all that ldoc's cache does.
+
+What is cached:
+
+  - <#b Highlighting. #> The key is the fingerprint of the highlighter's version, the language and the text.
+    The value is the list of coloured ranges.
+    All entries live in one file, which is read with a single system call at startup and rewritten when its contents change.
+    Entries that the current build didn't use are dropped, so the file can't grow without bound.
+
+  - <#b Nothing else at first. #> Converting formulas and formatting citations go through the same interface, and are added to the cache if measurements say so.
+    A bibliography file or a citation style is an argument like any other, so changing one changes the key.
+
+What is not cached is the result of parsing.
+Lilac saves each parsed file as a `.lobj` file, and for its own documents those add up to 3.5 MB against 1.2 MB of source.
+Loading a saved result means reading more bytes than the source has, so with a fast parser, parsing again is cheaper.
+
+<# ::tbl:remembering #> shows what each kind of remembering buys.
+
+.caption
+Estimated wall time on 8 cores to rebuild 10k documents after a small edit, by what is kept from the build before.
+.end caption
+.table name=tbl:remembering
+| What is kept | Wall time | Where it is used |
+|-
+| Nothing (a cold build) | 0.8 s | First build, CI |
+| The manifest and the highlighting cache | 83 ms | Every build; this is the design |
+| Also one fingerprint per page, to skip unchanged ones | 50 ms | Added when a real site needs it |
+| Parsed files, in memory, in a process that stays up | 10 ms | The language server and `serve` |
+| The same, rendering only the pages that are asked for | 10 ms | `serve` on large sites, if ever needed |
+.end table
+
+The third row works because of the fifth <# 2LD31y9Tqx1gZn5Aa5LhOk invariant #>: a page is rendered from one explicit record, so if the fingerprint of the record is the same as last time, the page is too.
+The renderer is shaped for this from the start, which costs nothing.
+
+For Lilac's own documents the model gives about 11 ms for a warm build on one thread.
+More remembering would save a few milliseconds that nobody can notice.
+
+=== Determinism
+.id 28PVCVxj82UfCVqKJ1o6so
+
+Each parallel step either gives a result that doesn't depend on timing, or is followed by a sort into a canonical order.
+This applies to everything that has an order: diagnostics, backlink lists, glossaries, the index of named things, the list of tangled files and the search index.
+
+  - Nothing in the output comes from the environment: no timestamps, no absolute paths, no host names.
+
+  - It is tested.
+    CI builds the corpus with 1 thread and with many threads, and with the input files listed in shuffled order, and requires identical bytes.
+
+=== Diagnostics and failure policy
+.id 3wNstUcUsixTiFeO6o6jcd
+
+  - <#b Report everything. #> Every pass collects its errors and carries on with a placeholder where it can.
+    One run shows all the broken links, not the first one.
+
+  - <#b Each message has #> a stable code, a file, line and column, the offending line of source, and, for content that arrived through a fragment or a chunk reference, the chain of places that pulled it in.
+    A JSON output format serves editors and CI.
+
+  - <#b All or nothing, per product. #> If the chunk graph has an error, no source file is written.
+    If any document has an error, no page is written.
+    A half-updated site or source tree is worse than a stale one, because it looks current.
+
+  - <#b The two products fail separately. #> A dangling link in the prose doesn't stop tangling.
+    Only errors that affect the tangled bytes do: chunk cycles, undefined chunk references, conflicting tangle paths, and parse errors in a document that contains chunks.
+    And an error in the chunk graph doesn't stop weaving.
+
+  - In `serve`, an error is shown in the browser on top of the last good page.
+
+=== Input rules
+.id 1amY4avNJws6k5vAyat9W7
+
+All of these are checked while reading or parsing, and are errors.
+
+  - <#b Encoding #>: files must be valid UTF-8, with no byte-order mark and no NUL bytes.
+
+  - <#b Line endings #>: Unix only.
+    The error for Windows line endings names the fix (the formatter converts them).
+
+  - <#b Names #>: chunk names, glossary terms and citation keys are compared after Unicode normalization (NFC), so that two names that look the same are the same.
+
+  - <#b Paths #>: a tangle path, an include path or an image path must stay inside the project after symbolic links are followed.
+    Absolute paths and paths that climb out with `..` are rejected.
+    Without this, building someone else's repository could overwrite files in your home directory.
+    Paths are normalized before they are compared, so `./foo` and `foo` are the same path.
+
+  - <#b Output names #>: two outputs whose paths differ only in letter case are rejected on every platform, because they are the same file on macOS and Windows. ldoc builds on Linux and macOS.
+
+  - <#b Link schemes #>: only `http`, `https` and `mailto` are allowed, with more by configuration.
+    This keeps `javascript:` links out of the site.
+
+  - <#b Unknown keys #>: a header key, a metadata key or a project setting that ldoc doesn't know is an error, not something to skip silently.
+
+  - <#b Size limits #>: nesting depth and the size of a tangled file are bounded, with limits that can be raised in the project file.
+
+=== Measurement
+.id 5VS5PYgkglYuE7JJy5uYfS
+
+  - a timer in every pass
+
+  - a flag that forces any single pass to run on one thread, to show what each parallel loop buys, and to find bugs that only appear with many threads
+
+  - a curve of wall time and CPU time from 1 thread up, and peak memory
+
+  - the median of 5 runs after 1 warmup run, for cold and for warm builds
+
+  - the three workloads of the <# 6lAKMAO64PTqcmY1Qq5kNb Performance budget #>, so that a change that helps many small files and hurts a few large ones is noticed
+
+  - a thread count chosen from the input size, because for a small site starting a pool of threads can cost more than it saves
+
+== IDs
+.id 4PwVcjMaLDOGnAIRNgpAuj
+
+  - An ID is 128 random bits, written in base62 as exactly 22 characters, padded with zeros.
+    A fixed width gives every ID one spelling.
+    A 22-character string whose value doesn't fit in 128 bits is rejected.
+
+  - Every document and every heading has an ID.
+    A heading without one is an error, so a document can't be built until the formatter has seen it.
+    People who don't use an editor with ldoc support run `ldoc fmt` before building, and CI should run `ldoc fmt --check`.
+
+  - Nobody reads or types IDs.
+    The formatter and the language server create them, from the operating system's random number generator.
+    The source holds raw IDs only, and the editor shows the title of the target next to each one and inserts IDs by title (see <# 7PMbCIrf3QvPeKloyjQkwl Language server #>).
+
+  - Things other than documents and headings have no IDs.
+    They have names, and a name is always addressed under the ID of its document (see <# 21NuGqK3uEMztyLmqgOV2Z Links and names #>).
+
+  - An ID is parsed to a 128-bit number at once.
+    Its bits are mixed with one multiplication before it is used as a hash, because hand-made IDs such as `0000000000000000000001` are not random.
+    For the graphs, each ID is replaced by a small number.
+
+  - IDs are not used as output file names: base62 is case-sensitive, and the filesystems of macOS and Windows are not.
+    In HTML, an ID gets a prefix (`h-…`), so that it never starts with a digit.
+
+  - An Org UUID is also a 128-bit number, so the converter from Lilac writes the same number in base62, and nothing has to be renumbered.
+
+  - Copying a section copies its IDs.
+    The error for a duplicate ID shows both places, and the editor offers to give a fresh ID to the one the user picks. ldoc can't choose by itself, because it can't know which is the original.
+
+  - The formatter invents IDs, so two runs on the same unformatted file give different files.
+    The property that does hold, and is tested, is that formatting a formatted file changes nothing.
+
+== Syntax
+.id 2AJ53cu3kKhFqjQOg1u6BK
+
+=== Sample
+.id 5ywiqpGQp0YBrpdYXxWe7t
+
+<# ::ldoc-draft-syntax #> shows what an `.ldoc` file looks like.
+
+.code txt name=ldoc-draft-syntax refs=off
+= Lilac design notes
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+.date 2026-11-03
+.tags design rust
+
+Plain lines form paragraphs. A blank line ends one.
+Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
+@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
+linked by its name: the chunk @::greet is defined below.
+
+== Parsing
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+
+  - unordered item
+    continuation, indented to the content column
+
+      - nested item
+
+  + ordered item (number generated)
+
+Inline math [m e^{i\pi} + 1 = 0], a citation [cite knuth1984],
+*bold*, _italic_, `code`.
+
+  - chunk :: A named piece of code. This item is a glossary term.
+
+.code rust
+ [name main
+  file src/main.rs]
+fn main() {
+    <<greet>>
+}
+.end
+
+.code rust
+ [name greet]
+println!("hi");
+.end
+
+.math
+\sum_{k=1}^{n} k = \frac{n(n+1)}{2}
+.end
+
+.aside
+Normal ldoc markup, *nesting* allowed.
+.end
+
+.quote
+quoted text
+.end
+
+.table
+| col a | col b |
+| 1     | 2     |
+.end
+
+; comment, not rendered
+.end code
+
+=== Cells and blank lines
+.id 3YIbRqsJn6TLTKEvBxWTAH
+
+A document is a sequence of cells, and two cells must be separated by a blank line, as in Lilac.
+
+  - <#b The first line of a cell decides what kind of cell it is #>, by its indentation and its first character.
+    <# ::tbl:ldoc-line-starts #> lists the kinds.
+
+  - <#b The following lines, up to the next blank line, belong to the same cell #>, whatever they start with.
+    They are not looked at for markers.
+    So re-wrapping a paragraph can never turn part of it into something else: a list item, for example, needs a blank line before it and two spaces of indentation.
+
+  - <#b Following lines must line up. #> In a paragraph they start in the same column as its first line.
+    In a list item they start in the column of the item's text.
+
+  - <#b Directive lines are the one exception. #> Outside the body of a verbatim environment, a line that starts with a dot in the first column is always a directive line, wherever it stands: it opens or closes an environment, uses a fragment, or holds an ID or metadata.
+    This is what lets a fast scan find the code chunks before anything is parsed (see <# 0ee6S51pLhXYwJZ6nhuUuZ Sections are independent #>).
+    Directive lines separate cells by themselves, so no blank line is needed between them and the body they enclose, or between two of them.
+    The price is that a line of prose can never start with a dot followed by a letter.
+    An author who really wants one writes `\.`.
+
+.caption
+What the first line of a cell means.
+.end caption
+.table name=tbl:ldoc-line-starts
+| Starts with | Meaning |
+|-
+| `=` | Heading; the number of `=` is the level |
+| `-` or `+`, indented | Unordered or ordered list item |
+| `;` | Comment, not rendered |
+| `.name` | Opens an environment, or uses a fragment (on any line) |
+| `.end` | Closes an environment (on any line) |
+| backslash | The next character is literal, and the cell is a paragraph |
+| anything else | Paragraph |
+.end table
+
+Everything else is an environment, quotes and tables included, so few characters are special at the start of a line.
+A heading's cell also holds the directive lines that belong to the heading: its ID line (`.id` and 22 characters) directly under it, and for the title, metadata lines (`.key value`) under the ID.
+
+=== Lists
+.id 5xDZfpUqb7Glo6PNPJZ5A3
+
+Lists follow Lilac's strict rules, which make every list look the same and turn most mistakes into errors.
+
+  - A top-level item starts with two spaces, a marker and one space.
+    The marker is `-` for an unordered list and `+` for an ordered one, whose numbers are generated.
+
+  - Wrapped lines, and further paragraphs of the same item, start in the column of the item's text.
+
+  - A nested item's marker sits exactly two spaces to the right of its parent's text.
+
+  - Every item is a cell, so items are separated by blank lines.
+
+  - A list ends at the first cell that is indented less than its items.
+
+  - The nesting depth is limited, and the limit can be raised per document.
+
+  - Environments can't be put inside a list item, because directive lines start in the first column.
+    So a list item can't hold a chunk, a quote or a table.
+
+=== Glossaries
+.id 3jKKUW4d8A2UQS46pE6SFs
+
+A glossary is written as in Lilac: an unordered list whose items each hold a term, the separator `::` and a definition.
+<# ::ldoc-draft-glossary #> shows one with two terms, where the second definition has two paragraphs.
+
+.code txt name=ldoc-draft-glossary
+  - tangle :: To assemble the chunks into source files.
+
+  - weave :: To turn the documents into pages for people to read.
+
+    This paragraph starts in the column of the item's text, so it is
+    still part of the definition of "weave".
+.end code
+
+  - <#b The term #> is the text between the marker and the first `::` that has a space on each side.
+    The `::` inside a link target has none, so it is never taken for the separator.
+
+  - <#b The definition #> is the rest of the item.
+    As in Lilac, the paragraphs that follow in the same item belong to it.
+    They are laid out like the further paragraphs of any other list item (see <# 5xDZfpUqb7Glo6PNPJZ5A3 Lists #>).
+
+  - <#b A list is either all terms or none #>, and terms don't nest.
+
+  - <#b A term is a name. #> It is unique within its document, and prose links to it like any other name (see <# 21NuGqK3uEMztyLmqgOV2Z Links and names #>).
+
+=== Headings, IDs and metadata
+.id 2wSnU7kOZH2eylMG4hcXTr
+
+  - A heading's ID stands on the line directly under it, as `.id 7Hq2pXw9LmA4cE6tR0zK1s`.
+
+  - The single `=` heading is the document's title, and its ID is the document's ID.
+
+  - Metadata lines follow the title's ID.
+    Each holds a dot, a key and a value, as in `.date 2026-11-03`.
+    One key declares a short alias for another document, for use in chunk references, links and uses of fragments: `.alias parse 7Hq2pXw9LmA4cE6tR0zK1s`.
+
+  - Heading levels can't be skipped, and their depth is limited per document.
+
+=== Environments
+.id 5QM9P6vglSZis3BvozRs5W
+
+An environment starts with a line that holds a dot and its name, and ends with a line that starts with `.end`.
+<# ::ldoc-draft-environments #> shows the parts: headers, captions and closing lines.
+
+.code txt name=ldoc-draft-environments
+.figure image/pipeline.svg
+ [name fig:pipeline]
+The passes, in the order they run. The caption of a figure is ordinary
+text, so it can be as long as it needs to be.
+.end
+
+.table
+ [name tbl:cost
+  caption Estimated cost of each step. A long value continues on lines
+    that are indented two spaces deeper.]
+| Step  | Wall time |
+|-------+-----------|
+| Read  | 20 ms     |
+| Parse | 21 ms     |
+.end
+
+.aside
+The installer is a short script.
+
+.code sh
+ [name install
+  file bin/install
+  mode 755
+  collapsed]
+#!/usr/bin/env bash
+cargo install ldoc
+.end
+.end aside
+
+.code txt
+ [end SAMPLE]
+.math
+e^{i\pi} + 1 = 0
+.end
+.end SAMPLE
+.end code
+
+  - <#b The opening line #> holds the name and, for some environments, one argument: the language of a chunk, the image of a figure, the label of a tab.
+
+  - <#b The header #> is optional.
+    It follows the opening line as a list of entries inside one pair of square brackets, and it starts with one space and the opening bracket. ldoc reads on until the bracket closes, so the body can start with any line, including one that starts with a space (a diff, the continuation of a C comment).
+    Each entry stands on a line of its own and holds a key and its value.
+    A key that is a switch, such as `collapsed`, needs no value.
+    A long value continues on lines that are indented two spaces deeper than the entries.
+    The closing bracket is found by counting brackets, as for inline elements, so a value can hold a link.
+    One kind of body needs care: a verbatim body whose own first line starts with a space and a bracket must have a header in front of it, which may be empty.
+
+  - <#b Captions #>: the caption of a figure is the body of its environment.
+    Every other caption is a `caption` entry in the header.
+    The formatter reflows both.
+
+  - <#b Verbatim environments #> (`code` and `math`): the body is raw text up to the closing line.
+    Nothing in it is interpreted, and the formatter never touches it, not even trailing spaces or tabs.
+    The closing line is `.end`, so a body can't hold such a line itself.
+    A body that has to, which mostly means ldoc syntax shown in an ldoc document, names another closing line in its header, as a shell here-document does.
+    With the entry `end SAMPLE`, only the line `.end SAMPLE` closes the environment.
+
+  - <#b Structural environments #> (`aside`, `quote`, `figure`, `table`, `tabs`, `fragment`, and the admonitions `note`, `tip`, `important`, `warning` and `caution`): the body is ldoc markup, and they nest up to a fixed depth.
+    Two of them limit what the body holds: a figure's is its caption, and a table's is its rows (see <# 68qw98ldBDM2u6yzUW7cMw Tables #>).
+
+  - <#b The closing line #> of an environment that holds another environment must name what it closes, as in `.end aside`, and ldoc checks the name.
+    Nested environments can't be indented, so this is what keeps a run of closing lines readable.
+    An environment that holds no other one is closed by a plain `.end`, and naming it there is an error.
+
+  - <#b Error recovery #>: an unclosed structural environment is reported and closed at the next heading.
+    An unclosed verbatim environment is reported at its opening line and runs to the end of the file, since its body can contain anything.
+
+=== Tables
+.id 68qw98ldBDM2u6yzUW7cMw
+
+  - A table is a `table` environment.
+    Its body holds the rows, which are written as in Org: each starts with a vertical bar.
+    A header is only needed for a name or a caption.
+
+  - Column groups, alignment and hidden rows keep Org's conventions as well, which live inside the rows: a marking column and alignment cells.
+    So Emacs's `orgtbl-mode` works as the table editor unchanged, and the converter has nothing to translate.
+
+  - Eventually ldoc should have a table syntax that can express any table found on Wikipedia.
+    It is not designed yet.
+
+=== Inline markup
+.id 5YCUxQC7SWQwYtRz4GRh3b
+
+  - There are six special characters: `[`, `@`, `*`, `_`, the backtick and the backslash.
+    The parser finds them with a fast byte search.
+
+  - Rich inline elements share one form, `[tag content]`.
+    The tags are `m` (math), `cite`, `code` (for code that contains a backtick), `fn` (a footnote reference) and, inside a fragment, `param`.
+    New tags need no new syntax.
+
+  - Every `[` in prose starts an element, and an unknown tag is an error.
+    If a bracket only counted when a known tag followed it, adding a tag later could change the meaning of existing text.
+    A literal bracket is written `\[`.
+    Lilac's prose has about 140 of them in 15k lines, which the converter escapes.
+    The one exception is a bracket that directly follows the target of an `@` link, which holds the text of that link.
+
+  - The closing bracket is found by counting brackets, skipping any character that follows a backslash.
+    Brackets in math and code are not always balanced, as in the interval `[0,1)`.
+    So inside `[m …]` and `[code …]` an unbalanced bracket is written with a backslash, which ldoc removes before the content is used.
+
+  - `@` starts a link (see <# 21NuGqK3uEMztyLmqgOV2Z Links and names #>).
+
+  - Emphasis rules are strict: an opener must be followed by a non-space, the closer must be in the same paragraph, the same kind of emphasis doesn't nest, and there is no emphasis inside words.
+
+=== Links and names
+.id 21NuGqK3uEMztyLmqgOV2Z
+
+A link is an `@` and a target.
+<# ::tbl:link-targets #> lists the forms.
+
+.caption
+Link targets.
+.end caption
+.table name=tbl:link-targets
+| Written as | Points at |
+|-
+| `@7Hq2pXw9LmA4cE6tR0zK1s` | A document or a heading, by its ID |
+| `@parse` | The document with the alias `parse` |
+| `@::greet` | A named thing in this document |
+| `@7Hq2…K1s::greet` | A named thing in the document with that ID |
+| `@parse::greet` | A named thing in the document with the alias `parse` |
+| `@https://example.org` | A URL |
+| `@file:LICENSE` | A file in the project, which must exist |
+| `@commit:7cfdf2e` | A commit in the project's repository |
+| `@{::root chunk}` | A target that holds other characters, in braces |
+| `@7Hq2…K1s[the parser section]` | Any of these, showing the text in the brackets |
+.end table
+
+  - <#b Inside the documents #>, the target has the form `ID::name`, of which either part can be left out.
+    The ID is that of a document or a heading.
+    With a name behind it, it must be a document's, and an empty ID means this document.
+    An alias can stand wherever a document's ID can.
+
+  - <#b The name #> is that of a chunk, figure, table, equation, glossary term, footnote or line label.
+    All of these share one namespace, and a name is unique within its document, which is why it is never addressed under a heading's ID.
+
+  - <#b Two colons #> separate the ID from the name, as they do in chunk references and `.use` lines.
+    So a name can hold single colons: `@::tbl:cost` is the name `tbl:cost` in this document.
+
+  - <#b Outside the documents #>, the target starts with a reserved word and one colon.
+    The reserved words are the allowed URL schemes (see <# 1amY4avNJws6k5vAyat9W7 Input rules #>), `file` and `commit`, and none of them can be an alias.
+    A file must exist.
+    A commit link needs no lookup, only the address of the repository from the project file.
+    There are no relative URLs, because without a reserved word in front such a target can't be told from an ID or an alias.
+    A link to a file of the project goes through `file:`, and every other URL is written in full.
+
+  - <#b The text to show #> stands in square brackets directly behind the target, with no space between them.
+    A link without text shows the title of its target: a heading's title, "Figure 3", or the name of a chunk.
+
+  - <#b Where a target ends. #> A bare target is a run of letters, digits and the characters `-`, `_`, `.`, `:` and `/`.
+    It can't end with a full stop or a colon, so that the punctuation of a sentence stays outside.
+    A target that holds anything else goes in braces as a whole, such as a glossary term with a space or a URL with a query string: `@{::root chunk}`, `@{https://example.org/?q=1}`.
+    A line break inside the braces is read as a space, so a long target can run over two lines.
+
+  - <#b Where a link starts. #> `@` only starts a link at the start of a word, so an e-mail address is left alone.
+    There it always starts one, so a handle or a decorator such as `@Override` in prose is a broken link until it is escaped (`\@`) or marked as code.
+    The converter escapes the ones in existing documents.
+
+  - A URL or a commit reference without an `@` is plain text, because finding them would mean scanning all prose for patterns.
+    The converter puts the `@` in front of the ones in existing documents.
+
+  - A broken link is an error wherever prose can occur, including footnotes, glossary definitions and captions.
+
+  - Every link gets a number within its document.
+    So each link has its own HTML `id`, and a backlink can point at the exact place that links here.
+    All links go into one table of (source document, cell, link number, target), and the backlinks are derived from it.
+
+=== Formatter
+.id 6gDQnvxrw7Vdmdr6EQNXd3
+
+  - It reflows paragraphs, list items and captions, lines up table columns, and puts exactly one blank line between cells.
+
+  - It adds an `.id` line under every heading that lacks one.
+
+  - It never changes the body of a verbatim environment.
+
+  - It never breaks a line in front of a word that starts with a dot, so that it can't create a directive line.
+
+  - It does break a line inside the braces of a link target, at a space, like anywhere else in a paragraph.
+
+  - It works on one file alone, so the editor can run it on every save.
+
+== Literate programming
+.id 0vZYKfYm36aoaduaw6i5Gk
+
+=== Chunks
+.id 4NU3lmjvxYYx4hGW4q8IzY
+
+A chunk is a `code` environment.
+Its opening line names the language, and its header can hold:
+
+  - `name`: the chunk's name.
+    A chunk without one can be shown but not referenced.
+
+  - `file`: a path from the root of the repository.
+    This makes it a root chunk.
+
+  - `mode`: the permissions of the tangled file, such as `755` for a script.
+
+  - `collapsed` and `hidden`: the chunk is tangled as usual, but folded away or left out on the page (for tests, imports, and code that draws a figure).
+
+  - `refs off`: show reference syntax literally instead of expanding it.
+
+  - `pad off`: don't put a blank line between consecutive references.
+    A document can set this for all of its chunks.
+
+  - `caption`
+
+  - `end`: the label of the closing line, for a body that holds a line reading `.end` (see <# 5QM9P6vglSZis3BvozRs5W Environments #>).
+
+<#b References. #> `<<greet>>` refers to the chunk named `greet` in the same document.
+`<<parse::header>>` refers to the chunk `header` in the document whose alias is `parse`, and the document's ID can stand in place of an alias.
+A reference is only recognized when `<<` is followed by a valid name and `>>` on the same line, because both also occur in real code (shell here-documents, C++ templates).
+
+<#b Expansion #> follows Lilac's rules:
+
+  - The text in front of a reference on its line, whether indentation or a prefix such as a comment marker, is repeated in front of every line of the expansion.
+    Nested prefixes add up.
+
+  - A blank line goes between consecutive references that each sit on their own line, but not after a reference embedded in a line.
+
+  - A reference that is not the first on its line must expand to a single line.
+
+  - Trailing spaces are trimmed.
+
+  - A line label (`(ref:next-line)` in a comment at the end of a line) names that line so that prose can link to it, as it links to any other name.
+    Labels are removed when tangling.
+
+  - A reference to a name that isn't a chunk is an error.
+
+<#b On the page #>, a chunk shows its name and its tangle path.
+Every reference is a link to the chunk it names, and every chunk lists the places that use it, each as a link that lands on the exact reference.
+
+=== Tangling: measure first, then copy
+.id 2ArSxD8SQ8VL5Y7utrkhdi
+
+The obvious way to tangle is recursive: to expand a chunk, expand each chunk it mentions, glue the pieces into a new string, and return it.
+This copies the same text once at every level of nesting.
+It also has no idea how big the result will be until it has built it, so a mistaken set of chunks can use up all memory: a chunk that uses two chunks, each of which uses two more, 30 levels deep, is a billion copies from 60 lines of input.
+
+ldoc works out all the sizes first, then copies every byte exactly once into its final position.
+
+  + <#b Order. #> The chunk references form a graph.
+    Its cycles are found with the standard algorithm for strongly connected components, and each cycle is reported once.
+    Without cycles the graph is a DAG and has a topological order.
+
+  + <#b Measure. #> Going through the chunks in topological order, compute two numbers for each: the bytes it expands to, and the number of non-blank lines it expands to.
+    Both follow from the chunk's own text and the numbers of the chunks it mentions, which are already known.
+    The line count is needed because a chunk used behind 8 spaces of indentation grows by 8 bytes per non-blank line.
+    Every chunk is measured once, however many times it is used.
+
+  + <#b Check. #> If any root chunk expands past the limit (say 256 MB), stop with an error that shows the chain of references responsible.
+    This happens after a few microseconds of arithmetic, before any memory is set aside.
+
+  + <#b Lay out. #> A prefix sum over the sizes gives the position of every piece in every file.
+
+  + <#b Copy. #> For each root chunk, set aside a buffer of exactly the computed size and write the expansion straight into it.
+    Root chunks are independent, so they are written in parallel.
+
+  + <#b Record. #> While copying, write down where every piece came from.
+    This is the source map, and it costs almost nothing here, because the copy knows both positions.
+
+=== Source maps
+.id 1xY5d8o6eMRqSZVremukbI
+
+Compilers, debuggers, test runners and coverage tools only ever see the tangled files.
+Everything they report points into files that nobody is supposed to edit.
+The source map is the record that leads back from any place in a tangled file to the place in a document where it was written.
+Rust has no `#line` directive, so there is no way to make the compiler do this translation itself.
+
+==== What a tangled file is made of
+.id 7Uv4vPL6lcw3tlZYpEIXRC
+
+Tangling does four things to text: it copies a chunk's own lines; it replaces a reference with the expansion of another chunk, repeating the prefix in front of every line; it inserts a blank line between consecutive references; and it removes line labels and trailing spaces.
+So a tangled file is a sequence of <#i segments #> of three kinds:
+
+  - text copied from a chunk
+
+  - a copy of a prefix, which comes from the line that holds the reference
+
+  - a blank line that tangling inserted
+
+Each segment belongs to one <#i instance #>: one use of one chunk, reached through one chain of references from a root chunk.
+A chunk that is used in three places has three instances.
+
+==== The segment table
+.id 5Wqb0CXwdZYxHas2NfAR4g
+
+The exact map is a table with one row per segment, built during the copy pass and kept in memory.
+A row holds the tangled file, the offset and length in it, the kind of segment, the source file and offset, and the instance.
+A second table lists the instances: the chunk, the instance it is used from, and the position of the reference.
+
+The rows are sorted by position in the tangled files, so going from a tangled position to its source is a binary search.
+A second index sorted by source position answers the opposite question, which can have several answers.
+
+Four parts of ldoc use this table:
+
+  - <#b Messages #>: an error inside an expansion shows the chain of references that led there.
+
+  - <#b Highlighting #>: colours are computed on the tangled file and carried back to each chunk (see <# 6NeJjdYrnPz54n4b0tpTXL Syntax highlighting #>).
+
+  - <#b The language server #>: jumping between a line of a chunk and the lines it becomes.
+
+  - <#b Detangling #>: see <# 71jD2uwHR9NcNytfeQ2wSR Detangling #>.
+
+==== The map file
+.id 4L2tMuqJwPn82kWVuDk75t
+
+The same information is also written to disk in a simpler form, for tools that aren't ldoc.
+`.ldoc/tangle.map` is plain text with tab-separated fields.
+An `F` line starts a tangled file, and each `R` line describes a run of its lines.
+
+.code txt name=ldoc-map-file
+ldoc-map 1
+F  src/main.rs  9c2f41…e1
+R  1  1  doc/main.ldoc  14  0  main   1
+R  2  1  doc/main.ldoc  22  4  greet  1
+R  3  1  doc/main.ldoc  16  0  main   3
+.end code
+
+An `R` line describes a run of consecutive tangled lines that come from consecutive lines of one chunk instance.
+Its fields are: the first tangled line, the number of lines, the source file, the first source line, the column shift, the chunk's name, and the line within the chunk.
+
+  - <#b Lines and columns. #> The source line of tangled line <#i n #> in a run is the run's first source line plus the distance of <#i n #> from the run's first tangled line.
+    The column shift is the length of the prefix: subtract it from a tangled column to get the source column.
+    A line that mixes text from several chunks, because a reference stands in the middle of it, is listed under the line that holds the reference, and only the segment table knows its columns exactly.
+
+  - <#b It survives edits. #> The chunk's name and the line within the chunk let a tool find the right place even after the document was edited and its line numbers moved: look for the chunk by name and count lines.
+
+  - <#b It knows when it is out of date. #> The `F` line holds the fingerprint of the tangled file as ldoc wrote it.
+    If the file on disk doesn't match, the positions can't be trusted, and the tools say so.
+
+  - <#b It is written together with the tangled files #>, in the commit pass, so the two can't disagree.
+    It is not committed to version control.
+
+  - <#b A shell script can apply it. #> When ldoc itself fails to build, the tool that translates the compiler's errors can't be ldoc.
+    A short awk script in the repository does the lookup, which is why the format is plain lines of fields.
+
+==== Using the map
+.id 40ODGRqvVGoN60tJiLEa5r
+
+  - `ldoc where src/main.rs:2:9` prints the source position and the chain of references.
+    Given a position in a document, it prints every tangled position.
+
+  - `ldoc map` is a filter.
+    It rewrites every `path:line:column` it sees in its input, so compiler errors, panics and test failures can be piped through it (`cargo build 2>&1 | ldoc map`).
+    It only touches paths that are in the manifest, so it can't damage unrelated text.
+
+  - In an editor, two commands of the language server jump in either direction.
+
+  - On the woven page, a chunk can show the file and the lines it tangles to.
+
+Some things stay as they are.
+Tools that store positions inside their output (debug information, coverage data) keep the tangled positions, and `ldoc where` translates them afterwards.
+Diagnostics that an editor receives as JSON from rust-analyzer are shown in the tangled file, and the jump to the document starts from there.
+
+Two alternatives are not used:
+
+  - <#b Line directives #> (`#line` in C, the `LINE` pragma in Haskell).
+    They exist in few languages, they put line numbers into the output that all change when a line is added near the top, and they would get in the way of detangling.
+    They can be offered later as an option for a root chunk.
+
+  - <#b Marker comments #> in the tangled files, which is how Org finds its way back.
+    They need a comment syntax for every language, they can't exist in formats without comments such as JSON, and they litter the code.
+
+=== Detangling
+.id 71jD2uwHR9NcNytfeQ2wSR
+
+Detangling carries a change made in a tangled file back into the chunks.
+There are two reasons to want it.
+Some tools only work on real source files: rust-analyzer, rustfmt, automatic fixes from the compiler, a debugger.
+And people fix things in the file that the compiler pointed at.
+
+The principle is that detangling never guesses.
+It proposes edits to the documents and then <#i proves #> them: it tangles the edited documents in memory and compares the result with the edited file.
+Only if they are identical, byte for byte, is anything written.
+Where it would have to guess, it refuses:
+
+  - <#b All or nothing. #> If any part of a change can't be carried back, none of it is applied.
+
+  - <#b A shared chunk changes everywhere. #> An edit to one use of a chunk that is used in several places is refused, unless a flag accepts that the other uses change too.
+
+  - <#b One side at a time. #> If the documents changed since the last tangle as well, detangling refuses.
+    Merging the two would take a copy of every tangled file as it was last written, which can be added later.
+
+The steps are these.
+
+  + <#b Base. #> Tangle the current documents in memory.
+    This gives the file as ldoc would write it now, and the segment table.
+    If its fingerprint differs from the one in the manifest, the documents changed since the last tangle as well, and detangling stops.
+
+  + <#b Compare. #> Compare that file with the file on disk, line by line.
+    Where a line was only changed, narrow the difference down to the characters that changed.
+
+  + <#b Map. #> Look up each difference in the segment table:
+
+      - If it lies inside the text of one chunk instance, it becomes an edit of the corresponding bytes of the chunk.
+        The instance's prefix is taken off the front of every new line.
+
+      - If new lines were inserted exactly between two segments, they go to the chunk in front.
+        Any choice that tangles to the same bytes is correct as far as the program is concerned.
+        Which chunk the new code belongs in is a question of exposition, and the author answers it when reviewing the result.
+
+      - If it touches an inserted blank line or a prefix, or runs across the border between two chunks, it can't be mapped.
+
+  + <#b Merge. #> A chunk that is used in several places can receive an edit from each of its instances.
+    Identical edits become one, which is what a formatter or a rename produces.
+    Different edits are a conflict.
+
+  + <#b Prove. #> Apply the edits to copies of the documents in memory, tangle them, and compare all tangled files with what is on disk, not only the edited one, because a shared chunk changes other files as well.
+
+  + <#b Show, then write. #> `ldoc detangle` prints the changes to the documents.
+    With `--write` it applies them.
+
+<# ::tbl:detangle-cases #> shows what to expect.
+
+.caption
+Which edits to a tangled file can be carried back.
+.end caption
+.table name=tbl:detangle-cases
+| Edit in the tangled file | Result |
+|-
+| A change inside a chunk that is used once | Carried back |
+| The same change in every use of a shared chunk | Carried back |
+| A change in one use of a shared chunk | Refused, unless the other uses may change too |
+| New lines between two chunks | Carried back, into the chunk in front |
+| A nested chunk indented more deeply | Carried back; the chunk gets the extra indentation |
+| A nested chunk indented less than its reference | Refused |
+| A blank line between two references removed | Refused; `pad off` is the way to say this |
+| Lines joined or split across the border of two chunks | Refused |
+| A change inside a line that mixes several chunks | Carried back if it stays inside one of them |
+.end table
+
+What this means for the rest of the design:
+
+  - The manifest already notices hand-edited tangled files, and that is where detangling starts.
+
+  - Line labels survive, because they are not part of any segment: an edit replaces the mapped bytes of a line and leaves the label where it is.
+
+  - References that sit on their own line, behind nothing but indentation, come back most reliably.
+    Chunks that are used in many places, and references in the middle of a line, come back least reliably.
+
+  - Running a formatter such as rustfmt over the tangled files and detangling the result is how chunks can be kept formatted.
+
+  - Detangling changes code, never prose.
+    Whoever detangles still has to read the paragraph above the chunk.
+
+== Fragments
+.id 4UGZCaoOcwc0BEffLyfX8Z
+
+A fragment is ldoc markup that is written once and shown in several places: a shared warning, a boilerplate paragraph.
+It is defined in a `fragment` environment, which shows nothing where it stands, and it is used with a `.use` line, as in <# ::ldoc-draft-fragment #>.
+
+.code txt name=ldoc-draft-fragment
+.fragment
+ [name beta
+  param feature]
+.warning
+[param feature] is in beta, and its syntax may still change.
+.end
+.end fragment
+
+.use beta
+ [feature The tab syntax]
+.end code
+
+  - <#b No nesting. #> A fragment can't use another fragment.
+    So there is no graph of fragments, no cycle to detect, and the size of a page grows only with the number of uses.
+
+  - <#b No headings, names or IDs inside a fragment #>, since using it twice would create them twice.
+
+  - <#b A fragment is parsed once, where it is defined. #> The parsed form is stored once and never copied.
+    The document that uses it holds a single cell that says "fragment F goes here, with these arguments".
+
+  - <#b Parameters are holes in the parsed fragment, not text substitution. #> A parameter stands where inline content can stand, and an argument is parsed as inline content in the document that supplies it.
+    So a fragment has the same structure everywhere, an argument can never turn into a heading or close an environment, and an error has one location.
+    There are no conditionals.
+
+  - <#b Numbering walks through fragments. #> A figure inside a fragment is "Figure 2" in one document and "Figure 7" in another, and its footnotes and citations join those of the document that uses it.
+
+  - <#b Anchors get the number of the use in front #>, so that two uses on one page don't produce the same HTML `id` twice.
+
+  - <#b Links inside a fragment count once per document that uses it #> in the backlinks.
+
+  - <#b Errors carry the chain. #> A problem that only shows up in one use (an argument with a dangling link) is reported there, with the definition as context.
+
+A fragment in another document is used through an alias, like a chunk: `.use parse::beta`.
+
+== Weaving and the site
+.id 3B5qUbfZHAhgtHXFz6csBD
+
+=== Addresses and anchors
+.id 10rwcKAKX3WmxPqiIiZ7ZF
+
+  - A page's address mirrors its source path, as in Lilac.
+
+  - A heading's anchor is its ID with a prefix.
+    It survives renaming the heading and adding sections above it.
+    Lilac makes heading anchors from the section number and the title (`h-2.1-Using-Lilac`), so links from other sites to the headings of a site stop working when it moves to ldoc.
+    This break is accepted: Lilac is not at 1.0, and its 0.4 release already changed anchors.
+
+  - The anchor of a named thing is made from its name, with a short prefix for its kind, exactly as Lilac 0.4 does it.
+    Links to names on existing sites keep working.
+
+  - <#b Permanent links #>: one small generated page takes an ID in its address, looks it up in a generated table, and forwards the browser to wherever that ID lives now.
+    Such a link survives moving, renaming and splitting documents.
+    It costs one page and one data file for the whole site.
+
+=== Pages must not depend on the whole site
+.id 4MD2yCHhz0Z6clHkvdP1uI
+
+The size of a page, and the set of changes that force it to be rewritten, must not grow with the number of documents.
+With 10k documents, a full site tree on every page would be 100 million entries, and adding one document would rewrite every page.
+
+  - <#b Site-contents tree. #> A page holds only its own branch: its ancestors and their direct children.
+    The full tree goes into one shared file that a script loads when the reader opens another branch.
+    Without scripts, the links to the parent index pages still work.
+
+  - <#b Version string. #> It goes into one shared file, or onto the root page only, not into every footer.
+    Otherwise every commit changes every page.
+
+  - Pages that print a glossary or a bibliography for the whole site depend on the whole site by their nature.
+    They are few, and that is fine.
+
+=== Syntax highlighting
+.id 6NeJjdYrnPz54n4b0tpTXL
+
+A chunk is usually a <#i piece #> of a program: half a function, with a hole where another chunk goes.
+A highlighter that understands the language's grammar sees such a piece as a program full of mistakes, and colours it unpredictably.
+A tangled file, on the other hand, is a whole program.
+
+So ldoc highlights the tangled files and carries the colours back.
+
+  - The highlighter is one pure function: given a language and a text, it returns a list of ranges, each with a kind (keyword, string, comment and so on).
+    Its results are <# 0kLMByfUIBYDXVekzFUc9g cached #>.
+
+  - The library behind that function is tree-sitter, the fastest and most precise of the candidates.
+    Each language's grammar is C code that is compiled into ldoc.
+    So ldoc's own build needs a C compiler, the binary grows with every language, and a language that wasn't compiled in gets no colours.
+    Since the library sits behind one function, it can be replaced later.
+
+  - There is no tree-sitter grammar for ldoc itself until the syntax has stopped moving, because it would be a second parser that has to agree with the one in Rust.
+    Until then, ldoc examples inside ldoc documents get no colours.
+
+  - Each tangled file is highlighted whole, in the language of its root chunk.
+    So weaving needs the tangled files, and runs the tangling passes even when it writes only the site.
+
+  - The <# 1xY5d8o6eMRqSZVremukbI segment table #> says which bytes of the tangled file came from which bytes of which chunk, so each range is carried back to the chunk it lies in.
+    A range that runs across several segments, such as a comment that spans two chunks, is cut at the borders.
+
+  - A chunk that is used several times takes its colours from its first use, in the sorted order of tangled paths.
+
+  - A chunk that no tangled file contains (an example, a chunk in a file that failed to tangle) is highlighted on its own.
+
+  - References and line labels are not part of the tangled text.
+    They are known from parsing and are rendered as links.
+
+  - The page carries the kinds as CSS classes, not as colours, so that themes can restyle code.
+
+=== Math and citations
+.id 6a1jJorWXHWM7pjq82bmry
+
+  - <#b Math #>: browsers render MathML without scripts, so ldoc converts TeX to MathML in Rust (candidate crates: `pulldown-latex`, `latex2mathml`).
+    Lilac uses MathJax, which needs a script on every page.
+
+  - <#b Citations #>: `hayagriva` (the crate behind Typst) reads BibLaTeX files and CSL styles.
+    All citations of one document go through it together and in order, because numeric styles number them by first appearance.
+    Documents are independent of each other, so this runs in parallel.
+    A citation key that isn't in the bibliography is an error.
+
+Both are checked against Lilac's documents in <# 3rb2do5RtiJCNo9C8ajZmW Phase 0 #> before the design commits to them.
+
+=== Rendering and browser-side code
+.id 2PUEwXCa0e3AKVf3stYmRs
+
+  - Templates are compiled into the binary.
+    There is no template engine at run time.
+
+  - Pages are written into byte buffers of a size known in advance, with fast HTML escaping.
+
+  - All browser-side behaviour is written in Rust and compiled to WebAssembly.
+    Lilac's is written in ClojureScript.
+    A small generated script loads the module.
+    Both are committed in compiled form, so that building ldoc needs only the host's Rust toolchain.
+
+  - Pages are meant to be loaded from a web server, such as `ldoc serve`.
+    A page that is opened straight from disk may not get its module, and then behaves as it does without scripts.
+
+  - The stylesheet, the module and its loader are built into the binary, which writes them out.
+    Their file names contain a fingerprint of their contents, so that browsers never use an old copy.
+
+=== Tabbed alternatives
+.id 0EGaQ2SuHF9k8lyOJERqpS
+
+Technical documents often say the same thing for several languages or platforms.
+A tab group shows several blocks in one place, one per tab, and the reader picks a tab.
+Code chunks are tabs by themselves, and a `.tab` holds anything else.
+
+.code txt name=ldoc-draft-tabs
+Create a client and send one request.
+
+.tabs
+.code python
+client = ldoc.Client()
+client.send("hi")
+.end
+.code rust
+let client = ldoc::Client::new();
+client.send("hi")?;
+.end
+.end tabs
+
+.tabs
+.tab macOS
+Install with Homebrew:
+
+.code sh
+brew install ldoc
+.end
+.end tab
+.tab Linux
+Use your distribution's package, or build from source:
+
+.code sh
+cargo install ldoc
+.end
+.end tab
+.end tabs
+.end code
+
+  - <#b Structure #>: the children of `tabs` are the tabs, in source order.
+    A `code` child is a tab labelled by its language.
+    A `tab` child has an explicit label and holds any markup except headings and other tab groups.
+    Anything else directly inside `tabs`, a group with a single tab, and two tabs with the same label are errors.
+
+  - <#b A choice made in the browser #>: the build writes every tab, and the browser hides the ones not selected.
+    So tab groups are not conditionals, and they create no dependencies between documents.
+
+  - <#b Synced selection #>: picking a label selects it in every group on the page that has it, and the choice is remembered for later pages.
+    Without scripts, and in print, every tab is shown in order under its label.
+
+  - <#b Links #>: following a link to something inside a tab selects that tab.
+
+  - <#b Tangling #>: each code tab is an ordinary chunk, so each variant can be tangled into its own file, compiled and tested.
+    An example that stops compiling then fails a test suite, not just a reader.
+
+  - <#b Coverage check #>: a project can declare the labels it expects (for example `python rust go`).
+    Lint then reports any group that lacks one.
+
+  - The page uses the standard accessible tab pattern, with arrow-key navigation.
+
+  - There are no inline variants (short phrases in shared prose that change with the selected tab).
+
+=== Includes
+.id 5r1lMMwNTdYCxSm9TXkCMV
+
+  - A document can include part of a file that isn't ldoc, as verbatim content.
+    The part is selected by tag regions marked in that file, not by line numbers, which silently go wrong when the file changes.
+    A missing tag is an error.
+
+  - A CSV or JSON file can be included as a table.
+    This suits reference material that a program generates before the build, such as command-line help or lists of error codes.
+
+  - Included files are inputs like any other.
+    They go through the same file map and the same path checks, and they add no dependencies between documents.
+
+=== Other things a site needs
+.id 1xAUXBgCHHcV9w8j3GaMfe
+
+  - copying images and other assets, with a check that every referenced file exists
+
+  - a base address, for sites served from a subdirectory
+
+  - a 404 page, a sitemap, and feeds for documents that carry a date
+
+  - a search index
+
+  - drafts: documents that are built locally and left out of a published build
+
+  - styles supplied by the user, and raw HTML for the page head
+
+== Tooling
+.id 43HyPgcxqREujJZgocp1Bw
+
+Lilac's documents are written in Emacs with Org mode, which follows ID links, folds sections, edits tables and colours code blocks.
+None of that works on `.ldoc` files. ldoc has to supply all of it, and should supply it in a way that doesn't tie it to one editor.
+
+The division of labour: <#b the language server does everything that needs to know the project #>, and an editor plugin does only what is specific to that editor.
+A plugin for another editor then stays small.
+
+=== Commands
+.id 1bPfJHumiLwxFPObpSEOo7
+
+<# ::tbl:commands #> lists the subcommands of the one `ldoc` binary.
+
+.caption
+Subcommands.
+.end caption
+.table name=tbl:commands
+| Command | What it does |
+|-
+| `ldoc build` | Tangle and weave |
+| `ldoc tangle` | Only write the source files, the source map and the manifest |
+| `ldoc weave` | Only write the site |
+| `ldoc check` | Report every error without writing anything; `--json` for tools |
+| `ldoc fmt` | Format one file, all files, or standard input; `--check` only reports |
+| `ldoc where` | Translate a position between tangled files and documents |
+| `ldoc map` | Rewrite the positions in text piped through it |
+| `ldoc detangle` | Carry edits in tangled files back into the documents |
+| `ldoc lint` | List tracked files that no chunk produces, and other project-wide checks |
+| `ldoc serve` | Serve the site locally and reload pages as documents change |
+| `ldoc lsp` | Run as a language server |
+| `ldoc init` | Create a starter project |
+| `ldoc dump` | Print the resolved model as JSON, for debugging and for other tools |
+.end table
+
+=== Language server
+.id 7PMbCIrf3QvPeKloyjQkwl
+
+  - <#b It is the same program. #> `ldoc lsp` runs the same passes as a build, up to link resolution and tangling in memory.
+    It doesn't render pages.
+
+  - <#b It stays up and keeps the parsed files in memory. #> At startup it reads the whole project, which takes about as long as a build.
+    After each keystroke it parses only the section that changed, runs the global passes again for the whole project (a few milliseconds), and reports what it found.
+
+  - <#b It sees unsaved text. #> For files that are open in the editor it uses the editor's text instead of the file on disk, which is the reason the build is a function of a map from paths to bytes.
+    It is also told when files that aren't open change, for example when a branch is checked out.
+
+  - <#b Positions are converted at the border. #> ldoc counts bytes.
+    The protocol counts UTF-16 units unless the editor agrees to UTF-8, so positions are converted line by line where messages enter and leave, and nowhere else.
+
+  - <#b It is tested by replaying sessions #>: a recorded list of messages is fed to the server over an in-memory file map, and the answers are compared.
+
+<# ::tbl:lsp-features #> lists what the server offers, in the order in which it is built.
+
+.caption
+Features of the language server, with the protocol request each one answers.
+.end caption
+.table name=tbl:lsp-features
+| Feature | Request | What it does for ldoc |
+|-
+| Errors as you type | `publishDiagnostics` | Everything `ldoc check` reports |
+| Formatting | `formatting`, `rangeFormatting` | Runs the formatter on a file or on one cell; adds missing heading IDs |
+| Go to definition | `definition` | From a link to its target, from a chunk reference to the chunk |
+| Find references | `references` | The links to a heading, the uses of a chunk |
+| Outline | `documentSymbol` | The headings and named things of one document |
+| Project search | `workspace/symbol` | Every heading and every name in the project, by any part of its text |
+| Completion | `completion` | Link targets by title (inserting the ID), chunk names, citation keys, header keys |
+| Hover | `hover` | The title and first lines of a link's target, the text of a referenced chunk |
+| Titles next to IDs | `inlayHint` | Shows the target's title beside each raw ID |
+| Rename | `rename` | Renames a chunk, a label or an alias in every document that uses it |
+| Quick fixes | `codeAction` | A fresh ID for a duplicate, a chunk for an undefined reference, a missing alias |
+| Folding | `foldingRange` | Sections and environments |
+| Source map | `executeCommand` | Jumps between a line of a chunk and the tangled lines it becomes |
+| Colours | `semanticTokens` | Markup colours for editors that have no ldoc plugin |
+.end table
+
+Renaming a heading needs no support, because links hold its ID and not its title.
+The first three rows replace what Org's ID links do in Emacs today: the server knows which file holds which ID, so following a link opens the right file at the right heading.
+
+=== Language intelligence inside chunks
+.id 67jY3r2oes2sv6s7WcUZrW
+
+The server knows ldoc, not the languages inside the chunks.
+Completion, type information and refactoring for the code in a chunk need that language's own server (rust-analyzer), and those servers only understand real files.
+Org mode doesn't solve this either.
+
+  - <#b At first #>, a command of the Emacs mode opens one chunk in its own buffer, in the major mode of its language, as Org's `C-c '` does.
+    This gives indentation and colours, but nothing that needs the whole program.
+
+  - <#b Later #>, once <# 71jD2uwHR9NcNytfeQ2wSR detangling #> exists, the answer is to edit the tangled file with full language support and carry the changes back.
+    This is the main reason to want detangling.
+
+  - <#b Not planned #>: an ldoc server that presents tangled files to other language servers and translates positions in both directions.
+    That is a large project.
+
+=== Emacs major mode
+.id 4THvoU70YgnfaOnzRrFETm
+
+`ldoc-mode` is one Emacs Lisp file.
+It uses Eglot, the language-server client that is built into Emacs, for everything in <# ::tbl:lsp-features #>.
+The mode itself supplies what a server can't, or what must work before the server answers.
+
+  + <#b Colours for markup. #> The syntax is line-oriented, so a handful of rules anchored at the start of a line cover it.
+    The bodies of verbatim environments are fenced off, so that code is never coloured as markup.
+
+  + <#b Colours for code. #> The body of a chunk is coloured by the major mode of its language, as Org does for source blocks.
+
+  + <#b Filling. #> `M-q` asks the formatter to reflow the cell at point, so that filling in the editor and formatting on save can never disagree.
+    Automatic line breaking while typing follows the indentation of the list item.
+
+  + <#b Formatting on save #>, through the server, or through `ldoc fmt` when no server is running.
+
+  + <#b Folding. #> Headings are declared to Emacs's outline support, which gives folding and cycling with `TAB` as in Org.
+
+  + <#b Structure editing #>: a new heading with a fresh ID, promoting and demoting a heading, moving a section up or down, and a new list item with the right indentation and blank line.
+
+  + <#b Links. #> `RET` on a link follows it and `M-,` goes back.
+    One command inserts a link: it offers every heading and name in the project for selection by title and inserts the ID.
+    Another copies the ID of the heading at point.
+
+  + <#b Search. #> One command searches all names in the project, one searches all headings in the project, and one searches the headings of the current document.
+    All three are thin layers over the server's project search and outline, shown through Emacs's standard selection interface.
+
+  + <#b Editing a chunk in its own buffer #> (see <# 67jY3r2oes2sv6s7WcUZrW Language intelligence inside chunks #>).
+
+  + <#b Tables. #> Emacs's `orgtbl-mode` edits ldoc <# 68qw98ldBDM2u6yzUW7cMw tables #> as it is.
+
+  + <#b Compiling. #> Emacs learns the format of ldoc's own messages.
+    Output from other compilers runs through `ldoc map`, so that jumping to an error lands in the document.
+    Two commands jump between a chunk and its tangled file.
+
+  + <#b IDs kept out of the way. #> ID lines are shown dimmed, and the server's hints show titles next to the IDs in links.
+
+  + <#b Spell checking #> skips code and IDs.
+
+The mode is tested in batch mode with Emacs's own test framework, on the same example files as the parser.
+
+=== What Org mode provided
+.id 6abxAZ3o7ilgXnPS4hY1PI
+
+<# ::tbl:org-replacements #> is the checklist for "can the author work without Org".
+
+.caption
+Features of Org mode that Lilac's author relies on, and what replaces each.
+.end caption
+.table name=tbl:org-replacements
+| Org mode | ldoc |
+|-
+| ID links that open the right file | Server: go to definition |
+| Inserting a link by choosing a title | Server: completion; mode: insert-link command |
+| Folding and cycling of sections | Mode: outline support |
+| Promoting, demoting and moving sections | Mode: structure editing |
+| Editing a block in its language's mode | Mode: edit a chunk in its own buffer |
+| Code blocks coloured by their language | Mode |
+| The table editor | `orgtbl-mode`, and the formatter |
+| Filling paragraphs and list items | The formatter, called from the mode |
+| Jumping to a named block | Server: project search, go to definition |
+| Checking a document for mistakes | Server: errors as you type |
+| Agenda, capture, export, running code blocks | Not replaced; Lilac doesn't use them |
+.end table
+
+=== `serve`
+.id 5D15TpYz4q6sGLsioBgCQQ
+
+  - It is the language server's resident build with rendering added: a file watcher, a web server, and a WebSocket over which each open page tells the server its path and is told to reload.
+    The scroll position survives.
+
+  - Pages are written atomically, so the browser never loads half a page.
+
+  - Editors save in different ways (some write in place, some write a temporary file and rename it), so the watcher waits a few milliseconds for events to settle before it rebuilds.
+
+  - It listens on the local machine only, and never serves a file from outside the output directory.
+
+== Lilac's features in ldoc
+.id 1AJVyNvIvPNuxeSzAQCJgZ
+
+=== Carried over
+.id 1aG2tC3TODF1FMt0kautyn
+
+This is what Lilac supports today, and what ldoc must cover.
+The syntax differs, and the behaviour is the same unless <# 5wHIQyQanAq9qiWBrHKNJF Changed, or hard to support #> says otherwise.
+
+  - <#b Documents and links #>: IDs for documents and headings; links to documents, headings, named things, line labels, footnotes, URLs and local files; broken links fail the build; every link is numbered, so that backlinks are precise.
+
+  - <#b Headings #>: numbered sections, a maximum depth per document, no skipped levels.
+
+  - <#b Lists #>: ordered and unordered, strict indentation, a limited depth, and mistakes are errors.
+
+  - <#b Glossaries #>: a definition can span several cells; terms don't nest; a list is either all terms or none; terms are unique per document; a command prints the sorted glossary of one document or of the whole site.
+
+  - <#b Footnotes #>: defined in one group per document, numbered by first reference, matched one-to-one with their references, and linked back.
+
+  - <#b Admonitions #>: note and warning have their own styles; they hold any cell except headings, and don't nest.
+
+  - <#b Figures #>: numbered, with a caption that allows inline markup, optional width and height, and an image file that must exist.
+    The caption is the `alt` text.
+
+  - <#b Tables #>: numbered, with a caption, column groups, alignment per column, numeric cells aligned right, hidden rows, and a header that stays in view while scrolling.
+
+  - <#b Math #>: numbered and unnumbered display equations, inline math, and named equations as link targets.
+
+  - <#b Citations #>: a style per document with a project default; several bibliography files; a prefix, suffix and locator for each citation; "author in the text" and "no author" forms; a bibliography of only the works that are cited.
+
+  - <#b Plain blocks #>: example, quote, verse, and comments that aren't rendered.
+
+  - <#b Chunks #>: everything in <# 4NU3lmjvxYYx4hGW4q8IzY Chunks #>, plus the checks: cycles (each reported once), undefined references, duplicate tangle paths within and across documents, and unique names and line labels per document.
+
+  - <#b Lint #>: files tracked by Git that no chunk produces, minus configured exceptions.
+
+  - <#b Site #>: one page per document, mirroring the source paths; a configurable output directory and base address; all assets local; a navigation bar with breadcrumbs; a site-contents tree built from per-directory index files; a page-contents list that follows the reader; backlinks grouped by document, the files tangled from the page, and an index of named things at the bottom of each page; self-links on headings, chunks and glossary terms; a mobile layout and a print stylesheet; a check that no HTML `id` occurs twice on a page.
+
+  - <#b Tooling #>: `serve` with live reload, `init`, per-document parser settings, and a version string.
+
+  - <#b From Lilac's backlog #>: a copy button on chunks; tabs; user CSS, themes and fonts; collapsible sidebars and a configurable width; keyboard navigation between cells; a raw view of a chunk that shows whitespace; comments attached to a cell; stricter site-tree options; packaging for Nixpkgs.
+    None of these is hard in ldoc.
+
+=== Changed, or hard to support
+.id 5wHIQyQanAq9qiWBrHKNJF
+
+Changed on purpose:
+
+  - <#b Names are addressed under the document's ID only. #> Lilac addresses them under the nearest heading that has an ID.
+    The converter rewrites such links, and Lilac already requires names to be unique per document.
+
+  - <#b Line labels and other names share one namespace. #> Lilac keeps them apart by writing a label in parentheses.
+    Most of Lilac's own sources already give their labels a prefix.
+
+  - <#b Every heading has an ID #>, and heading anchors are made from IDs, which breaks links from other sites to headings (see <# 10rwcKAKX3WmxPqiIiZ7ZF Addresses and anchors #>).
+
+  - <#b Git is never called. #> The version string and the list of tracked files for lint are handed in from outside (see <# 2LD31y9Tqx1gZn5Aa5LhOk Invariants #>).
+
+  - <#b URLs and commit references in prose are only links with an `@` in front #> (see <# 21NuGqK3uEMztyLmqgOV2Z Links and names #>).
+
+  - <#b Numbers of ordered lists are generated. #> Lilac requires them to be written out and checks them.
+
+  - <#b Captions can run over several lines. #>
+
+  - <#b There are no intermediate files. #> Lilac's `compile` and `archive` steps and its `.lobj` and `.larc` files disappear.
+    `ldoc dump` serves other tools that want the parsed form.
+
+  - <#b The site tree on a page holds only the current branch #>, and the version string is not on every page (see <# 4MD2yCHhz0Z6clHkvdP1uI Pages must not depend on the whole site #>).
+
+  - <#b A tangled script can be made executable. #> Lilac can't set the mode.
+
+Hard, or at risk:
+
+  - <#b Detangling #> (planned in Lilac).
+    It can only ever be partial.
+    Shared chunks, references in the middle of a line, prefixes and inserted blank lines all limit what can be carried back; see <# ::tbl:detangle-cases #>.
+
+  - <#b Editor support. #> Lilac gets it from Org mode for nothing.
+    For ldoc it is a project of its own (<# 3EhhtPAmrx3m4m9fnTxUxt Phase 3.5 #>), and <# 67jY3r2oes2sv6s7WcUZrW language intelligence inside chunks #> stays unsolved until detangling exists.
+
+  - <#b Highlighting. #> Lilac colours each block on its own with Skylighting, which knows many languages. ldoc's route through the tangled files gives better colours for chunks that are tangled.
+    But examples that are never tangled are coloured as pieces, and tree-sitter colours only the languages that were compiled in, which don't include ldoc itself (see <# 6NeJjdYrnPz54n4b0tpTXL Syntax highlighting #>).
+
+  - <#b Citations. #> `hayagriva` is not Lilac's citation processor.
+    The same style can come out slightly differently, and prefixes, suffixes and the "author in the text" form have to be checked one by one.
+
+  - <#b Math. #> MathML from a converter covers less of TeX than MathJax does, and looks different across browsers.
+    A formula that can't be converted is an error, so that nothing is silently lost.
+
+  - <#b The glossary and the bibliography of the whole site. #> Printing a definition on a page other than the one it was written on is a transclusion in all but name.
+    It needs the same treatment as a fragment: citations and footnotes inside the definition must be numbered on the page that shows them.
+    Lilac loses such citations today.
+
+  - <#b Byte-identical tangling. #> The plan uses "ldoc tangles Lilac's documents to the same bytes as Lilac" as a test.
+    Where Lilac has a known bug (its audit lists a few in tangling), the converter or the test has to make an exception.
+
+  - <#b Freshness dates #> (planned in Lilac) make a result depend on today's date, which goes against <# 28PVCVxj82UfCVqKJ1o6so Determinism #>.
+    So in ldoc they only ever produce warnings, never a difference in the output, and the date they are compared against can be set with a flag.
+
+== Implementation plan
+.id 12eGLwrOkgqK0lGWtQtHJP
+
+Each phase ends with something that runs and with exit criteria that can be checked.
+A phase isn't finished until its criteria hold on the real corpus, which is Lilac's own documents.
+
+=== Rules for every phase
+.id 4b2cMl3xyFTGxFiYntuQLR
+
+  - <#b Parallel from the first commit. #> The mold paper's sharpest warning is that parallelism can't be added to a finished design.
+    Every pass is written as a parallel loop from the day it is created, and its output is a value that later passes only read.
+
+  - <#b One thread must also work #>, behind a flag.
+    A bug that disappears with one thread is a parallelism bug.
+
+  - <#b Determinism is tested in CI from Phase 1 #>, and so is the time of every pass: a pass that gets more than 10% slower fails the build.
+
+  - <#b Tests are files. #> A test case is a small directory of `.ldoc` files next to the expected outputs or the expected messages.
+    Since the build is a function of a map from paths to bytes, tests need no temporary directories.
+
+  - <#b ldoc is a literate program. #> Until ldoc can tangle itself, its documents are written in Lilac's Org format in this repository and tangled by Lilac.
+    The tangled Rust files are committed, so that `cargo build` works on a fresh checkout with neither tool installed.
+
+=== Phase 0: measure and specify
+.id 3rb2do5RtiJCNo9C8ajZmW
+
+The goal is to replace the assumptions in <# 0vUCsXQHkpIVkq9iuWq0OB Where the time goes #> with measurements, and to write the grammar down.
+The experiments are small throwaway programs.
+
+  + <#b Filesystem costs. #> Create 10k files of realistic sizes, then time walking the tree, reading every file with 1, 2, 4 and 8 threads, checking size and modification time only, and writing every file by temporary file and rename.
+    On Linux and on macOS.
+
+  + <#b Highlighting. #> Take the 284 files that Lilac tangles today and highlight them with tree-sitter.
+    Record the speed, the size that each grammar adds to the binary, and which of Lilac's languages have a grammar.
+
+  + <#b Math. #> Run every formula in Lilac's documents through the candidate crates, and look at the results in Firefox, Chrome and Safari.
+
+  + <#b Citations. #> Format Lilac's bibliography with `hayagriva` and compare with what Lilac produces for the same style.
+
+  + <#b The grammar, on paper. #> Write the grammar as a specification with numbered examples, each showing input and the expected structure.
+    It also fills the gaps that this document leaves: where footnotes are defined, the commands that print a glossary or a bibliography, the list of documents that makes up the site tree, and display equations inside list items.
+    Rewrite two or three of Lilac's documents by hand in it.
+    This is the cheapest moment to find out that a construct is unpleasant to write.
+
+  + <#b A generator for synthetic sites #>, with settings for the number of files, their sizes, the share of code, and the density of links.
+
+Exit criteria: the cost table holds measured numbers; nothing is left under <# 5qefhlnxXbXZ4qRM9W4dhj Decisions needed #>; the grammar specification exists and has been tried on real documents.
+
+=== Phase 1: files, parser, formatter
+.id 4fXMJjVokm6Y1lUUB7efbv
+
+The goal is a tool that reads a project, reports syntax errors, and formats files.
+
+  + The project file, and discovery of sources.
+
+  + The file map: the interface that hands out bytes for a path, backed by the disk or by memory.
+
+  + The source database: a number for each file, spans, and conversion from a byte offset to line and column.
+
+  + The <# 1amY4avNJws6k5vAyat9W7 input rules #>.
+
+  + Diagnostics: the message type, sorting, the terminal printer with source excerpts, and the JSON printer.
+    This comes early because everything after it reports errors.
+
+  + The parser, producing events, with the scan that splits a file into sections in front.
+
+  + The formatter, including ID generation.
+
+  + Fuzzing for the three parser properties.
+
+  + The converter from Lilac.
+    Lilac's archive file (`.larc`) is JSON that already holds every Org document in parsed form.
+    The converter reads it, produces ldoc events, and prints them with the formatter.
+    This is much less work than parsing Org a second time, and it puts the real corpus in hand for every later phase.
+
+  + The first step of <# 3EhhtPAmrx3m4m9fnTxUxt Phase 3.5 #>, the Emacs mode that needs no server.
+    Documents are written by hand in the new syntax from Phase 0 on, so editor support can't wait for the server.
+
+Exit criteria: Lilac's converted documents parse without errors; formatting them twice gives the same bytes as formatting them once; the fuzzer has run for a day without finding a crash; the parser's speed on one thread is measured.
+
+=== Phase 2: model and checks
+.id 4c62vcCzPqjJEvYSDiJdgq
+
+The goal is `ldoc check`: every error that needs neither tangled files nor pages.
+
+  + The compiler's event receiver, which fills the flat arrays and each document's table of names.
+
+  + The index pass: the table of IDs and the table of output paths.
+
+  + The graphs pass: chunk references, cycles, undefined and unused chunks.
+
+  + Numbering, with fragments.
+
+  + Link resolution, the link table, and backlinks.
+
+  + `ldoc dump`.
+
+Exit criteria: every check named in <# 1AJVyNvIvPNuxeSzAQCJgZ Lilac's features in ldoc #> has a passing and a failing test; `ldoc check` is clean on the converted corpus; breaking a link, duplicating an ID or creating a chunk cycle gives one clear message each.
+
+=== Phase 3: tangle
+.id 2j3YXjdHyuFo7Eb10xMdJD
+
+The goal is the first release that is useful on its own: ldoc can replace `lilac tangle`.
+
+  + Measuring, layout and copying, as in <# 2ArSxD8SQ8VL5Y7utrkhdi Tangling #>.
+
+  + The segment table, the map file, `ldoc where`, `ldoc map`, and the awk script that reads the map without ldoc.
+
+  + The commit pass and the manifest: atomic writes, deletion of stale files, refusal to overwrite hand-edited files.
+
+  + `ldoc lint`.
+
+Exit criteria: tangling the converted corpus produces exactly the same bytes as Lilac does for the Org originals, for all 284 files.
+Also: a second run writes nothing; a hand-edited tangled file is detected; removing a root chunk removes its file; an error that is planted in a chunk and reported by the Rust compiler comes out of `ldoc map` pointing at the right line of the document.
+
+=== Phase 3.5: tooling
+.id 3EhhtPAmrx3m4m9fnTxUxt
+
+The goal is that the author can do a day's work on the converted corpus in Emacs without Org mode.
+The features are listed in <# 7PMbCIrf3QvPeKloyjQkwl Language server #> and <# 4THvoU70YgnfaOnzRrFETm Emacs major mode #>, and the order is chosen so that each step is usable.
+
+  + <#b A mode that needs no server. #> Colours for markup and for code, folding, structure editing, filling and formatting through `ldoc fmt`, and errors from `ldoc check --json`.
+    This needs only the parser and the formatter, so it is done at the end of Phase 1.
+
+  + <#b The server's skeleton. #> The process that stays up, the file map with unsaved text on top, re-parsing one section per change, position conversion, and the session-replay tests.
+    Its first two features are errors as you type and formatting.
+
+  + <#b Navigation. #> Go to definition, find references, the outline and project search, with the mode's commands for following and inserting links and for searching names and headings.
+    After this step, ID links work as they do in Org.
+
+  + <#b Writing aids. #> Completion, hover, titles next to IDs, and quick fixes.
+
+  + <#b Rename #>, across documents.
+
+  + <#b Source map in the editor. #> Jumping between chunks and tangled files, and compiler errors that land in documents.
+
+  + <#b The remaining conveniences of the mode #>: editing a chunk in its own buffer, table editing, spell checking.
+
+Exit criteria: every row of <# ::tbl:org-replacements #> works on the converted corpus; in the largest document, an error appears within 20 ms of the keystroke that causes it; renaming a chunk that is used from another document leaves a project that tangles to the same bytes as before; the server survives the fuzzer's files being opened and edited.
+
+=== Phase 4: weave
+.id 0pkYyVoEAPybmVXwJwbe3w
+
+The goal is a readable site for the converted corpus.
+The order keeps something to look at throughout.
+
+  + The page skeleton: the HTML writer with escaping, headings, paragraphs, lists, inline markup, links with resolved text, and the stylesheet and script written out from the binary.
+
+  + Chunks: names, tangle paths, references as links, "used in" links, line labels, collapsed chunks.
+
+  + Highlighting through the tangled files, with the cache.
+
+  + Numbered things: figures, tables, equations, footnotes.
+
+  + Math and citations.
+
+  + Navigation on the page: the page-contents list, breadcrumbs, the current branch of the site tree, backlinks, the list of tangled files, and the index of named things.
+
+  + Glossaries, admonitions, and the remaining kinds of cell.
+
+  + Fragments.
+
+  + The browser-side code, rewritten in Rust for WebAssembly from Lilac's ClojureScript.
+
+Exit criteria: every item under <# 1AJVyNvIvPNuxeSzAQCJgZ Carried over #> is implemented or dropped on purpose; the site built from the converted corpus has been read side by side with the one Lilac builds; every page is valid HTML with no `id` used twice; every internal link resolves, as checked by a separate link checker.
+
+=== Phase 5: performance
+.id 4LWdlJOrUgOroW9fqisDVd
+
+The passes are already parallel.
+This phase finds out where the time really goes and closes the gap to the <# 6lAKMAO64PTqcmY1Qq5kNb Performance budget #>.
+
+  + Produce the timings per pass, the curve from 1 thread up, and the table of what each parallel loop buys, for all three workloads, cold and warm.
+
+  + Fix whatever is at the top of the table, measure again, and repeat.
+
+  + Choose the thread count from the input size.
+
+  + Check the worst-shaped workload for serial tails.
+
+Exit criteria: the budgets are met, or each miss is explained by a measured cost that can't be designed away.
+The results replace the estimates in this document.
+
+=== Phase 6: serve
+.id 5mHxLz6FW2BM4nbRCN4a4q
+
+`ldoc serve`, built on the server's resident build from Phase 3.5: the file watcher, the web server, live reload, and the error overlay.
+
+Exit criteria: on the large synthetic site, the time from saving a file to the browser showing the change is under 50 ms.
+
+=== Phase 7: self-hosting
+.id 3SrzKVH41bLQs0KJHDeHPe
+
+  + Convert ldoc's own documents from Org to `.ldoc`, and tangle ldoc with ldoc.
+    A released binary is kept as the known-good tangler for the day a change breaks the build.
+
+  + Convert Lilac's site and publish it with ldoc.
+
+Exit criteria: ldoc builds itself from its own `.ldoc` files, and the result is byte-identical to the build produced by the previous binary.
+
+=== Phase 8: detangle
+.id 35RK3Io4fVkUcGNRr7zYPk
+
+`ldoc detangle` as described in <# 71jD2uwHR9NcNytfeQ2wSR Detangling #>, then the editor command that detangles a tangled buffer when it is saved. ldoc's own Rust sources are the test bed: edit them with rust-analyzer, format them with rustfmt, and carry the changes back.
+
+Exit criteria: every row of <# ::tbl:detangle-cases #> has a test; running rustfmt over ldoc's tangled sources and detangling either reproduces the formatted files exactly or lists what it refused; no run ever writes a document that doesn't tangle to the files on disk.
+
+=== Phase 9: site features, as needed
+.id 6PxFQ5HdOkMrhlWjQA5Cyc
+
+These are independent of each other:
+
+  - <# 0EGaQ2SuHF9k8lyOJERqpS Tabbed alternatives #>
+
+  - <# 5r1lMMwNTdYCxSm9TXkCMV Includes #> of other files, and tables from CSV and JSON
+
+  - permanent links, the sitemap, feeds, the search index, the 404 page, drafts
+
+  - the items from Lilac's backlog
+
+  - more powerful <# 68qw98ldBDM2u6yzUW7cMw tables #>
+
+  - a tree-sitter grammar for ldoc, once the syntax has stopped moving
+
+  - a fingerprint per page, and rendering on demand in `serve`, if a real site turns out to need them
+
+Exit criteria, per feature: documented in the user manual, tested, and without effect on the build time of sites that don't use it.

@@ -1,32 +1,27 @@
-:PROPERTIES:
-:ID:       90c9a173-b05d-4d06-ba85-e46317b3fff6
-:END:
-#+title: Random tests
+= Random tests
+.id 4PD2VuhgkNzcBGlhccfyxa
 
-The other tests check cases that we thought of. This one looks for those that we didn't
-think of. It makes up documents, and checks what must be true for /any/ document:
+The other tests check cases that we thought of.
+This one looks for those that we didn't think of.
+It makes up documents, and checks what must be true for <#i any #> document:
 
   - ldoc doesn't crash, and always finishes.
 
   - Formatting a document twice gives the same result as formatting it once.
 
-  - Formatting doesn't change what a document says. In other words, the outline stays the same,
-    apart from the new IDs.
+  - Formatting doesn't change what a document says.
+    In other words, the outline stays the same, apart from the new IDs.
 
-  - ~ldoc check --json~ prints valid JSON, whatever is in the file.
+  - `ldoc check --json` prints valid JSON, whatever is in the file.
 
-Two more programs at the end look at whole projects. One of them [[id:aece447a-1973-415e-a534-6585b779f661][plants mistakes]], and the other one
-[[t:random-tangle][makes up chunks]].
+Two more programs at the end look at whole projects.
+One of them <# 5JqvccKQTHdQOjZOPhKLAn plants mistakes #>, and the other one <# ::t:random-tangle makes up chunks #>.
 
-* The test program
-:PROPERTIES:
-:ID:       29b5ce5c-7e4b-4334-93e8-fa0e918d9260
-:END:
+== The test program
+.id 1Ghlnp2tLEdN3N2KZ8ThMe
 
-#+name: t:random
-#+header: :tangle tests/random_test.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=t:random file=tests/random_test.bb mode=755
+#!/usr/bin/env bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -49,48 +44,38 @@ Two more programs at the end look at whole projects. One of them [[id:aece447a-1
 <<random:json-problems>>
 <<random:contents>>
 <<random:main>>
-#+end_src
+.end code
 
-#+name: random:arguments
-#+begin_src clojure
+.code clojure name=random:arguments
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def total (parse-long (or (second *command-line-args*) "600")))
 (def random (java.util.Random. seed))
-#+end_src
+.end code
 
-The seed decides all the documents. ~make test~ always uses the same one, because a test that
-fails only now and then is hard to work with. To look for new problems, run the program with
-other seeds and more documents:
+The seed decides all the documents.
+`make test` always uses the same one, because a test that fails only now and then is hard to work with.
+To look for new problems, run the program with other seeds and more documents:
 
-#+name: example:random-test
-#+begin_src sh
+.code sh
 bb tests/random_test.bb 7 5000
-#+end_src
+.end code
 
-* Making up documents
-:PROPERTIES:
-:ID:       fed31e3c-dcf8-4a7e-9a03-07f9ee8a3997
-:END:
+== Making up documents
+.id 7kqX0AnXY9pAsG7UexUJIl
 
-#+name: random:pick
-#+begin_src clojure
+.code clojure name=random:pick
 (defn pick [xs] (nth xs (.nextInt random (count xs))))
-#+end_src
+.end code
 
-#+name: random:chance
-#+begin_src clojure
+.code clojure name=random:chance
 (defn chance [x] (< (.nextDouble random) x))
-#+end_src
+.end code
 
-#+name: random:some-of
-#+begin_src clojure
+.code clojure name=random:some-of
 (defn some-of [most f] (vec (repeatedly (inc (.nextInt random most)) f)))
-#+end_src
+.end code
 
-#+name: random:prose
-#+header: :noweb off
-#+header: :line-label off
-#+begin_src clojure
+.code clojure name=random:prose refs=off
 (def odd-words
   ["." ".." "=" "==" ";" "|" "\\|" "\\\\" "\\" "`" "`c`" "`a b`" "::" "\\::" "<#" "#>" "<##"
    "##>" "<#b" "<##b" "<#i" "<# " "<#code" "<#fn" "{" "}" "{a b}" "::greet" "https://e.org"
@@ -105,14 +90,12 @@ bb tests/random_test.bb 7 5000
                (str "<" signs tag " " (prose (inc depth)) " " signs ">"))
              (chance 0.6) (pick ["a" "word" "it" "is" "`c`" "x,"])
              :else (pick odd-words)))))
-#+end_src
+.end code
 
-The words are those that mean something in ldoc, mixed with some that don't. Random letters
-would nearly always be plain prose.
+The words are those that mean something in ldoc, mixed with some that don't.
+Random letters would nearly always be plain prose.
 
-#+name: random:line
-#+header: :line-label off
-#+begin_src clojure
+.code clojure name=random:line
 (def directives
   ["quote" "aside" "note" "tabs" "tab" "tab label=a" "caption" "table" "table name=t"
    "fragment name=f" "footnote a" "contents" "code c" "code c name=x" "code c end=E"
@@ -140,23 +123,22 @@ would nearly always be plain prose.
       (16 17) (str ".end " (pick closers))
       18 (str "| " some-prose " | " (prose 0) " |")
       19 (str (apply str (repeat (.nextInt random 8) " ")) (pick ["- " "+ " ""]) some-prose))))
-#+end_src
+.end code
 
-We make documents in three ways. The first is a soup of random lines. Nearly all such documents
-have errors, so it is good at finding crashes. But the formatter leaves a file with
-errors alone. So we need a second kind, which is mostly correct:
+We make documents in three ways.
+The first is a soup of random lines.
+Nearly all such documents have errors, so it is good at finding crashes.
+But the formatter leaves a file with errors alone.
+So we need a second kind, which is mostly correct:
 
-#+name: random:soup
-#+begin_src clojure
+.code clojure name=random:soup
 (def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
 
 (defn soup []
   (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
-#+end_src
+.end code
 
-#+name: random:environment
-#+header: :line-label off
-#+begin_src clojure
+.code clojure name=random:environment
 (defn environment [depth]
   (let [inside #(if (and (< depth 3) (chance 0.4))
                   (environment (inc depth))
@@ -171,27 +153,24 @@ errors alone. So we need a second kind, which is mostly correct:
       4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
       5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
       6 (str "== Heading\n\n" (body)))))
-#+end_src
+.end code
 
-#+name: random:proper
-#+begin_src clojure
+.code clojure name=random:proper
 (defn proper []
   (str top (when (chance 0.3) ".draft\n") (pick ["" "\n" "\n\n"])
        (str/join "\n\n\n" (some-of 5 #(environment 0)))
        (pick ["\n" "" "\n\n"])))
-#+end_src
+.end code
 
-The third kind is a piece of a real document that we damage in a few places. It can hold bytes that
-aren't valid UTF-8, so we work on bytes here:
+The third kind is a piece of a real document that we damage in a few places.
+It can hold bytes that aren't valid UTF-8, so we work on bytes here:
 
-#+name: random:samples
-#+begin_src clojure
+.code clojure name=random:samples
 (def samples
   (mapv #(fs/read-all-bytes %) (sort (map str (fs/glob "experiments/grammar" "*.ldoc")))))
-#+end_src
+.end code
 
-#+name: random:damage
-#+begin_src clojure
+.code clojure name=random:damage
 (defn slice [^bytes bs from to]
   (java.util.Arrays/copyOfRange bs (int from) (int (min to (count bs)))))
 
@@ -212,21 +191,17 @@ aren't valid UTF-8, so we work on bytes here:
         from (.nextInt random (count sample))
         piece (glue (.getBytes (str top "\n") "UTF-8") (slice sample from (+ from 1500)))]
     (nth (iterate damage piece) (inc (.nextInt random 4)))))
-#+end_src
+.end code
 
-#+name: random:document
-#+begin_src clojure
+.code clojure name=random:document
 (defn document [i]
   (case (mod i 3) 0 (.getBytes (soup) "UTF-8") 1 (.getBytes (proper) "UTF-8") 2 (damaged)))
-#+end_src
+.end code
 
-* Checking them
-:PROPERTIES:
-:ID:       dca7e482-f871-410e-8d10-2c1657daf533
-:END:
+== Checking them
+.id 6iN2QDxbBd53HrC1IoKdP9
 
-#+name: random:run
-#+begin_src clojure
+.code clojure name=random:run
 (def program (str (fs/absolutize "build/ldoc")))
 
 (def program-bugs (atom []))
@@ -238,15 +213,14 @@ aren't valid UTF-8, so we work on bytes here:
     (when (= "fmt" (first args))
       (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
     out))
-#+end_src
+.end code
 
 A run gets many files at once, because starting a program thousands of times would be slow.
-If ldoc crashes, it ends with a status other than 0 and 1, and a run that takes longer than
-a minute ends with 124. ~ldoc fmt~ also checks its own work, and has a message of its own for the
-case that it would change what a document says. That message counts as a failure, too.
+If ldoc crashes, it ends with a status other than 0 and 1, and a run that takes longer than a minute ends with 124.
+`ldoc fmt` also checks its own work, and has a message of its own for the case that it would change what a document says.
+That message counts as a failure, too.
 
-#+name: random:outlines
-#+begin_src clojure
+.code clojure name=random:outlines
 (defn without-ids [outline]
   (->> (str/split-lines outline)
        (remove #(re-find #"^error .*has no ID" %))
@@ -256,25 +230,22 @@ case that it would change what a document says. That message counts as a failure
   (into {} (for [part (rest (str/split (apply ldoc dir "outline" files) #"(?m)^=== "))
                  :let [[file outline] (str/split part #"\n" 2)]]
              [file (without-ids outline)])))
-#+end_src
+.end code
 
-#+name: random:json-problems
-#+begin_src clojure
+.code clojure name=random:json-problems
 (defn json-problems [dir files]
   (for [line (str/split-lines (apply ldoc dir "check" "--json" files))
         :when (not= line "")
         :when (not (try (map? (json/parse-string line)) (catch Exception _ false)))]
     (str "not JSON: " line)))
-#+end_src
+.end code
 
-#+name: random:contents
-#+begin_src clojure
+.code clojure name=random:contents
 (defn contents [dir files]
   (mapv #(vec (fs/read-all-bytes (str dir "/" %))) files))
-#+end_src
+.end code
 
-#+name: random:main
-#+begin_src clojure
+.code clojure name=random:main
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-random-"}))
       files (mapv #(format "%05d.ldoc" %) (range total))]
   (doseq [[i file] (map-indexed vector files)]
@@ -303,31 +274,28 @@ case that it would change what a document says. That message counts as a failure
     (when (zero? failed) (fs/delete-tree dir))
     (shutdown-agents)
     (System/exit (if (zero? failed) 0 1))))
-#+end_src
+.end code
 
-The last line says how many of the documents the formatter changed. If this number was close to
-zero, the test would be worthless, because it would only show that ldoc does nothing.
+The last line says how many of the documents the formatter changed.
+If this number was close to zero, the test would be worthless, because it would only show that ldoc does nothing.
 
 If something fails, the documents stay on the disk, so that you can look at them.
 
-* Planted mistakes
-:PROPERTIES:
-:ID:       aece447a-1973-415e-a534-6585b779f661
-:END:
+== Planted mistakes
+.id 5JqvccKQTHdQOjZOPhKLAn
 
-The documents above stand alone. This second program tests the checks that need a whole
-project. It makes up small projects of six documents without any mistake, and ~ldoc check~
-must be silent about them. Then it plants a single mistake in one of the documents. Now
-there must be exactly one message, with the right code and for the right file.
+The documents above stand alone.
+This second program tests the checks that need a whole project.
+It makes up small projects of six documents without any mistake, and `ldoc check` must be silent about them.
+Then it plants a single mistake in one of the documents.
+Now there must be exactly one message, with the right code and for the right file.
 
-"Exactly one" is the hard part. It's easy to write a check that finds a mistake. But one
-mistake often looks like many, as we say in
-[[id:5d0b1b0c-7a55-4c5e-9d0e-3b8f5f0f6a12][A mistake is reported once]].
+"Exactly one" is the hard part.
+It's easy to write a check that finds a mistake.
+But one mistake often looks like many, as we say in <# 2pZMQPf5eKKOXxYeju3wQM A mistake is reported once #>.
 
-#+name: t:planted
-#+header: :tangle tests/planted_test.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=t:planted file=tests/planted_test.bb mode=755
+#!/usr/bin/env bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -347,37 +315,30 @@ mistake often looks like many, as we say in
 <<planted:clean-round>>
 <<planted:planted-round>>
 <<planted:main>>
-#+end_src
+.end code
 
-#+name: planted:arguments
-#+begin_src clojure
+.code clojure name=planted:arguments
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def rounds (parse-long (or (second *command-line-args*) "8")))
 (def random (java.util.Random. seed))
-#+end_src
+.end code
 
-#+name: planted:pick
-#+begin_src clojure
+.code clojure name=planted:pick
 (defn pick [xs] (nth xs (.nextInt random (count xs))))
-#+end_src
+.end code
 
-** A clean project
-:PROPERTIES:
-:ID:       6a4258a4-c361-409b-a31d-1164fd547301
-:END:
+=== A clean project
+.id 3EVVQrRJ0qZeKphNXG9rYP
 
-#+name: planted:ids
-#+begin_src clojure
+.code clojure name=planted:ids
 (def size 6)
 
 (defn id [i j] (format "3fK9aLm2QxZ8vR1tB7%02d%02d" i j))
 
 (defn path [i] (format "d%d.ldoc" i))
-#+end_src
+.end code
 
-#+name: planted:document
-#+header: :noweb off
-#+begin_src clojure
+.code clojure name=planted:document refs=off
 (defn document [i]
   (let [other #(if (< (inc i) size) (str "\n<<d" (inc i) "::" % ">>") "")]
     (str/join "\n"
@@ -394,41 +355,35 @@ mistake often looks like many, as we say in
          ".figure pic.svg name=fig" ""
          ".fragment name=f params=p" (str "<#param p #> " (prose i)) ".end fragment" ""
          ".footnote note" "More words." ".end footnote" ""]))))
-#+end_src
+.end code
 
-Each document has an alias for every document, itself included. Its chunks use those of the
-next document. So they form a chain through the whole project, and never a circle.
+Each document has an alias for every document, itself included.
+Its chunks use those of the next document.
+So they form a chain through the whole project, and never a circle.
 
-#+name: planted:prose
-#+begin_src clojure
+.code clojure name=planted:prose
 (defn prose [i]
   (str/join " " (repeatedly (inc (.nextInt random 6))
                             #(pick ["Some words." "`code`" (str "<# " (target i) " #>") "<#fn note #>"]))))
-#+end_src
+.end code
 
-#+name: planted:target
-#+begin_src clojure
+.code clojure name=planted:target
 (defn target [i]
   (let [j (.nextInt random size)]
     (pick [(id j 0) (id j 1) (str "d" j) (str "d" j "::t") (str (id j 0) "::one") "::two" "::t"
            "https://example.org" "file:pic.svg"])))
-#+end_src
+.end code
 
-#+name: planted:use-line
-#+begin_src clojure
+.code clojure name=planted:use-line
 (defn use-line [i]
   (let [j (.nextInt random size)]
     (str ".use d" j "::f p=\"" (pick ["words" (str "<# d" j " #>")]) "\"")))
-#+end_src
+.end code
 
-** The mistakes
-:PROPERTIES:
-:ID:       b5d3de92-c255-46f1-a3f1-dc98feb3a326
-:END:
+=== The mistakes
+.id 5X6R19MEO3lFwLUvcGa4FK
 
-#+name: planted:mistakes
-#+header: :noweb off
-#+begin_src clojure
+.code clojure name=planted:mistakes refs=off
 (def mistakes
   {"a link to an unknown ID" (fn [i j] [(add i "<# 0000000000000000000000 #>") i "unknown-id"])
    "a link to an unknown alias" (fn [i j] [(add i "<# nobody #>") i "unknown-alias"])
@@ -456,33 +411,29 @@ next document. So they form a chain through the whole project, and never a circl
    (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])
    "a chunk that is left open"
    (fn [i j] [#(update % i str/replace-first ".end code" "") i "skipped-level"])})
-#+end_src
+.end code
 
-Each entry is a function of two random documents. It gives back a change to the project, the
-document that must get the message, and the code of that message.
+Each entry is a function of two random documents.
+It gives back a change to the project, the document that must get the message, and the code of that message.
 
 For some mistakes, it takes two places to make one, such as two headings with the same ID.
 Then the message belongs to the second place, and so to the later document.
 
-The last entry is the most interesting one. If a chunk isn't closed, it swallows the text up
-to the next ~.end code~, and here this includes a heading and its ID. Other documents link
-to that heading. But all that you see is one message in this file, about the missing heading
-level.
+The last entry is the most interesting one.
+If a chunk isn't closed, it swallows the text up to the next `.end code`, and here this includes a heading and its ID.
+Other documents link to that heading.
+But all that you see is one message in this file, about the missing heading level.
 
-#+name: planted:add
-#+begin_src clojure
+.code clojure name=planted:add
 (defn add [i text] (fn [docs] (update docs i str "\n" text "\n")))
 
 (defn code [i text] (add i (str ".code c file=extra.c\n" text "\n.end code")))
-#+end_src
+.end code
 
-** Running them
-:PROPERTIES:
-:ID:       4001d133-62ac-4411-bc20-59a205405936
-:END:
+=== Running them
+.id 1wmL2b3QAqyT8TKJYDdXuA
 
-#+name: planted:ldoc
-#+begin_src clojure
+.code clojure name=planted:ldoc
 (def program (str (fs/absolutize "build/ldoc")))
 
 (defn ldoc [docs & args]
@@ -493,18 +444,16 @@ level.
     (let [results (mapv #(apply p/sh {:dir dir} "timeout" "20" program %) args)]
       (fs/delete-tree dir)
       results)))
-#+end_src
+.end code
 
-#+name: planted:problems
-#+begin_src clojure
+.code clojure name=planted:problems
 (defn problems [{:keys [out]}]
   (sort (for [line (str/split-lines out) :when (seq line)
               :let [{:strs [path code]} (json/parse-string line)]]
           [path code])))
-#+end_src
+.end code
 
-#+name: planted:clean-round
-#+begin_src clojure
+.code clojure name=planted:clean-round
 (defn clean-round [docs]
   (let [[check one two] (ldoc docs ["check" "--json"] ["dump"] ["dump"])
         dumped (map json/parse-string (str/split-lines (:out one)))
@@ -514,44 +463,38 @@ level.
             (when-not (= (:out one) (:out two)) ["two dumps differ"])
             (when-not (= size (count dumped)) ["the dump has the wrong number of lines"])
             (when-not (every? some? targets) ["the dump has a link without a target"]))))
-#+end_src
+.end code
 
-We also look at the dump of the clean project. It must be the same twice, and every link and
-every reference in it must have a target.
+We also look at the dump of the clean project.
+It must be the same twice, and every link and every reference in it must have a target.
 
-#+name: planted:planted-round
-#+begin_src clojure
+.code clojure name=planted:planted-round
 (defn planted-round [docs what]
   (let [[plant i code] ((mistakes what) (.nextInt random size) (.nextInt random size))
         [check] (ldoc (plant docs) ["check" "--json"])
         found (problems check)]
     (when-not (= [[(path i) code]] found)
       [(str what ": wanted " code " in " (path i) ", got " (pr-str found))])))
-#+end_src
+.end code
 
-#+name: planted:main
-#+begin_src clojure
+.code clojure name=planted:main
 (let [projects (vec (repeatedly rounds #(mapv document (range size))))
       failures (doall (mapcat (fn [docs] (concat (clean-round docs) (mapcat #(planted-round docs %) (sort (keys mistakes))))) projects))]
   (run! println (take 20 failures))
   (println rounds "projects," (* rounds (count mistakes)) "planted mistakes," (count failures) "failed")
   (shutdown-agents)
   (System/exit (if (empty? failures) 0 1)))
-#+end_src
+.end code
 
-* Random chunks
-:PROPERTIES:
-:ID:       1656a27c-e04c-4c6d-a17a-f2872d9724c0
-:END:
+== Random chunks
+.id 0g9QFR2LLbIC6e8JNtHAie
 
-A third program tests ~ldoc tangle~. It makes up projects with three documents, whose chunks
-use each other in all kinds of ways. It has a small tangler of its own, and both must give
-the same files.
+A third program tests `ldoc tangle`.
+It makes up projects with three documents, whose chunks use each other in all kinds of ways.
+It has a small tangler of its own, and both must give the same files.
 
-#+name: t:random-tangle
-#+header: :tangle tests/random_tangle_test.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=t:random-tangle file=tests/random_tangle_test.bb mode=755
+#!/usr/bin/env bb
 <<tangling:arguments>>
 <<tangling:expand>>
 <<tangling:tangled>>
@@ -565,10 +508,9 @@ the same files.
 <<tangling:check-places>>
 <<tangling:check-step>>
 <<tangling:main>>
-#+end_src
+.end code
 
-#+name: tangling:arguments
-#+begin_src clojure
+.code clojure name=tangling:arguments
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -579,15 +521,12 @@ the same files.
 
 (defn chance [x] (< (.nextDouble random) x))
 (defn pick [xs] (nth xs (.nextInt random (count xs))))
-#+end_src
+.end code
 
-** A second tangler
-:PROPERTIES:
-:ID:       c56ab033-f501-4dab-a6fe-d9b98b863a90
-:END:
+=== A second tangler
+.id 60WFCAmFaXx5eSc5fXjXPs
 
-#+name: tangling:expand
-#+begin_src clojure
+.code clojure name=tangling:expand
 (defn expand [chunks n]
   (let [lines (:lines (chunks n))
         ends-with-use? (fn [{:keys [tokens label]}] (and (number? (peek tokens)) (not= label :comment)))
@@ -602,33 +541,28 @@ the same files.
                    (cond-> (expand-line line)
                      (and following (ends-with-use? line) (ends-with-use? following)) (conj "")))
                  lines (concat (rest lines) [nil])))))
-#+end_src
+.end code
 
-#+name: tangling:tangled
-#+begin_src clojure
+.code clojure name=tangling:tangled
 (defn tangled [chunks]
   (into {} (for [[n {:keys [file]}] chunks :when file]
              [file (apply str (map #(str (str/trimr %) "\n") (expand chunks n)))])))
-#+end_src
+.end code
 
 This one is short, because it doesn't have to be fast, or to know where the text came from.
-It works with text only, and makes a list of lines for each chunk again and again. The two
-tanglers have nothing in common but [[id:2bf35089-9168-481a-80c2-39eb06194488][the rules]].
+It works with text only, and makes a list of lines for each chunk again and again.
+The two tanglers have nothing in common but <# 1Kvrdbnmmy9OZZvVikowlk the rules #>.
 So a mistake would have to be in both of them to go unnoticed.
 
-** Making up chunks
-:PROPERTIES:
-:ID:       70bfbe04-3bd9-475b-a54b-be869fb13c43
-:END:
+=== Making up chunks
+.id 3QklYdq0AwDSEc0D8PApCF
 
-#+name: tangling:word
-#+begin_src clojure
+.code clojure name=tangling:word
 (def words (atom 0))
 (defn word [] (str "w" (swap! words inc)))
-#+end_src
+.end code
 
-#+name: tangling:line
-#+begin_src clojure
+.code clojure name=tangling:line
 (defn make-line [chunks later]
   (let [short-ones (filter #(< (count (expand chunks %)) 2) later)
         prefix (pick ["" "  " "\t" "// " "    # " (str (word) "(") (str "\u00e9 " (word) " ")])
@@ -638,16 +572,16 @@ So a mistake would have to be in both of them to go unnoticed.
                              (and (seq short-ones) (chance 0.3)) (conj ", " (pick short-ones))
                              (chance 0.3) (conj (str "; " (word)))))]
     {:tokens tokens :label (when (chance 0.15) (pick [:comment :bare]))}))
-#+end_src
+.end code
 
-A line is a list of tokens. A text is a token, and so is the number of another chunk. A
-chunk only uses those with a higher number, so there is never a circle.
+A line is a list of tokens.
+A text is a token, and so is the number of another chunk.
+A chunk only uses those with a higher number, so there is never a circle.
 
-Every word is written only once. This way, we know where each word in a tangled file must
-have come from.
+Every word is written only once.
+This way, we know where each word in a tangled file must have come from.
 
-#+name: tangling:chunks
-#+begin_src clojure
+.code clojure name=tangling:chunks
 (defn make-chunk [chunks n size]
   {:document (.nextInt random 3)
    :file (when (or (< n 2) (chance 0.3)) (str (pick ["src/" "src/deep/" ""]) "f" n ".txt"))
@@ -656,10 +590,9 @@ have come from.
 (defn make-chunks []
   (let [size (+ 3 (.nextInt random 10))]
     (reduce #(assoc %1 %2 (make-chunk %1 %2 size)) {} (reverse (range size)))))
-#+end_src
+.end code
 
-#+name: tangling:change
-#+begin_src clojure
+.code clojure name=tangling:change
 (defn change [chunks]
   (let [size (count chunks) n (.nextInt random size)
         changed (assoc chunks n (make-chunk chunks n size))
@@ -667,16 +600,13 @@ have come from.
                          (every? #(every? (fn [m] (< (count (expand changed m)) 2)) (rest (filter number? (:tokens %)))) lines))
                        changed)]
     (if valid? changed chunks)))
-#+end_src
+.end code
 
-After each run, we change one chunk and tangle again. The new chunk can also get another
-file, or none any more. If a chunk with several lines would end up in the wrong place, we
-try no further, and keep the old one.
+After each run, we change one chunk and tangle again.
+The new chunk can also get another file, or none any more.
+If a chunk with several lines would end up in the wrong place, we try no further, and keep the old one.
 
-#+name: tangling:document
-#+header: :noweb off
-#+header: :line-label off
-#+begin_src clojure
+.code clojure name=tangling:document refs=off
 (defn id [d] (format "3fK9aLm2QxZ8vR1tB7nYc%d" d))
 
 (defn show-line [chunks n i {:keys [tokens label]}]
@@ -691,15 +621,12 @@ try no further, and keep the old one.
                     (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
                          ".end code\n")))))
-#+end_src
+.end code
 
-** Comparing
-:PROPERTIES:
-:ID:       a16768de-b494-4c6c-9938-8e3ceaeb4b50
-:END:
+=== Comparing
+.id 4uZ1QMFP4YSEQ6An5wB7cO
 
-#+name: tangling:helpers
-#+begin_src clojure
+.code clojure name=tangling:helpers
 (def program (str (fs/absolutize "build/ldoc")))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
@@ -718,31 +645,28 @@ try no further, and keep the old one.
 
 (defn files-in [dir]
   (into {} (for [f (fs/glob dir "**.txt")] [(str (fs/relativize dir f)) (slurp (str f))])))
-#+end_src
+.end code
 
-#+name: tangling:places
-#+begin_src clojure
+.code clojure name=tangling:places
 (defn places [files]
   (into {} (for [[file text] files
                  [i line] (map-indexed vector (str/split-lines text))
                  :let [m (re-matcher #"w\d+" line)]
                  found (take-while some? (repeatedly #(when (.find m) [(.group m) (inc (.start m))])))]
              [(str file ":" (inc i) ":" (second found)) (first found)])))
-#+end_src
+.end code
 
-#+name: tangling:check-places
-#+begin_src clojure
+.code clojure name=tangling:check-places
 (defn check-places [dir what documents want]
   (let [from (into {} (map (fn [[at w]] [w at]) (places documents)))
         queries (sort (places want))
         [_ out _] (ldoc dir (apply str (map #(str (first %) "\n") queries)) "map")]
     (check (str what ", the map") (mapv #(from (second %)) queries) (if (= out "") [] (str/split-lines out)))))
-#+end_src
+.end code
 
-This asks ~ldoc map~ for the origin of every word in every file.
+This asks `ldoc map` for the origin of every word in every file.
 
-#+name: tangling:check-step
-#+begin_src clojure
+.code clojure name=tangling:check-step
 (defn check-step [dir what old chunks]
   (let [want (tangled chunks)
         documents (into {} (for [d (range 3)] [(str "d" d ".ldoc") (show-document chunks d)]))
@@ -763,13 +687,12 @@ This asks ~ldoc map~ for the origin of every word in every file.
     (check (str what ", the second run") [0 "" ""] (ldoc dir "" "tangle"))
     (check-places dir what documents want)
     want))
-#+end_src
+.end code
 
-Now and then, we edit a file by hand first. Then nothing at all may be written, until the
-file is back to what it was.
+Now and then, we edit a file by hand first.
+Then nothing at all may be written, until the file is back to what it was.
 
-#+name: tangling:main
-#+begin_src clojure
+.code clojure name=tangling:main
 (defn check-project [[i steps]]
   (let [dir (str workspace "/" i)]
     (fs/create-dirs dir)
@@ -784,4 +707,4 @@ file is back to what it was.
   (when (zero? @failures) (fs/delete-tree workspace))
   (shutdown-agents)
   (System/exit (if (zero? @failures) 0 1)))
-#+end_src
+.end code

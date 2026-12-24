@@ -1,0 +1,1280 @@
+= The ldoc grammar
+.id 4o6lrCMQT1y5FWTqkVSOpE
+.alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+.alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+.alias ldoc-syntax 1mb2yFDWzUdN52ggmaOnsu
+
+== Introduction
+.id 7XpcnIuHOW7IPGMc2roJAz
+
+This document says exactly what an `.ldoc` file may hold, and what each part of it means to the parser.
+It is the specification that <# 3rb2do5RtiJCNo9C8ajZmW Phase 0 #> asks for.
+The parser, the formatter and the converter from Lilac follow it, and so do coding agents and editors that write ldoc.
+
+It only covers syntax.
+Whether a link has a target, or a file exists, is checked later and isn't decided here.
+The reasons behind the syntax are in <# ldoc-syntax Settling the ldoc syntax #>.
+If the two disagree, this document is right.
+
+=== How to read the examples
+.id 0VH7TQ5vk9JrJJiySDeXry
+
+Every rule has examples.
+Each example has a name, such as <# ::ex:line-1 #>, so that tests and error messages can refer to it.
+The part above the line `--->` is the input, and the part below it is what the parser reports.
+
+.code txt name=ex:line-1
+One sentence.
+Another one.
+--->
+paragraph
+  text "One sentence. Another one."
+.end code
+
+The output is an outline.
+A line that is indented belongs to the line above it that is indented less.
+If a title is plain text, it stands on the heading's own line.
+A mistake is shown as `error`, with the line of the input where it is reported:
+
+.code txt name=ex:line-2
+.nonsense
+--->
+error 1: unknown directive "nonsense"
+.end code
+
+The wording of the messages is only a suggestion.
+The line number and the outline are part of the specification.
+
+Most examples show a piece from the middle of a document, so they leave out the title that a whole document needs.
+
+<# ldoc-parser The parser #> is tested with these examples, so they are always true.
+
+=== A whole document
+.id 1oD4TNZ0XtKtvLKTLUm5ce
+
+.code txt name=ex:document-1 refs=off end=SAMPLE
+= Greeting people
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+.date 2026-12-23
+
+This program greets people.
+It has <#b one #> job, and the chunk <# ::greet #> does it.
+
+== The program
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+
+.code rust name=main file=src/main.rs
+fn main() {
+    <<greet>>
+}
+.end code
+
+.code rust name=greet
+println!("hi");
+.end code
+--->
+heading 1 "Greeting people" id=3fK9aLm2QxZ8vR1tB7nYc0
+  meta date "2026-12-23"
+paragraph
+  text "This program greets people. It has "
+  bold
+    text "one"
+  text " job, and the chunk "
+  link "::greet"
+  text " does it."
+heading 2 "The program" id=7Hq2pXw9LmA4cE6tR0zK1s
+code rust name=main file=src/main.rs
+  raw "fn main() {"
+  raw "    " ref "greet"
+  raw "}"
+code rust name=greet
+  raw "println!(\"hi\");"
+.end SAMPLE
+
+== Files and lines
+.id 4dLhvSosDTCEwwq8tGw3qN
+
+A file is UTF-8 text with Unix line endings.
+The other rules for bytes are under <# 1amY4avNJws6k5vAyat9W7 Input rules #>.
+
+The parser reads a file line by line.
+Outside the body of a verbatim environment, every line is one of three kinds:
+
+  + A <#i blank line #> is empty, or holds only spaces and tabs.
+
+  + A <#i directive line #> starts with a dot in the first column, followed by a lowercase letter.
+
+  + Every other line is a <#i text line #>.
+
+Text lines that follow each other form a <#i cell #>.
+A blank line or a directive line ends the cell.
+The first line of a cell decides what the cell is:
+
+.caption
+The kinds of cells.
+.end caption
+.table name=tbl:cell-kinds
+| The first line starts with | Cell |
+|-
+| one or more `=` and a space | Heading |
+| `;` | Comment |
+| spaces, `-` or `+`, and a space | List item |
+| spaces, and anything else | A further paragraph of a list item |
+| a vertical bar, inside a `table` | Table rows |
+| anything else | Paragraph |
+.end table
+
+The lines after the first one are never looked at for markers, so a sentence that starts with a dash stays a sentence:
+
+.code txt name=ex:line-3
+The range is 1
+- 2, not more.
+--->
+paragraph
+  text "The range is 1 - 2, not more."
+.end code
+
+A directive line is the exception.
+It is a directive wherever it stands, even directly under a line of prose:
+
+.code txt name=ex:line-4
+Here is a rule:
+.quote
+Measure first.
+.end quote
+--->
+paragraph
+  text "Here is a rule:"
+quote
+  paragraph
+    text "Measure first."
+.end code
+
+A dot followed by anything other than a lowercase letter is ordinary text:
+
+.code txt name=ex:line-5
+.5 seconds is too long.
+--->
+paragraph
+  text ".5 seconds is too long."
+.end code
+
+A backslash takes away the special meaning of the character after it.
+A line of prose that has to start with a dot and a letter therefore starts with a backslash:
+
+.code txt name=ex:line-6
+\.gitignore lists the files to skip.
+--->
+paragraph
+  text ".gitignore lists the files to skip."
+.end code
+
+The lines of a paragraph are joined with a single space.
+So line breaks never change what a document means.
+By convention each sentence gets a line of its own, but the parser doesn't check that.
+
+=== Comments
+.id 76slqN5deJHKquHSMRjVF9
+
+A comment cell starts with `;` and ends like any other cell.
+Nothing in it is interpreted, and it doesn't appear on the page:
+
+.code txt name=ex:comment-1
+; TODO: say why <# this is unclosed.
+This line still belongs to the comment.
+--->
+comment "TODO: say why <# this is unclosed. This line still belongs to the comment."
+.end code
+
+== Headings
+.id 0NlRaYFBzoblblhr7vlgM7
+
+A heading is a single line: some number of `=`, one space, and the title.
+The number of `=` is the level.
+The title is inline markup.
+
+The line under it holds the ID.
+It is `.id`, a space, and 22 characters from the set `0-9A-Za-z`:
+
+.code txt name=ex:heading-1
+== Parsing <#i fast #>
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+--->
+heading 2 id=7Hq2pXw9LmA4cE6tR0zK1s
+  text "Parsing "
+  italic
+    text "fast"
+.end code
+
+A heading without an ID is an error, which the formatter repairs:
+
+.code txt name=ex:heading-2
+== Parsing
+--->
+heading 2 "Parsing"
+error 1: this heading has no ID (run "ldoc fmt" to add one)
+.end code
+
+A heading takes one line only, so a second line of text is an error:
+
+.code txt name=ex:heading-3
+== Parsing
+and formatting
+--->
+heading 2 "Parsing"
+error 2: a heading takes one line
+.end code
+
+A document starts with exactly one level-1 heading, which is its title.
+Only comments may stand in front of it.
+Each heading after that is at most one level deeper than the one before it:
+
+.code txt name=ex:heading-4
+= Title
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+
+=== Too deep
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+--->
+heading 1 "Title" id=3fK9aLm2QxZ8vR1tB7nYc0
+heading 3 "Too deep" id=7Hq2pXw9LmA4cE6tR0zK1s
+error 4: level 3 can't follow level 1
+.end code
+
+A heading closes everything that is open, because sections are parsed independently of each other (see <# 0ee6S51pLhXYwJZ6nhuUuZ Sections are independent #>).
+An environment that is still open at that point is an error.
+<# ::ex:env-5 #> shows one.
+
+=== Metadata
+.id 7eypYsSLRh26HY9lzHR9nI
+
+Metadata lines stand under the ID of the title, and nowhere else.
+Each holds a dot, a key, a space and a value that runs to the end of the line:
+
+.caption
+The metadata keys.
+.end caption
+.table name=tbl:metadata
+| Key | Value |
+|-
+| `date` | A date, as in `2026-12-23` |
+| `tags` | Words, separated by spaces |
+| `alias` | A short name and the ID of another document |
+| `draft` | Nothing. The document is left out of a published build |
+| `heading-depth` | The deepest heading level that this document allows |
+| `list-depth` | The deepest list level that this document allows |
+| `pad` | `off`: no blank lines between consecutive chunk references |
+.end table
+
+Every key may be given once, except `alias`.
+An unknown key is an error:
+
+.code txt name=ex:meta-1
+= Title
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+.alias parse 7Hq2pXw9LmA4cE6tR0zK1s
+.autor Ann
+--->
+heading 1 "Title" id=3fK9aLm2QxZ8vR1tB7nYc0
+  meta alias "parse" 7Hq2pXw9LmA4cE6tR0zK1s
+error 4: unknown metadata key "autor"
+.end code
+
+== Lists
+.id 2rOnBE3pbHdrnGDykW4OG1
+
+A list item is a cell that starts with spaces, a marker, and one space.
+The marker is `-` for an unordered list and `+` for an ordered one.
+The marker of a top-level item stands after exactly two spaces.
+
+The item's text starts right after the marker's space.
+We call that its <#i text column #>.
+Every other line of the item starts in the same column:
+
+.code txt name=ex:list-1
+  - The first item.
+    It has two sentences.
+
+  - The second item.
+
+    It has two paragraphs.
+--->
+list unordered
+  item
+    paragraph
+      text "The first item. It has two sentences."
+  item
+    paragraph
+      text "The second item."
+    paragraph
+      text "It has two paragraphs."
+.end code
+
+The marker of a nested item stands two spaces to the right of its parent's text column:
+
+.code txt name=ex:list-2
+  + Build it.
+
+      - With the default settings.
+
+  + Run it.
+--->
+list ordered
+  item
+    paragraph
+      text "Build it."
+    list unordered
+      item
+        paragraph
+          text "With the default settings."
+  item
+    paragraph
+      text "Run it."
+.end code
+
+No other indentation is allowed.
+A cell whose indentation fits nothing that is open is reported, and is read as a paragraph:
+
+.code txt name=ex:list-3
+  - An item.
+
+   One space too few.
+--->
+list unordered
+  item
+    paragraph
+      text "An item."
+paragraph
+  text "One space too few."
+error 3: this indentation fits no open list item
+.end code
+
+A line inside a cell that doesn't start in the right column is an error too.
+Its text still belongs to the cell:
+
+.code txt name=ex:list-4
+  - An item.
+  Its second line.
+--->
+list unordered
+  item
+    paragraph
+      text "An item. Its second line."
+error 2: this line must start in column 5
+.end code
+
+An item without any text on the line of its marker is an error, whether or not a space follows the marker:
+
+.code txt name=ex:list-5
+  - An item.
+
+  -
+--->
+list unordered
+  item
+    paragraph
+      text "An item."
+  item
+error 3: this list item is empty
+.end code
+
+A list ends at the first cell that is indented less than its items, at a heading, and at a directive line.
+All the items of one list have the same marker.
+
+Because directive lines start in the first column, a list item can't hold an environment.
+That rules out chunks, tables and quotes inside a list.
+Equations are the exception, and they are written as an element.
+See <# 4OSeT59MLB0JqwIYL1mHPD Equations in list items #>.
+
+=== Glossaries
+.id 2sljWYKdsZiRKxYBY4xWFI
+
+An unordered list is a glossary if its items hold `::` with a space on each side.
+The text in front of the first such `::` is the term, and the rest of the item is the definition:
+
+.code txt name=ex:glossary-1
+  - tangle :: To assemble the chunks into source files.
+
+  - weave :: To turn the documents into pages.
+
+    The pages are HTML.
+--->
+glossary
+  term "tangle"
+    paragraph
+      text "To assemble the chunks into source files."
+  term "weave"
+    paragraph
+      text "To turn the documents into pages."
+    paragraph
+      text "The pages are HTML."
+.end code
+
+The separator has to be on the first line of the item, outside any inline element.
+Either all items of a list are terms, or none is:
+
+.code txt name=ex:glossary-2
+  - tangle :: To assemble the chunks.
+
+  - Another item.
+--->
+glossary
+  term "tangle"
+    paragraph
+      text "To assemble the chunks."
+  item
+    paragraph
+      text "Another item."
+error 3: this item needs a term, because the list is a glossary
+.end code
+
+A term may hold inline markup.
+Its name is its text without the markup, so the first term below is called `ClojureScript (CLJS)`.
+A link inside a term needs a text of its own, because the parser can't look up the title of its target:
+
+.code txt name=ex:glossary-3
+  - <# https://clojurescript.org/ ClojureScript #> (CLJS) :: A compiler.
+
+  - `lint` :: A check.
+
+  - <# parse::greet #> :: A chunk.
+--->
+glossary
+  term "ClojureScript (CLJS)"
+    markup
+      link "https://clojurescript.org/"
+        text "ClojureScript"
+      text " (CLJS)"
+    paragraph
+      text "A compiler."
+  term "lint"
+    markup
+      code "lint"
+    paragraph
+      text "A check."
+  term ""
+    markup
+      link "parse::greet"
+    paragraph
+      text "A chunk."
+error 5: a link in a glossary term needs text
+.end code
+
+A term can't be nested under another term.
+
+== Directives
+.id 3i0h5lB9aD9sdw2tP2iweD
+
+A directive line holds a dot, a name, and then, separated by single spaces, an optional <#i argument #> and any number of <#i settings #>:
+
+.code txt name=directive-grammar
+directive = "." name [ " " argument ] { " " setting }
+name      = lowercase letter { lowercase letter | "-" }
+argument  = value
+setting   = key "=" value | switch
+key       = name
+switch    = name
+value     = bare | quoted
+bare      = one or more characters other than space, quote and "="
+quoted    = '"' { character other than quote and backslash | '\"' | '\\' } '"'
+.end code
+
+Some directives need an argument, and the others don't take one.
+So the first word after `.code` is always the language, and the first word after `.table` is always a setting.
+<# ::tbl:directives #> lists them all.
+
+.caption
+The directives, other than `.id`, `.end` and metadata.
+.end caption
+.table name=tbl:directives
+| Name | Argument | Settings | Body |
+|-
+| `code` | the language | `name`, `file`, `mode`, `collapsed`, `hidden`, `refs`, `pad`, `end` | verbatim |
+| `math` |  | `name`, `end` | verbatim |
+| `table` |  | `name` | table rows |
+| `quote` |  |  | cells |
+| `aside` |  |  | cells |
+| `note`, `tip`, `important`, `warning`, `caution` |  |  | cells |
+| `tabs` |  |  | `tab` and `code` |
+| `tab` |  | `label` | cells |
+| `caption` |  |  | a paragraph |
+| `fragment` |  | `name`, `params` | cells |
+| `footnote` | the name |  | cells |
+| `contents` |  |  | paths |
+| `figure` | the image | `name`, `width`, `height` | none |
+| `use` | the fragment | one for each parameter | none |
+| `print` | what to print | `site` | none |
+.end table
+
+.code txt name=ex:directive-1 end=SAMPLE
+.code sh name="install script" file=bin/install mode=755 collapsed
+cargo install ldoc
+.end code
+--->
+code sh name="install script" file=bin/install mode=755 collapsed
+  raw "cargo install ldoc"
+.end SAMPLE
+
+The `mode` has the permissions of the tangled file, as three digits from 0 to 7.
+
+An unknown setting is an error, and so is a setting that is given twice.
+The environment still opens, so that its closing line fits:
+
+.code txt name=ex:directive-2
+.quote author=Ann
+Measure first.
+.end quote
+--->
+quote
+  paragraph
+    text "Measure first."
+error 1: "quote" has no setting "author"
+.end code
+
+== Environments
+.id 7F8AaYRDBawbrH6jB2MAS2
+
+A directive that has a body opens an <#i environment #>.
+The body starts on the next line.
+The environment ends at a line that holds `.end`, a space, and the name of the environment:
+
+.code txt name=ex:env-1 end=SAMPLE
+.aside
+The installer is a short script.
+.code sh
+cargo install ldoc
+.end code
+.end aside
+--->
+aside
+  paragraph
+    text "The installer is a short script."
+  code sh
+    raw "cargo install ldoc"
+.end SAMPLE
+
+Spaces and tabs at the end of a closing line are ignored, and the formatter removes them.
+The parser has to accept them, because otherwise an invisible character would leave a verbatim environment open to the end of the file.
+
+=== Verbatim environments
+.id 1wa7MY7iiuaCpl6PKxsYxb
+
+The bodies of `code` and `math` are <#i verbatim #>.
+Every line up to the closing line is content, whatever it holds:
+
+.code txt name=ex:env-2 end=SAMPLE
+.code make
+.PHONY: all
+
+== not a heading
+.end
+.end code
+--->
+code make
+  raw ".PHONY: all"
+  raw ""
+  raw "== not a heading"
+  raw ".end"
+.end SAMPLE
+
+A body that has to hold its own closing line picks another one with `end`:
+
+.code txt name=ex:env-3 end=OUTER
+.code txt end=SAMPLE
+.code sh
+ls
+.end code
+.end SAMPLE
+--->
+code txt end=SAMPLE
+  raw ".code sh"
+  raw "ls"
+  raw ".end code"
+.end OUTER
+
+A verbatim environment that is never closed runs to the end of the file.
+The error is reported where it opens.
+
+A `math` environment with a `name` gets a number, and one without a name doesn't, because a number is only useful if something refers to it.
+
+In a `code` body, `<<name>>` is a reference to a chunk, and `(ref:name)` in a comment at the end of a line is a line label.
+`refs=off` turns both off:
+
+.code txt name=ex:env-4 refs=off end=SAMPLE
+.code c
+<<parse::header>>
+x = 1 << 2; // (ref:shift)
+.end code
+.code c refs=off
+<<header>>
+.end code
+--->
+code c
+  raw ref "parse::header"
+  raw "x = 1 << 2; // " label "shift"
+code c refs=off
+  raw "<<header>>"
+.end SAMPLE
+
+The name in a reference ends at the first `>>` on the line.
+A single `>` is part of the name, and a space next to the brackets means that this is not a reference:
+
+.code txt name=ex:env-6 refs=off end=SAMPLE
+.code c
+<<id->name>>
+x = a << b >> c;
+.end code
+--->
+code c
+  raw ref "id->name"
+  raw "x = a << b >> c;"
+.end SAMPLE
+
+=== Structural environments
+.id 58LQ0u9LLdxPpjs9D8pRIQ
+
+The body of every other environment is ldoc markup.
+Such environments nest, and each closing line is checked against the environment that was opened last.
+A closing line that names an outer environment closes everything inside it as well, with an error for each:
+
+.code txt name=ex:env-5
+.aside
+.quote
+Measure first.
+.end aside
+
+== Next
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+.end quote
+--->
+aside
+  quote
+    paragraph
+      text "Measure first."
+error 2: "quote" is not closed
+heading 2 "Next" id=7Hq2pXw9LmA4cE6tR0zK1s
+error 8: there is no open "quote"
+.end code
+
+Headings can't stand inside an environment.
+A heading there closes the environment, and the error is reported where the environment opens.
+
+=== Captions
+.id 5DFnYWQj8YDtJn281gNqlO
+
+A `caption` stands directly in front of the `code`, `figure` or `table` that it describes.
+Blank lines between the two are allowed, and the formatter removes them.
+A caption holds a single paragraph:
+
+.code txt name=ex:caption-1
+.caption
+The passes, in the order they run.
+.end caption
+.figure image/pipeline.svg name=fig:pipeline
+--->
+figure image/pipeline.svg name=fig:pipeline
+  caption
+    text "The passes, in the order they run."
+.end code
+
+.code txt name=ex:caption-2
+.caption
+A caption for nothing.
+.end caption
+
+A paragraph.
+--->
+error 1: a caption must stand in front of a code, figure or table directive
+paragraph
+  text "A paragraph."
+.end code
+
+=== Tables
+.id 2zgND0hhb2MASZvSdiEdWJ
+
+Every line in the body of a `table` is a row.
+It starts and ends with a vertical bar, and vertical bars separate its cells.
+A row that starts with `|-` is a separator:
+
+.code txt name=ex:table-1
+.table name=tbl:cost
+| Step | Time |
+|-
+| <#b Read #> | 20 ms |
+.end table
+--->
+table name=tbl:cost
+  row
+    cell
+      text "Step"
+    cell
+      text "Time"
+  separator
+  row
+    cell
+      bold
+        text "Read"
+    cell
+      text "20 ms"
+.end code
+
+A cell holds inline markup.
+A bar inside an inline element or a code span doesn't end the cell, and elsewhere a literal bar is written with a backslash:
+
+.code txt name=ex:table-2
+.table
+| `a | b` | a \| b |
+.end table
+--->
+table
+  row
+    cell
+      code "a | b"
+    cell
+      text "a | b"
+.end code
+
+All rows of a table have the same number of cells.
+Rows that hold alignment (`<l>`, `<c>`, `<r>`) or column groups (`/`) keep their meaning from Org.
+
+=== Tabs
+.id 3aVymkhMvGDvQhAzdiC1Wy
+
+The body of `tabs` holds only `code` and `tab` environments, and at least two of them.
+A `code` environment is labelled by its language, and a `tab` by its `label`:
+
+.code txt name=ex:tabs-1 end=SAMPLE
+.tabs
+.tab label="Apple silicon"
+Use Homebrew.
+.end tab
+.code sh
+cargo install ldoc
+.end code
+.end tabs
+--->
+tabs
+  tab label="Apple silicon"
+    paragraph
+      text "Use Homebrew."
+  code sh
+    raw "cargo install ldoc"
+.end SAMPLE
+
+A `tab` can't hold another `tabs`.
+
+=== Fragments
+.id 02Kh6gRgKJQ4nUoGKHBl2M
+
+A `fragment` defines markup that `use` shows somewhere else.
+`params` names its parameters, separated by spaces.
+Inside the body, `<#param name #>` stands for a parameter.
+The value of each setting on a `use` line is inline markup:
+
+.code txt name=ex:fragment-1
+.fragment name=beta params="feature"
+.warning
+<#param feature #> is in beta.
+.end warning
+.end fragment
+.use beta feature="The <#i tab #> syntax"
+--->
+fragment name=beta params="feature"
+  warning
+    paragraph
+      param "feature"
+      text " is in beta."
+use beta
+  argument feature
+    text "The "
+    italic
+      text "tab"
+    text " syntax"
+.end code
+
+A fragment can't hold a heading, a name, a `use` or another `fragment`.
+A fragment of another document is used through its alias or ID, as in `.use parse::beta`.
+
+=== Footnotes
+.id 3Y5pV03axDIPnJlc07uzK6
+
+A footnote is an environment of its own, and its argument is its name.
+`<#fn n #>` refers to it.
+It shows nothing where it stands, so it can stand anywhere between other cells, such as right after the paragraph that refers to it:
+
+.code txt name=ex:footnote-1
+Lilac is written in Haskell.<#fn haskell #>
+
+.footnote haskell
+It started as a set of Emacs Lisp functions.
+.end footnote
+--->
+paragraph
+  text "Lilac is written in Haskell."
+  footnote-reference "haskell"
+footnote haskell
+  paragraph
+    text "It started as a set of Emacs Lisp functions."
+.end code
+
+A footnote next to its reference shows up in the same hunk of a diff.
+The page still lists all footnotes at the end.
+
+=== Generated content
+.id 2IIbW3ylFLC2emwcQ4paDE
+
+The `print` directive puts generated content on the page.
+Its argument is `glossary` or `bibliography`.
+The switch `site` asks for the glossary of the whole site instead of this document's:
+
+.code txt name=ex:print-1
+.print glossary site
+--->
+print glossary site
+.end code
+
+`.print bibliography` is reserved until ldoc supports citations.
+
+=== The site tree
+.id 38JSYRVCUpVR5Ecb22eacd
+
+A `contents` environment lists the documents of the site, one path per line, relative to the file that holds it.
+A path that ends in a slash stands for the `index.ldoc` in that directory, which has a list of its own:
+
+.code txt name=ex:contents-1
+.contents
+parse.ldoc
+weave.ldoc
+design/
+.end contents
+--->
+contents
+  path "parse.ldoc"
+  path "weave.ldoc"
+  path "design/"
+.end code
+
+It may stand only in a file named `index.ldoc`, and only once.
+This is what Lilac does with its block named `index`, apart from the slash.
+
+The list holds paths rather than IDs, because it is about files, and a reviewer can read it in a diff.
+Renaming a file means changing the list as well. ldoc reports that right away, because the old path no longer exists.
+
+== Inline markup
+.id 2ZERXKsPrPjQs7nnjToSw6
+
+Inline markup is read one line at a time.
+Three things are special: `<#`, the backtick, and the backslash.
+
+=== Code spans
+.id 6JD3a2WZKqRhrZ1e7NUq2F
+
+A backtick starts a code span, which ends at the next backtick on the same line.
+Nothing in between is special, not even a backslash:
+
+.code txt name=ex:code-1
+Write `<# ID #>` or `\n`.
+--->
+paragraph
+  text "Write "
+  code "<# ID #>"
+  text " or "
+  code "\\n"
+  text "."
+.end code
+
+.code txt name=ex:code-2
+An `unclosed span.
+The next line is fine.
+--->
+paragraph
+  text "An `unclosed span. The next line is fine."
+error 1: this code span is not closed on its line
+.end code
+
+=== Elements
+.id 3Q1Wy1t9CVUFH7V52Aujui
+
+Every other element has one form:
+
+.code txt name=element-grammar
+element = "<" signs [ tag ] " " content " " signs ">"
+signs   = one or more "#", the same number on both sides
+tag     = "b" | "i" | "code" | "m" | "eq" | "cite" | "fn" | "param"
+.end code
+
+An element without a tag is a link.
+To find the end of an element, the parser searches the rest of the line for one fixed string: a space, the same number of `#` signs, and `>`.
+It takes the first match, and it pays no attention to backticks, backslashes or other elements on the way.
+
+.caption
+What the content of each element is.
+.end caption
+.table name=tbl:tags
+| Tag | Element | Content |
+|-
+| none | Link | A target, then optional text |
+| `b` | Bold | Inline markup |
+| `i` | Italic | Inline markup |
+| `code` | Code | Raw text |
+| `m` | Math | Raw text |
+| `eq` | Equation on its own line | Raw text |
+| `cite` | Citation (not supported yet) | Raw text |
+| `fn` | Reference to a footnote | A name |
+| `param` | Parameter, only in a fragment | A name |
+.end table
+
+.code txt name=ex:element-1
+In <#code C# #>, <#m [0,1) #> is <##code a #> b ##>.
+--->
+paragraph
+  text "In "
+  code "C#"
+  text ", "
+  math "[0,1)"
+  text " is "
+  code "a #> b"
+  text "."
+.end code
+
+An element that holds another one needs a different number of signs, because otherwise it would end where the inner one ends.
+The formatter gives the outer one more signs than the inner one:
+
+.code txt name=ex:element-2
+<##b see <# ::greet #> ##>
+--->
+paragraph
+  bold
+    text "see "
+    link "::greet"
+.end code
+
+.code txt name=ex:element-3
+<#b see <# ::greet #> #>
+--->
+paragraph
+  bold
+    text "see <# ::greet"
+  text " #>"
+error 1: this link is not closed inside the bold text (give the outer element more "#" signs)
+.end code
+
+An element that isn't closed on its line is an error.
+The rest of the line is read as plain text, and the next line starts afresh:
+
+.code txt name=ex:element-4
+This is <#b not closed.
+This is <#b closed #>.
+--->
+paragraph
+  text "This is <#b not closed. This is "
+  bold
+    text "closed"
+  text "."
+error 1: this element is not closed on its line
+.end code
+
+`<#` always starts an element.
+So an unknown tag is an error, and a literal `<#` in prose needs a backslash:
+
+.code txt name=ex:element-5
+<#bold x #> and \<#b x #>
+--->
+paragraph
+  text "<#bold x #> and <#b x #>"
+error 1: unknown tag "bold"
+.end code
+
+An element with no content, such as `<#b #>`, is an error.
+
+=== Equations in list items
+.id 4OSeT59MLB0JqwIYL1mHPD
+
+A list item can't hold a `math` environment.
+The tag `eq` makes an equation that is shown on a line of its own.
+It works in every paragraph, but lists are what it is for:
+
+.code txt name=ex:equation-1
+  - The sum has a closed form:
+    <#eq \sum_{k=1}^{n} k = \frac{n(n+1)}{2} #>
+--->
+list unordered
+  item
+    paragraph
+      text "The sum has a closed form: "
+      equation "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}"
+.end code
+
+Such an equation has no name and no number, and it has to fit on one line.
+A longer one belongs in a `math` environment outside the list.
+
+=== Links
+.id 5lWOrtvgwHDTs9dsOHFuBD
+
+A link's content is a target.
+If a space and more text follow the target, that text is what the page shows, and it is inline markup.
+A target that holds a space stands in braces:
+
+.code txt name=ex:link-1
+See <# 7Hq2pXw9LmA4cE6tR0zK1s #>, <# parse::greet the greeter #> and <# {::root chunk} #>.
+--->
+paragraph
+  text "See "
+  link "7Hq2pXw9LmA4cE6tR0zK1s"
+  text ", "
+  link "parse::greet"
+    text "the greeter"
+  text " and "
+  link "::root chunk"
+  text "."
+.end code
+
+<# ldoc-design::tbl:link-targets Link targets #> lists what a target can be.
+The parser tells the kinds apart like this, in this order:
+
+  + A target that starts with `http:`, `https:`, `mailto:`, `file:` or `commit:`, followed by anything but another colon, points outside the documents.
+    The path after `file:` starts at the directory of the document, like that of an image.
+
+  + A target that holds `::` is a document and a name.
+    The document may be left out.
+
+  + A target of 22 characters from `0-9A-Za-z` is an ID.
+
+  + Anything else is an alias.
+
+A URL in prose that isn't inside a link is plain text.
+
+=== Backslashes
+.id 37bHuCAlScAT3Uh2iFfehv
+
+A backslash in front of an ASCII punctuation character makes that character plain text.
+In front of anything else it is an error, because the backslash would otherwise vanish without a word, for example from a path:
+
+.code txt name=ex:backslash-1
+Open C:\temp now.
+--->
+paragraph
+  text "Open C:\\temp now."
+error 1: a backslash must stand in front of a punctuation character (write "\\" for a backslash)
+.end code
+
+== Names
+.id 2PKUfP2tSK4NqEAJQgpBbz
+
+Chunks, figures, tables, equations, glossary terms, footnotes, fragments and line labels have names.
+A name
+
+  - holds at least one character, and doesn't start or end with a space,
+
+  - doesn't hold `::`, `<<`, `>>`, braces, or a line break, and
+
+  - is compared after Unicode normalization (NFC).
+
+All the names in one document share one namespace.
+
+== Trying it on Lilac's documents
+.id 3LM1wLv9iaPQTb2LQ3JFXA
+
+<# 3rb2do5RtiJCNo9C8ajZmW Phase 0 #> ends with rewriting some of Lilac's documents in this syntax.
+The results are in <# file:experiments/grammar/fe.ldoc experiments/grammar #>.
+They cover all of Lilac's `fe.org`, and two sections of its `parse.org`: the ones on lists and on standalone equations.
+We picked those two because they have tables and equations in unusual places.
+
+A throwaway script made the first draft, and we fixed the rest by hand.
+<# file:experiments/grammar/check.bb check.bb #> parses the results.
+It also compares the examples in this document with their outlines.
+
+Most of it went well.
+The code in `fe.ldoc` is the same as in `fe.org`, and every link inside that document still has a target.
+We also ran the script over 16 of Lilac's documents.
+It doesn't convert quotes, examples and figures, but everything else in them parses, apart from the points below.
+
+=== What it settled
+.id 4go4Ra9YCUtCQYvPd1lC20
+
+It turned up three cases that we hadn't covered:
+
+  - <#b Glossary terms with markup. #> Half of the glossary terms in Lilac's documents hold markup: 41 of 83.
+    <# 2sljWYKdsZiRKxYBY4xWFI Glossaries #> says what the name of such a term is.
+
+  - <#b Links to line labels. #> 57 of the 121 links inside `fe.ldoc` go to a line label, which has no title to show.
+    <# ldoc-syntax Settling the ldoc syntax #> says what they show instead.
+
+  - <#b Empty list items. #> One list in `parse.org` has empty items, to show that Lilac allows them.
+    They are an error here (see <# ::ex:list-5 #>).
+
+=== What we leave as it is
+.id 0C4wWePRYx352fRBLIOrWd
+
+  - <#b Tables in list items. #> `parse.org` has two, and both are there to show that Lilac allows them.
+    We moved them below their lists and linked to them.
+    They can't stay between two items, because a table ends the list, and an ordered list would then start again at 1.
+
+  - <#b Items without numbers. #> An ordered item starts with `+`, so the source doesn't show which one is "Rule 13".
+    Lilac's documents refer to such a rule by its number five times.
+    The number on the page is still right, but a writer has to count.
+
+  - <#b Long lines. #> With one sentence per line, half of the prose lines in `fe.ldoc` have 87 characters or fewer.
+    But 23 of them have more than 200, and the longest has 344.
+    Those sentences are long in `fe.org` too, where the wrapping hides it.
+
+  - <#b Numbered equations. #> Only an equation with a name gets a number.
+    One equation in `parse.org` had a number but no name, so we gave it one.
+
+=== What the converter has to do
+.id 4UsHCWLTzH2bTN8IGyT1vA
+
+  - It drops a link's text if it only repeats the target's name.
+    Lilac's documents have to write that text for a block in another document, and 375 links do.
+    In ldoc, `<# weave::f:weaveHeading #>` is enough.
+
+  - It gives an ID to each heading that has none.
+    `fe.org` had eight of those.
+
+  - It replaces the ID of a heading by the ID of its document in a link to a name.
+
+  - It makes an alias for each document that is linked to by name.
+    An alias made from the file name alone isn't enough: `design/index.org` and `index.org` would both become `index`.
+
+=== The whole corpus
+.id 1s2hKHSFrcakG1wtqoI7Ar
+
+The real converter is <# file:experiments/convert/convert.bb convert.bb #>.
+It reads Lilac's archive, and so it covers everything that Lilac can parse.
+All 31 of Lilac's documents come out without an error.
+This includes the errors that need the whole project, such as broken links.
+`ldoc fmt` has nothing to change in them, apart from one empty line.
+
+`ldoc check` does give six warnings about <# 1sVUN0votmHcNjki1fOyD9 chunks that nothing uses #>.
+They are examples that don't need their name.
+
+<# file:experiments/convert/compare.bb compare.bb #> compares the result with the Org files, without using the archive.
+All 1876 code blocks are the same to the byte, apart from five that hold an escaped `<<` (see <# 3PN5hVmjIy0HmGqMYDpVMH A literal reference in code #>).
+The prose has the same words in the same order, apart from ten places.
+In all ten the converter had to change something:
+
+  - The two tables in list items moved below their lists, as above.
+
+  - Three empty list items got the text "(empty)", and a numbered equation got a name.
+
+  - The four citations became code, and both bibliographies are left out, because ldoc has no citations yet.
+
+  - The header of one table has two line breaks inside of its cells.
+    They became spaces.
+
+The link to the Developer Certificate of Origin in `index.org` is plain text now.
+It leads to a quote with a name, and quotes have no names in ldoc.
+
+Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
+
+=== The tangled files
+.id 4IXHLUtwV3RDLRIzcjE9im
+
+The result has to tangle to the same files, too.
+<# file:experiments/convert/tangled.bb tangled.bb #> compares the files that Lilac wrote with those that `ldoc tangle` writes.
+Our own documents give 63 files, and all of them are the same to the byte.
+Lilac's documents give 457 files.
+Here is what differs in them:
+
+  - In 36 files, the only difference is an empty comment, such as a `--` at the end of a line.
+    Lilac leaves it there when it removes a line label, and <# ldoc-expand ldoc removes it #>.
+
+  - Four files of the Nix setup and the release workflow keep their line labels in Lilac, because their chunks say `:line-label tangle`. ldoc has no such setting.
+
+The other 417 files are the same.
+
+This took some work in the converter.
+Lilac drops an empty line at the end of a file, so the converter leaves such a line out.
+Lilac also puts the `:shebang` of a chunk only into the file, and not in the places where other chunks use the same chunk.
+So the converter makes two chunks out of one: the file starts with the shebang, and then uses the other.
+
+== Details that came up later
+.id 2XRuXM9qqa8S9QszSiqrNY
+
+Writing the parser and converting Lilac's documents raised some points that the sections above leave open.
+This is what we decided.
+
+=== What can follow a line label
+.id 5y3HnEmEFZxZW49KIKB08A
+
+A line label stands in a comment at the end of a line.
+But ldoc doesn't know what a comment looks like in each language, and in some of them a comment has an end, as in `/* (ref:x) */`.
+So something may have to follow the label.
+
+Only punctuation and blanks may follow a line label.
+If anything else follows, the text `(ref:x)` is part of the code.
+This happens once in Lilac's documents, inside of an error message about line labels, and there it is what we want.
+
+The name of a line label can't hold a double quote or an opening parenthesis.
+Without this rule, a program that puts such a label together would have one by accident:
+
+.code txt name=ex:code-3 refs=off end=SAMPLE
+.code c
+label = "(ref:" <> name <> ")"
+x = 1; // (ref:shift)
+.end code
+--->
+code c
+  raw "label = \"(ref:\" <> name <> \")\""
+  raw "x = 1; // " label "shift"
+.end SAMPLE
+
+=== Extra blanks in a list item
+.id 16Kc3Agd4ymrVheNzekF9z
+
+There can be more than one space after a list marker, and around the `::` of a glossary item.
+The formatter removes the extra ones.
+This is less strict than between the words of a directive, where an extra space is an error.
+
+=== A literal reference in code
+.id 3PN5hVmjIy0HmGqMYDpVMH
+
+In Lilac, `@<<` in a block stands for a plain `<<`. ldoc only has `refs=off`, which turns off every reference in the chunk.
+So a chunk can't hold both a reference or a line label, and a text that looks like a reference.
+This happens twice in Lilac's documents.
+In both cases it is in a test, inside of a string: `<<two>>` in `cli.org`, and `<<quux\n>>` in `parse.org`.
+
+There is a way to write this without any new syntax.
+The text goes into a small chunk of its own, which has `refs=off`:
+
+.code txt name=ex:literal-reference refs=off end=SAMPLE
+.code c
+<<setup>>
+print("<<literal two>>");
+.end code
+
+.code txt name="literal two" refs=off
+<<two>>
+.end code
+--->
+code c
+  raw ref "setup"
+  raw "print(\"" ref "literal two" "\");"
+code txt name="literal two" refs=off
+  raw "<<two>>"
+.end SAMPLE
+
+The converter does this for both cases.
+We could also have added an escape such as `@<<`.
+But then code that holds `@<<` itself would be harder to write, and the small chunk is enough.
+
+=== Line labels in tangled files
+.id 0KCE8nNV3ADQm9ND709KLz
+
+Lilac removes a line label from the tangled file, unless the block has `:line-label tangle`.
+Eight blocks in `build.org` use it, because a linter complains about the empty comment that stays behind.
+
+ldoc has no such setting.
+When it removes a label and nothing else is in the comment, it removes the comment character too, so that no empty comment stays behind.
+This is part of tangling, which comes in Phase 3.
+
+== Not covered yet
+.id 3orbVM2JfO1tt8M87osaJw
+
+  - Citations.
+    `<#cite x #>` is reserved, and using it is an error for now.
+
+  - Including part of another file, or a data file as a table (see <# 5r1lMMwNTdYCxSm9TXkCMV Includes #>).
+
+  - Tables with cells that span rows or columns.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bb
-;; Throwaway parser for the grammar in ldoc-grammar.org. ldoc's real parser will
+;; Throwaway parser for the grammar in ldoc-grammar.ldoc. ldoc's real parser will
 ;; be written in Cinch, so this one only has to be right, not fast or pretty.
 ;;
-;;   bb check.bb ldoc-grammar.org   compare every example with its outline
+;;   bb check.bb ldoc-grammar.ldoc  compare every example with its outline
 ;;   bb check.bb foo.ldoc ...       print the errors in ldoc files
 ;;   bb check.bb --outline foo.ldoc print the outline, for tests/documents_test.bb
 ;;
@@ -199,7 +199,10 @@
 ;; ---- command line
 (defn check-examples [path]
  (let [src (slurp path)
-      exs (re-seq #"(?s)#\+name: (ex:\S+)\n(?:#\+header:[^\n]*\n)*#\+begin_src txt\n(.*?)\n#\+end_src" src)
+      exs (for [chunk (rest (str/split src #"(?m)^\.code txt name=(?=ex:)"))
+                :let [[opener text] (str/split chunk #"\n" 2)
+                      end (or (second (re-find #" end=(\S+)" opener)) "code")]]
+            [nil (re-find #"^\S+" opener) (subs text 0 (str/index-of text (str "\n.end " end "\n")))])
       bad (atom 0)]
   (doseq [[_ nm body] exs]
     (let [[in out] (str/split body #"\n--->\n")
@@ -223,5 +226,5 @@
   (run! println (outline (parse (str/replace (slurp (second *command-line-args*)) #"\n$" "")) 0))
   (doseq [[ln msg] @errs] (println (str "error " ln ": " msg)))
   (System/exit 0))
-(let [ok (mapv #(if (str/ends-with? % ".org") (check-examples %) (check-file %)) *command-line-args*)]
+(let [ok (mapv #(if (str/ends-with? % "ldoc-grammar.ldoc") (check-examples %) (check-file %)) *command-line-args*)]
   (System/exit (if (every? true? ok) 0 1)))

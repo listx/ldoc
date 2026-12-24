@@ -1,0 +1,196 @@
+= Introduction
+.id 79kUPZ5zSB8nf5HnvlgGUp
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+.alias ldoc-project 476PknRprEmB8HnaWAyHmW
+.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+
+This is the source of ldoc, a tool for literate programs and the sites made from them.
+The documents below hold its design and all of its code.
+
+.contents
+ldoc-design.ldoc
+ldoc-design-cinch.ldoc
+ldoc-syntax.ldoc
+ldoc-grammar.ldoc
+ldoc-code.ldoc
+ldoc-source.ldoc
+ldoc-parser.ldoc
+ldoc-format.ldoc
+ldoc-project.ldoc
+ldoc-model.ldoc
+ldoc-index.ldoc
+ldoc-links.ldoc
+ldoc-chunks.ldoc
+ldoc-expand.ldoc
+ldoc-store.ldoc
+ldoc-map.ldoc
+ldoc-numbers.ldoc
+ldoc-dump.ldoc
+ldoc-random.ldoc
+.end contents
+
+== The project file
+.id 1T5nzVfvH2aUwpLtQK4L9M
+
+ldoc tangles its own source, so this repository is an <# ldoc-project ldoc project #>.
+
+.code toml file=ldoc.toml
+sources = [
+  "index.ldoc",
+  "ldoc-design.ldoc",
+  "ldoc-design-cinch.ldoc",
+  "ldoc-syntax.ldoc",
+  "ldoc-grammar.ldoc",
+  "ldoc-code.ldoc",
+  "ldoc-source.ldoc",
+  "ldoc-parser.ldoc",
+  "ldoc-format.ldoc",
+  "ldoc-project.ldoc",
+  "ldoc-model.ldoc",
+  "ldoc-index.ldoc",
+  "ldoc-links.ldoc",
+  "ldoc-chunks.ldoc",
+  "ldoc-expand.ldoc",
+  "ldoc-store.ldoc",
+  "ldoc-map.ldoc",
+  "ldoc-numbers.ldoc",
+  "ldoc-dump.ldoc",
+  "ldoc-random.ldoc",
+]
+.end code
+
+We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+If you forget to add a new document here, but add it to the contents above, `ldoc check` says so.
+
+ldoc has to read this file before it can tangle it.
+So if a mistake gets into it, correct it in both places.
+
+The `experiments` directory holds throwaway programs that measure something before the design depends on it, such as the ones for <# 2tGPXxONHvPUXHzMAqg1hJ Phase 0 in Cinch #>.
+They are plain files, not tangled, because they are not part of ldoc.
+Its `grammar` directory is different: it holds some of Lilac's documents, rewritten in ldoc's syntax to try out <# ldoc-grammar the grammar #>.
+
+== Makefile
+.id 4UzrfQNw4VkVPjMTJ4bC8w
+
+.code makefile name=Makefile file=Makefile
+all: check tangle lint
+.PHONY: all
+
+<<ldoc-code::make:tangler>>
+<<make:check>>
+<<make:tangle>>
+<<make:lint>>
+<<make:clean>>
+<<ldoc-code::make:build>>
+<<ldoc-code::make:test>>
+<<ldoc-code::make:bench>>
+<<git-orderfile-gitconfig>>
+.end code
+
+The other targets come from <# ldoc-code The ldoc program #>.
+There you can also read about <# 4WWzR3FIR0mwGhSUuKKcW8 the tangler #>, the ldoc that these two targets use.
+
+.code makefile name=make:check
+check: | $(TANGLER)
+	$(TANGLER) check
+.PHONY: check
+.end code
+
+.code makefile name=make:tangle
+tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+	$(TANGLER) tangle
+	touch tangle
+.end code
+
+`tangle` is an empty file, which only tells Make when we last tangled.
+
+.code makefile name=make:lint
+lint: tangle
+	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
+.PHONY: lint
+.end code
+
+This finds files that Git knows but no chunk is tangled to.
+Usually that means that someone added a file and forgot to write it in a document.
+The files that we leave out on purpose are the documents themselves, and those in `experiments`.
+
+.code makefile name=make:clean
+clean:
+	rm -rf build tangle
+.PHONY: clean
+.end code
+
+== direnv
+.id 5GoizgXiAb4hLxJEkfNYPg
+
+ldoc is written in Cinch (see <# ldoc-design-cinch ldoc in Cinch #>), so working on it needs the Cinch toolchain.
+This `.envrc` lets direnv load it whenever you enter the repository.
+
+.code sh file=.envrc
+use flake "$HOME/prog/cinch"
+PATH_add "$HOME/prog/cinch/seed/target/debug"
+.end code
+
+The first line loads the development shell from Cinch's own flake.
+That shell has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+The second line puts the Cinch compiler itself on the `PATH`.
+The flake doesn't provide the compiler, so we use the one that is built in the Cinch repository.
+
+Both lines expect a Cinch checkout at `~/prog/cinch`, and they use whatever is checked out there.
+This is fine while we only write throwaway experiments. ldoc itself will pin a Cinch commit.
+
+== Git
+.id 0zo1DZIZCaQ4AQKAltIVxG
+
+=== `.gitignore`
+.id 4BqqeSpUZm2ao3RFRacmKd
+
+Ignore hidden files, but don't ignore some that we explicitly tangle such as `.gitattributes`.
+
+.code gitignore file=.gitignore
+**/.*
+
+!**.envrc
+!**.gitattributes
+!**.gitignore
+!**.git-orderfile
+references/
+/tangle
+site/
+build/
+.end code
+
+The file `tangle` belongs to the <# ::make:tangle target of the same name #>.
+`.ldoc`, where ldoc keeps <# ldoc-store its records #> of the tangled files, is a hidden file as well.
+ldoc itself is built in `build`.
+
+=== `.gitttributes`
+.id 2wFT0vUPvKRZuyRNw1mDJV
+
+The HTML files and everything else in `site` are generated, so leave them out of diffs.
+
+.code txt file=.gitattributes
+*.html -diff
+site/* -diff
+.end code
+
+=== Git orderfile
+.id 2XogwV9Kz4Le1cAlpNubFk
+
+Make `git-diff` show the documents first, because they serve as the source of truth.
+
+.code txt name=git-orderfile file=.git-orderfile
+# Documents
+index.ldoc
+*.ldoc
+.end code
+
+As there is no standard filename for this, you have to tell Git to use it explicitly.
+
+.code makefile name=git-orderfile-gitconfig
+gitconfig:
+	git config diff.orderfile .git-orderfile
+.PHONY: gitconfig
+.end code
