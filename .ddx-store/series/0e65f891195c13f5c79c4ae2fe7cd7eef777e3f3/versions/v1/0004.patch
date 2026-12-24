@@ -1,0 +1,64 @@
+From 5412519316998649691b5e536da6e4d6f960c8a6 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 02:04:24 +1100
+Subject: [PATCH] tests: compile more tests at once
+
+After a change to any module, all 22 test programs have to be compiled
+again, for about 23 seconds each. The runner did four at a time on a
+computer with 12 processors, because we thought that the compiler keeps
+more than one processor busy. It turns out that it uses just one, and
+400 MB of memory.
+
+Run two jobs for every three processors.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc | 7 ++++---
+ tests/run.bb   | 2 +-
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 3570c27..528a979 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1286,15 +1286,16 @@ The runner is a Babashka script, like all of our scripts.
+ .code clojure name=runner:settings
+ (def out-dir "build/tests")
+ 
+ (def compiler (or (System/getenv "CINCH") "cinch"))
+ 
+-(def jobs (max 1 (quot (.availableProcessors (Runtime/getRuntime)) 3)))
++(def jobs (max 1 (quot (* 2 (.availableProcessors (Runtime/getRuntime))) 3)))
+ .end code
+ 
+-The Cinch compiler keeps more than one core busy, and needs a good deal of memory.
+-So we run one job for every three processors, not one for each.
++Compiling a test takes the Cinch compiler about 20 seconds.
++It keeps one processor busy, and needs 400 MB of memory.
++We run two jobs for every three processors, so that the computer stays usable in the meantime.
+ 
+ .code clojure name=runner:fresh
+ (defn sources []
+   (concat ["package.toml"] (fs/glob "src" "**.cinch") (fs/glob "tests" "**.cinch")))
+ 
+diff --git a/tests/run.bb b/tests/run.bb
+index 457f1b5..5a29161 100755
+--- a/tests/run.bb
++++ b/tests/run.bb
+@@ -5,11 +5,11 @@
+ 
+ (def out-dir "build/tests")
+ 
+ (def compiler (or (System/getenv "CINCH") "cinch"))
+ 
+-(def jobs (max 1 (quot (.availableProcessors (Runtime/getRuntime)) 3)))
++(def jobs (max 1 (quot (* 2 (.availableProcessors (Runtime/getRuntime))) 3)))
+ 
+ (defn sources []
+   (concat ["package.toml"] (fs/glob "src" "**.cinch") (fs/glob "tests" "**.cinch")))
+ 
+ (defn fresh? [binary]
+-- 
+2.56.1
+

@@ -1,0 +1,167 @@
+From 7ab73a54d47dd444b8ec5f9f44e4beb6c76b709c Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 02:04:43 +1100
+Subject: [PATCH] tests: check that ldoc still tangles itself
+
+The tangler is a copy of ldoc from some time ago, so a change to ldoc
+could break the tangling of this very repository, and we would only
+notice with the next "make tangler". Tangle our documents with the new
+ldoc as well, and compare the files. This is what the design's Phase 7
+asks for.
+
+Also write down how the move to ldoc went.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc         | 41 +++++++++++++++++++++++++++++++++++++++++
+ ldoc-design-cinch.ldoc | 29 ++++++++++++++++++++++++++++-
+ tests/self_test.bb     | 30 ++++++++++++++++++++++++++++++
+ 3 files changed, 99 insertions(+), 1 deletion(-)
+ create mode 100755 tests/self_test.bb
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 528a979..2fb93a4 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1369,10 +1369,51 @@ That is why we print them only at the end.
+ .end code
+ 
+ If no test matches, that counts as a failure.
+ Otherwise a misspelled name would look like success.
+ 
++=== ldoc tangles itself
++.id 2gcpxGnXU1h1sPjtUGJZDH
++
++ldoc's own documents are a good test as well, because they are the largest project that we have here.
++This test copies them to an empty directory and tangles them there with the ldoc that we just built.
++Every file must come out exactly as it is in this repository, where <# ::make:tangler the tangler #> made it.
++So the old and the new ldoc agree about ldoc's own source.
++
++.code clojure name=t:self file=tests/self_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(defn tangled-files [dir]
++  (for [f (fs/glob dir "**" {:hidden true})
++        :let [path (str (fs/relativize dir f))]
++        :when (and (fs/regular-file? f)
++                   (not (str/ends-with? path ".ldoc"))
++                   (not (str/starts-with? path ".ldoc/")))]
++    path))
++
++(defn same? [a b]
++  (and (fs/exists? b)
++       (= (seq (fs/read-all-bytes a)) (seq (fs/read-all-bytes b)))
++       (= (fs/executable? a) (fs/executable? b))))
++
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
++      ldoc (str (fs/absolutize "build/ldoc"))]
++  (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
++    (when (fs/regular-file? f) (fs/copy f dir)))
++  (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
++        files (tangled-files dir)
++        wrong (remove #(same? (str dir "/" %) %) files)]
++    (doseq [f wrong] (println "FAILED:" f "is different"))
++    (println err)
++    (fs/delete-tree dir)
++    (println (count files) "files," (count wrong) "failed")
++    (System/exit (if (and (zero? exit) (< 50 (count files)) (empty? wrong)) 0 1))))
++.end code
++
+ === Testing the program
+ .id 3LS6aBwno16XqQUPDM69jh
+ 
+ This script runs the program the way a user would.
+ It checks the exit status and the output of each command.
+diff --git a/ldoc-design-cinch.ldoc b/ldoc-design-cinch.ldoc
+index 933e8de..e747f2a 100644
+--- a/ldoc-design-cinch.ldoc
++++ b/ldoc-design-cinch.ldoc
+@@ -513,11 +513,11 @@ These are the points where we do something else than <# 2ArSxD8SQ8VL5Y7utrkhdi t
+   - `ldoc lint` has no list of exceptions.
+     It reads the files to check from its input.
+     Git can already leave files out of such a list.
+ 
+ This repository stays with Lilac until this phase is done.
+-Moving it over is a separate step.
++Moving it over is <# 4KOsoA7AXaZAE9FkoUmdXf a separate step #>.
+ 
+ === What the comparison showed
+ .id 4PjmYtiPokfwb1GeHNV6AP
+ 
+ The goal was that nobody can tell if a file was tangled by Lilac or by ldoc.
+@@ -553,5 +553,32 @@ For the large project, we also know where `ldoc tangle` spends its time.
+ About a quarter of it is the parser and the model.
+ The source map takes 380 ms, putting the lines together 230 ms, and the fingerprints 80 ms.
+ 
+ `lilac tangle` takes 1.7 seconds for Lilac's documents.
+ But it starts from an archive in which everything is parsed already, and ldoc starts from the documents each time.
++
++== Moving this repository to ldoc
++.id 4KOsoA7AXaZAE9FkoUmdXf
++
++The design plans this for <# 3SrzKVH41bLQs0KJHDeHPe Phase 7 #>, but there is no reason to wait.
++Once ldoc could tangle, we could write its documents in its own syntax.
++We are our first users this way, and find out early what is missing.
++
++The <# ldoc-grammar converter #> turned our 20 documents into ldoc without an error.
++The 72 files that both programs tangled from them were the same.
++
++Two things turned out to be inconvenient, and both are due to ldoc never touching a file that it didn't write:
++
++  - A fresh checkout has the tangled files, but no manifest.
++    If you change a document there, ldoc refuses to replace the files that the change is about, until you run `ldoc tangle --force` once.
++    So tangle once before you change anything.
++    ldoc then finds every file as it should be, and records them all.
++
++  - `make lint` reads the list of files from Git, and Git lists a deleted file until the deletion is committed.
++
++Here is what we do differently from the design:
++
++  - The tangler is <# 4WWzR3FIR0mwGhSUuKKcW8 a copy of an ldoc that passed its tests #>, and not a released binary.
++    There is no release yet.
++
++  - Lilac's own site is not converted.
++    That needs weaving first, and highlighting, math and citations after that.
+diff --git a/tests/self_test.bb b/tests/self_test.bb
+new file mode 100755
+index 0000000..f6fd169
+--- /dev/null
++++ b/tests/self_test.bb
+@@ -0,0 +1,30 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(defn tangled-files [dir]
++  (for [f (fs/glob dir "**" {:hidden true})
++        :let [path (str (fs/relativize dir f))]
++        :when (and (fs/regular-file? f)
++                   (not (str/ends-with? path ".ldoc"))
++                   (not (str/starts-with? path ".ldoc/")))]
++    path))
++
++(defn same? [a b]
++  (and (fs/exists? b)
++       (= (seq (fs/read-all-bytes a)) (seq (fs/read-all-bytes b)))
++       (= (fs/executable? a) (fs/executable? b))))
++
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
++      ldoc (str (fs/absolutize "build/ldoc"))]
++  (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
++    (when (fs/regular-file? f) (fs/copy f dir)))
++  (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
++        files (tangled-files dir)
++        wrong (remove #(same? (str dir "/" %) %) files)]
++    (doseq [f wrong] (println "FAILED:" f "is different"))
++    (println err)
++    (fs/delete-tree dir)
++    (println (count files) "files," (count wrong) "failed")
++    (System/exit (if (and (zero? exit) (< 50 (count files)) (empty? wrong)) 0 1))))
+-- 
+2.56.1
+

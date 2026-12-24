@@ -1,0 +1,161 @@
+From ff574d68b66b85cc8473433cac5c8ef6cc394b1f Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 02:02:41 +1100
+Subject: [PATCH] chunks: don't call an example in plain text unused
+
+"ldoc check" had 60 warnings about our own documents, and all but three
+were about examples in plain text. Most of those are the examples of the
+grammar, which have names so that the tests can refer to them. With that
+many warnings, nobody would notice a real one.
+
+Don't warn about a chunk in "txt". Also take the names of the three
+other examples away, because nothing uses them.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-chunks.ldoc        | 8 ++++++--
+ ldoc-project.ldoc       | 2 +-
+ ldoc-random.ldoc        | 2 +-
+ ldoc-syntax.ldoc        | 2 +-
+ src/ldoc/chunks.cinch   | 2 +-
+ tests/chunks_test.cinch | 1 +
+ 6 files changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/ldoc-chunks.ldoc b/ldoc-chunks.ldoc
+index eeebf8f..54a551a 100644
+--- a/ldoc-chunks.ldoc
++++ b/ldoc-chunks.ldoc
+@@ -1,7 +1,8 @@
+ = Chunks
+ .id 2quGwRpcmtvwh3wVGEA40O
++.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+ 
+ A chunk can use other chunks, and those can be in other documents.
+ So the chunks of a project form a graph.
+ Tangling walks through it, and three things can go wrong on the way:
+ 
+@@ -236,22 +237,24 @@ bad-reference index d ref = case ref of
+ .end code
+ 
+ .code cinch name=f:unused
+ unused: Graph -> Document -> Chunk -> Option Diagnostic
+ unused graph d c = case c.name of
+-  Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
++  Some name | not (c.language == "txt") && is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+     Some (warning "unused-chunk" c.at.start c.at.end
+       (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
+   _ -> None
+ .end code
+ 
+ We can only say that nothing uses a chunk if we know all the references.
+ So this check needs the whole project, without any syntax errors.
+ 
+ An example in the prose isn't tangled either.
+ If it has a name, there is usually a link to it, and so such a chunk is fine.
+-All that is left is a chunk with a name that nothing needs.
++Plain text (`txt`) is almost always an example, so we don't warn about it even without a link.
++<# ldoc-grammar The grammar #> has 50 of those, and their names are for the tests.
++All that is left is code with a name that nothing needs.
+ This is still only a <# 1phxPGPQt4wROvUrfrsPQ2 warning #>, because it does no harm.
+ 
+ == Tests
+ .id 3C73wPo6YciCZgJo8hVh4l
+ 
+@@ -307,10 +310,11 @@ t-chunks = map chunk-check
+   , ("a chunk that only an unused one uses",
+       ".code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "4 unused-chunk, 7 unused-chunk")
+   , ("an example that a link leads to",
+       "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
+   , ("a chunk without a name", ".code c\n.end code\n", "")
++  , ("an example in plain text", ".code txt name=a\n.end code\n", "")
+   , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
+   ]
+ .end code
+ 
+ .code cinch name=f:chunk-check
+diff --git a/ldoc-project.ldoc b/ldoc-project.ldoc
+index 727bb20..7660540 100644
+--- a/ldoc-project.ldoc
++++ b/ldoc-project.ldoc
+@@ -48,11 +48,11 @@ It isn't an absolute path.
+ This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
+ 
+ There is only one setting for now.
+ `sources` lists the directories or files to search for documents, seen from the project's directory:
+ 
+-.code toml name=example:ldoc.toml
++.code toml
+ sources = ["doc", "README.ldoc"]
+ .end code
+ 
+ Without it, ldoc searches the whole project.
+ 
+diff --git a/ldoc-random.ldoc b/ldoc-random.ldoc
+index e99aa7c..7bdfd9a 100644
+--- a/ldoc-random.ldoc
++++ b/ldoc-random.ldoc
+@@ -54,11 +54,11 @@ One of them <# 5JqvccKQTHdQOjZOPhKLAn plants mistakes #>, and the other one <# :
+ 
+ The seed decides all the documents.
+ `make test` always uses the same one, because a test that fails only now and then is hard to work with.
+ To look for new problems, run the program with other seeds and more documents:
+ 
+-.code sh name=example:random-test
++.code sh
+ bb tests/random_test.bb 7 5000
+ .end code
+ 
+ == Making up documents
+ .id 7kqX0AnXY9pAsG7UexUJIl
+diff --git a/ldoc-syntax.ldoc b/ldoc-syntax.ldoc
+index 9f397c8..f1821a9 100644
+--- a/ldoc-syntax.ldoc
++++ b/ldoc-syntax.ldoc
+@@ -222,11 +222,11 @@ Instead, each sentence starts on a new line, and a line holds one sentence.
+ Let's call this the <#i sentence-per-line #> rule.
+ It applies to paragraphs, list items, glossary definitions and captions alike.
+ 
+ With this rule, the change from <# ::problem-reflow-diff #> becomes a one-line diff:
+ 
+-.code diff name=solution-sentence-diff
++.code diff
+ -A named thing is linked by its name: the chunk <# ::greet #> is defined below.
+ +A named thing is linked by its name: the chunk <# ::greet #> is defined further below.
+ .end code
+ 
+ Lines get long, but that costs little.
+diff --git a/src/ldoc/chunks.cinch b/src/ldoc/chunks.cinch
+index 3ba3e75..5a3fa0c 100644
+--- a/src/ldoc/chunks.cinch
++++ b/src/ldoc/chunks.cinch
+@@ -122,9 +122,9 @@ bad-reference index d ref = case ref of
+       (string-concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
+     _ -> None
+ 
+ unused: Graph -> Document -> Chunk -> Option Diagnostic
+ unused graph d c = case c.name of
+-  Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
++  Some name | not (c.language == "txt") && is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+     Some (warning "unused-chunk" c.at.start c.at.end
+       (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
+   _ -> None
+diff --git a/tests/chunks_test.cinch b/tests/chunks_test.cinch
+index 4368789..cef1745 100644
+--- a/tests/chunks_test.cinch
++++ b/tests/chunks_test.cinch
+@@ -37,10 +37,11 @@ t-chunks = map chunk-check
+   , ("a chunk that only an unused one uses",
+       ".code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "4 unused-chunk, 7 unused-chunk")
+   , ("an example that a link leads to",
+       "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
+   , ("a chunk without a name", ".code c\n.end code\n", "")
++  , ("an example in plain text", ".code txt name=a\n.end code\n", "")
+   , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
+   ]
+ 
+ #[diverges]
+ chunk-check: (String, String, String) -> Check
+-- 
+2.56.1
+
