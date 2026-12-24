@@ -1,0 +1,79 @@
+import data/list
+import data/option
+import data/string
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable])
+
+#[diverges]
+names: String -> String
+names body = string-join
+  (map (\n -> string-concat-all [kind-name n.kind, " ", n.name]) (names-in body)) ", "
+
+#[diverges]
+names-in: String -> List Named
+names-in body = let d = sample "a.ldoc" id-a body in d.names
+
+#[diverges]
+t-names: List Check
+t-names = map name-check
+  [ ("a chunk", "\n.code c name=one\n.end code\n", "chunk one")
+  , ("a line label", "\n.code c\nx(); // (ref:here)\n.end code\n", "line label here")
+  , ("a term with markup", "\n  - `a` \\<# <#b b #> :: Text.\n", "term a <# b")
+  , ("a footnote", "\n.footnote x\nText.\n.end footnote\n", "footnote x")
+  , ("a figure", "\n.figure a.svg name=\"fig:a b\"\n", "figure fig:a b")
+  , ("a table", "\n.table name=t\n| a |\n.end table\n", "table t")
+  , ("an equation", "\n.math name=e\nx\n.end math\n", "equation e")
+  , ("a fragment", "\n.fragment name=f\nText.\n.end fragment\n", "fragment f")
+  , ("things without a name", "\n.code c\n.end code\n.figure a.svg\n.math\nx\n.end math\n", "")
+  ]
+
+#[diverges]
+name-check: (String, String, String) -> Check
+name-check c = case c of
+  (what, body, want) -> expect what (names body) want
+
+#[diverges]
+t-sections: List Check
+t-sections =
+  let d = sample "a.ldoc" id-a (string-concat-all ["\n== One <#i two #>\n.id ", id-b, "\n"])
+      show = \s -> string-join [string-from-i64 s.level, from-option "no ID" s.id, s.title] " "
+  in [expect "sections" (string-join (map show (sections-of d)) ", ")
+      (string-concat-all ["1 ", id-a, " T, 2 ", id-b, " One two"])]
+
+#[diverges]
+t-name-errors: List Check
+t-name-errors = map name-error-check
+  [ ("a name that is used twice", "\n.table name=t\n.end table\n.math name=t\nx\n.end math\n",
+      "6 duplicate-name")
+  , ("a label like a chunk", "\n.code c name=a\nx // (ref:a)\n.end code\n", "5 duplicate-name")
+  , ("an empty name", "\n.table name=\"\"\n.end table\n", "4 bad-name")
+  , ("a space at the end", "\n.table name=\"t \"\n.end table\n", "4 bad-name")
+  , ("two colons", "\n.table name=a::b\n.end table\n", "4 bad-name")
+  , ("a single colon", "\n.table name=a:b\n.end table\n", "")
+  , ("a name in a fragment", "\n.fragment name=f\n.footnote x\nText.\n.end footnote\n.end fragment\n",
+      "5 bad-fragment")
+  ]
+
+#[diverges]
+name-error-check: (String, String, String) -> Check
+name-error-check c = case c of
+  (what, body, want) -> let d = sample "a.ldoc" id-a body in expect what (codes d d.problems) want
+
+#[diverges]
+t-settings: List Check
+t-settings =
+  [ expect "a quoted name" (names "\n.table name=\"a \\\"b\\\" \\\\ c\"\n.end table\n")
+      "table a \"b\" \\ c" ]
+
+#[diverges]
+t-unusable: List Check
+t-unusable =
+  let d = sample "a.ldoc" id-a "\r\n.table name=t\r\n.end table\r\n" in
+  [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
+  , expect-that "but the names are still known" (is-some (find-name "t" d))
+  ]

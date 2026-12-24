@@ -1,0 +1,262 @@
+:PROPERTIES:
+:ID:       eea27471-5d89-485a-aaed-64929627e1ea
+:END:
+#+title: The dump
+
+~ldoc dump~ prints everything that ldoc knows about a project as JSON. This is for other
+tools, so that they don't need a parser of their own. Such a tool could draw a map of the
+documents, or look up where a chunk is defined. We also use it to look at the results of
+[[id:7a04252e-4870-4428-b12d-86b424643326][the index]] and [[id:40aa9b97-034c-4b01-9aa7-3852d2ea80fe][the numbers]].
+
+#+name: module:dump
+#+header: :tangle src/ldoc/dump.cinch
+#+begin_src haskell
+import data/hash-map
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/index
+import ldoc/model
+import ldoc/numbers
+import ldoc/target
+import ldoc/text
+import text/json (print-json)
+
+export dump
+
+<<f:dump>>
+<<f:object>>
+<<f:array>>
+<<f:number>>
+<<f:optional>>
+<<f:place>>
+<<f:show-target>>
+<<f:show-document>>
+<<f:show-backlink>>
+<<f:show-numbered>>
+<<f:show-link>>
+<<f:show-chunk>>
+#+end_src
+
+* Documents
+:PROPERTIES:
+:ID:       711561d3-ee75-456a-95df-04258e065dcc
+:END:
+
+#+name: f:dump
+#+begin_src haskell
+#[diverges]
+dump: Index -> List Document -> String
+dump index chosen =
+  let numbered = map (\d -> (d, numbers-of index d)) index.documents
+      back = backlinks index numbered
+      shown = hash-map-from-pairs (map (\d -> (d.home, True)) chosen)
+      wanted = filter (\p -> case p of (d, _) -> is-some (hash-map-lookup-str d.home shown)) numbered
+  in string-concat-all (concat-map (\p -> case p of
+    (d, n) -> [print-json (show-document index back d n), "\n"]) wanted)
+#+end_src
+
+#+name: f:show-document
+#+begin_src haskell
+#[diverges]
+show-document: Index -> HashMap String (List Backlink) -> Document -> Numbers -> Json
+show-document index back d n =
+  let linked = \key -> array (map show-backlink (from-option Nil (hash-map-lookup-str key back))) in
+  object
+    [ ("path", JStr d.path)
+    , ("sections", array (map (\p -> case p of
+        (s, text) -> object (append-list
+          [ ("level", number s.level), ("number", JStr text), ("id", optional s.id)
+          , ("title", JStr s.title), ("backlinks", linked (section-key d s)) ] (place s.at)))
+              n.sections))
+    , ("names", array (map (\t -> object (append-list
+        [("name", JStr t.name), ("kind", JStr (kind-name t.kind)), ("backlinks", linked (name-key d t.name))]
+            (place t.at))) d.names))
+    , ("chunks", array (map (show-chunk index d) d.chunks))
+    , ("numbered", array (map show-numbered n.things))
+    , ("footnotes", array (map (\t -> object
+        [("number", number t.number), ("path", JStr t.from.path), ("name", JStr t.name)]) n.notes))
+    , ("links", array (map (show-link index) n.links))
+    ]
+#+end_src
+
+There is one line for each document. So a tool can read them one by one, and ~grep~ works
+too. The order is that of the paths, and inside of a document it is that of the text. The
+output is the same on every run.
+
+The backlinks of a document come from all the others. So we number all of them, even if only
+one was asked for.
+
+#+name: f:show-chunk
+#+begin_src haskell
+show-chunk: Index -> Document -> Chunk -> Json
+show-chunk index d c = object (append-list
+  [ ("name", optional c.name), ("language", JStr c.language)
+  , ("file", optional (map-option (\f -> case f of (path, _) -> path) c.file))
+  , ("references", array (map (\r -> case r of
+      (written, at) -> object (append-list [("written", JStr written)
+          , ("target", show-target (resolve-name index d written))] (place at))) c.refs)) ]
+              (place c.at))
+#+end_src
+
+#+name: f:show-numbered
+#+begin_src haskell
+show-numbered: Numbered -> Json
+show-numbered t = object (append-list
+  [ ("kind", JStr (kind-name t.kind)), ("number", number t.number), ("name", optional t.name)
+  , ("path", JStr t.from.path) ] (place t.at))
+#+end_src
+
+#+name: f:show-link
+#+begin_src haskell
+show-link: Index -> NumberedLink -> Json
+show-link index l = object (append-list
+  [ ("number", number l.number), ("written", JStr l.written)
+  , ("target", show-target (resolve index l.from l.written)), ("path", JStr l.from.path) ]
+      (place l.at))
+#+end_src
+
+#+name: f:show-backlink
+#+begin_src haskell
+show-backlink: Backlink -> Json
+show-backlink b = object [("path", JStr b.from.path), ("link", number b.number)]
+#+end_src
+
+The number in a backlink is the number of the link in the document that it names.
+
+#+name: f:show-target
+#+begin_src haskell
+show-target: Target -> Json
+show-target target = case target of
+  Outside -> object [("outside", JBool True)]
+  ToSection d s -> object [("path", JStr d.path), ("id", optional s.id)]
+  ToName d n -> object [("path", JStr d.path), ("name", JStr n.name)]
+  _ -> JNull
+#+end_src
+
+The target of a broken link is ~null~. ~ldoc dump~ doesn't report any errors, because that
+is what ~ldoc check~ is for.
+
+#+name: f:place
+#+begin_src haskell
+place: Span -> List (String, Json)
+place at = [("start", number at.start), ("end", number at.end)]
+#+end_src
+
+A place is a pair of byte offsets, as in the JSON of ~ldoc check~. There are no line
+numbers. A tool that wants them has to read the file anyway.
+
+* Building JSON
+:PROPERTIES:
+:ID:       a57df7a3-a2c7-4f1a-bde3-6e0b743692aa
+:END:
+
+Cinch builds an object or an array out of single links. These functions make them from a
+list:
+
+#+name: f:object
+#+begin_src haskell
+object: List (String, Json) -> Json
+object entries = case entries of
+  Nil -> JObjEnd
+  Cons (key, value) rest -> JObj key value (object rest)
+#+end_src
+
+#+name: f:array
+#+begin_src haskell
+array: List Json -> Json
+array values = case values of
+  Nil -> JArrEnd
+  Cons v rest -> JArr v (array rest)
+#+end_src
+
+#+name: f:number
+#+begin_src haskell
+number: I64 -> Json
+number n = JNum (int-from-i64 n)
+#+end_src
+
+#+name: f:optional
+#+begin_src haskell
+optional: Option String -> Json
+optional s = case s of
+  Some x -> JStr x
+  None -> JNull
+#+end_src
+
+* Tests
+:PROPERTIES:
+:ID:       8199b546-7362-4796-b8b5-57f2d8e41618
+:END:
+
+#+name: module:dump_test
+#+header: :tangle tests/dump_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/dump
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+<<t:dump-tests>>
+<<ti:document>>
+<<ti:dump>>
+<<t:dump>>
+<<t:chosen>>
+#+end_src
+
+#+name: t:dump-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (append-list t-dump t-chosen)
+#+end_src
+
+#+name: ti:document
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+#[diverges]
+ti-document: Document
+ti-document = sample "a.ldoc" id-a
+  "\n.code c name=one file=x\n<<two>>\n.end code\n\n<# ::one #> <# nobody #>\n"
+#+end_src
+
+#+name: ti:dump
+#+begin_src haskell
+ti-dump: String
+ti-dump = string-concat-all
+  [ "{\"path\":\"a.ldoc\""
+  , ",\"sections\":[{\"level\":1,\"number\":\"\",\"id\":\"3fK9aLm2QxZ8vR1tB7nYc0\",\"title\":\"T\""
+  , ",\"backlinks\":[],\"start\":0,\"end\":3}]"
+  , ",\"names\":[{\"name\":\"one\",\"kind\":\"chunk\",\"backlinks\":[{\"path\":\"a.ldoc\",\"link\":1}]"
+  , ",\"start\":45,\"end\":48}]"
+  , ",\"chunks\":[{\"name\":\"one\",\"language\":\"c\",\"file\":\"x\""
+  , ",\"references\":[{\"written\":\"two\",\"target\":null,\"start\":58,\"end\":61}]"
+  , ",\"start\":33,\"end\":37}]"
+  , ",\"numbered\":[],\"footnotes\":[]"
+  , ",\"links\":[{\"number\":1,\"written\":\"::one\",\"target\":{\"path\":\"a.ldoc\",\"name\":\"one\"}"
+  , ",\"path\":\"a.ldoc\",\"start\":78,\"end\":83}"
+  , ",{\"number\":2,\"written\":\"nobody\",\"target\":null,\"path\":\"a.ldoc\",\"start\":90,\"end\":96}]}\n"
+  ]
+#+end_src
+
+#+name: t:dump
+#+begin_src haskell
+#[diverges]
+t-dump: List Check
+t-dump = [expect "a small document" (dump (make-index True [ti-document]) [ti-document]) ti-dump]
+#+end_src
+
+#+name: t:chosen
+#+begin_src haskell
+#[diverges]
+t-chosen: List Check
+t-chosen =
+  let other = sample "b.ldoc" id-b "" in
+  [expect "only the chosen documents" (dump (make-index True [other, ti-document]) [ti-document]) ti-dump]
+#+end_src

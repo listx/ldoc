@@ -1,0 +1,66 @@
+import data/list
+import data/option
+import data/path
+import data/string
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/project
+import ldoc/text
+
+export link-problems, FileUse (..), files-of, beside
+
+#[diverges]
+link-problems: Index -> Document -> List Diagnostic
+link-problems index d = append-list (alias-problems index d.aliases Nil)
+  (filter-map (bad-link index d) (all-marks d))
+
+bad-link: Index -> Document -> Mark -> Option Diagnostic
+bad-link index d m = case m of
+  LinkTo written at -> case resolve index d written of
+    Broken code message -> Some (problem code at.start at.end message)
+    ToName _ n | is-kind FragmentName n.kind -> Some (problem "wrong-kind" at.start at.end
+      (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
+    _ -> None
+  _ -> None
+
+alias-problems: Index -> List Alias -> List String -> List Diagnostic
+alias-problems index aliases seen = case aliases of
+  Nil -> Nil
+  Cons a rest ->
+    let more = alias-problems index rest (Cons a.name seen) in
+    case bad-alias index a seen of
+      Some (code, message) -> Cons (problem code a.at.start a.at.end message) more
+      None -> more
+
+bad-alias: Index -> Alias -> List String -> Option (String, String)
+bad-alias index a seen =
+  if elem a.name seen
+      then Some ("repeated-alias", string-concat-all ["the alias \"", a.name, "\" is given twice"])
+  else if is-reserved a.name then Some ("bad-alias", "an alias can't look like another kind of target")
+  else case find-id index a.id of
+    Broken code message -> Some (code, message)
+    ToSection _ s | not (s.level == 1) ->
+        Some ("bad-alias", "an alias stands for a document, and this is the ID of a heading")
+    _ -> None
+
+data FileUse = { path: Option String, is-image: Bool, at: Span }
+
+files-of: Document -> List FileUse
+files-of d = append-list
+  (map (\i -> case i of
+    (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
+  (filter-map (linked-file d) (all-marks d))
+
+linked-file: Document -> Mark -> Option FileUse
+linked-file d m = case m of
+  LinkTo written at -> case file-target written of
+    Some path -> Some (FileUse { path = beside d.home path, is-image = False, at = at })
+    None -> None
+  _ -> None
+
+beside: String -> String -> Option String
+beside home written =
+  if written == "" || path-is-absolute (path-from-string written) then None
+  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])

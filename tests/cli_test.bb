@@ -88,7 +88,14 @@
 (fs/create-dirs (str workspace "/doc/part"))
 (fs/create-dirs (str workspace "/other"))
 
-(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+(defn document [digit body]
+  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+
+(def good (document 0 "Text.\n"))
+
+(defn codes [dir & args]
+  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
 
 (write-file "doc/part/good.ldoc" good)
 (write-file "other/bad.ldoc" "text\n")
@@ -102,8 +109,8 @@
 (check "check finds the project from a directory inside of it" 0
        (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
 
-(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
-(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
+(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
 (write-file "doc/part/.hidden.ldoc" "text\n")
 (let [{:keys [exit out]} (ldoc "check")]
   (check "check with errors" 1 exit)
@@ -111,17 +118,48 @@
          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
           "doc/z.ldoc:6:1: error[unclosed-element]"]
          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
-(check "check --json prints one object for each error" 3
+(write-file "doc/pic.svg" "")
+(write-file "secret" "")
+(fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
+(write-file "doc/z.ldoc"
+            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
+                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
+(fs/delete (str workspace "/doc/b.ldoc"))
+(check "files that a document mentions"
+       ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
+        "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
+       (codes "."))
+(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+(check "a warning is shown, but it isn't a failure"
+       [0 true]
+       (let [{:keys [exit out]} (ldoc "check")]
+         [exit (str/starts-with? out "doc/z.ldoc:4:2: warning[unused-chunk]")]))
+(check "check --json prints one object for each problem" 1
        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+(check "check of a file that isn't there"
+       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+
+(write-file "doc/copy.ldoc" good)
+(check "a problem with another document is reported in the file that was asked for"
+       ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
+(check "a file outside of the sources is compared with the project"
+       ["../draft.ldoc:1:1: error[duplicate-id]"]
+       (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
+(fs/delete (str workspace "/doc/copy.ldoc"))
+
+(let [{:keys [exit out err]} (ldoc "dump")]
+  (check "dump prints one line for each document, in order"
+         [0 ["doc/part/good.ldoc" "doc/z.ldoc"] ""]
+         [exit (map second (re-seq #"(?m)^\{\"path\":\"([^\"]+)\"" out)) err])
+  (check "dump of one file" (last (str/split-lines out)) (str/trim (:out (ldoc "dump" "doc/z.ldoc")))))
+
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")
 (check "a source that is a symbolic link is an error"
        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
        (select-keys (ldoc "check") [:exit :out :err]))
-(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
-(check "check of a file that isn't there"
-       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
-       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
 
 (fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))

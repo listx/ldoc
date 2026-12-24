@@ -4,10 +4,11 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/parser
 import ldoc/testing
+import ldoc/text
 
 #[diverges]
 main: [IO] Int
-main = run-checks (concat [t-documents, t-errors, t-sections])
+main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
 
 ti-title: String
 ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
@@ -63,3 +64,22 @@ t-sections =
 #[diverges]
 starts: String -> String
 starts text = string-join (map string-from-i64 (sections (string-to-bytes text))) " "
+
+#[diverges]
+t-snippets: List Check
+t-snippets =
+  [ expect "a target of another program" (targets "See <# patch:3:src/a.c:12 the loop #>.")
+      "patch:3:src/a.c:12"
+  , expect "an unknown name" (targets "  - <# nobody::nothing #>") "nobody::nothing"
+  , expect "markup without a title" (targets ".note\nText.\n.end note") ""
+  ]
+
+#[diverges]
+targets: String -> String
+targets text =
+  let bs = string-to-bytes text
+      log = parse bs
+      target = \e -> case e of
+        Open (Link s) -> Some (slice-string bs s)
+        _ -> None
+  in string-join (append-list (filter-map target log.events) (map (\p -> p.code) log.problems)) " "

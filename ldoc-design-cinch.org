@@ -439,3 +439,105 @@ would only reach about 110 MB/s, so we would need more than that.
 This speed is fine for now. We go on with Phase 2, and come back to it when ldoc uses several
 threads. All readers of the events go through the list only once, so we can still change how it
 is stored. But the more code reads events, the more there is to change.
+
+* Phase 2 in Cinch
+:PROPERTIES:
+:ID:       2e7ee4d9-0e6c-4b2c-8a2f-6e1a0c5d9b71
+:END:
+
+Phase 1 looks at one file at a time. Phase 2 looks at all of them together. After it,
+~ldoc check~ also reports a link that leads nowhere, an ID that is used twice, or a chunk
+that uses itself. The design's Phase 2 has six items. This is the order in which we build
+them here:
+
+  1) *Warnings.* So far, every message is an error. We need a second kind for things that are only
+     suspicious, such as a chunk that nothing uses.
+
+  2) *The model.* It turns the events of one document into tables: its headings, names,
+     chunks and links. Everything after this step reads the tables, and not the events.
+
+  3) *The index.* It covers the whole project. It finds a document or a heading by its ID, and
+     knows which files the chunks are tangled to.
+
+  4) *Targets.* The written form of a link, such as ~parse::greet~, becomes the thing that it
+     leads to.
+
+  5) *Chunks.* References that lead nowhere, cycles, and chunks that no file uses.
+
+  6) *Links and other references.* This also covers footnotes, fragments, images and the site tree.
+
+  7) *Numbers and backlinks.* No check needs these, but weaving will, and so does the last step.
+
+  8) *~ldoc dump~.* It prints the tables as JSON, for other tools.
+
+As in Phase 1, all of this runs on one thread. The model of a document depends only on that
+document. After the index is built, each document is also checked on its own, except for the
+search for cycles. So several threads can share the work later.
+
+** A mistake is reported once
+:PROPERTIES:
+:ID:       5d0b1b0c-7a55-4c5e-9d0e-3b8f5f0f6a12
+:END:
+
+One mistake can easily lead to a hundred messages. If a ~.end code~ is misspelled, the rest
+of the file becomes a part of that chunk. Every heading and every name in it is
+gone, and so every link to them looks broken. The real mistake is then hard to find. So we
+follow two rules:
+
+  - If something is missing from a document with syntax errors, we don't report it. It may well be
+    there once the syntax is fixed. This hides a link that really is broken, but only until the
+    next run.
+
+  - If a problem belongs to a declaration, such as an alias for an unknown ID, we report it
+    there, and not again at each use.
+
+** The parser stays a library
+:PROPERTIES:
+:ID:       b9a4f0f7-64f6-4a0a-9a56-0c3c6c1f7e5d
+:END:
+
+[[id:ea50fb22-fe60-4607-9bd4-65c844663d3d][The parser]] will have a second user. ddx, our tool for code review, is going to read ldoc
+syntax in commit messages and comments. It needs links to patches, which ldoc doesn't have, and
+it will show the formatted text next to the diff. Nothing for ddx is built in this phase, but
+we keep it possible with these rules:
+
+  - The parser turns bytes into events. It doesn't read files, doesn't print, and doesn't
+    know what a project is. The project code imports the parser, and never the other way
+    around.
+
+  - The parser reports the target of a link as it is written, together with its position. What the target
+    means is decided in the project code. So ddx can have its own kinds of targets.
+
+  - Any piece of text parses, even without a title or an ID. What only makes sense for a whole
+    file is checked by ~parse-document~, and not by ~parse~. There is one exception: ~parse~ does
+    report a heading without an ID. That problem has a code of its own, ~missing-id~, so a
+    caller can leave it out. The formatter already does this.
+
+** How fast it is after Phase 2
+:PROPERTIES:
+:ID:       9a7d2a34-7f43-4b52-8ec5-b0c3b1d0f6aa
+:END:
+
+The new checks make ~ldoc check~ 42 to 69% slower. We ran the program from the end of Phase
+1 and the one with all the checks right after each other, on the same files:
+
+#+name: tbl:phase2-speed
+#+caption: The best of several runs, on one thread. The large project has ten copies of Lilac's documents, each with IDs of its own.
+| Command                   | Lilac's documents, 1.9 MB | Large project, 19 MB |
+|---------------------------+---------------------------+----------------------|
+| ~ldoc check~ in Phase 1   | 64 ms                     | 616 ms               |
+| ~ldoc check~ in Phase 2   | 91 ms                     | 1042 ms              |
+| ~ldoc dump~               | 122 ms                    | 2022 ms              |
+
+These numbers can't be compared with
+[[id:982bf3bb-789a-4efc-827d-b5dbea9ac5ff][those above]]. The computer was slower this time,
+and we don't know why. The parser of Phase 1 alone took almost twice as long as in that
+table.
+
+The time grows evenly with the size of the project. Most of it is still spent in the parser.
+For the largest document, parsing takes 21 ms, and building the model from the events takes
+another 9 ms.
+
+There is one case that is slow. A message about a repeated name or ID counts the lines up to
+the first place, from the top of the file. With thousands of such errors in one huge file,
+this takes several seconds.

@@ -306,3 +306,230 @@ The last line says how many of the documents the formatter changed. If this numb
 zero, the test would be worthless, because it would only show that ldoc does nothing.
 
 If something fails, the documents stay on the disk, so that you can look at them.
+
+* Planted mistakes
+:PROPERTIES:
+:ID:       aece447a-1973-415e-a534-6585b779f661
+:END:
+
+The documents above stand alone. This second program tests the checks that need a whole
+project. It makes up small projects of six documents without any mistake, and ~ldoc check~
+must be silent about them. Then it plants a single mistake in one of the documents. Now
+there must be exactly one message, with the right code and for the right file.
+
+"Exactly one" is the hard part. It's easy to write a check that finds a mistake. But one
+mistake often looks like many, as we say in
+[[id:5d0b1b0c-7a55-4c5e-9d0e-3b8f5f0f6a12][A mistake is reported once]].
+
+#+name: t:planted
+#+header: :tangle tests/planted_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+
+<<planted:arguments>>
+<<planted:pick>>
+<<planted:ids>>
+<<planted:target>>
+<<planted:prose>>
+<<planted:use-line>>
+<<planted:document>>
+<<planted:add>>
+<<planted:mistakes>>
+<<planted:ldoc>>
+<<planted:problems>>
+<<planted:clean-round>>
+<<planted:planted-round>>
+<<planted:main>>
+#+end_src
+
+#+name: planted:arguments
+#+begin_src clojure
+(def seed (parse-long (or (first *command-line-args*) "1")))
+(def rounds (parse-long (or (second *command-line-args*) "8")))
+(def random (java.util.Random. seed))
+#+end_src
+
+#+name: planted:pick
+#+begin_src clojure
+(defn pick [xs] (nth xs (.nextInt random (count xs))))
+#+end_src
+
+** A clean project
+:PROPERTIES:
+:ID:       6a4258a4-c361-409b-a31d-1164fd547301
+:END:
+
+#+name: planted:ids
+#+begin_src clojure
+(def size 6)
+
+(defn id [i j] (format "3fK9aLm2QxZ8vR1tB7%02d%02d" i j))
+
+(defn path [i] (format "d%d.ldoc" i))
+#+end_src
+
+#+name: planted:document
+#+header: :noweb off
+#+begin_src clojure
+(defn document [i]
+  (let [other #(if (< (inc i) size) (str "\n<<d" (inc i) "::" % ">>") "")]
+    (str/join "\n"
+      (concat
+        [(str "= Document " i) (str ".id " (id i 0))]
+        (for [j (range size)] (str ".alias d" j " " (id j 0)))
+        ["" (prose i) "" "See <#fn note #>." ""
+         (str ".code c file=out/" i ".c") "<<one>>" ".end code" ""
+         "== Part" (str ".id " (id i 1)) "" (prose i) ""
+         ".code c name=one" (str "<<two>>" (other "one")) ".end code" ""
+         "=== Deeper" (str ".id " (id i 2)) "" (str "  - " (prose i)) "" (use-line i) ""
+         ".code c name=two" (str "x();" (other "two")) ".end code" ""
+         ".table name=t" (str "| " (prose i) " |") ".end table" ""
+         ".figure pic.svg name=fig" ""
+         ".fragment name=f params=p" (str "<#param p #> " (prose i)) ".end fragment" ""
+         ".footnote note" "More words." ".end footnote" ""]))))
+#+end_src
+
+Each document has an alias for every document, itself included. Its chunks use those of the
+next document. So they form a chain through the whole project, and never a circle.
+
+#+name: planted:prose
+#+begin_src clojure
+(defn prose [i]
+  (str/join " " (repeatedly (inc (.nextInt random 6))
+                            #(pick ["Some words." "`code`" (str "<# " (target i) " #>") "<#fn note #>"]))))
+#+end_src
+
+#+name: planted:target
+#+begin_src clojure
+(defn target [i]
+  (let [j (.nextInt random size)]
+    (pick [(id j 0) (id j 1) (str "d" j) (str "d" j "::t") (str (id j 0) "::one") "::two" "::t"
+           "https://example.org" "file:pic.svg"])))
+#+end_src
+
+#+name: planted:use-line
+#+begin_src clojure
+(defn use-line [i]
+  (let [j (.nextInt random size)]
+    (str ".use d" j "::f p=\"" (pick ["words" (str "<# d" j " #>")]) "\"")))
+#+end_src
+
+** The mistakes
+:PROPERTIES:
+:ID:       b5d3de92-c255-46f1-a3f1-dc98feb3a326
+:END:
+
+#+name: planted:mistakes
+#+header: :noweb off
+#+begin_src clojure
+(def mistakes
+  {"a link to an unknown ID" (fn [i j] [(add i "<# 0000000000000000000000 #>") i "unknown-id"])
+   "a link to an unknown alias" (fn [i j] [(add i "<# nobody #>") i "unknown-alias"])
+   "a link to an unknown name" (fn [i j] [(add i (str "<# d" j "::nothing #>")) i "unknown-name"])
+   "an alias for an unknown ID"
+   (fn [i j] [#(update % i str/replace (str ".alias d" i " " (id i 0)) (str ".alias d" i " " (id 9 9))) i "unknown-id"])
+   "a second document with the same ID"
+   (fn [i j] [(add i (str "== Copy\n.id " (id j 0))) (max i j) "duplicate-id"])
+   "a reference to nothing" (fn [i j] [(code i "<<nothing>>") i "unknown-name"])
+   "a reference to a table" (fn [i j] [(code i "<<t>>") i "wrong-kind"])
+   "a cycle"
+   (fn [i j] [#(update % (max i j) str/replace "x();" (str "x();\n<<d" (min i j) "::two>>")) (max i j) "chunk-cycle"])
+   "an unused chunk" (fn [i j] [(add i ".code c name=extra\n.end code") i "unused-chunk"])
+   "a name that is taken" (fn [i j] [(add i ".table name=one\n.end table") i "duplicate-name"])
+   "a file that is written twice"
+   (fn [i j] [(add i (str ".code c file=out/" j ".c\n.end code")) (max i j) "duplicate-file"])
+   "a file outside of the project" (fn [i j] [(add i ".code c file=../x.c\n.end code") i "bad-path"])
+   "an image that isn't there" (fn [i j] [(add i ".figure none.svg") i "unknown-file"])
+   "a missing footnote" (fn [i j] [(add i "<#fn nothing #>") i "unknown-footnote"])
+   "an unused footnote" (fn [i j] [(add i ".footnote extra\nText.\n.end footnote") i "unused-footnote"])
+   "a missing parameter" (fn [i j] [(add i (str ".use d" j "::f")) i "missing-parameter"])
+   "an environment that is left open"
+   (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])
+   "a chunk that is left open"
+   (fn [i j] [#(update % i str/replace-first ".end code" "") i "skipped-level"])})
+#+end_src
+
+Each entry is a function of two random documents. It gives back a change to the project, the
+document that must get the message, and the code of that message.
+
+For some mistakes, it takes two places to make one, such as two headings with the same ID.
+Then the message belongs to the second place, and so to the later document.
+
+The last entry is the most interesting one. If a chunk isn't closed, it swallows the text up
+to the next ~.end code~, and here this includes a heading and its ID. Other documents link
+to that heading. But all that you see is one message in this file, about the missing heading
+level.
+
+#+name: planted:add
+#+begin_src clojure
+(defn add [i text] (fn [docs] (update docs i str "\n" text "\n")))
+
+(defn code [i text] (add i (str ".code c file=extra.c\n" text "\n.end code")))
+#+end_src
+
+** Running them
+:PROPERTIES:
+:ID:       4001d133-62ac-4411-bc20-59a205405936
+:END:
+
+#+name: planted:ldoc
+#+begin_src clojure
+(def program (str (fs/absolutize "build/ldoc")))
+
+(defn ldoc [docs & args]
+  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-planted-"}))]
+    (spit (str dir "/ldoc.toml") "sources = [\".\"]\n")
+    (spit (str dir "/pic.svg") "")
+    (doseq [[i text] (map-indexed vector docs)] (spit (str dir "/" (path i)) text))
+    (let [results (mapv #(apply p/sh {:dir dir} "timeout" "20" program %) args)]
+      (fs/delete-tree dir)
+      results)))
+#+end_src
+
+#+name: planted:problems
+#+begin_src clojure
+(defn problems [{:keys [out]}]
+  (sort (for [line (str/split-lines out) :when (seq line)
+              :let [{:strs [path code]} (json/parse-string line)]]
+          [path code])))
+#+end_src
+
+#+name: planted:clean-round
+#+begin_src clojure
+(defn clean-round [docs]
+  (let [[check one two] (ldoc docs ["check" "--json"] ["dump"] ["dump"])
+        dumped (map json/parse-string (str/split-lines (:out one)))
+        targets (map #(get % "target") (concat (mapcat #(get % "links") dumped)
+                                               (mapcat #(get % "references") (mapcat #(get % "chunks") dumped))))]
+    (concat (when-not (= [0 ""] [(:exit check) (:out check)]) [(str "a clean project has problems: " (:out check))])
+            (when-not (= (:out one) (:out two)) ["two dumps differ"])
+            (when-not (= size (count dumped)) ["the dump has the wrong number of lines"])
+            (when-not (every? some? targets) ["the dump has a link without a target"]))))
+#+end_src
+
+We also look at the dump of the clean project. It must be the same twice, and every link and
+every reference in it must have a target.
+
+#+name: planted:planted-round
+#+begin_src clojure
+(defn planted-round [docs what]
+  (let [[plant i code] ((mistakes what) (.nextInt random size) (.nextInt random size))
+        [check] (ldoc (plant docs) ["check" "--json"])
+        found (problems check)]
+    (when-not (= [[(path i) code]] found)
+      [(str what ": wanted " code " in " (path i) ", got " (pr-str found))])))
+#+end_src
+
+#+name: planted:main
+#+begin_src clojure
+(let [projects (vec (repeatedly rounds #(mapv document (range size))))
+      failures (doall (mapcat (fn [docs] (concat (clean-round docs) (mapcat #(planted-round docs %) (sort (keys mistakes))))) projects))]
+  (run! println (take 20 failures))
+  (println rounds "projects," (* rounds (count mistakes)) "planted mistakes," (count failures) "failed")
+  (shutdown-agents)
+  (System/exit (if (empty? failures) 0 1)))
+#+end_src

@@ -173,7 +173,7 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/text
 
-export outline, line-of
+export outline
 
 <<data:Tree>>
 <<f:leaf>>
@@ -183,8 +183,6 @@ export outline, line-of
 <<f:outline>>
 <<f:error-line>>
 <<f:by-place>>
-<<f:line-of>>
-<<f:count-lines>>
 <<f:render>>
 <<f:flush>>
 <<f:trees>>
@@ -241,21 +239,6 @@ by-place a b =
   if a.span.start < b.span.start then LT
   else if b.span.start < a.span.start then GT
   else EQ
-#+end_src
-
-#+name: f:line-of
-#+begin_src haskell
-line-of: Bytes -> I64 -> I64
-line-of bs at = count-lines bs 0 at 1
-#+end_src
-
-#+name: f:count-lines
-#+begin_src haskell
-#[diverges]
-count-lines: Bytes -> I64 -> I64 -> I64 -> I64
-count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
-  None -> n
-  Some at -> count-lines bs (at + 1) end (n + 1)
 #+end_src
 
 #+name: f:render
@@ -1409,7 +1392,6 @@ export parse, parse-document, sections
 <<f:code>>
 <<f:code-end>>
 <<f:reference>>
-<<f:is-name-byte>>
 <<f:label>>
 <<f:closes-comment>>
 #+end_src
@@ -2386,16 +2368,19 @@ their own functions see to that.
 
 #+name: f:reference
 #+begin_src haskell
+#[diverges]
 reference: Bytes -> I64 -> I64 -> Option I64
-reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let close = skip-while is-name-byte bs start end in
-  if start < close && starts-with bs close end (string-to-bytes ">>")
-    && not (eq-u8 (byte-at bs start) ascii-space)
-        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
-  else None
+reference bs start end = with (sub = WrappingSubI64) in
+  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
+    Some close | start < close
+        && not (eq-u8 (byte-at bs start) ascii-space)
+        && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
+        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
+    _ -> None
 #+end_src
 
-The name can't start or end with a space. This is what tells ~<<name>>~ from the shift
+The name ends at the first ~>>~ on the line. It can hold a single ~>~, as in ~f:id->name~. But
+it can't start or end with a space. This is what tells ~<<name>>~ from the shift
 operators in ~a << b >> c~.
 
 #+name: f:label
@@ -2405,13 +2390,6 @@ label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol 
   Some close | start < close
       && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
   _ -> None
-#+end_src
-
-#+name: f:is-name-byte
-#+begin_src haskell
-is-name-byte: U8 -> Bool
-is-name-byte b =
-  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
 #+end_src
 
 #+name: f:closes-comment
@@ -2520,6 +2498,7 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/parser
 import ldoc/testing
+import ldoc/text
 
 <<t:parser-tests>>
 <<ti:title>>
@@ -2529,13 +2508,15 @@ import ldoc/testing
 <<f:error-check>>
 <<t:sections>>
 <<f:starts>>
+<<t:snippets>>
+<<f:targets>>
 #+end_src
 
 #+name: t:parser-tests
 #+begin_src haskell
 #[diverges]
 main: [IO] Int
-main = run-checks (concat [t-documents, t-errors, t-sections])
+main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
 #+end_src
 
 #+name: ti:title
@@ -2716,4 +2697,38 @@ probably right. This test compares their outlines of those documents.
       same (mapv compare-outlines files)]
   (println (count files) "documents," (count (remove true? same)) "failed")
   (System/exit (if (every? true? same) 0 1)))
+#+end_src
+
+** The parser on its own
+:PROPERTIES:
+:ID:       0b1f7b4e-52a3-4e0e-8a53-6a3cf6f6f0a4
+:END:
+
+Other programs can use the parser for ldoc syntax inside of their own text (see
+[[id:b9a4f0f7-64f6-4a0a-9a56-0c3c6c1f7e5d][The parser stays a library]]). So a short piece of text must parse without a title, and a
+target that ldoc itself doesn't know is not the parser's business. These tests use nothing but the parser:
+
+#+name: t:snippets
+#+begin_src haskell
+#[diverges]
+t-snippets: List Check
+t-snippets =
+  [ expect "a target of another program" (targets "See <# patch:3:src/a.c:12 the loop #>.")
+      "patch:3:src/a.c:12"
+  , expect "an unknown name" (targets "  - <# nobody::nothing #>") "nobody::nothing"
+  , expect "markup without a title" (targets ".note\nText.\n.end note") ""
+  ]
+#+end_src
+
+#+name: f:targets
+#+begin_src haskell
+#[diverges]
+targets: String -> String
+targets text =
+  let bs = string-to-bytes text
+      log = parse bs
+      target = \e -> case e of
+        Open (Link s) -> Some (slice-string bs s)
+        _ -> None
+  in string-join (append-list (filter-map target log.events) (map (\p -> p.code) log.problems)) " "
 #+end_src

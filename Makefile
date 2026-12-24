@@ -9,6 +9,12 @@ org_files = \
 	ldoc-parser.org \
 	ldoc-format.org \
 	ldoc-project.org \
+	ldoc-model.org \
+	ldoc-index.org \
+	ldoc-links.org \
+	ldoc-chunks.org \
+	ldoc-numbers.org \
+	ldoc-dump.org \
 	ldoc-random.org
 
 obj_files = $(org_files:%.org=%.lobj)
