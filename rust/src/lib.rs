@@ -1,12 +1,16 @@
+pub mod chunks;
 pub mod diagnostic;
 pub mod directive;
 pub mod event;
 pub mod index;
 pub mod inline;
 pub mod input;
+pub mod links;
 pub mod model;
 pub mod numbers;
 pub mod parser;
 pub mod path;
+pub mod references;
+pub mod report;
 pub mod target;
 pub mod text;

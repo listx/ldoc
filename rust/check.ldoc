@@ -1,0 +1,588 @@
+= The checks in Rust
+.id 3GmoQW5QSxRepO4WBXdZcK
+.alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+.alias ldoc-links 7YPfwiuJswj5tfKCgR03WS
+
+This document has the modules that look for mistakes, and the one that prints them.
+<# ldoc-chunks Chunks #> and <# ldoc-links Links #> explain the design.
+
+== The graph of chunks
+.id 3HriTHRCb0hu8xzpW8iid1
+
+.code rust name=rust/src/chunks.rs file=rust/src/chunks.rs
+use crate::diagnostic::{Diagnostic, problem, warning};
+use crate::index::Index;
+use crate::model::{Chunk, Document, Kind, Mark};
+use crate::target::Target;
+use crate::text::Span;
+
+<<type:ChunkId>>
+<<data:Step>>
+<<data:Graph>>
+<<data:State>>
+<<impl:Graph>>
+<<f:bad_reference>>
+.end code
+
+.code rust name=type:ChunkId
+pub type ChunkId = usize;
+.end code
+
+The place of a chunk among all the chunks of the project.
+In Cinch, a chunk is found by a string with its name.
+Here, all chunks of the project have a number, so what we know about them fits in plain arrays.
+
+.code rust name=data:Step
+pub struct Step<'a> {
+    pub document: &'a Document<'a>,
+    pub chunk: &'a Chunk<'a>,
+    edges: Vec<(ChunkId, Span)>,
+}
+.end code
+
+.code rust name=data:Graph
+pub struct Graph<'a> {
+    pub steps: Vec<Step<'a>>,
+    /// The first chunk of each document.
+    firsts: Vec<ChunkId>,
+    /// Whether a file or a link leads to each chunk.
+    reached: Vec<bool>,
+    cycles: Vec<Vec<Diagnostic>>,
+    /// Each chunk after the ones that it uses.
+    pub order: Vec<ChunkId>,
+}
+.end code
+
+.code rust name=data:State
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Unseen,
+    Open,
+    Done,
+}
+.end code
+
+.code rust name=impl:Graph
+impl<'a> Graph<'a> {
+    <<f:Graph.new>>
+    <<f:Graph.id>>
+    <<f:Graph.chunk_of>>
+    <<f:Graph.walk>>
+    <<f:Graph.add_cycle>>
+    <<f:Graph.step_name>>
+    <<f:Graph.problems>>
+}
+.end code
+
+.code rust name=f:Graph.new
+pub fn new(index: &Index<'a>) -> Graph<'a> {
+    let mut graph = Graph {
+        steps: Vec::new(),
+        firsts: Vec::new(),
+        reached: Vec::new(),
+        cycles: vec![Vec::new(); index.documents.len()],
+        order: Vec::new(),
+    };
+    let mut count = 0;
+    for (i, d) in index.documents.iter().enumerate() {
+        graph.firsts.push(count);
+        if d.number == i {
+            count += d.chunks.len();
+        }
+    }
+    let mut is_root = vec![false; count];
+    for (i, d) in index.documents.iter().enumerate().filter(|(i, d)| d.number == *i) {
+        for (j, chunk) in d.chunks.iter().enumerate() {
+            is_root[graph.firsts[i] + j] |= chunk.file.is_some();
+            let edges = chunk.refs().filter_map(|(written, at)| {
+                Some((graph.chunk_of(&index.resolve_name(d, written))?, at))
+            }).collect();
+            graph.steps.push(Step { document: d, chunk, edges });
+        }
+        for mark in d.all_marks() {
+            if let Mark::LinkTo(written, _) = mark
+                && let Some(id) = graph.chunk_of(&index.resolve(d, written))
+            {
+                is_root[id] = true;
+            }
+        }
+    }
+    let mut states = vec![State::Unseen; count];
+    for id in (0..count).filter(|&id| is_root[id]) {
+        graph.walk(id, &mut states);
+    }
+    graph.reached = states.iter().map(|s| *s != State::Unseen).collect();
+    for id in 0..count {
+        graph.walk(id, &mut states);
+    }
+    graph
+}
+.end code
+
+The roots are the chunks with a file, and those that a link leads to.
+We walk from them first.
+Whatever we haven't seen after that is unused.
+
+.code rust name=f:Graph.id
+pub fn id(&self, d: &Document, chunk: usize) -> ChunkId {
+    self.firsts[d.number] + chunk
+}
+.end code
+
+.code rust name=f:Graph.chunk_of
+pub fn chunk_of(&self, target: &Target) -> Option<ChunkId> {
+    match target {
+        Target::ToName(d, n) => Some(self.id(d, n.chunk?)),
+        _ => None,
+    }
+}
+.end code
+
+.code rust name=f:Graph.walk
+fn walk(&mut self, start: ChunkId, states: &mut [State]) {
+    if states[start] != State::Unseen {
+        return;
+    }
+    states[start] = State::Open;
+    let mut stack = vec![(start, 0)];
+    while let Some((id, next)) = stack.last_mut() {
+        let id = *id;
+        let Some(&(to, at)) = self.steps[id].edges.get(*next) else {
+            states[id] = State::Done;
+            self.order.push(id);
+            stack.pop();
+            continue;
+        };
+        *next += 1;
+        match states[to] {
+            State::Done => {}
+            State::Unseen => {
+                states[to] = State::Open;
+                stack.push((to, 0));
+            }
+            State::Open => {
+                let from = stack.iter().position(|s| s.0 == to).unwrap_or(0);
+                let circle = stack[from..].iter().map(|s| s.0).chain([to]);
+                self.add_cycle(id, circle.collect(), at);
+            }
+        }
+    }
+}
+.end code
+
+This has its own stack, because a chain of chunks can be longer than the stack of a thread.
+A reference to a chunk that is still open closes a circle.
+
+.code rust name=f:Graph.add_cycle
+fn add_cycle(&mut self, id: ChunkId, circle: Vec<ChunkId>, at: Span) {
+    let d = self.steps[id].document;
+    let names: Vec<_> = circle.into_iter().map(|c| self.step_name(d, c)).collect();
+    self.cycles[d.number].push(problem("chunk-cycle", at.start, at.end,
+        format!("these chunks use each other in a circle: {}", names.join(" -> "))));
+}
+.end code
+
+.code rust name=f:Graph.step_name
+fn step_name(&self, d: &Document, id: ChunkId) -> String {
+    let step = &self.steps[id];
+    let name = step.chunk.name.as_deref().unwrap_or("");
+    if step.document.number == d.number { name.into() } else { format!("{name} ({})", step.document.path) }
+}
+.end code
+
+.code rust name=f:Graph.problems
+pub fn problems(&self, index: &Index<'a>, d: &'a Document<'a>) -> Vec<Diagnostic> {
+    let refs = d.chunks.iter().flat_map(|c| c.refs());
+    let mut found: Vec<_> = refs.filter_map(|(written, at)| bad_reference(index, d, written, at)).collect();
+    found.extend(self.cycles[d.number].iter().cloned());
+    if index.whole && !index.broken {
+        let unused = |(i, c): (usize, &Chunk)| {
+            let name = c.name.as_ref().filter(|_| c.language != "txt" && !self.reached[self.id(d, i)])?;
+            Some(warning("unused-chunk", c.at.start, c.at.end,
+                format!("no tangled file uses the chunk \"{name}\", and no link leads to it")))
+        };
+        found.extend(d.chunks.iter().enumerate().filter_map(unused));
+    }
+    found
+}
+.end code
+
+If a document is broken, we may have missed a reference in it, so we don't complain about unused chunks.
+
+.code rust name=f:bad_reference
+fn bad_reference<'a>(index: &Index<'a>, d: &'a Document<'a>, written: &str, at: Span) -> Option<Diagnostic> {
+    match index.resolve_name(d, written) {
+        Target::Broken(code, message) => Some(problem(code, at.start, at.end, message)),
+        Target::ToName(_, n) if n.kind != Kind::Chunk => Some(problem("wrong-kind", at.start, at.end,
+            format!("\"{}\" is a {}, not a chunk", n.name, n.kind.name()))),
+        _ => None,
+    }
+}
+.end code
+
+== Links
+.id 4AdzwKr1NQDqupmUVSTGCN
+
+.code rust name=rust/src/links.rs file=rust/src/links.rs
+use crate::diagnostic::{Diagnostic, problem};
+use crate::index::Index;
+use crate::model::{Alias, Document, Kind, Mark};
+use crate::path::beside;
+use crate::target::{Target, file_target, is_reserved};
+use crate::text::Span;
+
+<<f:link_problems>>
+<<f:bad_alias>>
+<<data:FileUse>>
+<<f:files_of>>
+.end code
+
+.code rust name=f:link_problems
+pub fn link_problems<'a>(index: &Index<'a>, d: &'a Document<'a>) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (i, a) in d.aliases.iter().enumerate() {
+        if let Some((code, message)) = bad_alias(index, a, &d.aliases[..i]) {
+            found.push(problem(code, a.at.start, a.at.end, message));
+        }
+    }
+    for mark in d.all_marks() {
+        let Mark::LinkTo(written, at) = mark else { continue };
+        match index.resolve(d, written) {
+            Target::Broken(code, message) => found.push(problem(code, at.start, at.end, message)),
+            Target::ToName(_, n) if n.kind == Kind::Fragment => found.push(problem("wrong-kind", at.start, at.end,
+                format!("\"{}\" is a fragment, and nothing is shown where it stands", n.name))),
+            _ => {}
+        }
+    }
+    found
+}
+.end code
+
+.code rust name=f:bad_alias
+fn bad_alias(index: &Index, a: &Alias, before: &[Alias]) -> Option<(&'static str, String)> {
+    if before.iter().any(|b| b.name == a.name) {
+        return Some(("repeated-alias", format!("the alias \"{}\" is given twice", a.name)));
+    }
+    if is_reserved(a.name) {
+        return Some(("bad-alias", "an alias can't look like another kind of target".into()));
+    }
+    match index.find_id(a.id) {
+        Target::Broken(code, message) => Some((code, message)),
+        Target::ToSection(_, s) if s.level != 1 => {
+            Some(("bad-alias", "an alias stands for a document, and this is the ID of a heading".into()))
+        }
+        _ => None,
+    }
+}
+.end code
+
+.code rust name=data:FileUse
+pub struct FileUse {
+    pub path: Option<String>,
+    pub is_image: bool,
+    pub at: Span,
+}
+.end code
+
+A file that a document links to or shows as an image.
+It has no path if it's outside of the project.
+There is no path if the file would be outside of the project.
+
+.code rust name=f:files_of
+pub fn files_of(d: &Document) -> Vec<FileUse> {
+    let images = d.images.iter().map(|(written, at)| (&**written, true, at));
+    let links = d.all_marks().into_iter().filter_map(|m| match m {
+        Mark::LinkTo(written, at) => Some((file_target(written)?, false, at)),
+        _ => None,
+    });
+    images.chain(links).map(|(written, is_image, at)| {
+        FileUse { path: beside(d.home, written), is_image, at: *at }
+    }).collect()
+}
+.end code
+
+== Other references
+.id 0hMVjLWMG6XkuRcwXHovN3
+
+.code rust name=rust/src/references.rs file=rust/src/references.rs
+use rustc_hash::FxHashSet;
+
+use crate::diagnostic::{Diagnostic, problem};
+use crate::index::Index;
+use crate::model::{Document, Fragment, Given, Kind, Mark};
+use crate::path::beside;
+use crate::target::Target;
+use crate::text::Span;
+
+<<f:reference_problems>>
+<<data:Report>>
+<<impl:Report>>
+<<f:entry_file>>
+.end code
+
+.code rust name=f:reference_problems
+pub fn reference_problems<'a>(index: &Index<'a>, d: &'a Document<'a>) -> Vec<Diagnostic> {
+    let mut report = Report(Vec::new());
+    let marks = d.all_marks();
+    report.footnotes(d, &marks);
+    for mark in &marks {
+        if let Mark::Used(written, at, given) = mark {
+            report.fragment_use(index, d, written, *at, given);
+        }
+    }
+    report.parameters(d);
+    report.contents(index, d);
+    report.depths(d);
+    for (what, at) in &d.prints {
+        match &**what {
+            "glossary" => {}
+            "bibliography" => report.add("citation", *at, "citations are not supported yet"),
+            _ => report.add("bad-print", *at, format!("ldoc can't print \"{what}\", only a glossary")),
+        }
+    }
+    report.0
+}
+.end code
+
+.code rust name=data:Report
+struct Report(Vec<Diagnostic>);
+.end code
+
+Every check adds to the same list.
+
+.code rust name=impl:Report
+impl Report {
+    <<f:Report.add>>
+    <<f:Report.footnotes>>
+    <<f:Report.fragment_use>>
+    <<f:Report.arguments>>
+    <<f:Report.parameters>>
+    <<f:Report.contents>>
+    <<f:Report.depths>>
+}
+.end code
+
+.code rust name=f:Report.add
+fn add(&mut self, code: &'static str, at: Span, message: impl Into<String>) {
+    self.0.push(problem(code, at.start, at.end, message));
+}
+.end code
+
+.code rust name=f:Report.footnotes
+fn footnotes(&mut self, d: &Document, marks: &[&Mark]) {
+    if d.broken {
+        return;
+    }
+    let mut used = FxHashSet::default();
+    for mark in marks {
+        let Mark::NoteRef(name, at) = mark else { continue };
+        used.insert(*name);
+        if d.find_name(name).is_none_or(|n| n.kind != Kind::Footnote) {
+            self.add("unknown-footnote", *at, format!("there is no footnote \"{name}\" in this document"));
+        }
+    }
+    for n in d.names.iter().filter(|n| n.kind == Kind::Footnote && !used.contains(&*n.name)) {
+        self.add("unused-footnote", n.at, format!("nothing refers to the footnote \"{}\"", n.name));
+    }
+}
+.end code
+
+.code rust name=f:Report.fragment_use
+fn fragment_use<'a>(&mut self, index: &Index<'a>, d: &'a Document<'a>, written: &str, at: Span, given: &[Given]) {
+    match index.resolve_name(d, written) {
+        Target::Broken(code, message) => self.add(code, at, message),
+        Target::ToName(e, n) => match e.fragment_named(n) {
+            None => self.add("wrong-kind", at,
+                format!("\"{}\" is a {}, not a fragment", n.name, n.kind.name())),
+            Some(f) => self.arguments(f, at, given),
+        },
+        _ => {}
+    }
+}
+.end code
+
+.code rust name=f:Report.arguments
+fn arguments(&mut self, f: &Fragment, at: Span, given: &[Given]) {
+    for g in given.iter().filter(|g| !f.parameters.iter().any(|p| p == g.name)) {
+        self.add("unknown-parameter", g.at, format!("this fragment has no parameter \"{}\"", g.name));
+    }
+    for p in f.parameters.iter().filter(|p| !given.iter().any(|g| g.name == **p)) {
+        self.add("missing-parameter", at, format!("the parameter \"{p}\" has no value"));
+    }
+}
+.end code
+
+.code rust name=f:Report.parameters
+fn parameters(&mut self, d: &Document) {
+    for mark in &d.marks {
+        let marks = match mark {
+            Mark::Used(_, _, given) => given.iter().flat_map(|g| &g.marks).collect(),
+            _ => vec![mark],
+        };
+        for mark in marks {
+            if let Mark::Hole(_, at) = mark {
+                self.add("stray-parameter", *at, "a parameter can only stand inside a fragment");
+            }
+        }
+    }
+    for f in &d.fragments {
+        for mark in &f.marks {
+            if let Mark::Hole(name, at) = mark && !f.parameters.iter().any(|p| p == name) {
+                self.add("unknown-parameter", *at,
+                    format!("\"{name}\" is not in the \"params\" of this fragment"));
+            }
+        }
+    }
+}
+.end code
+
+.code rust name=f:Report.contents
+fn contents(&mut self, index: &Index, d: &Document) {
+    let [at, more @ ..] = &d.contents[..] else { return };
+    if d.home.rsplit('/').next() != Some("index.ldoc") {
+        return self.add("stray-contents", *at, "only a file named \"index.ldoc\" can hold \"contents\"");
+    }
+    for at in more {
+        self.add("stray-contents", *at, "a document can hold only one \"contents\"");
+    }
+    for (written, at) in d.entries.iter().filter(|_| index.whole) {
+        let file = entry_file(written);
+        if beside(d.home, &file).is_none_or(|path| !index.homes.contains_key(&*path)) {
+            self.add("unknown-document", *at, format!("there is no document \"{file}\" in this project"));
+        }
+    }
+}
+.end code
+
+Without the whole project, we can't know that a document is missing.
+
+.code rust name=f:Report.depths
+fn depths(&mut self, d: &Document) {
+    let mut too_deep = |what, most: usize, at| {
+        self.add("too-deep", at, format!("this document allows {what} only down to level {most}"));
+    };
+    if let Some(most) = d.heading_depth {
+        d.sections().filter(|s| most < s.level).for_each(|s| too_deep("headings", most, s.at));
+    }
+    if let Some(most) = d.list_depth {
+        d.lists.iter().filter(|l| most < l.0).for_each(|l| too_deep("lists", most, l.1));
+    }
+}
+.end code
+
+.code rust name=f:entry_file
+pub fn entry_file(written: &str) -> String {
+    if written.ends_with('/') { format!("{written}index.ldoc") } else { written.into() }
+}
+.end code
+
+The document that an entry of the contents stands for.
+An entry that ends with a slash means the index of that directory.
+
+== Reports
+.id 0AySZEKJTqXr3iBPfdpNmA
+
+.code rust name=rust/src/report.rs file=rust/src/report.rs
+use serde_json::json;
+
+use crate::diagnostic::Diagnostic;
+use crate::text::*;
+
+<<data:Place>>
+<<impl:Place>>
+<<f:each_place>>
+<<f:terminal_report>>
+<<f:error_report>>
+<<f:show_terminal>>
+<<f:excerpt>>
+<<f:json_report>>
+.end code
+
+.code rust name=data:Place
+#[derive(Clone, Copy)]
+struct Place {
+    line: usize,
+    start: usize,
+}
+.end code
+
+The problems are sorted, so we count the lines only once, from one problem to the next.
+
+.code rust name=impl:Place
+impl Place {
+    fn moved(self, bs: &str, at: usize) -> Place {
+        let skipped = count_lines(bs, self.start, at);
+        Place { line: self.line + skipped, start: if skipped == 0 { self.start } else { line_start(bs, at) } }
+    }
+}
+.end code
+
+.code rust name=f:each_place
+fn each_place(bs: &str, ds: &[Diagnostic], show: impl Fn(&Diagnostic, Place) -> String) -> String {
+    let mut ds: Vec<_> = ds.iter().collect();
+    ds.sort_by_key(|d| (d.span.start, d.span.end, d.code));
+    let mut place = Place { line: 1, start: 0 };
+    ds.into_iter().map(|d| {
+        place = place.moved(bs, d.span.start);
+        show(d, place)
+    }).collect()
+}
+.end code
+
+.code rust name=f:terminal_report
+pub fn terminal_report(path: &str, bs: &str, ds: &[Diagnostic]) -> String {
+    each_place(bs, ds, |d, place| show_terminal(path, bs, d, place))
+}
+.end code
+
+.code rust name=f:error_report
+pub fn error_report(path: &str, bs: &str, ds: &[Diagnostic]) -> String {
+    let errors: Vec<_> = ds.iter().filter(|d| d.is_error()).cloned().collect();
+    terminal_report(path, bs, &errors)
+}
+.end code
+
+.code rust name=f:show_terminal
+fn show_terminal(path: &str, bs: &str, d: &Diagnostic, place: Place) -> String {
+    let at = d.span.start;
+    let shown = excerpt(bs, place.start, at);
+    let column = characters(bs, place.start, at) + 1;
+    let width = characters(bs, at, d.span.end.min(shown.end)).max(1);
+    let line = place.line;
+    let margin = " ".repeat(line.to_string().len());
+    let source = slice(bs, shown);
+    let before = slice(bs, span(shown.start, at)).replace(|c| c != '\t', " ");
+    let (severity, code, message, marks) = (d.severity_name(), d.code, &d.message, "^".repeat(width));
+    format!("{path}:{line}:{column}: {severity}[{code}]: {message}\n\
+        {margin} |\n{line} | {source}\n{margin} | {before}{marks}\n\n")
+}
+.end code
+
+Tabs stay tabs in the line with the marks, so that the marks line up.
+
+.code rust name=f:excerpt
+fn excerpt(bs: &str, line: usize, at: usize) -> Span {
+    let eol = line_end(bs, line, bs.len());
+    let start = if line + 100 < at { bs.ceil_char_boundary(at - 60) } else { line };
+    span(start, bs.ceil_char_boundary(start + 160).min(eol))
+}
+.end code
+
+The part of a long line that we show.
+Of a very long line, we only show the part around the problem.
+
+.code rust name=f:json_report
+pub fn json_report(path: &str, bs: &str, ds: &[Diagnostic]) -> String {
+    each_place(bs, ds, |d, place| {
+        let last = place.moved(bs, d.span.end);
+        let column = |p: Place, at| characters(bs, p.start, at) + 1;
+        let report = json!({
+            "path": path, "severity": d.severity_name(), "code": d.code, "message": d.message,
+            "line": place.line, "column": column(place, d.span.start),
+            "end_line": last.line, "end_column": column(last, d.span.end),
+            "start": d.span.start, "end": d.span.end,
+        });
+        format!("{report}\n")
+    })
+}
+.end code
