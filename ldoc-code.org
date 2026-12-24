@@ -72,6 +72,7 @@ modules = [
   { name = "ldoc/samples", path = "tests/samples.cinch" },
   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
@@ -90,13 +91,17 @@ The program looks at its first argument, and calls the function for that command
 #+begin_src haskell
 import data/bytes
 import data/bytes/build (bytes-concat)
+import data/hash-map
 import data/list
 import data/path
+import data/machine
+import data/option
 import data/result
 import data/string
 import effect/file
 import effect/fs
 import effect/process
+import ldoc/ascii
 import ldoc/chunks
 import ldoc/diagnostic
 import ldoc/dump
@@ -108,6 +113,7 @@ import ldoc/index
 import ldoc/input
 import ldoc/links
 import ldoc/locate
+import ldoc/manifest (fingerprint)
 import ldoc/model
 import ldoc/outline
 import ldoc/parser
@@ -116,6 +122,8 @@ import ldoc/references
 import ldoc/report
 import ldoc/source-map
 import ldoc/store
+import ldoc/text
+import ldoc/translate
 import text/string-builder (fd-write-all-span)
 
 <<f:say>>
@@ -151,6 +159,16 @@ import text/string-builder (fd-write-all-span)
 <<f:save-map>>
 <<f:report-stored>>
 <<f:where-is>>
+<<f:map-input>>
+<<data:Atlas>>
+<<f:open-atlas>>
+<<f:map-chunks>>
+<<f:after-last-line>>
+<<f:map-lines>>
+<<f:map-each>>
+<<f:look-up>>
+<<f:look-up-each>>
+<<f:check-mapped>>
 <<f:where-in>>
 <<f:from-document>>
 <<f:from-tangled>>
@@ -186,6 +204,7 @@ main = case process-args of
     Cons "check" rest -> with-flag "--json" rest check
     Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
+    Cons "map" Nil -> map-input
     Cons "outline" files -> outlines files
     Cons "tangle" rest -> with-flag "--force" rest tangle
     Cons "where" rest -> where-is rest
@@ -202,7 +221,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 #+end_src
 
 #+name: f:say
@@ -722,6 +741,153 @@ from-tangled root p here t = do
       _ <- say (string-concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
       True
 #+end_src
+
+** ~ldoc map~
+:PROPERTIES:
+:ID:       09516add-d4d8-4a21-9ca9-ee7d2d1645ae
+:END:
+
+#+name: f:map-input
+#+begin_src haskell
+#[diverges]
+map-input: [IO] Int
+map-input = do
+  atlas <- open-atlas
+  map-chunks atlas (bytes-new 0)
+#+end_src
+
+This [[id:73a30aac-5243-4b39-890d-680475851642][translates the output of a compiler]]. Whatever goes wrong, we still copy the text.
+Nobody wants to lose the messages of a long build, only because there is no map.
+
+#+name: data:Atlas
+#+begin_src haskell
+data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: HashMap String Bool }
+#+end_src
+
+~known~ remembers for each file if we can trust its part of the map.
+
+#+name: f:open-atlas
+#+begin_src haskell
+#[diverges]
+open-atlas: [IO] Atlas
+open-atlas = do
+  let empty = Atlas { root = ".", base = Base { top = ".", here = "." }
+        , files = hash-map-empty, known = hash-map-empty }
+  case find-project "." of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      empty
+    Ok None -> do
+      _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+      empty
+    Ok (Some project) -> do
+      base <- base-of project.root
+      let file = own-file project.root "tangle.map"
+      case fs-read (path-from-string file) of
+        Err _ -> do
+          _ <- warn (string-concat-all ["ldoc: can't read ", file, ". Run \"ldoc tangle\" first.\n"])
+          empty
+        Ok bs -> Atlas { ..empty, root = project.root, base = base
+            , files = read-map (from-option "" (string-from-bytes bs)) }
+#+end_src
+
+#+name: f:map-chunks
+#+begin_src haskell
+#[diverges]
+map-chunks: Atlas -> Bytes -> [IO] Int
+map-chunks atlas pending = case ioRead 65536 of
+  None -> do
+    _ <- map-lines atlas pending
+    0
+  Some more -> do
+    let bs = bytes-concat [pending, more]
+    let end = after-last-line bs (bytes-len-i64 bs)
+    next <- map-lines atlas (slice bs (span-of 0 end))
+    map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
+#+end_src
+
+#+name: f:after-last-line
+#+begin_src haskell
+after-last-line: Bytes -> I64 -> I64
+after-last-line bs pos =
+  if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
+  else after-last-line bs (wrapping-sub-i64 pos 1)
+#+end_src
+
+We print each line as soon as it's complete, so you can watch a long build.
+
+#+name: f:map-lines
+#+begin_src haskell
+#[diverges]
+map-lines: Atlas -> Bytes -> [IO] Atlas
+map-lines atlas bs = do
+  (next, out) <- map-each atlas bs 0 Nil
+  _ <- ioWrite (bytes-concat (reverse out))
+  next
+#+end_src
+
+#+name: f:map-each
+#+begin_src haskell
+#[diverges]
+map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
+map-each atlas bs pos out =
+  let end = bytes-len-i64 bs in
+  if end <= pos then (atlas, out)
+  else do
+    let eol = line-end bs pos end
+    let line = slice bs (span-of pos eol)
+    let after = if eol < end then wrapping-add-i64 eol 1 else end
+    (next, found) <- look-up-each atlas (mentions line) Nil
+    let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
+    map-each next bs after done
+#+end_src
+
+#+name: f:look-up-each
+#+begin_src haskell
+#[diverges]
+look-up-each: Atlas -> List Mention -> List (Mention, Option Origin) ->
+    [IO] (Atlas, List (Mention, Option Origin))
+look-up-each atlas ms acc = case ms of
+  Nil -> (atlas, reverse acc)
+  Cons m rest -> do
+    (next, origin) <- look-up atlas m
+    look-up-each next rest (Cons (m, origin) acc)
+#+end_src
+
+#+name: f:look-up
+#+begin_src haskell
+#[diverges]
+look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
+look-up atlas m = case home-of atlas.base m.path of
+  None -> (atlas, None)
+  Some home -> case hash-map-lookup-str home atlas.files of
+    None -> (atlas, None)
+    Some f -> do
+      good <- case hash-map-lookup-str home atlas.known of
+        Some b -> b
+        None -> check-mapped atlas f
+      let next = Atlas { ..atlas, known = hash-map-insert-str home good atlas.known }
+      let origin = if good then find-origin f m.line m.column else None
+      (next, map-option (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
+#+end_src
+
+#+name: f:check-mapped
+#+begin_src haskell
+#[diverges]
+check-mapped: Atlas -> Mapped -> [IO] Bool
+check-mapped atlas f = do
+  let path = join atlas.root f.path
+  current <- fs-read (path-from-string path)
+  let good = case current of
+        Ok bs -> fingerprint bs == f.digest
+        Err _ -> False
+  _ <- if good then () else warn (string-concat-all
+    ["ldoc: ", path, " was changed after ldoc wrote it, so its positions are left alone\n"])
+  good
+#+end_src
+
+A wrong position is worse than none. So if the file isn't the one that the map is about, we leave
+its positions alone, and say so once.
 
 *** Paths
 :PROPERTIES:

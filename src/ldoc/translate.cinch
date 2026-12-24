@@ -1,0 +1,103 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/source-map
+import ldoc/text
+
+export Mention (..), mentions, translated
+
+data Mention = { path: String, at: Span, place: Span, line: I64, column: Option I64, split: Bool }
+
+data Numbers = { line: I64, column: Option I64, end: I64 }
+
+mentions: Bytes -> List Mention
+mentions bs = case trailing-path bs of
+  Some m -> [m]
+  None -> next-mention bs 0 (bytes-len-i64 bs) Nil
+
+#[diverges]
+next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
+next-mention bs pos end acc = with (add = WrappingAddI64) in
+  let start = skip-while ends-path bs pos end
+      stop = skip-while (\b -> not (ends-path b)) bs start end
+  in if end <= start then reverse acc
+    else case numbers-after bs stop end of
+      Some n ->
+        let m = Mention { path = slice-string bs (span-of start stop), at = span-of start stop
+              , place = span-of (first-digit bs stop end) n.end, line = n.line, column = n.column
+              , split = False }
+        in next-mention bs n.end end (Cons m acc)
+      None -> next-mention bs stop end acc
+
+first-digit: Bytes -> I64 -> I64 -> I64
+first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
+
+ends-path: U8 -> Bool
+ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
+
+elem-byte: U8 -> Bytes -> Bool
+elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
+
+numbers-after: Bytes -> I64 -> I64 -> Option Numbers
+numbers-after bs pos end = with (add = WrappingAddI64) in
+  if not (eq-u8 (byte-at bs pos) ascii-colon) then None
+  else if eq-u8 (byte-at bs (pos + 1)) ascii-space then case numbers bs (pos + 2) end of
+    Some n | is-some n.column -> Some n
+    _ -> None
+  else numbers bs (pos + 1) end
+
+numbers: Bytes -> I64 -> I64 -> Option Numbers
+numbers bs pos end = with (add = WrappingAddI64) in
+  let stop = skip-while is-digit bs pos end in
+  case read-number (slice-string bs (span-of pos stop)) of
+    None -> None
+    Some line ->
+      let after = skip-while is-digit bs (stop + 1) end
+          column = if eq-u8 (byte-at bs stop) ascii-colon
+            then read-number (slice-string bs (span-of (stop + 1) after)) else None
+      in Some (Numbers { line = line, column = column, end = if is-some column then after else stop })
+
+trailing-path: Bytes -> Option Mention
+trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let end = bytes-len-i64 bs
+      open = last-byte bs end ascii-open-paren
+      colon = find-byte bs 0 end ascii-colon
+  in case (colon, starts-with bs open end (string-to-bytes "(in ")) of
+    (Some c, True) | eq-u8 (byte-at bs (end - 1)) ascii-close-paren
+        && eq-u8 (byte-at bs (c + 1)) ascii-space -> case numbers bs (c + 2) end of
+      Some n | is-some n.column ->
+        let at = span-of (open + 4) (end - 1) in
+        Some (Mention { path = slice-string bs at, at = at, place = span-of (c + 2) n.end
+            , line = n.line, column = n.column, split = True })
+      _ -> None
+    _ -> None
+
+last-byte: Bytes -> I64 -> U8 -> I64
+last-byte bs pos b =
+  if pos <= 0 then 0
+  else
+    let before = wrapping-sub-i64 pos 1 in
+    if eq-u8 (byte-at bs before) b then before else last-byte bs before b
+
+translated: Bytes -> List (Mention, Option Origin) -> List Bytes
+translated bs found =
+  let edits = concat-map (\pair -> case pair of
+        (m, Some p) ->
+          let numbers = string-to-bytes (shown-numbers p)
+              path = (m.at, string-to-bytes p.document)
+          in if m.split then [(m.place, numbers), path] else [path, (m.place, numbers)]
+        _ -> Nil) found
+  in replaced bs 0 edits
+
+shown-numbers: Origin -> String
+shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> "")
+
+replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
+replaced bs pos edits = case edits of
+  Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
+  Cons (at, text) rest -> Cons (slice bs (span-of pos at.start)) (Cons text (replaced bs at.end rest))

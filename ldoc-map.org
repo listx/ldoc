@@ -840,3 +840,514 @@ t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want
   , ("a.ldoc:11", "")
   , ("a.ldoc:4", "") ]
 #+end_src
+
+* Translating the messages of a compiler
+:PROPERTIES:
+:ID:       73a30aac-5243-4b39-890d-680475851642
+:END:
+
+~make 2>&1 | ldoc map~ shows the output of ~make~ with all positions translated. It uses the
+source map, because the documents may have changed in the meantime.
+
+These are the forms that we know:
+
+  - ~src/main.c:12:5~ and ~src/main.c:12~, anywhere in a line. Most compilers print this
+    one.
+
+  - ~src/main.cinch: 12:5:~, with a space. Cinch prints it for syntax errors.
+
+  - ~cinch: 12:5: type mismatch (in src/main.cinch)~, with the path at the end of the line.
+    Cinch prints it for all other errors.
+
+#+name: module:translate
+#+header: :tangle src/ldoc/translate.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/source-map
+import ldoc/text
+
+export Mention (..), mentions, translated
+
+<<data:Mention>>
+<<data:Numbers>>
+<<f:mentions>>
+<<f:next-mention>>
+<<f:first-digit>>
+<<f:ends-path>>
+<<f:elem-byte>>
+<<f:numbers-after>>
+<<f:numbers>>
+<<f:trailing-path>>
+<<f:last-byte>>
+<<f:translated>>
+<<f:shown-numbers>>
+<<f:replaced>>
+#+end_src
+
+#+name: data:Mention
+#+begin_src haskell
+data Mention = { path: String, at: Span, place: Span, line: I64, column: Option I64, split: Bool }
+#+end_src
+
+#+name: f:mentions
+#+begin_src haskell
+mentions: Bytes -> List Mention
+mentions bs = case trailing-path bs of
+  Some m -> [m]
+  None -> next-mention bs 0 (bytes-len-i64 bs) Nil
+#+end_src
+
+#+name: f:next-mention
+#+begin_src haskell
+#[diverges]
+next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
+next-mention bs pos end acc = with (add = WrappingAddI64) in
+  let start = skip-while ends-path bs pos end
+      stop = skip-while (\b -> not (ends-path b)) bs start end
+  in if end <= start then reverse acc
+    else case numbers-after bs stop end of
+      Some n ->
+        let m = Mention { path = slice-string bs (span-of start stop), at = span-of start stop
+              , place = span-of (first-digit bs stop end) n.end, line = n.line, column = n.column
+              , split = False }
+        in next-mention bs n.end end (Cons m acc)
+      None -> next-mention bs stop end acc
+#+end_src
+
+#+name: f:first-digit
+#+begin_src haskell
+first-digit: Bytes -> I64 -> I64 -> I64
+first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
+#+end_src
+
+#+name: f:ends-path
+#+begin_src haskell
+ends-path: U8 -> Bool
+ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
+#+end_src
+
+#+name: f:elem-byte
+#+begin_src haskell
+elem-byte: U8 -> Bytes -> Bool
+elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
+#+end_src
+
+A ~Mention~ is something that looks like a position. We don't know yet if it is one. In
+~12:30:10~, the path would be ~12~. That does no harm, because there is no such file in the
+map, and then we leave the text as it is.
+
+A path with a space in it isn't found. There would be no way to tell where it starts.
+
+#+name: data:Numbers
+#+begin_src haskell
+data Numbers = { line: I64, column: Option I64, end: I64 }
+#+end_src
+
+#+name: f:numbers-after
+#+begin_src haskell
+numbers-after: Bytes -> I64 -> I64 -> Option Numbers
+numbers-after bs pos end = with (add = WrappingAddI64) in
+  if not (eq-u8 (byte-at bs pos) ascii-colon) then None
+  else if eq-u8 (byte-at bs (pos + 1)) ascii-space then case numbers bs (pos + 2) end of
+    Some n | is-some n.column -> Some n
+    _ -> None
+  else numbers bs (pos + 1) end
+#+end_src
+
+#+name: f:numbers
+#+begin_src haskell
+numbers: Bytes -> I64 -> I64 -> Option Numbers
+numbers bs pos end = with (add = WrappingAddI64) in
+  let stop = skip-while is-digit bs pos end in
+  case read-number (slice-string bs (span-of pos stop)) of
+    None -> None
+    Some line ->
+      let after = skip-while is-digit bs (stop + 1) end
+          column = if eq-u8 (byte-at bs stop) ascii-colon
+            then read-number (slice-string bs (span-of (stop + 1) after)) else None
+      in Some (Numbers { line = line, column = column, end = if is-some column then after else stop })
+#+end_src
+
+With a space after the path, we want both a line and a column. Otherwise, ~a.c: 3 errors~
+would be a position, too.
+
+#+name: f:trailing-path
+#+begin_src haskell
+trailing-path: Bytes -> Option Mention
+trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let end = bytes-len-i64 bs
+      open = last-byte bs end ascii-open-paren
+      colon = find-byte bs 0 end ascii-colon
+  in case (colon, starts-with bs open end (string-to-bytes "(in ")) of
+    (Some c, True) | eq-u8 (byte-at bs (end - 1)) ascii-close-paren
+        && eq-u8 (byte-at bs (c + 1)) ascii-space -> case numbers bs (c + 2) end of
+      Some n | is-some n.column ->
+        let at = span-of (open + 4) (end - 1) in
+        Some (Mention { path = slice-string bs at, at = at, place = span-of (c + 2) n.end
+            , line = n.line, column = n.column, split = True })
+      _ -> None
+    _ -> None
+#+end_src
+
+#+name: f:last-byte
+#+begin_src haskell
+last-byte: Bytes -> I64 -> U8 -> I64
+last-byte bs pos b =
+  if pos <= 0 then 0
+  else
+    let before = wrapping-sub-i64 pos 1 in
+    if eq-u8 (byte-at bs before) b then before else last-byte bs before b
+#+end_src
+
+#+name: f:translated
+#+begin_src haskell
+translated: Bytes -> List (Mention, Option Origin) -> List Bytes
+translated bs found =
+  let edits = concat-map (\pair -> case pair of
+        (m, Some p) ->
+          let numbers = string-to-bytes (shown-numbers p)
+              path = (m.at, string-to-bytes p.document)
+          in if m.split then [(m.place, numbers), path] else [path, (m.place, numbers)]
+        _ -> Nil) found
+  in replaced bs 0 edits
+#+end_src
+
+#+name: f:shown-numbers
+#+begin_src haskell
+shown-numbers: Origin -> String
+shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> "")
+#+end_src
+
+#+name: f:replaced
+#+begin_src haskell
+replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
+replaced bs pos edits = case edits of
+  Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
+  Cons (at, text) rest -> Cons (slice bs (span-of pos at.start)) (Cons text (replaced bs at.end rest))
+#+end_src
+
+The caller finds the position in the map. Here we only put it into the text. Everything else
+in the line stays the same, to the byte. A compiler could print something that isn't UTF-8.
+
+** Tests
+
+#+name: module:translate_test
+#+header: :tangle tests/translate_test.cinch
+#+begin_src haskell
+import data/bytes/build (bytes-concat)
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/source-map
+import ldoc/testing
+import ldoc/translate
+
+<<t:translate-tests>>
+<<f:small-map>>
+<<f:translate>>
+<<t:translation>>
+#+end_src
+
+#+name: t:translate-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks t-translation
+#+end_src
+
+#+name: f:small-map
+#+begin_src haskell
+small-map: String
+small-map = string-concat-all
+  [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+  , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n" ]
+#+end_src
+
+#+name: f:translate
+#+begin_src haskell
+#[diverges]
+translate: String -> String
+translate line =
+  let bs = string-to-bytes line
+      m = read-map small-map
+      find-one = \n -> case hash-map-lookup-str n.path m of
+        Some f -> (n, find-origin f n.line n.column)
+        None -> (n, None)
+  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated bs (map find-one (mentions bs)))))
+#+end_src
+
+#+name: t:translation
+#+begin_src haskell
+#[diverges]
+t-translation: List Check
+t-translation = map (\c -> case c of (what, line, want) -> expect what (translate line) want)
+  [ ("gcc", "src/x.c:3:5: error: no z", "a.ldoc:15:3: error: no z")
+  , ("without a column", "src/x.c:3: error", "a.ldoc:15: error")
+  , ("rustc", "  --> src/x.c:1:4", "  --> a.ldoc:5:4")
+  , ("in brackets", "at f (src/x.c:1:4)", "at f (a.ldoc:5:4)")
+  , ("several", "src/x.c:1, src/x.c:3", "a.ldoc:5, a.ldoc:15")
+  , ("Cinch, a syntax error", "cinch: src/x.c: 3:5: expected", "cinch: a.ldoc: 15:3: expected")
+  , ("Cinch, any other error", "cinch: 3:5: bad (it) (in src/x.c)", "cinch: 15:3: bad (it) (in a.ldoc)")
+  , ("a line that isn't there", "src/x.c:9:1: x", "src/x.c:9:1: x")
+  , ("a file that isn't tangled", "src/y.c:1:1: src/x.c", "src/y.c:1:1: src/x.c")
+  , ("no numbers", "src/x.c: 3 errors, src/x.c:", "src/x.c: 3 errors, src/x.c:")
+  , ("a time and a URL", "12:30:10 http://x.c:80/", "12:30:10 http://x.c:80/")
+  , ("text that isn't ASCII", "\u{fc}ber \u{201c}src/x.c:1\u{201d}", "\u{fc}ber \u{201c}src/x.c:1\u{201d}")
+  , ("an empty line", "", "") ]
+#+end_src
+
+** Without ldoc
+:PROPERTIES:
+:ID:       d54d9324-4d27-4209-81c6-2e0f2a16b34c
+:END:
+
+ldoc is going to be tangled by ldoc. If we break it, we can't use ~ldoc map~ to read the
+messages about our mistake. So there is a script that does the same. It's not as careful,
+but it only needs the map from the last time that ~ldoc tangle~ worked.
+
+#+name: tools/ldoc-map.bb
+#+header: :tangle tools/ldoc-map.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+<<script:start>>
+<<script:read-map>>
+<<script:files>>
+<<script:trusted>>
+<<script:origin>>
+<<script:translate>>
+<<script:main>>
+#+end_src
+
+#+name: script:start
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[clojure.string :as str])
+
+(def root (->> (iterate fs/parent (fs/canonicalize "."))
+               (take-while some?)
+               (filter #(fs/exists? (fs/path % "ldoc.toml")))
+               first))
+#+end_src
+
+#+name: script:read-map
+#+begin_src clojure
+(defn number [text] (parse-long text))
+
+(defn read-record [line]
+  (let [[kind first-line extent document at shift] (str/split line #"\t")]
+    {:cell (= kind "C") :first (number first-line) :extent (number extent)
+     :document document :line (number at) :shift (number shift)}))
+
+(defn read-map [lines]
+  (into {} (for [[[head] records] (partition 2 (partition-by #(str/starts-with? % "F\t") lines))
+                 :let [[_ path digest] (str/split head #"\t")]]
+             [path {:digest digest :records (map read-record records)}])))
+#+end_src
+
+#+name: script:files
+#+begin_src clojure
+(def files
+  (let [file (some-> root (fs/path ".ldoc/tangle.map"))
+        [header & lines] (when (and file (fs/exists? file)) (str/split-lines (slurp (str file))))]
+    (if (= header "ldoc-map 1")
+      (read-map lines)
+      (binding [*out* *err*] (println "ldoc-map: there is no .ldoc/tangle.map") {}))))
+#+end_src
+
+Like ~ldoc map~, it leaves positions alone if the file has changed since:
+
+#+name: script:trusted
+#+begin_src clojure
+(defn fingerprint [file]
+  (let [bytes (.digest (java.security.MessageDigest/getInstance "SHA-256") (fs/read-all-bytes file))]
+    (apply str (map #(format "%02x" %) bytes))))
+
+(def trusted
+  (memoize
+   (fn [path]
+     (let [file (fs/path root path)]
+       (or (and (fs/exists? file) (= (fingerprint file) (:digest (files path))))
+           (binding [*out* *err*]
+             (println (str "ldoc-map: " path " was changed after ldoc wrote it")))
+           false)))))
+#+end_src
+
+This is the same lookup as in [[f:find-origin]]:
+
+#+name: script:origin
+#+begin_src clojure
+(defn home-of [path]
+  (let [full (fs/normalize (fs/absolutize path))]
+    (when (and root (fs/starts-with? full root))
+      (str (fs/relativize root full)))))
+
+(defn origin [path line column]
+  (let [home (home-of path) {:keys [records]} (files home)
+        cell (when column
+               (last (filter #(and (:cell %) (= line (:first %)) (<= (:extent %) column)) records)))
+        run (first (filter #(and (not (:cell %)) (< -1 (- line (:first %)) (:extent %))) records))
+        {:keys [document shift] :as found} (or cell run)]
+    (when (and found (trusted home))
+      [(str (fs/relativize (fs/canonicalize ".") (fs/path root document)))
+       (str (if cell (:line cell) (+ (:line run) (- line (:first run))))
+            (when column (str ":" (max 1 (- column shift)))))])))
+#+end_src
+
+#+name: script:translate
+#+begin_src clojure
+(def anywhere #"([^\s:\"'`()\[\]{}<>,;|]+):(?:(\d+)(?::(\d+))?| (\d+):(\d+))")
+
+(defn translate-one [[whole path line column line-2 column-2]]
+  (let [[document place] (origin path (number (or line line-2)) (some-> (or column column-2) number))]
+    (cond (nil? document) whole
+          line (str document ":" place)
+          :else (str document ": " place))))
+
+(defn translate [text]
+  (if-let [[_ before line column between path] (re-matches #"([^:]*: )(\d+):(\d+)(.*\(in )([^()]*)\)" text)]
+    (if-let [[document place] (origin path (number line) (number column))]
+      (str before place between document ")")
+      text)
+    (str/replace text anywhere translate-one)))
+#+end_src
+
+#+name: script:main
+#+begin_src clojure
+(doseq [line (line-seq (java.io.BufferedReader. *in*))]
+  (println (translate line)))
+#+end_src
+
+The next test runs both, and compares them.
+
+#+name: tests/map_command_test.bb
+#+header: :tangle tests/map_command_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+<<map-test:helpers>>
+<<map-test:project>>
+<<t:map-messages>>
+<<t:map-paths>>
+<<t:map-changed>>
+<<t:map-long>>
+<<map-test:summary>>
+#+end_src
+
+#+name: map-test:helpers
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize "build/ldoc")))
+
+(def script (str (fs/absolutize "tools/ldoc-map.bb")))
+
+(def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+
+(def failures (atom 0))
+
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+
+(defn at [path] (str workspace "/" path))
+
+(defn write-file [path text]
+  (fs/create-dirs (fs/parent (at path)))
+  (spit (at path) text))
+
+(defn run [dir input & command]
+  (let [{:keys [out err]} (apply p/sh {:dir (at dir) :in input} "timeout" "20" command)]
+    [out (count (str/split-lines err))  (first (str/split-lines err))]))
+
+(defn both [what dir input want warnings]
+  (doseq [command [[program "map"] ["bb" script]]
+          :let [[out n err] (apply run dir input command)]]
+    (check (str what ", " (last command)) [want warnings] [out (if (= err "") 0 n)])))
+#+end_src
+
+#+name: map-test:project
+#+header: :noweb off
+#+begin_src clojure
+(write-file "p/ldoc.toml" "")
+(write-file "p/doc/a.ldoc" (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n"
+                                ".code c file=src/x.c\nint x;\n  <<greet>>\ncall(<<args>>, 3);\n.end code\n\n"
+                                ".code c name=greet\nif (y)\n  z();\n.end code\n\n"
+                                ".code c name=args\n1 + 2\n.end code\n\n"
+                                ".code c file=src/y.c\nint y;\n.end code\n"))
+
+(both "without a map" "p" "src/x.c:1:1: x\n" "src/x.c:1:1: x\n" 1)
+(p/sh {:dir (at "p")} program "tangle")
+#+end_src
+
+#+name: t:map-messages
+#+begin_src clojure
+(def messages
+  (str "src/x.c:3:5: error: no z\n"
+       "  --> src/x.c:4:8\n"
+       "src/x.c:1: and (src/x.c:4:1)\n"
+       "cinch: src/x.c: 4:13: expected\n"
+       "cinch: 3:5: bad (it) (in src/x.c)\n"
+       "cinch: 3:5: bad (in src/z.c)\n"
+       "src/z.c:1:1: src/x.c, 12:30:10\n"
+       "\n"
+       "src/x.c:99:1: \u00fcber"))
+
+(def translated
+  (str "doc/a.ldoc:12:3: error: no z\n"
+       "  --> doc/a.ldoc:16:3\n"
+       "doc/a.ldoc:5: and (doc/a.ldoc:7:1)\n"
+       "cinch: doc/a.ldoc: 7:16: expected\n"
+       "cinch: 12:3: bad (it) (in doc/a.ldoc)\n"
+       "cinch: 3:5: bad (in src/z.c)\n"
+       "src/z.c:1:1: src/x.c, 12:30:10\n"
+       "\n"
+       "src/x.c:99:1: \u00fcber"))
+
+(both "messages" "p" (str messages "\n") (str translated "\n") 0)
+(check "a last line without an end" translated (first (run "p" messages program "map")))
+(check "text that isn't UTF-8" [1 255 58 10]
+       (let [input (byte-array [1 255 58 10])]
+         (map #(bit-and % 255) (:out (p/sh {:dir (at "p") :in input :out :bytes} program "map")))))
+#+end_src
+
+#+name: t:map-paths
+#+begin_src clojure
+(both "from another directory" "p/src" "x.c:3:5: z\n./y.c:1:2: y\nsrc/x.c:3\n"
+      "../doc/a.ldoc:12:3: z\n../doc/a.ldoc:20:2: y\nsrc/x.c:3\n" 0)
+(both "a full path" "p" (str (fs/canonicalize (at "p/src/x.c")) ":3:5: z\n") "doc/a.ldoc:12:3: z\n" 0)
+#+end_src
+
+#+name: t:map-changed
+#+begin_src clojure
+(write-file "p/src/x.c" "int changed;\n")
+(both "a file that was changed" "p" "src/x.c:1: x\nsrc/x.c:1: x\nsrc/y.c:1: y\n"
+      "src/x.c:1: x\nsrc/x.c:1: x\ndoc/a.ldoc:20: y\n" 1)
+#+end_src
+
+#+name: t:map-long
+#+begin_src clojure
+(let [long-line (apply str (repeat 200000 "x"))
+      input (str long-line "\n" (apply str (repeat 5000 "src/y.c:1:1: y\n")))]
+  (check "a lot of input" (str/replace input "src/y.c:1:1" "doc/a.ldoc:20:1")
+         (first (run "p" input program "map"))))
+
+(both "outside of a project" "." "p/src/y.c:1: y\n" "p/src/y.c:1: y\n" 1)
+#+end_src
+
+#+name: map-test:summary
+#+begin_src clojure
+(fs/delete-tree workspace)
+(when (pos? @failures)
+  (println @failures "failed")
+  (System/exit 1))
+#+end_src
