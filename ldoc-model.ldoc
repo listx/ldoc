@@ -12,7 +12,6 @@ The model never looks at another document.
 That comes later, in <# ldoc-index The index #>.
 
 .code cinch name=module:model file=src/ldoc/model.cinch
-import data/bytes
 import data/hash-map
 import data/list
 import data/machine
@@ -96,7 +95,7 @@ data Source = { path: String, home: String }
 
 .code cinch name=data:Document
 data Document =
-  { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
+  { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
   , names: List Named, table: HashMap String Named, chunks: List Chunk
   , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
@@ -227,16 +226,14 @@ data Alias = { name: String, id: String, at: Span }
 
 .code cinch name=f:read-document
 #[diverges]
-read-document: Source -> Bytes -> Document
-read-document from bs =
-  let wrong = input-problems bs
-      fixed = case wrong of
-        Nil -> bs
-        _ -> repaired bs
+read-document: Source -> (String, List Diagnostic) -> Document
+read-document from input =
+  let (text, wrong) = input
+      fixed = if is-empty wrong then text else repaired text
       log = parse-document fixed
       other = any (\d -> not (d.code == "missing-id")) log.problems
       empty = Document
-        { path = from.path, home = from.home, original = bs, source = fixed
+        { path = from.path, home = from.home, original = text, source = fixed
         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
@@ -256,11 +253,11 @@ But other documents may link to this one, and those links are fine.
 So we still fill the tables, from a copy without the Windows line endings and the byte-order mark:
 
 .code cinch name=f:repaired
-repaired: Bytes -> Bytes
+repaired: String -> String
 repaired bs =
   let unix = unix-line-endings bs
-      n = bytes-len-i64 unix
-  in if starts-with unix 0 n (bytes-from-u8s [239, 187, 191]) then slice unix (span-of 3 n) else unix
+      n = text-length unix
+  in if starts-with unix 0 n "\u{feff}" then slice-string unix (span-of 3 n) else unix
 .end code
 
 The two fields `usable` and `broken` tell the later checks what they can expect.
@@ -303,7 +300,7 @@ The other fields collect the parts of something that isn't complete yet:
 
 .code cinch name=f:fill
 #[diverges]
-fill: Bytes -> List Event -> Draft -> Draft
+fill: String -> List Event -> Draft -> Draft
 fill bs es draft = case es of
   Nil -> draft
   Cons e rest -> case e of
@@ -333,7 +330,7 @@ add-part part draft = Draft { ..draft, parts = Cons part draft.parts }
 .end code
 
 .code cinch name=f:word-of
-word-of: Bytes -> Event -> String
+word-of: String -> Event -> String
 word-of bs e = case e of
   Text s -> slice-string bs s
   Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
@@ -404,10 +401,10 @@ But a footnote, a glossary term and a line label have names too, and using the f
 
 .code cinch name=f:open-node
 #[diverges]
-open-node: Bytes -> Node -> List Event -> Draft -> Draft
+open-node: String -> Node -> List Event -> Draft -> Draft
 open-node bs node rest draft = case node of
   Heading level pos ->
-    let eol = line-end bs pos (bytes-len-i64 bs) in
+    let eol = line-end bs pos (text-length bs) in
     fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
   TermName ->
     fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
@@ -560,14 +557,14 @@ data Given = { key: String, value: String, at: Span }
 
 .code cinch name=f:settings
 #[diverges]
-settings: Bytes -> List Event -> List Given -> (List Given, List Event)
+settings: String -> List Event -> List Given -> (List Given, List Event)
 settings bs es acc = case es of
   Cons (Setting s) rest -> settings bs rest (Cons (given-in bs s) acc)
   _ -> (reverse acc, es)
 .end code
 
 .code cinch name=f:given-in
-given-in: Bytes -> Span -> Given
+given-in: String -> Span -> Given
 given-in bs s = with (add = WrappingAddI64) in
   let key-end = skip-while is-name-byte bs s.start s.end
       has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
@@ -634,7 +631,7 @@ split-blanks cs word = case cs of
 .end code
 
 .code cinch name=f:metadata
-metadata: Bytes -> String -> Span -> Document -> Document
+metadata: String -> String -> Span -> Document -> Document
 metadata bs key value d = case key of
   "alias" ->
     let eol = value.end
@@ -650,7 +647,7 @@ metadata bs key value d = case key of
 .end code
 
 .code cinch name=f:digits
-digits: Bytes -> I64 -> I64 -> I64 -> I64
+digits: String -> I64 -> I64 -> I64 -> I64
 digits bs pos end n = with (add = WrappingAddI64) in
   if end <= pos || 1000000 < n then n
   else digits bs (pos + 1) end
@@ -751,6 +748,7 @@ Each document gets a title and an ID, and so the text of a test starts in line 3
 import data/list
 import data/string
 import ldoc/diagnostic
+import ldoc/input
 import ldoc/model
 import ldoc/text
 
@@ -782,7 +780,7 @@ id-c = "0abcdefghijklmnopqrstu"
 #[diverges]
 sample: String -> String -> String -> Document
 sample home id body = read-document (Source { path = home, home = home })
-  (string-to-bytes (string-concat-all ["= T\n.id ", id, "\n", body]))
+  (read-text (string-to-bytes (string-concat-all ["= T\n.id ", id, "\n", body])))
 .end code
 
 .code cinch name=f:codes

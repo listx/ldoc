@@ -22,11 +22,11 @@ data Body
 
 data Spec = { argument: Bool, settings: List String, body: Body }
 
-is-directive: Bytes -> I64 -> Bool
+is-directive: String -> I64 -> Bool
 is-directive bs pos = with (add = WrappingAddI64) in
   eq-u8 (byte-at bs pos) ascii-dot && is-lower (byte-at bs (pos + 1))
 
-directive-line: Bytes -> I64 -> I64 -> Line
+directive-line: String -> I64 -> I64 -> Line
 directive-line bs pos end = with (add = WrappingAddI64) in
   let name-end = skip-while is-name-byte bs (pos + 1) end
       stop = trimmed-end bs name-end end
@@ -34,7 +34,7 @@ directive-line bs pos end = with (add = WrappingAddI64) in
     (ws, ps) -> Line { name = span-of (pos + 1) name-end, words = ws, problems = ps }
 
 #[diverges]
-words: Bytes -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+words: String -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
 words bs pos end acc = with (add = WrappingAddI64) in
   if end <= pos then (reverse acc, Nil)
   else if not (eq-u8 (byte-at bs pos) ascii-space) then
@@ -57,7 +57,7 @@ is-bare: U8 -> Bool
 is-bare b = not (eq-u8 b ascii-space || eq-u8 b ascii-double-quote || eq-u8 b ascii-equals-sign)
 
 #[diverges]
-value: Bytes -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+value: String -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
 value bs start key pos end acc = with (add = WrappingAddI64) in
   if eq-u8 (byte-at bs pos) ascii-double-quote then case quoted-end bs (pos + 1) end of
     None -> (reverse acc,
@@ -75,7 +75,7 @@ value bs start key pos end acc = with (add = WrappingAddI64) in
           , quoted = False }) acc)
 
 #[diverges]
-quoted-end: Bytes -> I64 -> I64 -> Option I64
+quoted-end: String -> I64 -> I64 -> Option I64
 quoted-end bs pos end = with (add = WrappingAddI64) in
   if end <= pos then None
   else
@@ -87,7 +87,7 @@ quoted-end bs pos end = with (add = WrappingAddI64) in
           else None
     else quoted-end bs (pos + 1) end
 
-setting: Bytes -> String -> List Word -> Option Word
+setting: String -> String -> List Word -> Option Word
 setting bs name ws = case ws of
   Nil -> None
   Cons w rest -> case w.key of
@@ -97,17 +97,17 @@ setting bs name ws = case ws of
 is-switch: String -> Bool
 is-switch name = name == "collapsed" || name == "hidden" || name == "site"
 
-closer-name: Bytes -> Line -> Span
+closer-name: String -> Line -> Span
 closer-name bs l = case setting bs "end" l.words of
   Some w -> w.value
   None -> l.name
 
-closes: Bytes -> I64 -> I64 -> Span -> Bool
+closes: String -> I64 -> I64 -> Span -> Bool
 closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let n = name.end - name.start
       from = pos + 5
-  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end (string-to-bytes ".end ")
-    && from + n <= end && bytes-match-range bs from bs name.start n
+  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end ".end "
+    && from + n <= end && matches bs from bs name.start n
     && is-blank bs (from + n) end
 
 environment: Spec

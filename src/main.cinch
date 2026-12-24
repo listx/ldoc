@@ -112,7 +112,7 @@ unreadable path = do
   False
 
 #[diverges]
-show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+show-problems: (String -> [IO] Unit) -> Bool -> String -> String -> List Diagnostic -> [IO] Bool
 show-problems print json path bs ps = case ps of
   Nil -> True
   _ -> do
@@ -178,7 +178,7 @@ read-choices choices r = case choices of
   Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
   Cons c rest -> case read-file c.source.path of
     Ok bs ->
-      let d = read-document c.source bs in
+      let d = read-document c.source (read-text bs) in
       read-choices rest (Reading { ..r, documents = Cons d r.documents
           , chosen = if c.chosen then Cons d r.chosen else r.chosen })
     Err _ -> do
@@ -211,7 +211,7 @@ check json files = with-index files (\root index chosen -> do
   failed == 0)
 
 #[diverges]
-check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
+check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
     List Document -> Nat -> [IO] Nat
 check-each show root index graph plans ds failed = case ds of
   Nil -> failed
@@ -265,7 +265,7 @@ expand-project index = do
   if index.whole && failed == 0 then Some (expand-all plans index) else None
 
 #[diverges]
-show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
+show-errors: String -> String -> List Diagnostic -> [IO] Bool
 show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
 
 to-wanted: Tangled -> Wanted
@@ -356,11 +356,11 @@ map-chunks atlas pending = case ioRead 65536 of
     0
   Some more -> do
     let bs = bytes-concat [pending, more]
-    let end = after-last-line bs (bytes-len-i64 bs)
+    let end = after-last-line (text-of bs) (bytes-len-i64 bs)
     next <- map-lines atlas (slice bs (span-of 0 end))
     map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
 
-after-last-line: Bytes -> I64 -> I64
+after-last-line: String -> I64 -> I64
 after-last-line bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
   else after-last-line bs (wrapping-sub-i64 pos 1)
@@ -368,22 +368,22 @@ after-last-line bs pos =
 #[diverges]
 map-lines: Atlas -> Bytes -> [IO] Atlas
 map-lines atlas bs = do
-  (next, out) <- map-each atlas bs 0 Nil
+  (next, out) <- map-each atlas bs (text-of bs) 0 Nil
   _ <- ioWrite (bytes-concat (reverse out))
   next
 
 #[diverges]
-map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
-map-each atlas bs pos out =
-  let end = bytes-len-i64 bs in
+map-each: Atlas -> Bytes -> String -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
+map-each atlas bs text pos out =
+  let end = text-length text in
   if end <= pos then (atlas, out)
   else do
-    let eol = line-end bs pos end
+    let eol = line-end text pos end
     let line = slice bs (span-of pos eol)
     let after = if eol < end then wrapping-add-i64 eol 1 else end
-    (next, found) <- look-up-each atlas (mentions line) Nil
+    (next, found) <- look-up-each atlas (mentions (slice-string text (span-of pos eol))) Nil
     let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
-    map-each next bs after done
+    map-each next bs text after done
 
 #[diverges]
 look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
@@ -526,19 +526,20 @@ format-all check files = do
 format-one: Bool -> String -> [IO] Bool
 format-one check path = case read-input path of
   Err _ -> unreadable path
-  Ok raw ->
-    let bs = unix-line-endings raw in
-    case input-problems bs of
-      Cons p ps -> show-problems warn False path bs (Cons p ps)
+  Ok bs ->
+    let (raw, wrong) = read-text bs
+        text = unix-line-endings raw
+    in case if any (\d -> d.code == "invalid-utf-8") wrong then wrong else input-problems text of
+      Cons p ps -> show-problems warn False path text (Cons p ps)
       Nil ->
-        let log = parse-document bs
+        let log = parse-document text
             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
         in case fatal of
-          Cons p ps -> show-problems warn False path bs (Cons p ps)
+          Cons p ps -> show-problems warn False path text (Cons p ps)
           Nil -> do
             let events = reverse log.events
             ids <- fresh-ids (missing-ids events) Nil
-            store check path raw bs (format bs events ids)
+            store check path raw text (format text events ids)
 
 #[diverges]
 read-input: String -> [IO] Result FsError Bytes
@@ -552,23 +553,23 @@ read-all chunks = case ioRead 65536 of
   Some chunk -> read-all (Cons chunk chunks)
 
 #[diverges]
-store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+store: Bool -> String -> String -> String -> String -> [IO] Bool
 store check path raw old new =
   if new == raw then (if check then True else save path raw new)
   else if check then not-formatted path
   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
   else save path raw new
 
-save: String -> Bytes -> Bytes -> [IO] Bool
+save: String -> String -> String -> [IO] Bool
 save path raw new =
   if path == "-" then do
-    _ <- ioWrite new
+    _ <- say new
     True
   else if new == raw then True
-  else write-file path new
+  else write-file path (string-to-bytes new)
 
 #[diverges]
-outline-without-ids: Bytes -> String
+outline-without-ids: String -> String
 outline-without-ids bs =
   let log = parse bs
       other = filter (\d -> not (d.code == "missing-id")) log.problems
@@ -625,7 +626,7 @@ outlines files = case files of
       _ <- unreadable path
       1
     Ok bs -> do
-      _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
+      _ <- say (string-concat-all ["=== ", path, "\n", let text = text-of bs in outline text (parse text)])
       outlines rest
 
 #[diverges]

@@ -1,5 +1,6 @@
 = Sources and errors
 .id 6LCHuKuLCgz4N4p3fzawi5
+.alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 
 Every command of ldoc starts by reading files, and most runs of it end by telling someone what is wrong in them.
 This document covers what both need: how we point at a part of a file, how we report an error there, and which files we refuse to read at all.
@@ -16,8 +17,8 @@ import data/bytes
 import data/machine
 import ldoc/ascii
 
-export Span (..), span-of, span-length, natural, read-number, byte-at, slice, slice-string
-export starts-with, find-byte, find-text, skip-byte, skip-while
+export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+export starts-with, matches, find-byte, find-text, skip-byte, skip-while
 export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
@@ -25,10 +26,12 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:span-of>>
 <<f:span-length>>
 <<f:byte-at>>
+<<f:text-length>>
+<<f:slice-string>>
 <<f:slice>>
 <<f:cut>>
-<<f:slice-string>>
 <<f:starts-with>>
+<<f:matches>>
 <<f:find-byte>>
 <<f:find-text>>
 <<f:skip-byte>>
@@ -73,20 +76,44 @@ span-length s = wrapping-sub-i64 s.end s.start
 .end code
 
 A span doesn't say which file it belongs to.
-The caller always has the file's bytes at hand, and passes both.
+The caller always has the file's text at hand, and passes both.
 
-=== Reading bytes
+=== Reading text
 .id 2EchwDs3XHI3n8eNaBGkDz
 
+The text of a file is a `String`.
+Cinch promises that a string is valid UTF-8, and that nobody ever changes it.
+The second promise is why several tasks may read the same string at the same time.
+A task can't share a `Bytes`, because that is a buffer that anyone who holds it can write to.
+
+We don't look at the text character by character, though.
+Everything that has a meaning in ldoc is ASCII, so we can work with single bytes, which is faster.
+All positions are offsets in bytes, and a parameter named `bs` is a text that we read like this.
+
 .code cinch name=f:byte-at
-byte-at: Bytes -> I64 -> U8
-byte-at bs i = if 0 <= i && i < bytes-len-i64 bs then bytes-get-u8-at bs i else 0
+byte-at: String -> I64 -> U8
+byte-at bs i = string-get-u8-at bs i
 .end code
 
-Cinch only lets us read a byte after we've shown that the offset is inside of the buffer, and the `if` is what shows it.
-For any other offset, the answer is a NUL byte.
+If the offset is outside of the text, the answer is a NUL byte.
 This is a useful answer, because the <# 1amY4avNJws6k5vAyat9W7 input rules #> keep NUL bytes out of the files that we parse.
 So the parser can look one byte ahead at the end of a file, and what it finds there is never a character that it is looking for.
+
+.code cinch name=f:text-length
+text-length: String -> I64
+text-length bs = string-byte-length-i64 bs
+.end code
+
+.code cinch name=f:slice-string
+slice-string: String -> Span -> String
+slice-string bs s =
+  if text-length bs < s.end then ""
+  else string-slice-bytes bs (natural s.start) (natural s.end)
+.end code
+
+`slice-string` does copy.
+We only call it for the few things that need a string of their own, such as the name of a directive, or for output.
+The result is empty if the span cuts a character in half, or if it goes past the end of the text.
 
 .code cinch name=f:slice
 slice: Bytes -> Span -> Bytes
@@ -105,15 +132,8 @@ cut bs from n =
   else bytes-new 0
 .end code
 
-.code cinch name=f:slice-string
-slice-string: Bytes -> Span -> String
-slice-string bs s = from-option "" (string-from-bytes (slice bs s))
-.end code
-
-These two do copy.
-We only call them for the few things that need a string, such as the name of a directive, or for output.
-`slice-string` gives an empty string if the span isn't valid UTF-8.
-That can only happen if the span cuts a character in half, or if the file isn't valid in the first place.
+`slice` does the same for a `Bytes`.
+We need it for text that isn't ours, and that may not be valid UTF-8, such as the <# ldoc-map output of a compiler #>.
 
 === Searching
 .id 6YPRCjk2yS7u67X4YuANUn
@@ -122,16 +142,27 @@ All of these functions look at the bytes from `pos` up to `end`, and nothing aft
 This is what keeps an inline element from closing on the next line.
 
 .code cinch name=f:starts-with
-starts-with: Bytes -> I64 -> I64 -> Bytes -> Bool
+starts-with: String -> I64 -> I64 -> String -> Bool
 starts-with bs pos end prefix =
-  let n = bytes-len-i64 prefix in
-  le-i64 n (wrapping-sub-i64 end pos) && bytes-match-range bs pos prefix 0 n
+  let n = text-length prefix in
+  le-i64 n (wrapping-sub-i64 end pos) && matches bs pos prefix 0 n
 .end code
 
+.code cinch name=f:matches
+matches: String -> I64 -> String -> I64 -> I64 -> Bool
+matches a i b j n =
+  if n <= 0 then True
+  else eq-u8 (byte-at a i) (byte-at b j)
+    && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+.end code
+
+`matches` compares `n` bytes of two texts.
+It does so one by one, because the texts that we look for are only a few bytes long.
+
 .code cinch name=f:find-byte
-find-byte: Bytes -> I64 -> I64 -> U8 -> Option I64
+find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
-  let at = bytes-find-byte-from bs pos end b in
+  let at = string-find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
 .end code
 
@@ -140,7 +171,7 @@ An `Option` is harder to misuse.
 
 .code cinch name=f:find-text
 #[diverges]
-find-text: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-text: String -> I64 -> I64 -> String -> Option I64
 find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
   None -> None
   Some at ->
@@ -149,12 +180,12 @@ find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
 .end code
 
 .code cinch name=f:skip-byte
-skip-byte: Bytes -> I64 -> I64 -> U8 -> I64
+skip-byte: String -> I64 -> I64 -> U8 -> I64
 skip-byte bs pos end b = skip-while (\x -> eq-u8 x b) bs pos end
 .end code
 
 .code cinch name=f:skip-while
-skip-while: (U8 -> Bool) -> Bytes -> I64 -> I64 -> I64
+skip-while: (U8 -> Bool) -> String -> I64 -> I64 -> I64
 skip-while p bs pos end =
   if pos < end && p (byte-at bs pos) then skip-while p bs (wrapping-add-i64 pos 1) end
   else pos
@@ -163,7 +194,7 @@ skip-while p bs pos end =
 Both return the offset of the first byte that doesn't match, or `end`.
 
 .code cinch name=f:line-end
-line-end: Bytes -> I64 -> I64 -> I64
+line-end: String -> I64 -> I64 -> I64
 line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
 .end code
 
@@ -172,26 +203,26 @@ The last line of a file may lack a newline, and then it ends where the file does
 
 .code cinch name=f:trimmed-end
 #[diverges]
-trimmed-end: Bytes -> I64 -> I64 -> I64
+trimmed-end: String -> I64 -> I64 -> I64
 trimmed-end bs pos end = with (sub = WrappingSubI64) in
   if pos < end && is-blank-byte (byte-at bs (end - 1)) then trimmed-end bs pos (end - 1) else end
 .end code
 
 .code cinch name=f:is-blank
-is-blank: Bytes -> I64 -> I64 -> Bool
+is-blank: String -> I64 -> I64 -> Bool
 is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
 .end code
 
 A line that holds only spaces and tabs is as blank as an empty one.
 
 .code cinch name=f:line-of
-line-of: Bytes -> I64 -> I64
+line-of: String -> I64 -> I64
 line-of bs at = count-lines bs 0 at 1
 .end code
 
 .code cinch name=f:count-lines
 #[diverges]
-count-lines: Bytes -> I64 -> I64 -> I64 -> I64
+count-lines: String -> I64 -> I64 -> I64 -> I64
 count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
   None -> n
   Some at -> count-lines bs (at + 1) end (n + 1)
@@ -202,7 +233,7 @@ It counts from the top of the file every time, so it is only for the rare case.
 That is a message that names a second place, such as "already the name of a chunk in line 12".
 
 .code cinch name=f:characters
-characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
   else characters bs (wrapping-add-i64 pos 1) end
@@ -353,15 +384,14 @@ If one is, it becomes 0.
 .code cinch name=f:read-number
 read-number: String -> Option I64
 read-number text =
-  let bs = string-to-bytes text
-      n = bytes-len-i64 bs
-      value = add-digits bs 0 n 0
-  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit bs 0 n) n && 0 <= value then Some value
+  let n = text-length text
+      value = add-digits text 0 n 0
+  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit text 0 n) n && 0 <= value then Some value
     else None
 .end code
 
 .code cinch name=f:add-digits
-add-digits: Bytes -> I64 -> I64 -> I64 -> I64
+add-digits: String -> I64 -> I64 -> I64 -> I64
 add-digits bs pos end n =
   if end <= pos then n
   else
@@ -377,7 +407,6 @@ Then it turns out negative, and we reject it.
 .id 4h8jVSCofON2dibUcgh23G
 
 .code cinch name=module:text_test file=tests/text_test.cinch
-import data/bytes
 import data/list
 import data/machine
 import data/option
@@ -401,8 +430,8 @@ main = run-checks (concat [t-slices, t-numbers, t-searches, t-classes])
 .end code
 
 .code cinch name=ti:line refs=off
-ti-line: Bytes
-ti-line = string-to-bytes "a <b> <<c>>"
+ti-line: String
+ti-line = "a <b> <<c>>"
 .end code
 
 .code cinch name=t:slices
@@ -433,8 +462,8 @@ t-searches: List Check
 t-searches =
   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
-  , expect "a text" (place (find-text ti-line 0 11 (string-to-bytes "<<"))) "6"
-  , expect "a text cut off by the range" (place (find-text ti-line 0 7 (string-to-bytes "<<")))
+  , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
+  , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
       "none"
   , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
   ]
@@ -457,7 +486,7 @@ t-classes =
   , expect-that "a capital letter doesn't" (not (is-name-byte 65))
   , expect-that "a dot is punctuation" (is-punctuation 46)
   , expect-that "a space isn't" (not (is-punctuation 32))
-  , expect-that "a line of blanks" (is-blank (string-to-bytes " \t ") 0 3)
+  , expect-that "a line of blanks" (is-blank " \t " 0 3)
   ]
 .end code
 
@@ -529,7 +558,6 @@ We don't, because most files have no errors, and then the table would be made fo
 Instead we count lines when we print.
 
 .code cinch name=module:report file=src/ldoc/report.cinch
-import data/bytes
 import data/list
 import data/machine
 import data/string
@@ -564,7 +592,7 @@ The lines are counted from 1.
 
 .code cinch name=f:place-of
 #[diverges]
-place-of: Bytes -> I64 -> Place -> Place
+place-of: String -> I64 -> Place -> Place
 place-of bs at from = case find-byte bs from.start at ascii-newline of
   None -> from
   Some eol -> place-of bs at
@@ -577,13 +605,13 @@ So we sort the messages first, and count on from the line of the message before.
 
 .code cinch name=f:each-place
 #[diverges]
-each-place: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> List String
+each-place: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> List String
 each-place f bs ds = placed f bs (sort-by by-place ds) (Place { line = 1, start = 0 }) Nil
 .end code
 
 .code cinch name=f:placed
 #[diverges]
-placed: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> Place -> List String ->
+placed: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> Place -> List String ->
     List String
 placed f bs ds from acc = case ds of
   Nil -> reverse acc
@@ -612,12 +640,12 @@ We go by the code then, so that the output never depends on the order in which t
 
 .code cinch name=f:terminal-report
 #[diverges]
-terminal-report: String -> Bytes -> List Diagnostic -> String
+terminal-report: String -> String -> List Diagnostic -> String
 terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
 .end code
 
 .code cinch name=f:show-terminal
-show-terminal: String -> Bytes -> Diagnostic -> Place -> String
+show-terminal: String -> String -> Diagnostic -> Place -> String
 show-terminal path bs d place =
   let shown = excerpt bs place.start d.span.start
       eol = shown.end
@@ -657,9 +685,9 @@ The spaces that push the carets to the right place must be as wide as the text a
 A tab has no fixed width, so we keep the tabs as they are.
 
 .code cinch name=f:excerpt
-excerpt: Bytes -> I64 -> I64 -> Span
+excerpt: String -> I64 -> I64 -> Span
 excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let eol = line-end bs line (bytes-len-i64 bs)
+  let eol = line-end bs line (text-length bs)
       start = if line + 100 < at then skip-while is-continuation bs (at - 60) at else line
       end = if start + 160 < eol then skip-while is-continuation bs (start + 160) eol else eol
   in span-of start end
@@ -674,13 +702,13 @@ We move both ends to the next full character.
 
 .code cinch name=f:json-report
 #[diverges]
-json-report: String -> Bytes -> List Diagnostic -> String
+json-report: String -> String -> List Diagnostic -> String
 json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
 .end code
 
 .code cinch name=f:show-json
 #[diverges]
-show-json: String -> Bytes -> Diagnostic -> Place -> String
+show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
   let last = place-of bs d.span.end place
       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
@@ -729,8 +757,8 @@ main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
 .end code
 
 .code cinch name=ti:file
-ti-file: Bytes
-ti-file = string-to-bytes "first line\nna\u{ef}ve <#b text\n"
+ti-file: String
+ti-file = "first line\nna\u{ef}ve <#b text\n"
 .end code
 
 The second line has a letter that takes two bytes.
@@ -783,7 +811,7 @@ late = problem "late" 18 20 "x"
 .code cinch name=t:long-line
 t-long-line: Check
 t-long-line = expect-that "the source of a long line is cut"
-  (string-length (terminal-report "a" (string-to-bytes (string-repeat 5000 "word "))
+  (string-length (terminal-report "a" (string-repeat 5000 "word ")
     [problem "x" 20000 20004 "x"]) < 500)
 .end code
 
@@ -792,7 +820,6 @@ t-long-line = expect-that "the source of a long line is cut"
 
 The design lists the <# 1amY4avNJws6k5vAyat9W7 input rules #>.
 The ones about the bytes of a file are checked here, before the parser sees them.
-If a file breaks one of these, we don't parse it at all, because the parser relies on them.
 
 .code cinch name=module:input file=src/ldoc/input.cinch
 import data/bytes
@@ -804,29 +831,45 @@ import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
 
-export input-problems, unix-line-endings
+export read-text, text-of, input-problems, unix-line-endings
 
+<<f:read-text>>
+<<f:text-of>>
 <<f:input-problems>>
 <<f:byte-order-mark>>
 <<f:forbidden>>
-<<f:first-invalid>>
-<<f:invalid-from>>
 <<f:unix-line-endings>>
 <<f:without-returns>>
-<<f:crlf>>
 .end code
 
+.code cinch name=f:read-text
+read-text: Bytes -> (String, List Diagnostic)
+read-text bs = case string-from-bytes bs of
+  Some text -> (text, input-problems text)
+  None ->
+    let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+    (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
+.end code
+
+.code cinch name=f:text-of
+text-of: Bytes -> String
+text-of bs = case string-from-bytes bs of
+  Some text -> text
+  None -> from-option "" (string-from-bytes (utf8-repair-each bs (string-to-bytes "?")))
+.end code
+
+Even if a file isn't valid UTF-8, we still want a text, so that the message can show the line that is wrong.
+So `text-of` puts a question mark in place of every bad byte.
+All other bytes stay where they are, so an offset in the text is also an offset in the file.
+
 .code cinch name=f:input-problems
-input-problems: Bytes -> List Diagnostic
-input-problems bs =
-  if starts-with bs 0 (bytes-len-i64 bs) byte-order-mark then
+input-problems: String -> List Diagnostic
+input-problems text =
+  if starts-with text 0 (text-length text) byte-order-mark then
     [problem "byte-order-mark" 0 3 "the file starts with a byte-order mark, which must be removed"]
-  else if not (utf8-valid bs) then
-    let at = first-invalid bs 0 (bytes-len-i64 bs) in
-    [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"]
   else concat
-    [ forbidden bs 0 "nul-byte" "the file holds a NUL byte"
-    , forbidden bs ascii-carriage-return "carriage-return"
+    [ forbidden text 0 "nul-byte" "the file holds a NUL byte"
+    , forbidden text ascii-carriage-return "carriage-return"
         "the file has Windows line endings (run \"ldoc fmt\" to convert them)"
     ]
 .end code
@@ -835,44 +878,16 @@ There is at most one message for each kind of problem.
 A file with Windows line endings has one on every line, and thousands of equal messages help nobody.
 
 .code cinch name=f:byte-order-mark
-byte-order-mark: Bytes
-byte-order-mark = bytes-from-u8s [239, 187, 191]
+byte-order-mark: String
+byte-order-mark = "\u{feff}"
 .end code
 
 .code cinch name=f:forbidden
-forbidden: Bytes -> U8 -> String -> String -> List Diagnostic
-forbidden bs b code message = case find-byte bs 0 (bytes-len-i64 bs) b of
+forbidden: String -> U8 -> String -> String -> List Diagnostic
+forbidden bs b code message = case find-byte bs 0 (text-length bs) b of
   None -> Nil
   Some at -> [problem code at (wrapping-add-i64 at 1) message]
 .end code
-
-.code cinch name=f:first-invalid
-#[diverges]
-first-invalid: Bytes -> I64 -> I64 -> I64
-first-invalid bs pos end =
-  let eol = line-end bs pos end in
-  if end <= pos then 0
-  else if utf8-valid (slice bs (span-of pos eol)) then first-invalid bs (wrapping-add-i64 eol 1) end
-  else invalid-from bs pos eol (wrapping-add-i64 pos 1)
-.end code
-
-`utf8-valid` is fast, but it only says yes or no.
-To say where the problem is, we go through the file line by line until we find a line that isn't valid.
-This is slow, but it only happens for a broken file.
-
-.code cinch name=f:invalid-from
-#[diverges]
-invalid-from: Bytes -> I64 -> I64 -> I64 -> I64
-invalid-from bs pos eol to =
-  if eol < to then pos
-  else if utf8-valid (slice bs (span-of pos to)) then invalid-from bs to eol (wrapping-add-i64 to 1)
-  else if wrapping-add-i64 pos 3 < to then pos
-  else invalid-from bs pos eol (wrapping-add-i64 to 1)
-.end code
-
-Within that line we go character by character.
-A character takes up to four bytes.
-If none of the first four prefixes that start at `pos` is valid, the byte at `pos` is the bad one.
 
 === Converting line endings
 .id 4GXuIcPNoNOlss5eBgm1WW
@@ -881,24 +896,19 @@ The message for Windows line endings promises that the formatter fixes them.
 This is the function that does it.
 
 .code cinch name=f:unix-line-endings
-unix-line-endings: Bytes -> Bytes
-unix-line-endings bs = case find-byte bs 0 (bytes-len-i64 bs) ascii-carriage-return of
+unix-line-endings: String -> String
+unix-line-endings bs = case find-byte bs 0 (text-length bs) ascii-carriage-return of
   None -> bs
-  Some _ -> builder-bytes (without-returns bs 0 (bytes-len-i64 bs) builder-new)
+  Some _ -> builder-run (without-returns bs 0 (text-length bs) builder-new)
 .end code
 
 .code cinch name=f:without-returns
 #[diverges]
-without-returns: Bytes -> I64 -> I64 -> Builder -> Builder
-without-returns bs pos end acc = case find-text bs pos end crlf of
-  None -> builder-add-bytes (slice bs (span-of pos end)) acc
+without-returns: String -> I64 -> I64 -> Builder -> Builder
+without-returns bs pos end acc = case find-text bs pos end "\r\n" of
+  None -> builder-add-string (slice-string bs (span-of pos end)) acc
   Some at -> without-returns bs (wrapping-add-i64 at 1) end
-      (builder-add-bytes (slice bs (span-of pos at)) acc)
-.end code
-
-.code cinch name=f:crlf
-crlf: Bytes
-crlf = bytes-from-u8s [13, 10]
+      (builder-add-string (slice-string bs (span-of pos at)) acc)
 .end code
 
 We only drop a carriage return that stands in front of a newline.
@@ -929,9 +939,9 @@ main = run-checks (concat [t-input-rules, [t-conversion]])
 
 .code cinch name=f:found
 found: Bytes -> String
-found bs = string-join
-  (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) (input-problems bs))
-      ", "
+found bs = case read-text bs of
+  (_, wrong) -> string-join
+    (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) wrong) ", "
 .end code
 
 .code cinch name=t:input-rules
@@ -943,12 +953,13 @@ t-input-rules =
   , expect "a character cut short" (found (bytes-from-u8s [97, 195])) "invalid-utf-8 1"
   , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
       "nul-byte 3, carriage-return 1"
+  , expect "the text around a bad byte" (text-of (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "a\nb?c\n"
   ]
 .end code
 
 .code cinch name=t:conversion
 t-conversion: Check
 t-conversion = expect "Windows line endings are converted"
-  (from-option "" (string-from-bytes (unix-line-endings (string-to-bytes "a\r\nb\r\n\r\nc"))))
+  (unix-line-endings "a\r\nb\r\n\r\nc")
   "a\nb\n\nc"
 .end code

@@ -286,7 +286,7 @@ with-caption tag label st = case st.caption of
   None -> if label == "" then st
     else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
 
-plain-text: Bytes -> List Event -> String
+plain-text: String -> List Event -> String
 plain-text bs es = string-concat-all (concat-map (\e -> case e of
   Text s -> [slice-string bs s]
   Escaped at -> [slice-string bs (span-of at (wrapping-add-i64 at 1))]
@@ -379,7 +379,7 @@ code-lines c es calls st =
     Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
     Cons _ rest -> code-lines c rest calls st
 
-code-body: Bytes -> List Event -> Builder -> Builder
+code-body: String -> List Event -> Builder -> Builder
 code-body bs es b = foldl (\acc e -> case e of
   Raw s -> source bs s acc
   _ -> acc) b es
@@ -414,7 +414,7 @@ use c given inside st = case argument-in given of
       in all-of inner p.events st
 
 #[diverges]
-arguments: Bytes -> List Event -> List (String, List Event) -> List (String, List Event)
+arguments: String -> List Event -> List (String, List Event) -> List (String, List Event)
 arguments bs es acc = case es of
   Nil -> acc
   Cons (Open (Argument s)) rest -> case enclosed rest 0 Nil of
@@ -487,26 +487,26 @@ cells-of es acc = case es of
     (inside, after) -> cells-of after (Cons inside acc)
   Cons _ rest -> cells-of rest acc
 
-is-marking: Bytes -> Option (List (List Event)) -> Bool
+is-marking: String -> Option (List (List Event)) -> Bool
 is-marking bs row = case row of
   Some (Cons cell _) -> plain-text bs cell == "/"
   _ -> False
 
-is-alignment: Bytes -> Option (List (List Event)) -> Bool
+is-alignment: String -> Option (List (List Event)) -> Bool
 is-alignment bs row = case row of
   Some cells ->
     let texts = map (plain-text bs) cells in
     all (\t -> elem t ["", "<l>", "<c>", "<r>"]) texts && any (\t -> not (t == "")) texts
   None -> False
 
-marks-of: Bytes -> List (Option (List (List Event))) -> Bool -> List Bool
+marks-of: String -> List (Option (List (List Event))) -> Bool -> List Bool
 marks-of bs rows special = case find (is-marking bs) rows of
   Some (Some cells) -> map (\cell -> string-has-prefix "<" (plain-text bs cell))
     (if special then drop 1 cells else cells)
   _ -> Nil
 
 #[diverges]
-columns: Bytes -> List (List Event) -> List Bool -> List (List (List Event)) -> List Unit -> List Column
+columns: String -> List (List Event) -> List Bool -> List (List (List Event)) -> List Unit -> List Column
 columns bs alignment marks body width = case width of
   Nil -> Nil
   Cons _ more ->
@@ -524,10 +524,10 @@ column-class: Column -> String
 column-class col =
   if col.starts then (if col.align == "" then "group" else string-concat col.align " group") else col.align
 
-is-numeric: Bytes -> List (List Event) -> Bool
+is-numeric: String -> List (List Event) -> Bool
 is-numeric bs cells =
   let texts = filter (\t -> not (t == "")) (map (plain-text bs) cells)
-      number = \t -> let b = string-to-bytes t in is-digit (byte-at b (skip-while is-sign b 0 (bytes-len-i64 b)))
+      number = \t -> is-digit (byte-at t (skip-while is-sign t 0 (text-length t)))
       count = \xs -> foldl (\n _ -> wrapping-add-i64 n 1) 0 xs
   in count texts < wrapping-mul-i64 2 (count (filter number texts))
 

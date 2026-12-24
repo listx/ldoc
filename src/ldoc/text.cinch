@@ -2,8 +2,8 @@ import data/bytes
 import data/machine
 import ldoc/ascii
 
-export Span (..), span-of, span-length, natural, read-number, byte-at, slice, slice-string
-export starts-with, find-byte, find-text, skip-byte, skip-while
+export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+export starts-with, matches, find-byte, find-text, skip-byte, skip-while
 export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
@@ -15,8 +15,16 @@ span-of start end = Span { start = start, end = end }
 span-length: Span -> I64
 span-length s = wrapping-sub-i64 s.end s.start
 
-byte-at: Bytes -> I64 -> U8
-byte-at bs i = if 0 <= i && i < bytes-len-i64 bs then bytes-get-u8-at bs i else 0
+byte-at: String -> I64 -> U8
+byte-at bs i = string-get-u8-at bs i
+
+text-length: String -> I64
+text-length bs = string-byte-length-i64 bs
+
+slice-string: String -> Span -> String
+slice-string bs s =
+  if text-length bs < s.end then ""
+  else string-slice-bytes bs (natural s.start) (natural s.end)
 
 slice: Bytes -> Span -> Bytes
 slice bs s = case (checked-nat-from-i64 s.start, checked-nat-from-i64 (span-length s)) of
@@ -31,45 +39,48 @@ cut bs from n =
     in out
   else bytes-new 0
 
-slice-string: Bytes -> Span -> String
-slice-string bs s = from-option "" (string-from-bytes (slice bs s))
-
-starts-with: Bytes -> I64 -> I64 -> Bytes -> Bool
+starts-with: String -> I64 -> I64 -> String -> Bool
 starts-with bs pos end prefix =
-  let n = bytes-len-i64 prefix in
-  le-i64 n (wrapping-sub-i64 end pos) && bytes-match-range bs pos prefix 0 n
+  let n = text-length prefix in
+  le-i64 n (wrapping-sub-i64 end pos) && matches bs pos prefix 0 n
 
-find-byte: Bytes -> I64 -> I64 -> U8 -> Option I64
+matches: String -> I64 -> String -> I64 -> I64 -> Bool
+matches a i b j n =
+  if n <= 0 then True
+  else eq-u8 (byte-at a i) (byte-at b j)
+    && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+
+find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
-  let at = bytes-find-byte-from bs pos end b in
+  let at = string-find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
 
 #[diverges]
-find-text: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-text: String -> I64 -> I64 -> String -> Option I64
 find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
   None -> None
   Some at ->
     if starts-with bs at end needle then Some at
     else find-text bs (wrapping-add-i64 at 1) end needle
 
-skip-byte: Bytes -> I64 -> I64 -> U8 -> I64
+skip-byte: String -> I64 -> I64 -> U8 -> I64
 skip-byte bs pos end b = skip-while (\x -> eq-u8 x b) bs pos end
 
-skip-while: (U8 -> Bool) -> Bytes -> I64 -> I64 -> I64
+skip-while: (U8 -> Bool) -> String -> I64 -> I64 -> I64
 skip-while p bs pos end =
   if pos < end && p (byte-at bs pos) then skip-while p bs (wrapping-add-i64 pos 1) end
   else pos
 
-line-of: Bytes -> I64 -> I64
+line-of: String -> I64 -> I64
 line-of bs at = count-lines bs 0 at 1
 
 #[diverges]
-count-lines: Bytes -> I64 -> I64 -> I64 -> I64
+count-lines: String -> I64 -> I64 -> I64 -> I64
 count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
   None -> n
   Some at -> count-lines bs (at + 1) end (n + 1)
 
-characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
   else characters bs (wrapping-add-i64 pos 1) end
@@ -78,11 +89,11 @@ characters bs pos end n =
 is-continuation: U8 -> Bool
 is-continuation b = 128 <= b && b < 192
 
-line-end: Bytes -> I64 -> I64 -> I64
+line-end: String -> I64 -> I64 -> I64
 line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
 
 #[diverges]
-trimmed-end: Bytes -> I64 -> I64 -> I64
+trimmed-end: String -> I64 -> I64 -> I64
 trimmed-end bs pos end = with (sub = WrappingSubI64) in
   if pos < end && is-blank-byte (byte-at bs (end - 1)) then trimmed-end bs pos (end - 1) else end
 
@@ -107,7 +118,7 @@ is-base62 b = is-lower b || is-digit b || is-upper b
 is-punctuation: U8 -> Bool
 is-punctuation b = 33 <= b && b <= 126 && not (is-base62 b)
 
-is-blank: Bytes -> I64 -> I64 -> Bool
+is-blank: String -> I64 -> I64 -> Bool
 is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
 
 natural: I64 -> Nat
@@ -115,13 +126,12 @@ natural n = if 0 <= n then nat-from-i64 n else 0
 
 read-number: String -> Option I64
 read-number text =
-  let bs = string-to-bytes text
-      n = bytes-len-i64 bs
-      value = add-digits bs 0 n 0
-  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit bs 0 n) n && 0 <= value then Some value
+  let n = text-length text
+      value = add-digits text 0 n 0
+  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit text 0 n) n && 0 <= value then Some value
     else None
 
-add-digits: Bytes -> I64 -> I64 -> I64 -> I64
+add-digits: String -> I64 -> I64 -> I64 -> I64
 add-digits bs pos end n =
   if end <= pos then n
   else

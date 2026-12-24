@@ -1,5 +1,4 @@
 import data/bytes
-import data/bytes/build (bytes-concat)
 import data/hash-map
 import data/list
 import data/machine
@@ -12,6 +11,7 @@ import ldoc/index
 import ldoc/model
 import ldoc/target
 import ldoc/text
+import text/builder
 
 export Plans (..), make-plans, size-problems
 export Use (..), Piece (..), FileLine (..), Tangled (..), expand-all, file-bytes
@@ -123,8 +123,8 @@ comment-in d s =
   let end = trimmed-end d.source s.start s.end in
   find-map (\c -> case c of
     (opener, closer) ->
-      let at = wrapping-sub-i64 end (bytes-len-i64 (string-to-bytes opener)) in
-      if s.start <= at && starts-with d.source at end (string-to-bytes opener)
+      let at = wrapping-sub-i64 end (text-length opener) in
+      if s.start <= at && starts-with d.source at end opener
           && (at == s.start || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
         then Some (at, closer) else None) comments
 
@@ -309,7 +309,6 @@ trimmed pieces = case pieces of
     else Cons (Piece { ..p, at = span-of p.at.start end }) rest
 
 file-bytes: List FileLine -> Bytes
-file-bytes rows =
-  let newline = bytes-from-u8s [ascii-newline] in
-  bytes-concat (concat-map (\r ->
-    append-list (map (\p -> slice p.use.document.source p.at) r.pieces) [newline]) rows)
+file-bytes rows = builder-bytes (foldl (\b r ->
+  builder-add-string "\n" (foldl (\acc p ->
+    builder-add-string (slice-string p.use.document.source p.at) acc) b r.pieces)) builder-new rows)

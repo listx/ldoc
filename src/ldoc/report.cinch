@@ -1,4 +1,3 @@
-import data/bytes
 import data/list
 import data/machine
 import data/string
@@ -23,18 +22,18 @@ by-place a b =
 data Place = { line: I64, start: I64 }
 
 #[diverges]
-place-of: Bytes -> I64 -> Place -> Place
+place-of: String -> I64 -> Place -> Place
 place-of bs at from = case find-byte bs from.start at ascii-newline of
   None -> from
   Some eol -> place-of bs at
       (Place { line = wrapping-add-i64 from.line 1, start = wrapping-add-i64 eol 1 })
 
 #[diverges]
-each-place: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> List String
+each-place: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> List String
 each-place f bs ds = placed f bs (sort-by by-place ds) (Place { line = 1, start = 0 }) Nil
 
 #[diverges]
-placed: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> Place -> List String ->
+placed: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> Place -> List String ->
     List String
 placed f bs ds from acc = case ds of
   Nil -> reverse acc
@@ -43,10 +42,10 @@ placed f bs ds from acc = case ds of
     placed f bs rest place (Cons (f d place) acc)
 
 #[diverges]
-terminal-report: String -> Bytes -> List Diagnostic -> String
+terminal-report: String -> String -> List Diagnostic -> String
 terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
 
-show-terminal: String -> Bytes -> Diagnostic -> Place -> String
+show-terminal: String -> String -> Diagnostic -> Place -> String
 show-terminal path bs d place =
   let shown = excerpt bs place.start d.span.start
       eol = shown.end
@@ -65,9 +64,9 @@ show-terminal path bs d place =
     , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
     ]
 
-excerpt: Bytes -> I64 -> I64 -> Span
+excerpt: String -> I64 -> I64 -> Span
 excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let eol = line-end bs line (bytes-len-i64 bs)
+  let eol = line-end bs line (text-length bs)
       start = if line + 100 < at then skip-while is-continuation bs (at - 60) at else line
       end = if start + 160 < eol then skip-while is-continuation bs (start + 160) eol else eol
   in span-of start end
@@ -79,11 +78,11 @@ padding: String -> String
 padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
 
 #[diverges]
-json-report: String -> Bytes -> List Diagnostic -> String
+json-report: String -> String -> List Diagnostic -> String
 json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
 
 #[diverges]
-show-json: String -> Bytes -> Diagnostic -> Place -> String
+show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
   let last = place-of bs d.span.end place
       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
