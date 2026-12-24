@@ -437,16 +437,31 @@ position, and the line of source that it is about.
 import data/machine
 import ldoc/text
 
-export Diagnostic (..), problem
+export Severity (..), Diagnostic (..), problem, warning, is-error, severity-name
 
+<<data:Severity>>
 <<data:Diagnostic>>
 <<f:problem>>
+<<f:warning>>
+<<f:is-error>>
+<<f:severity-name>>
 #+end_src
 
 #+name: data:Diagnostic
 #+begin_src haskell
-data Diagnostic = { code: String, span: Span, message: String }
+data Diagnostic = { severity: Severity, code: String, span: Span, message: String }
 #+end_src
+
+#+name: data:Severity
+#+begin_src haskell
+data Severity
+  | Error
+  | Warning
+#+end_src
+
+An /error/ is a mistake, and ldoc can't build the document until it's fixed. A /warning/ is about
+something that may be fine, such as a chunk that nothing uses. It is printed like an error, but
+~ldoc check~ doesn't fail because of it.
 
 The ~code~ is a short name in kebab case, such as ~unclosed-element~. It stays the
 same when we find better words for the ~message~, so that a script can look for
@@ -456,7 +471,27 @@ it, and so can a person with a search engine.
 #+begin_src haskell
 problem: String -> I64 -> I64 -> String -> Diagnostic
 problem code start end message =
-  Diagnostic { code = code, span = span-of start end, message = message }
+  Diagnostic { severity = Error, code = code, span = span-of start end, message = message }
+#+end_src
+
+#+name: f:warning
+#+begin_src haskell
+warning: String -> I64 -> I64 -> String -> Diagnostic
+warning code start end message = Diagnostic { ..problem code start end message, severity = Warning }
+#+end_src
+
+#+name: f:is-error
+#+begin_src haskell
+is-error: Diagnostic -> Bool
+is-error d = case d.severity of
+  Error -> True
+  Warning -> False
+#+end_src
+
+#+name: f:severity-name
+#+begin_src haskell
+severity-name: Diagnostic -> String
+severity-name d = if is-error d then "error" else "warning"
 #+end_src
 
 ** Finding the line
@@ -601,7 +636,8 @@ show-terminal path bs d place =
       source = slice-string bs shown
       before = padding (slice-string bs (span-of shown.start d.span.start))
   in string-concat-all
-    [ path, ":", number, ":", string-from-i64 column, ": error[", d.code, "]: ", d.message, "\n"
+    [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
+    , d.message, "\n"
     , margin, " |\n"
     , number, " | ", source, "\n"
     , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
@@ -665,6 +701,7 @@ show-json path bs d place =
       number = \key n rest -> JObj key (JNum n) rest
   in string-concat (print-json
     (JObj "path" (JStr path)
+    (JObj "severity" (JStr (severity-name d))
     (JObj "code" (JStr d.code)
     (JObj "message" (JStr d.message)
     (number "line" (int-from-i64 place.line)
@@ -672,7 +709,7 @@ show-json path bs d place =
     (number "end_line" (int-from-i64 last.line)
     (number "end_column" (column last d.span.end)
     (number "start" (int-from-i64 d.span.start)
-    (number "end" (int-from-i64 d.span.end) JObjEnd)))))))))) "\n"
+    (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
 #+end_src
 
 For tools, there is one JSON object on each line. Tools want the end of the error
@@ -696,6 +733,7 @@ import ldoc/testing
 <<t:report-tests>>
 <<ti:file>>
 <<t:terminal>>
+<<t:warning>>
 <<t:order>>
 <<f:early>>
 <<f:late>>
@@ -706,7 +744,7 @@ import ldoc/testing
 #+name: t:report-tests
 #+begin_src haskell
 main: [IO] Int
-main = run-checks [t-terminal, t-order, t-json, t-long-line]
+main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
 #+end_src
 
 #+name: ti:file
@@ -734,12 +772,20 @@ t-terminal = expect "a problem in the terminal"
     ] "\n")
 #+end_src
 
+#+name: t:warning
+#+begin_src haskell
+t-warning: Check
+t-warning = expect-that "a warning says that it is one"
+  (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
+      (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
+#+end_src
+
 #+name: t:json
 #+begin_src haskell
 t-json: Check
 t-json = expect "a problem as JSON"
   (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
-  "{\"path\":\"a.ldoc\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
+  "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
 #+end_src
 
 #+name: t:order
