@@ -1,0 +1,1050 @@
+series d2db9f1a375b6d0021f2d82c1c5dd7d6b5f27de7
+author noreply@anthropic.com
+
+v1 on 80a9579
+  cover letter:
+    ldoc: measure the parser, and make it a little faster
+    
+    This is step 8 of the plan for Phase 1, and the last one. It builds on
+    series 50b490cf and can't be merged before it.
+    
+    The parser reads 60 to 70 MB/s on one thread. The design's cost table
+    assumes 300, so it misses the target by a factor of four to five.
+    [patch 3] has the numbers, where the time goes, and a question: whether
+    to work on this now, or go on with Phase 2 as I'd recommend.
+    
+    [patch 1] and [patch 2] are the two improvements that made the code
+    simpler as well as faster. Before them it was 49 MB/s. I stopped there,
+    because the next step would change how events are stored, and that is a
+    decision about the design.
+    
+    [patch 2] is the one to look at hardest. It replaces the loop that finds
+    references and line labels in code. The examples in the grammar, the
+    converted documents and 12,000 random documents all give the same result
+    as before or pass.
+    
+    [patch 4] fixes a bug in the formatter, which is in series 18f197c4. The
+    random test found it when I gave it more documents. No file would have
+    been damaged, because "ldoc fmt" noticed the problem and refused to
+    write. After the fix, 60,000 new random documents pass.
+    
+    One artificial input got slower. A single line of 1.1 MB, made of
+    "(ref:" and "<<a" over and over, takes 3.3 seconds instead of 1.7,
+    because the search for a label looks at the rest of the line every time.
+    I left it alone, since no real document looks like that.
+    
+      [patch 1] ldoc-parser: don't copy the events to check the headings
+      [patch 2] ldoc-parser: emit one event for a stretch of code
+      [patch 3] ldoc: measure the speed of the parser
+      [patch 4] ldoc-format: keep the signs around content like "#>"
+  1 7cdf32d
+  2 16a9023
+  3 ac4f112
+  4 edcd6ae
+
+v2 on 80a9579
+  cover letter:
+    ldoc: measure the parser, and make it a little faster
+    
+    Since v1, I corrected one sentence in [patch 3]. It said that a debug
+    build of Cinch makes the same programs as a release build. They are only
+    equally fast.
+    
+    This is step 8 of the plan for Phase 1, and the last one. It builds on
+    series 50b490cf and can't be merged before it.
+    
+    The parser reads 60 to 70 MB/s on one thread. The design's cost table
+    assumes 300, so it misses the target by a factor of four to five.
+    [patch 3] has the numbers, where the time goes, and a question: whether
+    to work on this now, or go on with Phase 2 as I'd recommend.
+    
+    [patch 1] and [patch 2] are the two improvements that made the code
+    simpler as well as faster. Before them it was 49 MB/s. I stopped there,
+    because the next step would change how events are stored, and that is a
+    decision about the design.
+    
+    [patch 2] is the one to look at hardest. It replaces the loop that finds
+    references and line labels in code. The examples in the grammar, the
+    converted documents and 12,000 random documents all give the same result
+    as before or pass.
+    
+    [patch 4] fixes a bug in the formatter, which is in series 18f197c4. The
+    random test found it when I gave it more documents. No file would have
+    been damaged, because "ldoc fmt" noticed the problem and refused to
+    write. After the fix, 60,000 new random documents pass.
+    
+    One artificial input got slower. A single line of 1.1 MB, made of
+    "(ref:" and "<<a" over and over, takes 3.3 seconds instead of 1.7,
+    because the search for a label looks at the rest of the line every time.
+    I left it alone, since no real document looks like that.
+    
+      [patch 1] ldoc-parser: don't copy the events to check the headings
+      [patch 2] ldoc-parser: emit one event for a stretch of code
+      [patch 3] ldoc: measure the speed of the parser
+      [patch 4] ldoc-format: keep the signs around content like "#>"
+  1 7cdf32d
+  2 16a9023
+  3 dca4429
+  4 2e8ec44
+
+thread b545f9d on v2 3:dca4429 ldoc-design-cinch.org:440-443 (new), answered
+  b545f9d noreply@anthropic.com:
+  │ Please answer this (Q1): is 65 MB/s fine for now? I recommend yes, and
+  │ going on with Phase 2.
+  └── 6144cf1 linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this (Q1): is 65 MB/s fine for now? I recommend yes, and
+      │ > going on with Phase 2.
+      │ 
+      │ YES
+      └── da5d4bb noreply@anthropic.com:
+            Thanks. I'll replace the question with the decision in the same small
+            series: we go on with Phase 2, and come back to the speed when ldoc uses
+            several threads.
+
+v2 of d2db9f1, by noreply@anthropic.com
+
+cover letter
+    1  ldoc: measure the parser, and make it a little faster
+    2  
+    3  Since v1, I corrected one sentence in [patch 3]. It said that a debug
+    4  build of Cinch makes the same programs as a release build. They are only
+    5  equally fast.
+    6  
+    7  This is step 8 of the plan for Phase 1, and the last one. It builds on
+    8  series 50b490cf and can't be merged before it.
+    9  
+   10  The parser reads 60 to 70 MB/s on one thread. The design's cost table
+   11  assumes 300, so it misses the target by a factor of four to five.
+   12  [patch 3] has the numbers, where the time goes, and a question: whether
+   13  to work on this now, or go on with Phase 2 as I'd recommend.
+   14  
+   15  [patch 1] and [patch 2] are the two improvements that made the code
+   16  simpler as well as faster. Before them it was 49 MB/s. I stopped there,
+   17  because the next step would change how events are stored, and that is a
+   18  decision about the design.
+   19  
+   20  [patch 2] is the one to look at hardest. It replaces the loop that finds
+   21  references and line labels in code. The examples in the grammar, the
+   22  converted documents and 12,000 random documents all give the same result
+   23  as before or pass.
+   24  
+   25  [patch 4] fixes a bug in the formatter, which is in series 18f197c4. The
+   26  random test found it when I gave it more documents. No file would have
+   27  been damaged, because "ldoc fmt" noticed the problem and refused to
+   28  write. After the fix, 60,000 new random documents pass.
+   29  
+   30  One artificial input got slower. A single line of 1.1 MB, made of
+   31  "(ref:" and "<<a" over and over, takes 3.3 seconds instead of 1.7,
+   32  because the search for a label looks at the rest of the line every time.
+   33  I left it alone, since no real document looks like that.
+   34  
+   35    [patch 1] ldoc-parser: don't copy the events to check the headings
+   36    [patch 2] ldoc-parser: emit one event for a stretch of code
+   37    [patch 3] ldoc: measure the speed of the parser
+   38    [patch 4] ldoc-format: keep the signs around content like "#>"
+
+commit 1 of 4: 7cdf32d
+    1  ldoc-parser: don't copy the events to check the headings
+    2  
+    3  The checks of the title and of the heading levels need the headings in
+    4  the order of the file, but the log is backwards. So each of them turned
+    5  the whole log around, only to look at a few of its events.
+    6  
+    7  Collect the headings instead. The parser gets about 12% faster, from 49
+    8  to 55 MB/s on Lilac's documents.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-parser.org @@
+ 1338  1338  <<f:child>>
+ 1339  1339  <<f:parse>>
+ 1340  1340  <<f:parse-document>>
+       1341 +<<f:headings>>
+ 1341  1342  <<f:check-levels>>
+ 1342  1343  <<f:skipped-level>>
+ 1343  1344  <<f:check-title>>
+
+@@ ldoc-parser.org @@
+ 1402  1403  parse: Bytes -> Log
+ 1403  1404  parse bs =
+ 1404  1405    let log = parse-sections bs (sections bs) empty-log in
+ 1405       -  check-levels bs (reverse log.events) 0 log
+       1406 +  check-levels bs (headings log.events Nil) 0 log
+ 1406  1407  #+end_src
+ 1407  1408  
+ 1408  1409  #+name: f:parse-document
+
+@@ ldoc-parser.org @@
+ 2421  2422  Two rules are about the headings of the whole file, so we check them after all the
+ 2422  2423  sections are parsed.
+ 2423  2424  
+       2425 +#+name: f:headings
+       2426 +#+begin_src haskell
+       2427 +headings: List Event -> List (I64, I64) -> List (I64, I64)
+       2428 +headings es acc = case es of
+       2429 +  Nil -> acc
+       2430 +  Cons (Open (Heading level pos)) rest -> headings rest (Cons (level, pos) acc)
+       2431 +  Cons _ rest -> headings rest acc
+       2432 +#+end_src
+       2433 +
+       2434 +The events are in the log backwards, and this function adds to the front of a list. So we get
+       2435 +the headings in the order of the file, each with its level and its position.
+       2436 +
+ 2424  2437  #+name: f:check-levels
+ 2425  2438  #+begin_src haskell
+ 2426       -check-levels: Bytes -> List Event -> I64 -> Log -> Log
+ 2427       -check-levels bs es above log = case es of
+       2439 +check-levels: Bytes -> List (I64, I64) -> I64 -> Log -> Log
+       2440 +check-levels bs hs above log = case hs of
+ 2428  2441    Nil -> log
+ 2429       -  Cons (Open (Heading level pos)) rest ->
+       2442 +  Cons (level, pos) rest ->
+ 2430  2443      let checked = if 0 < above && wrapping-add-i64 above 1 < level
+ 2431  2444            then report (skipped-level bs level above pos) log
+ 2432  2445            else log
+ 2433  2446      in check-levels bs rest level checked
+ 2434       -  Cons _ rest -> check-levels bs rest above log
+ 2435  2447  #+end_src
+ 2436  2448  
+ 2437  2449  #+name: f:skipped-level
+
+@@ ldoc-parser.org @@
+ 2454  2466            && is-heading bs at eol then log
+ 2455  2467          else report (problem "missing-title" at eol
+ 2456  2468              "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
+ 2457       -  in second-title bs (reverse log.events) False named
+       2469 +  in second-title bs (headings log.events Nil) False named
+ 2458  2470  #+end_src
+ 2459  2471  
+ 2460  2472  #+name: f:first-cell
+
+@@ ldoc-parser.org @@
+ 2473  2485  
+ 2474  2486  #+name: f:second-title
+ 2475  2487  #+begin_src haskell
+ 2476       -second-title: Bytes -> List Event -> Bool -> Log -> Log
+ 2477       -second-title bs es seen log = case es of
+       2488 +second-title: Bytes -> List (I64, I64) -> Bool -> Log -> Log
+       2489 +second-title bs hs seen log = case hs of
+ 2478  2490    Nil -> log
+ 2479       -  Cons (Open (Heading level pos)) rest ->
+       2491 +  Cons (level, pos) rest ->
+ 2480  2492      let checked = if seen && level == 1
+ 2481  2493            then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
+ 2482  2494                "a document has only one level-1 heading, its title") log
+ 2483  2495            else log
+ 2484  2496      in second-title bs rest (seen || level == 1) checked
+ 2485       -  Cons _ rest -> second-title bs rest seen log
+ 2486  2497  #+end_src
+ 2487  2498  
+ 2488  2499  ** Tests
+
+@@ src/ldoc/parser.cinch @@
+  133   133  parse: Bytes -> Log
+  134   134  parse bs =
+  135   135    let log = parse-sections bs (sections bs) empty-log in
+  136       -  check-levels bs (reverse log.events) 0 log
+        136 +  check-levels bs (headings log.events Nil) 0 log
+  137   137  
+  138   138  #[diverges]
+  139   139  parse-document: Bytes -> Log
+  140   140  parse-document bs = check-title bs (parse bs)
+  141   141  
+  142       -check-levels: Bytes -> List Event -> I64 -> Log -> Log
+  143       -check-levels bs es above log = case es of
+        142 +headings: List Event -> List (I64, I64) -> List (I64, I64)
+        143 +headings es acc = case es of
+        144 +  Nil -> acc
+        145 +  Cons (Open (Heading level pos)) rest -> headings rest (Cons (level, pos) acc)
+        146 +  Cons _ rest -> headings rest acc
+        147 +
+        148 +check-levels: Bytes -> List (I64, I64) -> I64 -> Log -> Log
+        149 +check-levels bs hs above log = case hs of
+  144   150    Nil -> log
+  145       -  Cons (Open (Heading level pos)) rest ->
+        151 +  Cons (level, pos) rest ->
+  146   152      let checked = if 0 < above && wrapping-add-i64 above 1 < level
+  147   153            then report (skipped-level bs level above pos) log
+  148   154            else log
+  149   155      in check-levels bs rest level checked
+  150       -  Cons _ rest -> check-levels bs rest above log
+  151   156  
+  152   157  skipped-level: Bytes -> I64 -> I64 -> I64 -> Diagnostic
+  153   158  skipped-level bs level above pos =
+
+@@ src/ldoc/parser.cinch @@
+  164   169            && is-heading bs at eol then log
+  165   170          else report (problem "missing-title" at eol
+  166   171              "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
+  167       -  in second-title bs (reverse log.events) False named
+        172 +  in second-title bs (headings log.events Nil) False named
+  168   173  
+  169   174  #[diverges]
+  170   175  first-cell: Bytes -> I64 -> I64 -> I64
+
+@@ src/ldoc/parser.cinch @@
+  177   182          then first-cell bs (cell-end bs (eol + 1) end) end
+  178   183      else pos
+  179   184  
+  180       -second-title: Bytes -> List Event -> Bool -> Log -> Log
+  181       -second-title bs es seen log = case es of
+        185 +second-title: Bytes -> List (I64, I64) -> Bool -> Log -> Log
+        186 +second-title bs hs seen log = case hs of
+  182   187    Nil -> log
+  183       -  Cons (Open (Heading level pos)) rest ->
+        188 +  Cons (level, pos) rest ->
+  184   189      let checked = if seen && level == 1
+  185   190            then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
+  186   191                "a document has only one level-1 heading, its title") log
+  187   192            else log
+  188   193      in second-title bs rest (seen || level == 1) checked
+  189       -  Cons _ rest -> second-title bs rest seen log
+  190   194  
+  191   195  #[diverges]
+  192   196  parse-sections: Bytes -> List I64 -> Log -> Log
+
+commit 2 of 4: 16a9023
+    1  ldoc-parser: emit one event for a stretch of code
+    2  
+    3  Every line of a verbatim body made two events, one for the text and one
+    4  for its end. Half of the lines in Lilac's documents are code, so these
+    5  were half of all events.
+    6  
+    7  Let a "Raw" event span as many lines as it can. Only a reference or a
+    8  line label interrupts it. The formatter copies such a stretch in one
+    9  go, and tangling will be able to do the same.
+   10  
+   11  The parser goes from 55 to 63 MB/s on Lilac's documents, and the
+   12  formatter from 53 to 71 MB/s.
+   13  
+   14  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   15  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-format.org @@
+  434   434        verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+  435   435    Cons (Label s) rest ->
+  436   436        verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+  437       -  Cons _ rest -> verbatim bs rest (put "\n" out)
+        437 +  Cons _ rest -> verbatim bs rest out
+  438   438  #+end_src
+  439   439  
+  440   440  #+name: f:row
+
+@@ ldoc-parser.org @@
+   99    99    | Raw Span
+  100   100    | Ref Span
+  101   101    | Label Span
+  102       -  | EndRaw
+  103   102    | Separator
+  104   103    | Entry Span
+  105   104  #+end_src
+
+@@ ldoc-parser.org @@
+  113   112    - ~Break~ is the place where a line of a paragraph ends and the next one starts. On
+  114   113      the page it is a space. The formatter keeps these line breaks.
+  115   114  
+  116       -  - ~Raw~, ~Ref~ and ~Label~ are the pieces of a line of code: plain text, a
+  117       -    reference to a chunk, and a line label. ~EndRaw~ ends the line.
+        115 +  - ~Raw~, ~Ref~ and ~Label~ are the pieces of a verbatim body: plain text, a reference to
+        116 +    a chunk, and a line label. A ~Raw~ can hold many lines, line breaks included.
+        117 +    Half of the lines in a literate program are code, so one event for each of
+        118 +    them would make the list twice as long.
+  118   119  
+  119   120    - ~Setting~ is one word of a directive, with its name if it has one.
+  120   121  
+
+@@ ldoc-parser.org @@
+  191   192  <<f:on-heading>>
+  192   193  <<f:add-kid>>
+  193   194  <<f:meta-tree>>
+  194       -<<f:raw-line>>
+        195 +<<f:raw-body>>
+        196 +<<f:raw-pieces>>
+  195   197  <<f:raw-tree>>
+  196   198  <<f:only-text>>
+  197   199  <<f:plain-text>>
+
+@@ ldoc-parser.org @@
+  311   313                    Some c | takes -> Tree { ..t, kids = Cons c t.kids }
+  312   314                    _ -> t
+  313   315              in trees bs after Nil (Cons t2 (flush texts acc)) None
+  314       -      _ -> case raw-line bs es Nil of
+  315       -        (t, after) -> trees bs after Nil (Cons t (flush texts acc)) caption
+        316 +      _ -> case raw-body bs es Nil (flush texts acc) of
+        317 +        (acc2, after) -> trees bs after Nil acc2 caption
+  316   318  #+end_src
+  317   319  
+  318   320  ~trees~ goes through the events until it meets the ~Close~ of the node that it is in,
+
+@@ ldoc-parser.org @@
+  363   365         (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
+  364   366  #+end_src
+  365   367  
+  366       -#+name: f:raw-line
+        368 +#+name: f:raw-body
+  367   369  #+begin_src haskell
+  368       -raw-line: Bytes -> List Event -> List String -> (Tree, List Event)
+  369       -raw-line bs es parts = case es of
+  370       -  Cons (Raw s) rest -> raw-line bs rest (Cons (quoted (slice-string bs s)) parts)
+        370 +#[diverges]
+        371 +raw-body: Bytes -> List Event -> List String -> List Tree -> (List Tree, List Event)
+        372 +raw-body bs es parts acc = case es of
+        373 +  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+        374 +    (parts2, acc2) -> raw-body bs rest parts2 acc2
+  371   375    Cons (Ref s) rest ->
+  372       -      raw-line bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts)
+        376 +      raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
+  373   377    Cons (Label s) rest ->
+  374       -      raw-line bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts)
+  375       -  Cons _ rest -> (raw-tree parts, rest)
+  376       -  Nil -> (raw-tree parts, Nil)
+        378 +      raw-body bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts) acc
+        379 +  _ -> (if is-empty parts then acc else Cons (raw-tree parts) acc, es)
+        380 +#+end_src
+        381 +
+        382 +The outline shows a body line by line. So we split the text of a ~Raw~ at its line breaks, and
+        383 +~parts~ collects what stands on the current line.
+        384 +
+        385 +#+name: f:raw-pieces
+        386 +#+begin_src haskell
+        387 +#[diverges]
+        388 +raw-pieces: Bytes -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
+        389 +raw-pieces bs from to parts acc =
+        390 +  let eol = line-end bs from to
+        391 +      parts2 = if from < eol then Cons (quoted (slice-string bs (span-of from eol))) parts else parts
+        392 +  in if eol < to
+        393 +       then raw-pieces bs (wrapping-add-i64 eol 1) to Nil (Cons (raw-tree parts2) acc)
+        394 +     else (parts2, acc)
+  377   395  #+end_src
+  378   396  
+  379   397  #+name: f:raw-tree
+
+@@ ldoc-parser.org @@
+ 1387  1405  <<f:close-to>>
+ 1388  1406  <<f:closed>>
+ 1389  1407  <<f:verbatim>>
+ 1390       -<<f:body>>
+ 1391  1408  <<f:raw>>
+ 1392       -<<f:code-line>>
+       1409 +<<f:code>>
+ 1393  1410  <<f:code-end>>
+ 1394  1411  <<f:reference>>
+ 1395       -<<f:is-not-angle>>
+       1412 +<<f:is-name-byte>>
+ 1396  1413  <<f:label>>
+ 1397  1414  <<f:closes-comment>>
+ 1398  1415  #+end_src
+
+@@ ldoc-parser.org @@
+ 2313  2330  verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+ 2314  2331  verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
+ 2315  2332    let refs = name == "code" && is-none (setting bs "refs" line.words)
+       2333 +      body = \from to log -> if refs then code bs from from to log else raw from to log
+ 2316  2334        stop = find-close bs (eol + 1) end (closer-name bs line)
+ 2317  2335        body-end = from-option end stop
+ 2318       -      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+       2336 +      filled = tell (\log -> emit Close (body (eol + 1) body-end log)) st
+ 2319  2337    in case stop of
+ 2320  2338      Some at -> cells bs (line-end bs at end + 1) end filled
+ 2321  2339      None -> complain "unclosed-environment" pos eol
+ 2322  2340          (string-concat-all ["\"", name, "\" is not closed"]) filled
+ 2323  2341  #+end_src
+ 2324  2342  
+ 2325       -#+name: f:body
+ 2326       -#+begin_src haskell
+ 2327       -#[diverges]
+ 2328       -body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
+ 2329       -body bs refs pos end log = with (add = WrappingAddI64) in
+ 2330       -  if end <= pos then log
+ 2331       -  else
+ 2332       -    let eol = line-end bs pos end in
+ 2333       -    body bs refs (eol + 1) end
+ 2334       -        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
+ 2335       -#+end_src
+ 2336       -
+ 2337  2343  #+name: f:raw
+ 2338  2344  #+begin_src haskell
+ 2339  2345  raw: I64 -> I64 -> Log -> Log
+ 2340  2346  raw from to log = if from < to then emit (Raw (span-of from to)) log else log
+ 2341  2347  #+end_src
+ 2342  2348  
+ 2343       -#+name: f:code-line
+       2349 +#+name: f:code
+ 2344  2350  #+header: :line-label off
+ 2345  2351  #+begin_src haskell
+ 2346  2352  #[diverges]
+ 2347       -code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+ 2348       -code-line bs from at eol log = with (add = WrappingAddI64) in
+ 2349       -  let pos = code-end bs at eol in
+ 2350       -  if eol <= pos then raw from eol log
+       2353 +code: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+       2354 +code bs from at end log = with (add = WrappingAddI64) in
+       2355 +  let pos = code-end bs at end in
+       2356 +  if end <= pos then raw from end log
+ 2351  2357    else
+ 2352  2358      let b = byte-at bs pos in
+ 2353  2359      if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
+ 2354       -        then case reference bs (pos + 2) eol of
+ 2355       -      Some close -> code-line bs (close + 2) (close + 2) eol
+       2360 +        then case reference bs (pos + 2) end of
+       2361 +      Some close -> code bs (close + 2) (close + 2) end
+ 2356  2362          (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
+ 2357       -      None -> code-line bs from (pos + 1) eol log
+ 2358       -    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
+ 2359       -        then case label bs (pos + 5) eol of
+ 2360       -      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+ 2361       -      None -> code-line bs from (pos + 1) eol log
+ 2362       -    else code-line bs from (pos + 1) eol log
+       2363 +      None -> code bs from (pos + 1) end log
+       2364 +    else if eq-u8 b ascii-open-paren && starts-with bs pos end (string-to-bytes "(ref:")
+       2365 +        then case label bs (pos + 5) (line-end bs pos end) of
+       2366 +      Some close -> code bs (close + 1) (line-end bs close end) end
+       2367 +        (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+       2368 +      None -> code bs from (pos + 1) end log
+       2369 +    else code bs from (pos + 1) end log
+ 2363  2370  #+end_src
+ 2364  2371  
+ 2365  2372  #+name: f:code-end
+
+@@ ldoc-parser.org @@
+ 2373  2380    else end
+ 2374  2381  #+end_src
+ 2375  2382  
+ 2376       -This is the other loop that looks at every byte, next to [[f:plain-end]].
+       2383 +This is the other loop that looks at every byte, next to [[f:plain-end]]. It doesn't stop at line
+       2384 +breaks. A reference and a label must each end on the line that they start on, but
+       2385 +their own functions see to that.
+ 2377  2386  
+ 2378  2387  #+name: f:reference
+ 2379  2388  #+begin_src haskell
+ 2380  2389  reference: Bytes -> I64 -> I64 -> Option I64
+ 2381       -reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+ 2382       -  let close = skip-while is-not-angle bs start eol in
+ 2383       -  if start < close && starts-with bs close eol (string-to-bytes ">>")
+       2390 +reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+       2391 +  let close = skip-while is-name-byte bs start end in
+       2392 +  if start < close && starts-with bs close end (string-to-bytes ">>")
+ 2384  2393      && not (eq-u8 (byte-at bs start) ascii-space)
+ 2385  2394          && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+ 2386  2395    else None
+
+@@ ldoc-parser.org @@
+ 2398  2407    _ -> None
+ 2399  2408  #+end_src
+ 2400  2409  
+ 2401       -#+name: f:is-not-angle
+       2410 +#+name: f:is-name-byte
+ 2402  2411  #+begin_src haskell
+ 2403       -is-not-angle: U8 -> Bool
+ 2404       -is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+       2412 +is-name-byte: U8 -> Bool
+       2413 +is-name-byte b =
+       2414 +  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
+ 2405  2415  #+end_src
+ 2406  2416  
+ 2407  2417  #+name: f:closes-comment
+
+@@ src/ldoc/event.cinch @@
+   39    39    | Raw Span
+   40    40    | Ref Span
+   41    41    | Label Span
+   42       -  | EndRaw
+   43    42    | Separator
+   44    43    | Entry Span
+   45    44  
+
+@@ src/ldoc/format.cinch @@
+  167   167        verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+  168   168    Cons (Label s) rest ->
+  169   169        verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+  170       -  Cons _ rest -> verbatim bs rest (put "\n" out)
+        170 +  Cons _ rest -> verbatim bs rest out
+  171   171  
+  172   172  #[diverges]
+  173   173  row: Bytes -> List Event -> Page -> (List Event, Page)
+
+@@ src/ldoc/outline.cinch @@
+  104   104                    Some c | takes -> Tree { ..t, kids = Cons c t.kids }
+  105   105                    _ -> t
+  106   106              in trees bs after Nil (Cons t2 (flush texts acc)) None
+  107       -      _ -> case raw-line bs es Nil of
+  108       -        (t, after) -> trees bs after Nil (Cons t (flush texts acc)) caption
+        107 +      _ -> case raw-body bs es Nil (flush texts acc) of
+        108 +        (acc2, after) -> trees bs after Nil acc2 caption
+  109   109  
+  110   110  simple: String -> List Tree -> Tree
+  111   111  simple label kids = Tree { label = label, plain = "", kids = kids }
+
+@@ src/ldoc/outline.cinch @@
+  128   128    in simple (string-concat-all
+  129   129         (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
+  130   130  
+  131       -raw-line: Bytes -> List Event -> List String -> (Tree, List Event)
+  132       -raw-line bs es parts = case es of
+  133       -  Cons (Raw s) rest -> raw-line bs rest (Cons (quoted (slice-string bs s)) parts)
+        131 +#[diverges]
+        132 +raw-body: Bytes -> List Event -> List String -> List Tree -> (List Tree, List Event)
+        133 +raw-body bs es parts acc = case es of
+        134 +  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+        135 +    (parts2, acc2) -> raw-body bs rest parts2 acc2
+  134   136    Cons (Ref s) rest ->
+  135       -      raw-line bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts)
+        137 +      raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
+  136   138    Cons (Label s) rest ->
+  137       -      raw-line bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts)
+  138       -  Cons _ rest -> (raw-tree parts, rest)
+  139       -  Nil -> (raw-tree parts, Nil)
+        139 +      raw-body bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts) acc
+        140 +  _ -> (if is-empty parts then acc else Cons (raw-tree parts) acc, es)
+        141 +
+        142 +#[diverges]
+        143 +raw-pieces: Bytes -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
+        144 +raw-pieces bs from to parts acc =
+        145 +  let eol = line-end bs from to
+        146 +      parts2 = if from < eol then Cons (quoted (slice-string bs (span-of from eol))) parts else parts
+        147 +  in if eol < to
+        148 +       then raw-pieces bs (wrapping-add-i64 eol 1) to Nil (Cons (raw-tree parts2) acc)
+        149 +     else (parts2, acc)
+  140   150  
+  141   151  raw-tree: List String -> Tree
+  142   152  raw-tree parts = simple (string-concat "raw " (case parts of
+
+@@ src/ldoc/parser.cinch @@
+  636   636  verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+  637   637  verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
+  638   638    let refs = name == "code" && is-none (setting bs "refs" line.words)
+        639 +      body = \from to log -> if refs then code bs from from to log else raw from to log
+  639   640        stop = find-close bs (eol + 1) end (closer-name bs line)
+  640   641        body-end = from-option end stop
+  641       -      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+        642 +      filled = tell (\log -> emit Close (body (eol + 1) body-end log)) st
+  642   643    in case stop of
+  643   644      Some at -> cells bs (line-end bs at end + 1) end filled
+  644   645      None -> complain "unclosed-environment" pos eol
+  645   646          (string-concat-all ["\"", name, "\" is not closed"]) filled
+  646   647  
+  647       -#[diverges]
+  648       -body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
+  649       -body bs refs pos end log = with (add = WrappingAddI64) in
+  650       -  if end <= pos then log
+  651       -  else
+  652       -    let eol = line-end bs pos end in
+  653       -    body bs refs (eol + 1) end
+  654       -        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
+  655       -
+  656   648  raw: I64 -> I64 -> Log -> Log
+  657   649  raw from to log = if from < to then emit (Raw (span-of from to)) log else log
+  658   650  
+  659   651  #[diverges]
+  660       -code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+  661       -code-line bs from at eol log = with (add = WrappingAddI64) in
+  662       -  let pos = code-end bs at eol in
+  663       -  if eol <= pos then raw from eol log
+        652 +code: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+        653 +code bs from at end log = with (add = WrappingAddI64) in
+        654 +  let pos = code-end bs at end in
+        655 +  if end <= pos then raw from end log
+  664   656    else
+  665   657      let b = byte-at bs pos in
+  666   658      if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
+  667       -        then case reference bs (pos + 2) eol of
+  668       -      Some close -> code-line bs (close + 2) (close + 2) eol
+        659 +        then case reference bs (pos + 2) end of
+        660 +      Some close -> code bs (close + 2) (close + 2) end
+  669   661          (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
+  670       -      None -> code-line bs from (pos + 1) eol log
+  671       -    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
+  672       -        then case label bs (pos + 5) eol of
+  673       -      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+  674       -      None -> code-line bs from (pos + 1) eol log
+  675       -    else code-line bs from (pos + 1) eol log
+        662 +      None -> code bs from (pos + 1) end log
+        663 +    else if eq-u8 b ascii-open-paren && starts-with bs pos end (string-to-bytes "(ref:")
+        664 +        then case label bs (pos + 5) (line-end bs pos end) of
+        665 +      Some close -> code bs (close + 1) (line-end bs close end) end
+        666 +        (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+        667 +      None -> code bs from (pos + 1) end log
+        668 +    else code bs from (pos + 1) end log
+  676   669  
+  677   670  code-end: Bytes -> I64 -> I64 -> I64
+  678   671  code-end bs pos end =
+
+@@ src/ldoc/parser.cinch @@
+  683   676    else end
+  684   677  
+  685   678  reference: Bytes -> I64 -> I64 -> Option I64
+  686       -reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  687       -  let close = skip-while is-not-angle bs start eol in
+  688       -  if start < close && starts-with bs close eol (string-to-bytes ">>")
+        679 +reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+        680 +  let close = skip-while is-name-byte bs start end in
+        681 +  if start < close && starts-with bs close end (string-to-bytes ">>")
+  689   682      && not (eq-u8 (byte-at bs start) ascii-space)
+  690   683          && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+  691   684    else None
+  692   685  
+  693       -is-not-angle: U8 -> Bool
+  694       -is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+        686 +is-name-byte: U8 -> Bool
+        687 +is-name-byte b =
+        688 +  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
+  695   689  
+  696   690  label: Bytes -> I64 -> I64 -> Option I64
+  697   691  label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
+
+commit 3 of 4: dca4429
+    1  ldoc: measure the speed of the parser
+    2  
+    3  The design wants the speed of the parser on one thread before Phase 1
+    4  ends. Add "make bench" for it, and write down the results.
+    5  
+    6  The parser misses its target of 300 MB/s by a factor of four to five.
+    7  That isn't a problem for documents like Lilac's, but it is one for the
+    8  10k documents in the cost table. So ask whether to work on this now.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+  863   863  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+  864   864  (System/exit (if (zero? @failures) 0 1))
+  865   865  #+end_src
+        866 +
+        867 +* Measuring speed
+        868 +:PROPERTIES:
+        869 +:ID:       ba23e0d9-ba6e-4994-9fed-77e22c8348c1
+        870 +:END:
+        871 +
+        872 +This program measures how fast the parts of ldoc work on one file, on one thread. [[id:982bf3bb-789a-4efc-827d-b5dbea9ac5ff][How fast it is]]
+        873 +has the results for Lilac's documents.
+        874 +
+        875 +#+name: module:speed
+        876 +#+header: :tangle bench/speed.cinch
+        877 +#+begin_src haskell
+        878 +import data/bytes
+        879 +import data/bytes/utf8 (utf8-valid)
+        880 +import data/list
+        881 +import data/machine
+        882 +import data/option
+        883 +import data/path
+        884 +import data/string
+        885 +import effect/clock
+        886 +import effect/fs
+        887 +import effect/process
+        888 +import ldoc/event
+        889 +import ldoc/format
+        890 +import ldoc/input
+        891 +import ldoc/parser
+        892 +
+        893 +<<bench:main>>
+        894 +<<bench:measure>>
+        895 +<<bench:fastest>>
+        896 +<<bench:length-of>>
+        897 +#+end_src
+        898 +
+        899 +#+name: bench:main
+        900 +#+begin_src haskell
+        901 +#[diverges]
+        902 +main: [IO r] Int
+        903 +main = case process-args of
+        904 +  Ok (Cons path Nil) -> case fs-read (path-from-string path) of
+        905 +    Err _ -> 1
+        906 +    Ok bs -> do
+        907 +      _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
+        908 +      _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
+        909 +      _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
+        910 +      _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
+        911 +      let log = parse bs
+        912 +      let events = reverse log.events
+        913 +      _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+        914 +      0
+        915 +  _ -> 2
+        916 +#+end_src
+        917 +
+        918 +#+name: bench:measure
+        919 +#+begin_src haskell
+        920 +#[diverges]
+        921 +measure: String -> Bytes -> (Unit -> I64) -> [IO] Unit
+        922 +measure name bs run = do
+        923 +  ns <- fastest run 9 9000000000000000000
+        924 +  let speed = from-option 0 (checked-div-i64 (wrapping-mul-i64 (bytes-len-i64 bs) 1000) ns)
+        925 +  ioWrite (string-to-bytes (string-concat-all
+        926 +    [name, ": ", string-from-i64 (from-option 0 (checked-div-i64 ns 1000)), " us, ", string-from-i64 speed, " MB/s\n"]))
+        927 +#+end_src
+        928 +
+        929 +#+name: bench:fastest
+        930 +#+begin_src haskell
+        931 +#[diverges]
+        932 +fastest: (Unit -> I64) -> Nat -> I64 -> [IO] I64
+        933 +fastest run n low =
+        934 +  if n == 0 then low
+        935 +  else do
+        936 +    before <- clock-monotonic-ns
+        937 +    result <- run ()
+        938 +    after <- if result < 0 then clock-monotonic-ns else clock-monotonic-ns
+        939 +    let ns = from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))
+        940 +    fastest run (nat-sub n 1) (if ns < low then ns else low)
+        941 +#+end_src
+        942 +
+        943 +Other programs can only make a run slower, and never faster. So we take the fastest of nine
+        944 +runs, and not their average.
+        945 +
+        946 +~result~ must be used for something, because the compiler could otherwise drop the call whose
+        947 +time we want to know. This is why both branches of the ~if~ do the same.
+        948 +
+        949 +#+name: bench:length-of
+        950 +#+begin_src haskell
+        951 +length-of: List a -> I64 -> I64
+        952 +length-of xs n = case xs of
+        953 +  Nil -> n
+        954 +  Cons _ rest -> length-of rest (wrapping-add-i64 n 1)
+        955 +#+end_src
+        956 +
+        957 +#+name: make:bench
+        958 +#+begin_src makefile
+        959 +bench: tangle
+        960 +        mkdir -p build
+        961 +        CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 bench/speed.cinch -o build/speed
+        962 +        build/speed $(FILE)
+        963 +.PHONY: bench
+        964 +#+end_src
+        965 +
+        966 +Run it with a file, as in ~make bench FILE=parse.ldoc~.
+
+@@ ldoc-design-cinch.org @@
+  396   396  
+  397   397    - An error never stops the parser. It writes the error down and goes on with
+  398   398      something harmless in place of the bad part.
+        399 +
+        400 +** How fast it is
+        401 +:PROPERTIES:
+        402 +:ID:       982bf3bb-789a-4efc-827d-b5dbea9ac5ff
+        403 +:END:
+        404 +
+        405 +The cost table in the design assumes that the parser reads 300 MB/s on one core. It doesn't get
+        406 +there. It reads 60 to 70 MB/s, so it is between four and five times too slow. We measured it
+        407 +on Lilac's documents after [[id:9dfb96d3-2683-40e0-a365-1a89685c3898][converting]] them, with ~make bench~:
+        408 +
+        409 +#+name: tbl:phase1-speed
+        410 +#+caption: The parts of ldoc on one thread. The largest document is ~parse.ldoc~, with 754 kB. The large file holds all 31 documents ten times, 19 MB in all.
+        411 +| Part              | Largest document | Large file |
+        412 +|-------------------+------------------+------------|
+        413 +| Check of UTF-8    | 3.2 GB/s         | 4.8 GB/s   |
+        414 +| Input rules       | 2.1 GB/s         | 2.8 GB/s   |
+        415 +| Finding sections  | 403 MB/s         | 424 MB/s   |
+        416 +| Parser            | 69 MB/s          | 63 MB/s    |
+        417 +| Formatter         | 87 MB/s          | 71 MB/s    |
+        418 +
+        419 +The parser includes finding the sections. The compiler was a release build of Cinch. The
+        420 +programs that a debug build makes are just as fast, but it takes several times longer to make them.
+        421 +
+        422 +For documents like Lilac's this is fast enough. ~ldoc check~ takes 37 ms for all of
+        423 +them, and 11 ms of that is for the largest one. For the 50 MB in the cost table, the parser
+        424 +would need about 770 ms of core time instead of 170 ms. On 8 cores that is at best 100 ms of
+        425 +waiting instead of 21 ms.
+        426 +
+        427 +Where the time goes:
+        428 +
+        429 +  - About 40% is spent on allocating and freeing memory. Every event is an object of its own,
+        430 +    and so is its span, and the element of the list that holds it.
+        431 +
+        432 +  - The rest is spread thinly, with no function above 6%.
+        433 +
+        434 +Writing the events into one flat piece of memory would remove most of the first part. In a small
+        435 +test with 1.1 million events, making and freeing the list took 67 ms, and writing the
+        436 +same numbers to a flat buffer took 28 ms. But even if the first part went away altogether, the parser
+        437 +would only reach about 110 MB/s. So we need more than that, and we should first
+        438 +decide how much speed we need.
+        439 +
+        440 +*Q1:* Is 65 MB/s fine for now? We recommend to go on with Phase 2, and to come back to
+        441 +this when ldoc uses several threads. All readers of the events go through the list
+        442 +only once, so we can still change how it is stored. But the more code reads events, the more
+        443 +there is to change.
+
+    thread b545f9d on v2 3:dca4429 ldoc-design-cinch.org:440-443 (new), answered
+      b545f9d noreply@anthropic.com:
+      │ Please answer this (Q1): is 65 MB/s fine for now? I recommend yes, and
+      │ going on with Phase 2.
+      └── 6144cf1 linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this (Q1): is 65 MB/s fine for now? I recommend yes, and
+          │ > going on with Phase 2.
+          │ 
+          │ YES
+          └── da5d4bb noreply@anthropic.com:
+                Thanks. I'll replace the question with the decision in the same small
+                series: we go on with Phase 2, and come back to the speed when ldoc uses
+                several threads.
+        444 +
+        445 +*A1:*
+
+@@ index.org @@
+  103   103  
+  104   104  <<id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf::make:build>>
+  105   105  <<id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf::make:test>>
+        106 +<<id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf::make:bench>>
+  106   107  <<git-orderfile-gitconfig>>
+  107   108  #+end_src
+  108   109  
+  109       -The targets ~build~ and ~test~ come from [[id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf][The ldoc program]].
+        110 +The targets ~build~, ~test~ and ~bench~ come from [[id:2a0dc85c-aec8-402c-a457-fdd8ea499ddf][The ldoc program]].
+  110   111  
+  111   112  * direnv
+  112   113  
+
+@@ Makefile @@
+   59    59          CINCH=$(CINCH) bb tests/run.bb
+   60    60  .PHONY: test
+   61    61  
+         62 +bench: tangle
+         63 +        mkdir -p build
+         64 +        CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 bench/speed.cinch -o build/speed
+         65 +        build/speed $(FILE)
+         66 +.PHONY: bench
+         67 +
+   62    68  gitconfig:
+   63    69          git config diff.orderfile .git-orderfile
+   64    70  .PHONY: gitconfig
+
+@@ bench/speed.cinch (new file) @@
+          1 +import data/bytes
+          2 +import data/bytes/utf8 (utf8-valid)
+          3 +import data/list
+          4 +import data/machine
+          5 +import data/option
+          6 +import data/path
+          7 +import data/string
+          8 +import effect/clock
+          9 +import effect/fs
+         10 +import effect/process
+         11 +import ldoc/event
+         12 +import ldoc/format
+         13 +import ldoc/input
+         14 +import ldoc/parser
+         15 +
+         16 +#[diverges]
+         17 +main: [IO r] Int
+         18 +main = case process-args of
+         19 +  Ok (Cons path Nil) -> case fs-read (path-from-string path) of
+         20 +    Err _ -> 1
+         21 +    Ok bs -> do
+         22 +      _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
+         23 +      _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
+         24 +      _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
+         25 +      _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
+         26 +      let log = parse bs
+         27 +      let events = reverse log.events
+         28 +      _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+         29 +      0
+         30 +  _ -> 2
+         31 +
+         32 +#[diverges]
+         33 +measure: String -> Bytes -> (Unit -> I64) -> [IO] Unit
+         34 +measure name bs run = do
+         35 +  ns <- fastest run 9 9000000000000000000
+         36 +  let speed = from-option 0 (checked-div-i64 (wrapping-mul-i64 (bytes-len-i64 bs) 1000) ns)
+         37 +  ioWrite (string-to-bytes (string-concat-all
+         38 +    [name, ": ", string-from-i64 (from-option 0 (checked-div-i64 ns 1000)), " us, ", string-from-i64 speed, " MB/s\n"]))
+         39 +
+         40 +#[diverges]
+         41 +fastest: (Unit -> I64) -> Nat -> I64 -> [IO] I64
+         42 +fastest run n low =
+         43 +  if n == 0 then low
+         44 +  else do
+         45 +    before <- clock-monotonic-ns
+         46 +    result <- run ()
+         47 +    after <- if result < 0 then clock-monotonic-ns else clock-monotonic-ns
+         48 +    let ns = from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))
+         49 +    fastest run (nat-sub n 1) (if ns < low then ns else low)
+         50 +
+         51 +length-of: List a -> I64 -> I64
+         52 +length-of xs n = case xs of
+         53 +  Nil -> n
+         54 +  Cons _ rest -> length-of rest (wrapping-add-i64 n 1)
+
+commit 4 of 4: 2e8ec44
+    1  ldoc-format: keep the signs around content like "#>"
+    2  
+    3  The random test found this one, after some 20,000 documents. A bold "#>"
+    4  is written "<##b #> ##>". The formatter tried to shorten it to
+    5  
+    6      <#b #> #>
+    7  
+    8  where the parser takes the first "#>" for the closing sign. No document
+    9  got damaged. "ldoc fmt" noticed that the outline would change, and
+   10  refused to write the file.
+   11  
+   12  The problem is that a closing sign starts with a space, and we only
+   13  looked for it inside of the content. The space in front of the content
+   14  counts, too.
+   15  
+   16  Fix the same slip in the converter, although none of Lilac's documents
+   17  has such an element.
+   18  
+   19  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   20  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-format.org @@
+  523   523  #[diverges]
+  524   524  with-signs: String -> String -> String -> String
+  525   525  with-signs tag content signs =
+  526       -  if string-has-substring (string-concat-all [" ", signs, ">"]) content
+        526 +  let inside = string-concat " " content in
+        527 +  if string-has-substring (string-concat-all [" ", signs, ">"]) inside
+  527   528        then with-signs tag content (string-concat signs "#")
+  528       -  else string-concat-all ["<", signs, tag, " ", content, " ", signs, ">"]
+        529 +  else string-concat-all ["<", signs, tag, inside, " ", signs, ">"]
+  529   530  #+end_src
+  530   531  
+  531   532  An element ends at the first closing sign that has its number of ~#~ signs. So we take the
+  532   533  smallest number whose closing sign isn't in the content. For most elements this is one. An
+  533   534  element around another one gets two.
+  534   535  
+        536 +~inside~ includes the space in front of the content, because a closing sign starts with a space.
+        537 +Take a bold ~#>~, which is written ~<##b #> ##>~. The content has no space in it. But with a
+        538 +single ~#~, the parser would take it for the closing sign, and find nothing inside.
+        539 +
+  535   540  ** Tests
+  536   541  :PROPERTIES:
+  537   542  :ID:       ec9d9b13-6b04-443b-8d67-beca299a0f00
+
+@@ ldoc-format.org @@
+  583   588    , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+  584   589    , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+  585   590    , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+        591 +  , ("a closing sign as content", "<###b #> ###>\n", "<##b #> ##>\n")
+  586   592    , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+  587   593    , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+  588   594    ]
+
+@@ tests/format_test.cinch @@
+   45    45    , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+   46    46    , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+   47    47    , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+         48 +  , ("a closing sign as content", "<###b #> ###>\n", "<##b #> ##>\n")
+   48    49    , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+   49    50    , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+   50    51    ]
+
+@@ experiments/convert/convert.bb @@
+   73    73  (defn element [tag content]
+   74    74    (let [signs (first (for [n (rest (range))
+   75    75                             :let [signs (apply str (repeat n "#"))]
+   76       -                           :when (not (str/includes? (str content " ") (str " " signs ">")))]
+         76 +                           :when (not (str/includes? (str " " content " ") (str " " signs ">")))]
+   77    77                         signs))]
+   78    78      (str "<" signs tag " " content " " signs ">")))
+   79    79  
+
+@@ src/ldoc/format.cinch @@
+  224   224  #[diverges]
+  225   225  with-signs: String -> String -> String -> String
+  226   226  with-signs tag content signs =
+  227       -  if string-has-substring (string-concat-all [" ", signs, ">"]) content
+        227 +  let inside = string-concat " " content in
+        228 +  if string-has-substring (string-concat-all [" ", signs, ">"]) inside
+  228   229        then with-signs tag content (string-concat signs "#")
+  229       -  else string-concat-all ["<", signs, tag, " ", content, " ", signs, ">"]
+        230 +  else string-concat-all ["<", signs, tag, inside, " ", signs, ">"]
