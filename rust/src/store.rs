@@ -115,8 +115,12 @@ pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: 
         return done;
     }
     let mut entries = Vec::new();
-    for action in stale.into_iter().chain(fresh) {
-        store.act(action, &mut entries, &mut done);
+    for action in &stale {
+        store.note(action, store.act(action), &mut entries, &mut done);
+    }
+    let results = passes.map("write", &fresh, |action| store.act(action));
+    for (action, result) in fresh.iter().zip(results) {
+        store.note(action, result, &mut entries, &mut done);
     }
     if !save_own(root, name, show_manifest(&entries).as_bytes()) {
         done.failed.push(own_file(root, name));
@@ -212,34 +216,35 @@ impl Store<'_> {
         }
     }
 
-    fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
-        let (path, result) = match action {
-            Action::Keep(e) => return entries.push(e),
-            Action::Forget | Action::Refuse(..) => return,
+    fn act(&self, action: &Action) -> io::Result<Option<Entry>> {
+        match action {
+            Action::Keep(e) => Ok(Some(e.clone())),
+            Action::Forget | Action::Refuse(..) => Ok(None),
             Action::Allow(w, e, mode) => {
-                (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
+                fs::set_permissions(self.full(&w.path), Permissions::from_mode(*mode))?;
+                Ok(Some(e.clone()))
             }
-            Action::Save(w, mode) => (&w.path, self.save(w, mode)),
-            Action::Delete(path) => {
-                match fs::remove_file(self.full(&path)) {
-                    Ok(_) => done.deleted.push(path),
-                    Err(_) => self.failed(&path, entries, done),
-                }
-                return;
-            }
-        };
-        match result {
-            Ok(entry) => {
-                entries.push(entry);
-                done.written.push(path.clone());
-            }
-            Err(_) => self.failed(path, entries, done),
+            Action::Save(w, mode) => self.save(w, *mode).map(Some),
+            Action::Delete(path) => fs::remove_file(self.full(path)).map(|_| None),
         }
     }
 
-    fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
-        entries.extend(self.old.get(path).cloned());
-        done.failed.push(self.full(path));
+    fn note(&self, action: &Action, result: io::Result<Option<Entry>>, entries: &mut Vec<Entry>, done: &mut Stored) {
+        let (path, list) = match action {
+            Action::Allow(w, ..) | Action::Save(w, _) => (&w.path, &mut done.written),
+            Action::Delete(path) => (path, &mut done.deleted),
+            _ => return entries.extend(result.ok().flatten()),
+        };
+        match result {
+            Ok(entry) => {
+                list.push(path.clone());
+                entries.extend(entry);
+            }
+            Err(_) => {
+                entries.extend(self.old.get(path).cloned());
+                done.failed.push(self.full(path));
+            }
+        }
     }
 
     fn save(&self, w: &Wanted, mode: Option<u32>) -> io::Result<Entry> {
