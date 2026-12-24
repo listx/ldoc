@@ -1,0 +1,136 @@
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/text
+
+export Numbers (..), Numbered (..), Note (..), NumberedLink (..), numbers-of
+export Backlink (..), backlinks, target-key, section-key
+
+data Numbered = { kind: Kind, number: I64, name: Option String, from: Document, at: Span }
+
+data Note = { number: I64, name: String, from: Document }
+
+data NumberedLink = { number: I64, written: String, from: Document, at: Span }
+
+data Numbers =
+  { levels: List I64, sections: List (Section, String), things: List Numbered, notes: List Note
+  , links: List NumberedLink }
+
+data Context = { document: Document, reader: Document, given: List (String, Span, List Mark) }
+
+#[diverges]
+numbers-of: Index -> Document -> Numbers
+numbers-of index d =
+  let start = Numbers { levels = Nil, sections = Nil, things = Nil, notes = Nil, links = Nil }
+      n = count-marks index (Context { document = d, reader = d, given = Nil }) d.marks start
+  in Numbers { ..n, sections = reverse n.sections, things = reverse n.things
+      , notes = reverse n.notes, links = reverse n.links }
+
+#[diverges]
+count-marks: Index -> Context -> List Mark -> Numbers -> Numbers
+count-marks index c marks n = foldl (\m mark -> count-mark index c mark m) n marks
+
+#[diverges]
+count-mark: Index -> Context -> Mark -> Numbers -> Numbers
+count-mark index c mark n = case mark of
+  Titled s -> count-section s n
+  Counted kind name at -> Numbers { ..n, things = Cons (Numbered { kind = kind
+      , number = next-number (\t -> is-kind kind t.kind) n.things, name = name, from = c.document, at = at })
+      n.things }
+  NoteRef name _ -> count-note c.document name n
+  LinkTo written at -> Numbers { ..n, links = Cons (NumberedLink
+      { number = next-link n.links, written = written, from = c.document, at = at }) n.links }
+  Used written _ given -> case resolve-name index c.document written of
+    ToName d f -> case fragment-named d f of
+      Some fragment ->
+        count-marks index (Context { document = d, reader = c.document, given = given })
+            fragment.marks n
+      None -> n
+    _ -> n
+  Hole name _ -> case find (\g -> case g of (given, _, _) -> given == name) c.given of
+    Some (_, _, marks) ->
+      count-marks index (Context { document = c.reader, reader = c.reader, given = Nil }) marks n
+    None -> n
+
+next-number: (Numbered -> Bool) -> List Numbered -> I64
+next-number wanted things = case find wanted things of
+  Some t -> wrapping-add-i64 t.number 1
+  None -> 1
+
+next-link: List NumberedLink -> I64
+next-link links = case links of
+  Cons l _ -> wrapping-add-i64 l.number 1
+  Nil -> 1
+
+count-section: Section -> Numbers -> Numbers
+count-section s n =
+  if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
+  else
+    let levels = next-levels (wrapping-sub-i64 s.level 1) n.levels
+        number = string-join (map string-from-i64 (reverse levels)) "."
+    in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
+
+next-levels: I64 -> List I64 -> List I64
+next-levels depth levels =
+  let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
+  if have < depth then grown (wrapping-sub-i64 depth have) levels
+  else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
+    Cons n rest -> Cons (wrapping-add-i64 n 1) rest
+    Nil -> Nil
+
+grown: I64 -> List I64 -> List I64
+grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
+
+nat-from-i64-or-zero: I64 -> Nat
+nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
+
+count-note: Document -> String -> Numbers -> Numbers
+count-note d name n =
+  if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
+  else
+    let number = case n.notes of
+          Cons t _ -> wrapping-add-i64 t.number 1
+          Nil -> 1
+    in Numbers { ..n, notes = Cons (Note { number = number, name = name, from = d }) n.notes }
+
+data Backlink = { from: Document, number: I64 }
+
+section-key: Document -> Section -> String
+section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
+
+target-key: Target -> Option String
+target-key target = case target of
+  ToSection d s -> Some (section-key d s)
+  ToName d n -> Some (name-key d n.name)
+  _ -> None
+
+#[diverges]
+backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
+backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
+    (reverse all)
+
+#[diverges]
+links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
+    HashMap String (List Backlink)
+links-from index d links m =
+  let once = first-uses links hash-map-empty in
+  foldl (\acc l -> case target-key (resolve index l.from l.written) of
+    None -> acc
+    Some key ->
+      let before = from-option Nil (hash-map-lookup-str key acc) in
+      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
+          m (reverse once)
+
+first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
+first-uses links seen = case links of
+  Nil -> Nil
+  Cons l rest ->
+    let key = string-concat-all [l.from.home, "#", string-from-i64 l.at.start] in
+    case hash-map-lookup-str key seen of
+      Some _ -> first-uses rest seen
+      None -> Cons l (first-uses rest (hash-map-insert-str key True seen))

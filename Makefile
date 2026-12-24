@@ -13,6 +13,7 @@ org_files = \
 	ldoc-index.org \
 	ldoc-links.org \
 	ldoc-chunks.org \
+	ldoc-numbers.org \
 	ldoc-random.org
 
 obj_files = $(org_files:%.org=%.lobj)
