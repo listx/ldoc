@@ -31,6 +31,7 @@ import ldoc/locate
 import ldoc/manifest (fingerprint)
 import ldoc/model
 import ldoc/outline
+import ldoc/page
 import ldoc/parser
 import ldoc/project
 import ldoc/references
@@ -795,8 +796,9 @@ make-files published project w = do
       case linked of
         Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
         Ok contents -> do
-          files <- timed w.passes "pages" (\u ->
-            site-files (is-alone w.passes "pages") published project.settings index contents)
+          let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) contents)
+          site <- timed w.passes "site" (\u -> make-site published project.settings index present)
+          files <- timed w.passes "pages" (\u -> site-files (is-alone w.passes "pages") site contents)
           case clash-in files of
             Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
             None -> Ok files
