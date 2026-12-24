@@ -9,7 +9,7 @@ import ldoc/model
 import ldoc/text
 import text/scan (string-split-on)
 
-export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
+export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-part, map-file
 export Mapped (..), Origin (..), read-map, find-origin
 
 data Spot = { use: Use, number: I64, column: I64, shift: I64 }
@@ -67,12 +67,14 @@ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
 data Drawing = { line: I64, run: Option Run, out: List String }
 
 #[diverges]
-map-file: List (Tangled, String) -> String
-map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
-  (t, digest) ->
-    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
-        done = foldl draw start t.rows
-    in reverse (append-list (show-run done.run) done.out)) files))
+map-part: Tangled -> String -> String
+map-part t digest =
+  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+      done = foldl draw start t.rows
+  in string-concat-all (reverse (append-list (show-run done.run) done.out))
+
+map-file: List String -> String
+map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
 
 map-header: String
 map-header = "ldoc-map 1"

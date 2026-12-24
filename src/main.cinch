@@ -1,3 +1,4 @@
+import data/array
 import data/bytes
 import data/bytes/build (bytes-concat)
 import data/hash-map
@@ -172,20 +173,31 @@ real-home root path =
         then string-slice real (string-length inside) (string-length real) else path
     _ -> path
 
-data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
+data Reading = { inputs: List Input, unread: List Choice }
+
+data Input = { source: Source, chosen: Bool, text: String, problems: List Diagnostic }
 
 #[diverges]
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
-  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
+  Nil -> Reading { ..r, inputs = reverse r.inputs }
   Cons c rest -> case read-file c.source.path of
     Ok bs ->
-      let d = read-document c.source (read-text bs) in
-      read-choices rest (Reading { ..r, documents = Cons d r.documents
-          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
+      let (text, problems) = read-text bs
+          input = Input { source = c.source, chosen = c.chosen, text = text, problems = problems }
+      in read-choices rest (Reading { ..r, inputs = Cons input r.inputs })
     Err _ -> do
       _ <- unreadable c.source.path
       read-choices rest (Reading { ..r, unread = Cons c r.unread })
+
+#[diverges]
+parse-all: Bool -> List Input -> List Document
+parse-all alone inputs =
+  if alone then map parse-input inputs else parMap (\i -> parse-input i) inputs
+
+#[diverges]
+parse-input: Input -> Document
+parse-input i = read-document i.source (i.text, i.problems)
 
 #[diverges]
 with-world: List String -> (World -> [IO] Bool) -> [IO] Int
@@ -196,10 +208,11 @@ with-world files run = do
       _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
       2
     Ok w -> do
-      r <- timed passes "read" (\u ->
-        read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil }))
-      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) r.documents)
-      ok <- run (World { passes = passes, project = w.project, index = index, chosen = r.chosen })
+      r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
+      documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
+      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
+      let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
+      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
       if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 
 data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
@@ -207,15 +220,22 @@ data World = { passes: Passes, project: Option Project, index: Index, chosen: Li
 root-of: World -> String
 root-of w = from-option "." (map-option (\p -> p.root) w.project)
 
-data Passes = { timings: Bool }
+data Passes = { timings: Bool, alone: List String }
 
 read-passes: [IO] Passes
-read-passes = Passes { timings = is-set "LDOC_TIMINGS" }
+read-passes = Passes
+  { timings = is-set "LDOC_TIMINGS"
+  , alone = case env-lookup "LDOC_ONE_THREAD" of
+      Ok (Some names) -> string-split-on " " names
+      _ -> Nil }
 
 is-set: String -> [IO] Bool
 is-set name = case env-lookup name of
   Ok (Some value) -> not (value == "")
   _ -> False
+
+is-alone: Passes -> String -> Bool
+is-alone passes name = elem name passes.alone || elem "all" passes.alone
 
 timed: Passes -> String -> (Unit -> [IO] a) -> [IO] a
 timed passes name work = do
@@ -248,7 +268,7 @@ check json files = with-world files (\w -> do
 check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
     List Document -> [IO] Nat
 check-each show root w p ds = do
-  found <- timed w.passes "check" (\u -> map (\d -> problems-in w.index p.graph p.plans d) ds)
+  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
   timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
 
 #[diverges]
@@ -288,36 +308,47 @@ tangle force files = case files of
 #[diverges]
 tangle-project: Bool -> World -> [IO] Bool
 tangle-project force w = do
-  expanded <- expand-project w
+  checked <- checked-plans w
   let root = root-of w
-  case expanded of
+  case checked of
     None -> False
-    Some files -> do
-      all <- timed w.passes "tangle" (\u -> map to-wanted files)
-      stored <- timed w.passes "write" (\u -> store-files root "manifest" force all)
-      mapped <- timed w.passes "map" (\u ->
-        if is-empty stored.refused then save-map root files all else True)
+    Some plans -> do
+      files <- timed w.passes "tangle" (\u -> tangle-all (is-alone w.passes "tangle") plans (roots w.index))
+      stored <- timed w.passes "write" (\u ->
+        store-files root "manifest" force (map (\f -> f.wanted) files))
+      mapped <- if is-empty stored.refused then save-map root files else True
       report-stored "tangle" root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 
 #[diverges]
-expand-project: World -> [IO] Option (List Tangled)
-expand-project w = do
+checked-plans: World -> [IO] Option Plans
+checked-plans w = do
   p <- planned w
   failed <- check-each show-errors None w p w.index.documents
-  if w.index.whole && failed == 0 then timed w.passes "expand" (\u -> Some (expand-all p.plans w.index)) else None
+  if w.index.whole && failed == 0 then Some p.plans else None
 
 #[diverges]
 show-errors: String -> String -> List Diagnostic -> [IO] Bool
 show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
 
-to-wanted: Tangled -> Wanted
-to-wanted t = wanted t.path t.mode (file-bytes t.rows)
+data TangledFile = { wanted: Wanted, map: String }
 
 #[diverges]
-save-map: String -> List Tangled -> List Wanted -> [IO] Bool
-save-map root files all =
-  save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
+tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
+tangle-all alone plans all = filter-map (\f -> f)
+  (if alone then map (tangle-one plans) all else parMap (\r -> tangle-one plans r) all)
+
+#[diverges]
+tangle-one: Plans -> (Document, Chunk) -> Option TangledFile
+tangle-one plans root = case root of
+  (d, c) -> map-option (\t ->
+    let w = wanted t.path t.mode (file-bytes t.rows)
+    in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
+
+#[diverges]
+save-map: String -> List TangledFile -> [IO] Bool
+save-map root files =
+  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
 
 report-stored: String -> String -> Stored -> [IO] Bool
 report-stored command root s = do
@@ -468,8 +499,9 @@ where-in: World -> Position -> [IO] Bool
 where-in w p = do
   let root = root-of w
   let index = w.index
-  expanded <- expand-project w
+  checked <- checked-plans w
   base <- base-of root
+  let expanded = map-option (\plans -> expand-all plans index) checked
   let home = from-option p.path (home-of base p.path)
   let here = Position { ..p, path = home }
   case (expanded, find (\d -> d.home == home) index.documents) of
@@ -696,15 +728,14 @@ weave-project force project w = do
       case linked of
         None -> False
         Some found -> do
-          files <- timed w.passes "pages" (\u -> site-files project.settings.name index found)
+          files <- timed w.passes "pages" (\u ->
+            site-files (is-alone w.passes "pages") project.settings index found)
           case clash-in files of
             Some (a, b) -> do
               _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
               False
             None -> do
-              all <- timed w.passes "fingerprints" (\u ->
-                map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
-              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force all)
+              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
               report-stored "weave" project.root stored
 
 #[diverges]
