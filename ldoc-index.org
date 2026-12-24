@@ -16,6 +16,7 @@ import data/hash-map
 import data/list
 import data/machine
 import data/option
+import data/path
 import data/string
 import data/unicode
 import ldoc/ascii
@@ -44,6 +45,7 @@ export Place (..), Output (..), Index (..), make-index, output-path, repeated-id
 <<f:add-outputs>>
 <<f:repeated-outputs>>
 <<f:bad-output>>
+<<f:directories>>
 #+end_src
 
 #+name: data:Index
@@ -229,7 +231,7 @@ your files.
 #+name: f:repeated-outputs
 #+begin_src haskell
 repeated-outputs: Index -> Document -> List Diagnostic
-repeated-outputs index d = append-list (concat-map bad-output d.chunks)
+repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
   (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
     Some first | not (is-same d o.at first.document first.at) ->
       let there = place-text first.document first.at.start in
@@ -242,12 +244,41 @@ repeated-outputs index d = append-list (concat-map bad-output d.chunks)
 
 #+name: f:bad-output
 #+begin_src haskell
-bad-output: Chunk -> List Diagnostic
-bad-output c = case c.file of
-  Some (written, at) | is-none (output-path written) ->
-    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
-  _ -> Nil
+#[diverges]
+bad-output: Index -> Chunk -> List Diagnostic
+bad-output index c = case c.file of
+  None -> Nil
+  Some (written, at) ->
+    let bad = \why -> [problem "bad-path" at.start at.end why] in
+    case output-path written of
+      None -> bad "a chunk is tangled to a file inside of the project"
+      Some path ->
+        let parts = directories path in
+        if any (\p -> elem (folded p) [".git", ".jj", ".ldoc"]) parts
+            then bad "no chunk can be tangled into this directory"
+        else if is-some (hash-map-lookup-str path index.homes)
+            then bad "this file is one of the project's documents"
+        else case find-map (\p -> hash-map-lookup-str (folded p) index.outputs) parts of
+          Some o -> bad (string-concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
+              , place-text o.document o.at.start, " is tangled to it"])
+          None -> Nil
 #+end_src
+
+#+name: f:directories
+#+begin_src haskell
+#[diverges]
+directories: String -> List String
+directories path =
+  let parent = path-dirname (path-from-string path) in
+  if parent == "." || parent == "/" || parent == path then Nil
+  else append-list (directories parent) [parent]
+#+end_src
+
+ldoc writes these files over whatever is there, so we have to keep it away from a few places. For
+~a/b/c.txt~, [[f:directories]] gives ~a~ and ~a/b~. None of them may be a file that is
+tangled, too. ~.ldoc~ is where ldoc keeps its own files.
+
+A chunk may be tangled to ~ldoc.toml~. ldoc has already read the old one at that point.
 
 * Tests
 :PROPERTIES:
@@ -310,6 +341,10 @@ t-outputs =
   , expect "a file outside of the project" (outputs "../main.c") "4 bad-path"
   , expect "an absolute path" (outputs "/etc/passwd") "4 bad-path"
   , expect "a directory" (outputs "src/") "4 bad-path"
+  , expect "a directory of Git" (outputs ".Git/hooks/x") "4 bad-path"
+  , expect "a document" (outputs "a.ldoc") "4 bad-path"
+  , expect "a file in place of a directory" (outputs "src/main.c/x") "4 bad-path"
+  , expect "a file with a dot" (outputs ".gitignore") ""
   ]
 #+end_src
 

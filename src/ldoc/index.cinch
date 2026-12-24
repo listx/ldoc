@@ -3,6 +3,7 @@ import data/hash-map
 import data/list
 import data/machine
 import data/option
+import data/path
 import data/string
 import data/unicode
 import ldoc/ascii
@@ -98,7 +99,7 @@ add-outputs: HashMap String Output -> Document -> HashMap String Output
 add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
 
 repeated-outputs: Index -> Document -> List Diagnostic
-repeated-outputs index d = append-list (concat-map bad-output d.chunks)
+repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
   (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
     Some first | not (is-same d o.at first.document first.at) ->
       let there = place-text first.document first.at.start in
@@ -108,8 +109,28 @@ repeated-outputs index d = append-list (concat-map bad-output d.chunks)
               , "\", which is the same file on some systems"])))
     _ -> None) (outputs-of d))
 
-bad-output: Chunk -> List Diagnostic
-bad-output c = case c.file of
-  Some (written, at) | is-none (output-path written) ->
-    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
-  _ -> Nil
+#[diverges]
+bad-output: Index -> Chunk -> List Diagnostic
+bad-output index c = case c.file of
+  None -> Nil
+  Some (written, at) ->
+    let bad = \why -> [problem "bad-path" at.start at.end why] in
+    case output-path written of
+      None -> bad "a chunk is tangled to a file inside of the project"
+      Some path ->
+        let parts = directories path in
+        if any (\p -> elem (folded p) [".git", ".jj", ".ldoc"]) parts
+            then bad "no chunk can be tangled into this directory"
+        else if is-some (hash-map-lookup-str path index.homes)
+            then bad "this file is one of the project's documents"
+        else case find-map (\p -> hash-map-lookup-str (folded p) index.outputs) parts of
+          Some o -> bad (string-concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
+              , place-text o.document o.at.start, " is tangled to it"])
+          None -> Nil
+
+#[diverges]
+directories: String -> List String
+directories path =
+  let parent = path-dirname (path-from-string path) in
+  if parent == "." || parent == "/" || parent == path then Nil
+  else append-list (directories parent) [parent]
