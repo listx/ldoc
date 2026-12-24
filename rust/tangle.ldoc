@@ -1,0 +1,1437 @@
+= Tangling in Rust
+.id 3hSxIH3Ltv7IePB2IoGWB5
+.alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+.alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+
+This document has the modules that expand chunks, write files, and find out where a line comes from.
+<# ldoc-expand Expanding chunks #>, <# ldoc-store Storing files #> and <# ldoc-map The source map #> explain the design.
+
+== Expanding chunks
+.id 5f7y3GUp7pBQgmLtEDNAiL
+
+.code rust name=rust/src/expand.rs file=rust/src/expand.rs
+use std::ops::Range;
+
+use crate::chunks::{ChunkId, Graph};
+use crate::diagnostic::{Diagnostic, problem};
+use crate::index::{Index, output_path};
+use crate::model::{Chunk, Document, Part};
+use crate::target::Target;
+use crate::text::*;
+
+<<data:Token>>
+<<data:Line>>
+<<data:Plan>>
+<<data:Size>>
+<<data:Plans>>
+<<data:Use>>
+<<data:Piece>>
+<<data:FileLine>>
+<<data:Tangled>>
+<<data:Frame>>
+<<const:SIZE_LIMIT>>
+<<f:capped>>
+<<impl:Plans>>
+<<data:Cutting>>
+<<impl:Cutting>>
+<<f:without_comment>>
+<<const:COMMENTS>>
+<<f:comment_in>>
+<<f:ends_with_call>>
+.end code
+
+.code rust name=data:Token
+enum Token {
+    Words(Span),
+    Call { to: Option<ChunkId>, at: Span, before: Vec<Span>, is_first: bool },
+    /// Where we removed a label or a comment.
+    Gap,
+}
+.end code
+
+A gap is where a label was.
+It doesn't add any text, but a line that ends with one loses its trailing spaces.
+
+.code rust name=data:Line
+struct Line {
+    tokens: Vec<Token>,
+    padded: bool,
+}
+.end code
+
+.code rust name=data:Plan
+pub struct Plan<'a> {
+    pub document: &'a Document<'a>,
+    pub chunk: &'a Chunk<'a>,
+    /// The line of the document that the chunk starts on.
+    pub row: usize,
+    lines: Vec<Line>,
+}
+.end code
+
+.code rust name=data:Size
+#[derive(Clone, Copy, Default)]
+struct Size {
+    bytes: i64,
+    breaks: i64,
+}
+.end code
+
+.code rust name=data:Plans
+pub struct Plans<'a> {
+    pub plans: Vec<Plan<'a>>,
+    sizes: Vec<Size>,
+    problems: Vec<Vec<Diagnostic>>,
+}
+.end code
+
+.code rust name=data:Use
+#[derive(Clone, Copy)]
+pub struct Use {
+    pub chunk: ChunkId,
+    pub from: Option<(usize, Span)>,
+}
+.end code
+
+One use of a chunk in a file, and the reference that it comes from.
+`from` leads to the use and the reference that this one comes from.
+So for each line, we can tell the whole way from the file to the chunk.
+
+.code rust name=data:Piece
+#[derive(Clone, Copy)]
+pub struct Piece {
+    pub user: usize,
+    pub at: Span,
+    pub number: usize,
+    pub copied: bool,
+}
+.end code
+
+.code rust name=data:FileLine
+pub struct FileLine {
+    pub user: usize,
+    pub number: usize,
+    pub pieces: Range<usize>,
+}
+.end code
+
+.code rust name=data:Tangled
+pub struct Tangled<'a> {
+    pub path: String,
+    pub mode: Option<&'a str>,
+    pub uses: Vec<Use>,
+    pub pieces: Vec<Piece>,
+    pub rows: Vec<FileLine>,
+}
+.end code
+
+All uses, pieces and rows of a file are in three arrays, and they refer to each other by position.
+In Cinch, each of them is an object.
+
+.code rust name=data:Frame
+struct Frame<'p> {
+    user: usize,
+    prefix: Vec<Piece>,
+    lines: &'p [Line],
+    line: usize,
+    token: usize,
+}
+.end code
+
+.code rust name=const:SIZE_LIMIT
+const SIZE_LIMIT: i64 = 268435456;
+.end code
+
+.code rust name=f:capped
+fn capped(n: i64) -> i64 {
+    n.min(SIZE_LIMIT + 1)
+}
+.end code
+
+.code rust name=impl:Plans
+impl<'a> Plans<'a> {
+    <<f:Plans.new>>
+    <<f:Plans.size_of>>
+    <<f:Plans.measure>>
+    <<f:Plans.largest>>
+    <<f:Plans.problems>>
+    <<f:Plans.roots>>
+    <<f:Plans.expand>>
+    <<f:Plans.enter>>
+    <<f:Plans.end_row>>
+    <<f:Plans.plan_of>>
+    <<f:Plans.source_of>>
+    <<f:Plans.file_text>>
+}
+.end code
+
+.code rust name=f:Plans.new
+pub fn new(index: &Index<'a>, graph: &Graph<'a>) -> Plans<'a> {
+    let mut plans = Vec::with_capacity(graph.steps.len());
+    let (mut pos, mut row) = (0, 1);
+    for step in &graph.steps {
+        let d = step.document;
+        let at = step.chunk.at.start;
+        if at < pos || plans.last().is_none_or(|p: &Plan| p.document.number != d.number) {
+            (pos, row) = (0, 1);
+        }
+        row += count_lines(d.source, pos, at);
+        pos = at;
+        let lines = Cutting::lines_of(index, graph, d, step.chunk);
+        plans.push(Plan { document: d, chunk: step.chunk, row, lines });
+    }
+    let sizes = vec![Size::default(); plans.len()];
+    let mut plans = Plans { plans, sizes, problems: vec![Vec::new(); index.documents.len()] };
+    for &id in &graph.order {
+        plans.measure(id);
+    }
+    plans
+}
+.end code
+
+The chunks of a document are in order, so we count its lines once.
+
+.code rust name=f:Plans.size_of
+fn size_of(&self, to: Option<ChunkId>) -> Size {
+    to.map_or(Size::default(), |id| self.sizes[id])
+}
+.end code
+
+.code rust name=f:Plans.measure
+fn measure(&mut self, id: ChunkId) {
+    let lines = &self.plans[id].lines;
+    let mut size = Size { bytes: 0, breaks: if lines.is_empty() { 0 } else { -1 } };
+    let mut found = Vec::new();
+    for line in lines {
+        let ends = if line.padded { 2 } else { 1 };
+        size = Size { bytes: capped(size.bytes + ends), breaks: capped(size.breaks + ends) };
+        for token in &line.tokens {
+            match token {
+                Token::Words(s) => size.bytes = capped(size.bytes + s.length() as i64),
+                Token::Gap => {}
+                Token::Call { to, at, before, is_first } => {
+                    let inner = self.size_of(*to);
+                    let width = before.iter().map(|s| s.length() as i64).sum();
+                    size.bytes = capped(size.bytes + inner.bytes + capped(width) * inner.breaks + 1);
+                    size.breaks = capped(size.breaks + inner.breaks);
+                    if !is_first && 0 < inner.breaks {
+                        found.push(problem("bad-reference", at.start, at.end,
+                            "this chunk has more than one line, so it can only be the first reference on a line"));
+                    }
+                }
+            }
+        }
+    }
+    self.sizes[id] = size;
+    let plan = &self.plans[id];
+    if let Some((_, at)) = plan.chunk.file.as_ref().filter(|_| SIZE_LIMIT < size.bytes) {
+        found.push(problem("too-large", at.start, at.end, format!(
+            "this file would be larger than 256 MB, and most of it comes from the chunks {}",
+            self.largest(id).join(" -> "))));
+    }
+    self.problems[plan.document.number].extend(found);
+}
+.end code
+
+Every chunk comes after those that it uses, so we know their sizes already.
+This finds a file that would be too large before we make it.
+
+.code rust name=f:Plans.largest
+fn largest(&self, id: ChunkId) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut id = id;
+    loop {
+        let plan = &self.plans[id];
+        names.push(plan.chunk.name.as_deref().unwrap_or("(no name)"));
+        let mut most: Option<(Option<ChunkId>, i64)> = None;
+        for token in plan.lines.iter().flat_map(|l| &l.tokens) {
+            if let Token::Call { to, .. } = token {
+                let bytes = self.size_of(*to).bytes;
+                if most.is_none_or(|(_, best)| best < bytes) {
+                    most = Some((*to, bytes));
+                }
+            }
+        }
+        match most {
+            None => return names,
+            Some((Some(next), _)) if names.len() <= 5 => id = next,
+            Some(_) => {
+                names.push("...");
+                return names;
+            }
+        }
+    }
+}
+.end code
+
+.code rust name=f:Plans.problems
+pub fn problems(&self, d: &Document) -> &[Diagnostic] {
+    &self.problems[d.number]
+}
+.end code
+
+.code rust name=f:Plans.roots
+pub fn roots(&self) -> Vec<ChunkId> {
+    (0..self.plans.len()).filter(|&id| self.plans[id].chunk.file.is_some()).collect()
+}
+.end code
+
+.code rust name=f:Plans.expand
+pub fn expand(&self, id: ChunkId) -> Option<Tangled<'a>> {
+    let chunk = self.plans[id].chunk;
+    let path = output_path(&chunk.file.as_ref()?.0)?;
+    let mut t = Tangled {
+        path, mode: chunk.mode.as_deref(), uses: Vec::new(), pieces: Vec::new(), rows: Vec::new(),
+    };
+    let mut frames = Vec::new();
+    let (mut start, mut bare) = (0, false);
+    self.enter(&mut t, &mut frames, Use { chunk: id, from: None }, Vec::new());
+    while let Some(f) = frames.last_mut() {
+        let line = &f.lines[f.line];
+        if let Some(token) = line.tokens.get(f.token) {
+            f.token += 1;
+            match token {
+                Token::Words(at) => {
+                    t.pieces.push(Piece { user: f.user, at: *at, number: f.line + 1, copied: false });
+                    bare = false;
+                }
+                Token::Gap => bare = true,
+                Token::Call { to, at, before, .. } => {
+                    bare = true;
+                    let Some(to) = *to else { continue };
+                    let copy = |s: &Span| Piece { user: f.user, at: *s, number: f.line + 1, copied: true };
+                    let prefix = f.prefix.iter().copied().chain(before.iter().map(copy)).collect();
+                    let from = Some((f.user, *at));
+                    self.enter(&mut t, &mut frames, Use { chunk: to, from }, prefix);
+                }
+            }
+        } else if f.line + 1 < f.lines.len() {
+            self.end_row(&mut t, f, &mut start, bare);
+            t.pieces.extend_from_slice(&f.prefix);
+            if line.padded {
+                self.end_row(&mut t, f, &mut start, true);
+                t.pieces.extend_from_slice(&f.prefix);
+            }
+            bare = true;
+            f.line += 1;
+            f.token = 0;
+        } else {
+            if frames.len() == 1 {
+                self.end_row(&mut t, &frames[0], &mut start, bare);
+            }
+            frames.pop();
+        }
+    }
+    Some(t)
+}
+.end code
+
+Each open chunk has a frame, with the text in front of its reference.
+That prefix goes in front of every line but the first.
+
+.code rust name=f:Plans.enter
+fn enter<'p>(&'p self, t: &mut Tangled, frames: &mut Vec<Frame<'p>>, new: Use, prefix: Vec<Piece>) {
+    let lines = &self.plans[new.chunk].lines;
+    if !lines.is_empty() {
+        frames.push(Frame { user: t.uses.len(), prefix, lines, line: 0, token: 0 });
+        t.uses.push(new);
+    }
+}
+.end code
+
+.code rust name=f:Plans.end_row
+fn end_row(&self, t: &mut Tangled, f: &Frame, start: &mut usize, bare: bool) {
+    while bare && *start < t.pieces.len() {
+        let last = t.pieces.len() - 1;
+        let at = t.pieces[last].at;
+        let end = trimmed_end(self.source_of(t, t.pieces[last].user), at.start, at.end);
+        if at.start < end {
+            t.pieces[last].at.end = end;
+            break;
+        }
+        t.pieces.pop();
+    }
+    t.rows.push(FileLine { user: f.user, number: f.line + 1, pieces: *start..t.pieces.len() });
+    *start = t.pieces.len();
+}
+.end code
+
+The spaces at the end of a line come from a prefix or a label, so nobody wants them.
+
+.code rust name=f:Plans.plan_of
+pub fn plan_of(&self, t: &Tangled, user: usize) -> &Plan<'a> {
+    &self.plans[t.uses[user].chunk]
+}
+.end code
+
+.code rust name=f:Plans.source_of
+pub fn source_of(&self, t: &Tangled, user: usize) -> &'a str {
+    self.plan_of(t, user).document.source
+}
+.end code
+
+.code rust name=f:Plans.file_text
+pub fn file_text(&self, t: &Tangled) -> String {
+    let mut out = String::with_capacity(t.pieces.iter().map(|p| p.at.length()).sum::<usize>() + t.rows.len());
+    for row in &t.rows {
+        for p in &t.pieces[row.pieces.clone()] {
+            out.push_str(slice(self.source_of(t, p.user), p.at));
+        }
+        out.push('\n');
+    }
+    out
+}
+.end code
+
+.code rust name=data:Cutting
+#[derive(Default)]
+struct Cutting {
+    lines: Vec<Line>,
+    tokens: Vec<Token>,
+    called: bool,
+}
+.end code
+
+.code rust name=impl:Cutting
+impl Cutting {
+    <<f:Cutting.lines_of>>
+    <<f:Cutting.cut_text>>
+    <<f:Cutting.add_words>>
+    <<f:Cutting.end_line>>
+}
+.end code
+
+.code rust name=f:Cutting.lines_of
+fn lines_of<'a>(index: &Index<'a>, graph: &Graph<'a>, d: &'a Document<'a>, chunk: &Chunk) -> Vec<Line> {
+    let mut c = Cutting::default();
+    for part in &chunk.parts {
+        match *part {
+            Part::Written(s) => c.cut_text(d.source, s),
+            Part::Labeled(_) => c.tokens.push(Token::Gap),
+            Part::Referred(written, at) => {
+                let target = index.resolve_name(d, written);
+                if matches!(target, Target::ToName(..)) {
+                    let words = |t: &Token| if let Token::Words(s) = t { Some(*s) } else { None };
+                    let before = c.tokens.iter().filter_map(words).collect();
+                    let to = graph.chunk_of(&target);
+                    c.tokens.push(Token::Call { to, at, before, is_first: !c.called });
+                    c.called = true;
+                }
+            }
+        }
+    }
+    if !c.tokens.is_empty() {
+        c.end_line(d.source);
+    }
+    let mut next = false;
+    for line in c.lines.iter_mut().rev() {
+        let call = ends_with_call(line);
+        line.padded = chunk.pad && next && call;
+        next = call;
+    }
+    c.lines
+}
+.end code
+
+From the last line to the first, we also mark each line that needs an empty line after it.
+
+.code rust name=f:Cutting.cut_text
+fn cut_text(&mut self, bs: &str, s: Span) {
+    let mut start = s.start;
+    while let Some(eol) = find_byte(bs, start, s.end, b'\n') {
+        self.add_words(span(start, eol));
+        self.end_line(bs);
+        start = eol + 1;
+    }
+    self.add_words(span(start, s.end));
+}
+.end code
+
+.code rust name=f:Cutting.add_words
+fn add_words(&mut self, s: Span) {
+    if s.start < s.end {
+        self.tokens.push(Token::Words(s));
+    }
+}
+.end code
+
+.code rust name=f:Cutting.end_line
+fn end_line(&mut self, bs: &str) {
+    without_comment(bs, &mut self.tokens);
+    self.lines.push(Line { tokens: std::mem::take(&mut self.tokens), padded: false });
+    self.called = false;
+}
+.end code
+
+.code rust name=f:without_comment
+fn without_comment(bs: &str, tokens: &mut Vec<Token>) {
+    let (place, after) = match tokens[..] {
+        [.., Token::Words(_), Token::Gap] => (tokens.len() - 2, span(0, 0)),
+        [.., Token::Words(_), Token::Gap, Token::Words(after)] => (tokens.len() - 3, after),
+        _ => return,
+    };
+    let Token::Words(s) = tokens[place] else { return };
+    let Some((at, closer)) = comment_in(bs, s) else { return };
+    if slice(bs, after).trim_matches([' ', '\t']) != closer {
+        return;
+    }
+    tokens.truncate(place);
+    let end = trimmed_end(bs, s.start, at);
+    if s.start < end {
+        tokens.push(Token::Words(span(s.start, end)));
+    }
+    tokens.extend([Token::Gap, Token::Gap]);
+}
+.end code
+
+Removes the comment signs around a label, if nothing else is in the comment.
+A label often stands in a comment of its own, and then we leave out the comment signs too.
+
+.code rust name=const:COMMENTS
+const COMMENTS: [(&str, &str); 10] = [
+    ("//", ""), ("#", ""), ("--", ""), (";", ""), (";;", ""), ("%", ""),
+    ("/*", "*/"), ("<!--", "-->"), ("{-", "-}"), ("(*", "*)"),
+];
+.end code
+
+.code rust name=f:comment_in
+fn comment_in(bs: &str, s: Span) -> Option<(usize, &'static str)> {
+    let text = slice(bs, s).trim_end_matches([' ', '\t']);
+    COMMENTS.iter().find_map(|(opener, closer)| {
+        let before = text.strip_suffix(opener)?;
+        (before.is_empty() || before.ends_with([' ', '\t'])).then_some((s.start + before.len(), *closer))
+    })
+}
+.end code
+
+.code rust name=f:ends_with_call
+fn ends_with_call(line: &Line) -> bool {
+    matches!(line.tokens[..], [.., Token::Call { .. }] | [.., Token::Call { .. }, Token::Gap])
+}
+.end code
+
+== Storing files
+.id 3xrzQjTuUrh5279udrxMeu
+
+.code rust name=rust/src/store.rs file=rust/src/store.rs
+use std::fs::{self, Metadata, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use sha2::{Digest, Sha256};
+
+use crate::path::{join, normal_path};
+
+<<data:Entry>>
+<<f:fingerprint>>
+<<const:store.HEADER>>
+<<f:show_manifest>>
+<<f:read_manifest>>
+<<f:read_entry>>
+<<f:read_number>>
+<<data:Wanted>>
+<<impl:Wanted>>
+<<data:Action>>
+<<data:Stored>>
+<<impl:Stored>>
+<<f:own_file>>
+<<data:Store>>
+<<f:store_files>>
+<<f:old_manifest>>
+<<f:permissions>>
+<<f:entry_of>>
+<<impl:Store>>
+<<f:replace_file>>
+<<f:save_own>>
+.end code
+
+.code rust name=data:Entry
+#[derive(Clone)]
+pub struct Entry {
+    pub path: String,
+    pub digest: String,
+    pub size: i64,
+    pub changed: i64,
+}
+.end code
+
+.code rust name=f:fingerprint
+pub fn fingerprint(bs: &[u8]) -> String {
+    Sha256::digest(bs).iter().map(|b| format!("{b:02x}")).collect()
+}
+.end code
+
+We use SHA-256, like the Cinch version, because the names of the files in `.ldoc` and in the site depend on it.
+
+.code rust name=const:store.HEADER
+const HEADER: &str = "ldoc-manifest 1\n";
+.end code
+
+.code rust name=f:show_manifest
+fn show_manifest(entries: &[Entry]) -> String {
+    let lines = entries.iter().map(|e| format!("{}\t{}\t{}\t{}\n", e.digest, e.size, e.changed, e.path));
+    std::iter::once(HEADER.into()).chain(lines).collect()
+}
+.end code
+
+.code rust name=f:read_manifest
+fn read_manifest(text: &str) -> Vec<Entry> {
+    text.strip_prefix(HEADER).unwrap_or("").lines().filter_map(read_entry).collect()
+}
+.end code
+
+.code rust name=f:read_entry
+fn read_entry(line: &str) -> Option<Entry> {
+    let mut fields = line.splitn(4, '\t');
+    let (digest, size, changed, path) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    let (size, changed) = (read_number(size)?, read_number(changed)?);
+    (normal_path(path).as_deref() == Some(path))
+        .then(|| Entry { path: path.into(), digest: digest.into(), size, changed })
+}
+.end code
+
+Someone may have changed the manifest.
+So we ignore a line with a path that we would never write ourselves.
+
+.code rust name=f:read_number
+pub fn read_number(text: &str) -> Option<i64> {
+    (text.len() < 20 && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
+}
+.end code
+
+.code rust name=data:Wanted
+pub struct Wanted {
+    pub path: String,
+    pub mode: Option<u32>,
+    pub content: Vec<u8>,
+    pub digest: String,
+}
+.end code
+
+.code rust name=impl:Wanted
+impl Wanted {
+    pub fn new(path: String, mode: Option<&str>, content: Vec<u8>) -> Wanted {
+        let digest = fingerprint(&content);
+        Wanted { path, mode: mode.and_then(|m| u32::from_str_radix(m, 8).ok()), content, digest }
+    }
+}
+.end code
+
+.code rust name=data:Action
+enum Action<'w> {
+    Keep(Entry),
+    Allow(&'w Wanted, Entry, u32),
+    Save(&'w Wanted, Option<u32>),
+    Forget,
+    Delete(String),
+    Refuse(String, &'static str),
+}
+.end code
+
+First we decide what to do with each file, and only then we do it.
+
+.code rust name=data:Stored
+#[derive(Default)]
+pub struct Stored {
+    pub written: Vec<String>,
+    pub deleted: Vec<String>,
+    pub refused: Vec<(String, &'static str)>,
+    /// The files that we couldn't write, in the order that we tried them.
+    pub failed: Vec<String>,
+}
+.end code
+
+`failed` is in the order in which we tried the files.
+
+.code rust name=impl:Stored
+impl Stored {
+    pub fn problems(&self, command: &str, root: &str) -> String {
+        let mut out: String = self.failed.iter().rev().map(|p| format!("ldoc: can't write {p}\n")).collect();
+        if !self.refused.is_empty() {
+            out += "ldoc: nothing was written, because these are in the way:\n";
+            out.extend(self.refused.iter().map(|(path, why)| format!("  {}: {why}\n", join(root, path))));
+            out += &format!("If you don't need what is in them, \"ldoc {command} --force\" replaces them.\n");
+        }
+        out
+    }
+}
+.end code
+
+.code rust name=f:own_file
+pub fn own_file(root: &str, name: &str) -> String {
+    join(root, &format!(".ldoc/{name}"))
+}
+.end code
+
+.code rust name=data:Store
+struct Store<'s> {
+    root: &'s str,
+    force: bool,
+    old: FxHashMap<String, Entry>,
+}
+.end code
+
+.code rust name=f:store_files
+pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+    let old = old_manifest(root, name);
+    let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
+    let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
+    let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
+    let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
+    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
+    let mut done = Stored::default();
+    for action in fresh.iter().chain(&stale) {
+        if let Action::Refuse(path, why) = action {
+            done.refused.push((path.clone(), why));
+        }
+    }
+    if !done.refused.is_empty() {
+        return done;
+    }
+    let mut entries = Vec::new();
+    for action in stale.into_iter().chain(fresh) {
+        store.act(action, &mut entries, &mut done);
+    }
+    if !save_own(root, name, show_manifest(&entries).as_bytes()) {
+        done.failed.push(own_file(root, name));
+    }
+    done
+}
+.end code
+
+If a single file is in the way, we write nothing.
+
+.code rust name=f:old_manifest
+pub fn old_manifest(root: &str, name: &str) -> Vec<Entry> {
+    fs::read_to_string(own_file(root, name)).map(|text| read_manifest(&text)).unwrap_or_default()
+}
+.end code
+
+.code rust name=f:permissions
+fn permissions(m: &Metadata) -> u32 {
+    m.mode() & 0o777
+}
+.end code
+
+.code rust name=f:entry_of
+fn entry_of(w: &Wanted, m: &Metadata) -> Entry {
+    let changed = m.mtime() * 1_000_000_000 + m.mtime_nsec();
+    Entry { path: w.path.clone(), digest: w.digest.clone(), size: m.len() as i64, changed }
+}
+.end code
+
+.code rust name=impl:Store
+impl Store<'_> {
+    <<f:Store.full>>
+    <<f:Store.look_at>>
+    <<f:Store.look_inside>>
+    <<f:Store.saving>>
+    <<f:Store.stays_inside>>
+    <<f:Store.look_at_stale>>
+    <<f:Store.act>>
+    <<f:Store.failed>>
+    <<f:Store.save>>
+}
+.end code
+
+.code rust name=f:Store.full
+fn full(&self, path: &str) -> String {
+    join(self.root, path)
+}
+.end code
+
+.code rust name=f:Store.look_at
+fn look_at<'w>(&self, w: &'w Wanted) -> Action<'w> {
+    let refuse = |why| Action::Refuse(w.path.clone(), why);
+    let m = match fs::symlink_metadata(self.full(&w.path)) {
+        Ok(m) => m,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return self.saving(w, None),
+        Err(_) => return refuse("it can't be read"),
+    };
+    if m.is_dir() {
+        return refuse("it is a directory");
+    }
+    if !m.is_file() {
+        return if self.force { self.saving(w, None) } else { refuse("it is a link or a special file") };
+    }
+    match self.look_inside(w, &m) {
+        Action::Allow(..) if !self.stays_inside(&w.path) => refuse("a link leads out of the project"),
+        action => action,
+    }
+}
+.end code
+
+.code rust name=f:Store.look_inside
+fn look_inside<'w>(&self, w: &'w Wanted, m: &Metadata) -> Action<'w> {
+    let refuse = |why| Action::Refuse(w.path.clone(), why);
+    let mode = w.mode.unwrap_or(permissions(m));
+    let entry = entry_of(w, m);
+    let recorded = self.old.get(&w.path);
+    let known = recorded.is_some_and(|e| {
+        e.digest == entry.digest && e.size == entry.size && e.changed == entry.changed
+    });
+    if !known {
+        let Ok(bs) = fs::read(self.full(&w.path)) else { return refuse("it can't be read") };
+        let digest = fingerprint(&bs);
+        if digest != w.digest {
+            return match recorded {
+                _ if self.force => self.saving(w, Some(mode)),
+                Some(e) if e.digest == digest => self.saving(w, Some(mode)),
+                Some(_) => refuse("it was changed after ldoc wrote it"),
+                None => refuse("it isn't a file that ldoc wrote"),
+            };
+        }
+    }
+    if mode == permissions(m) { Action::Keep(entry) } else { Action::Allow(w, entry, mode) }
+}
+.end code
+
+If the size, the time and the fingerprint are still the same as in the manifest, we don't read the file.
+
+.code rust name=f:Store.saving
+fn saving<'w>(&self, w: &'w Wanted, mode: Option<u32>) -> Action<'w> {
+    if self.stays_inside(&w.path) {
+        Action::Save(w, w.mode.or(mode))
+    } else {
+        Action::Refuse(w.path.clone(), "a link leads out of the project")
+    }
+}
+.end code
+
+.code rust name=f:Store.stays_inside
+fn stays_inside(&self, path: &str) -> bool {
+    let Ok(top) = fs::canonicalize(self.root) else { return false };
+    let above = Path::new(path).ancestors().skip(1);
+    let real = above.map(|dir| Path::new(self.root).join(dir)).find_map(|dir| fs::canonicalize(dir).ok());
+    real.is_some_and(|real| real.starts_with(&top))
+}
+.end code
+
+Whether the nearest directory above the path that exists is inside of the project.
+The directory may not exist yet, so we take the nearest one that does.
+
+.code rust name=f:Store.look_at_stale
+fn look_at_stale(&self, e: &Entry) -> Action<'static> {
+    let full = self.full(&e.path);
+    if !fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) || !self.stays_inside(&e.path) {
+        return Action::Forget;
+    }
+    match fs::read(&full) {
+        Err(_) => Action::Refuse(e.path.clone(), "it can't be read"),
+        Ok(bs) if self.force || fingerprint(&bs) == e.digest => Action::Delete(e.path.clone()),
+        Ok(_) => Action::Refuse(e.path.clone(),
+            "ldoc doesn't need it any more, but it was changed after ldoc wrote it"),
+    }
+}
+.end code
+
+.code rust name=f:Store.act
+fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
+    let (path, result) = match action {
+        Action::Keep(e) => return entries.push(e),
+        Action::Forget | Action::Refuse(..) => return,
+        Action::Allow(w, e, mode) => {
+            (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
+        }
+        Action::Save(w, mode) => (&w.path, self.save(w, mode)),
+        Action::Delete(path) => {
+            match fs::remove_file(self.full(&path)) {
+                Ok(_) => done.deleted.push(path),
+                Err(_) => self.failed(&path, entries, done),
+            }
+            return;
+        }
+    };
+    match result {
+        Ok(entry) => {
+            entries.push(entry);
+            done.written.push(path.clone());
+        }
+        Err(_) => self.failed(path, entries, done),
+    }
+}
+.end code
+
+.code rust name=f:Store.failed
+fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
+    entries.extend(self.old.get(path).cloned());
+    done.failed.push(self.full(path));
+}
+.end code
+
+.code rust name=f:Store.save
+fn save(&self, w: &Wanted, mode: Option<u32>) -> io::Result<Entry> {
+    let target = self.full(&w.path);
+    if let Some(dir) = Path::new(&target).parent() {
+        fs::create_dir_all(dir)?;
+    }
+    replace_file(&target, &w.content, mode)?;
+    Ok(entry_of(w, &fs::symlink_metadata(&target)?))
+}
+.end code
+
+.code rust name=f:replace_file
+pub fn replace_file(target: &str, bs: &[u8], mode: Option<u32>) -> io::Result<()> {
+    let temporary = format!("{target}.ldoc-tmp");
+    fs::write(&temporary, bs)?;
+    if let Some(mode) = mode {
+        fs::set_permissions(&temporary, Permissions::from_mode(mode))?;
+    }
+    fs::rename(temporary, target)
+}
+.end code
+
+Renaming either works or doesn't, so nobody ever sees half of a file.
+
+.code rust name=f:save_own
+pub fn save_own(root: &str, name: &str, bs: &[u8]) -> bool {
+    let target = own_file(root, name);
+    if fs::read(&target).is_ok_and(|old| old == bs) {
+        return true;
+    }
+    fs::create_dir_all(join(root, ".ldoc")).and_then(|_| replace_file(&target, bs, None)).is_ok()
+}
+.end code
+
+== The source map
+.id 7GMSLLfDaSgu3PQJthGAH5
+
+.code rust name=rust/src/source_map.rs file=rust/src/source_map.rs
+use rustc_hash::FxHashMap;
+
+use crate::expand::{FileLine, Plan, Plans, Tangled};
+use crate::model::Chunk;
+use crate::store::read_number;
+use crate::text::*;
+
+<<data:Spot>>
+<<impl:Spot>>
+<<f:same_plan>>
+<<f:spots>>
+<<f:spot_at>>
+<<f:chunk_title>>
+<<const:source_map.HEADER>>
+<<f:map_file>>
+<<data:Run>>
+<<impl:Run>>
+<<f:map_part>>
+<<f:fields>>
+<<data:Origin>>
+<<data:Record>>
+<<data:Mapped>>
+<<f:read_map>>
+<<f:read_record>>
+<<impl:Mapped>>
+.end code
+
+.code rust name=data:Spot
+#[derive(Clone, Copy)]
+pub struct Spot<'p, 'a> {
+    pub plan: &'p Plan<'a>,
+    pub user: usize,
+    pub number: usize,
+    pub column: usize,
+    pub shift: i64,
+}
+.end code
+
+The place in a document that a part of a tangled line comes from.
+`shift` is how far the text moved to the right.
+
+.code rust name=impl:Spot
+impl Spot<'_, '_> {
+    <<f:Spot.line>>
+    <<f:Spot.is_same>>
+}
+.end code
+
+.code rust name=f:Spot.line
+pub fn line(&self) -> usize {
+    self.plan.row + self.number
+}
+.end code
+
+.code rust name=f:Spot.is_same
+fn is_same(&self, other: &Spot) -> bool {
+    same_plan(self.plan, other.plan) && self.number == other.number && self.shift == other.shift
+}
+.end code
+
+.code rust name=f:same_plan
+fn same_plan(a: &Plan, b: &Plan) -> bool {
+    a.document.number == b.document.number && a.row == b.row
+}
+.end code
+
+.code rust name=f:spots
+pub fn spots<'p, 'a>(plans: &'p Plans<'a>, t: &Tangled<'a>, row: &FileLine) -> Vec<Spot<'p, 'a>> {
+    let (mut column, mut main, mut others) = (1, None, Vec::new());
+    for p in &t.pieces[row.pieces.clone()] {
+        let bs = plans.source_of(t, p.user);
+        let before = characters(bs, line_start(bs, p.at.start), p.at.start) + 1;
+        let shift = column as i64 - before as i64;
+        let spot = Spot { plan: plans.plan_of(t, p.user), user: p.user, number: p.number, column, shift };
+        column += characters(bs, p.at.start, p.at.end);
+        if is_blank(bs, p.at.start, p.at.end) {
+            continue;
+        }
+        if main.is_none() && !p.copied {
+            main = Some(spot);
+        }
+        others.push(spot);
+    }
+    let first = main.unwrap_or(Spot {
+        plan: plans.plan_of(t, row.user), user: row.user, number: row.number, column: 1, shift: 0,
+    });
+    if others.iter().all(|s| s.is_same(&first)) {
+        return vec![first];
+    }
+    let before = others.iter().any(|s| s.column < first.column);
+    if !before && others.iter().any(|s| s.is_same(&first)) {
+        others.retain(|s| first.column < s.column);
+    }
+    others.insert(0, first);
+    others
+}
+.end code
+
+Most lines come from a single place, and then there is only one spot.
+The first spot is the one for the line as a whole.
+
+.code rust name=f:spot_at
+pub fn spot_at<'s, 'p, 'a>(column: Option<usize>, all: &'s [Spot<'p, 'a>]) -> Option<&'s Spot<'p, 'a>> {
+    let (first, rest) = all.split_first()?;
+    let Some(column) = column else { return Some(first) };
+    Some(rest.iter().rfind(|s| s.column <= column).unwrap_or(first))
+}
+.end code
+
+.code rust name=f:chunk_title
+pub fn chunk_title<'c>(c: &'c Chunk) -> &'c str {
+    c.name.as_ref().or(c.file.as_ref().map(|f| &f.0)).map_or("", |s| s)
+}
+.end code
+
+.code rust name=const:source_map.HEADER
+const HEADER: &str = "ldoc-map 1\n";
+.end code
+
+.code rust name=f:map_file
+pub fn map_file(parts: impl Iterator<Item = String>) -> String {
+    std::iter::once(HEADER.into()).chain(parts).collect()
+}
+.end code
+
+.code rust name=data:Run
+struct Run<'p, 'a> {
+    first: usize,
+    count: usize,
+    spot: Spot<'p, 'a>,
+    empty: bool,
+}
+.end code
+
+Lines that follow each other in the file and in the document.
+A run stands for many lines with one entry, which keeps the map small.
+
+.code rust name=impl:Run
+impl Run<'_, '_> {
+    <<f:Run.continues>>
+    <<f:Run.show>>
+}
+.end code
+
+.code rust name=f:Run.continues
+fn continues(&self, s: &Spot, empty: bool) -> bool {
+    same_plan(self.spot.plan, s.plan) && self.spot.number + self.count == s.number
+        && (empty || self.empty || self.spot.shift == s.shift)
+}
+.end code
+
+.code rust name=f:Run.show
+fn show(&self) -> String {
+    fields('R', self.first, self.count, &self.spot)
+}
+.end code
+
+.code rust name=f:map_part
+pub fn map_part<'a>(plans: &Plans<'a>, t: &Tangled<'a>, digest: &str) -> String {
+    let mut out = format!("F\t{}\t{digest}\n", t.path);
+    let mut run: Option<Run> = None;
+    for (i, row) in t.rows.iter().enumerate() {
+        let line = i + 1;
+        let here = spots(plans, t, row);
+        let empty = row.pieces.is_empty();
+        let s = here[0];
+        match &mut run {
+            Some(r) if r.continues(&s, empty) => {
+                r.count += 1;
+                if r.empty {
+                    r.spot.shift = s.shift;
+                }
+                r.empty &= empty;
+            }
+            _ => {
+                out.extend(run.replace(Run { first: line, count: 1, spot: s, empty }).map(|r| r.show()));
+            }
+        }
+        out.extend(here[1..].iter().map(|s| fields('C', line, s.column, s)));
+    }
+    out.extend(run.map(|r| r.show()));
+    out
+}
+.end code
+
+.code rust name=f:fields
+fn fields(kind: char, first: usize, extent: usize, s: &Spot) -> String {
+    let plain = |name: &str| name.replace(['\t', '\n'], " ");
+    let (home, title) = (plain(s.plan.document.home), plain(chunk_title(s.plan.chunk)));
+    format!("{kind}\t{first}\t{extent}\t{home}\t{}\t{}\t{title}\t{}\n", s.line(), s.shift, s.number)
+}
+.end code
+
+.code rust name=data:Origin
+pub struct Origin {
+    pub document: String,
+    pub line: i64,
+    pub column: Option<i64>,
+}
+.end code
+
+.code rust name=data:Record
+struct Record {
+    is_cell: bool,
+    first: i64,
+    extent: i64,
+    document: String,
+    line: i64,
+    shift: i64,
+}
+.end code
+
+.code rust name=data:Mapped
+pub struct Mapped {
+    pub path: String,
+    pub digest: String,
+    records: Vec<Record>,
+}
+.end code
+
+.code rust name=f:read_map
+pub fn read_map(text: &str) -> FxHashMap<String, Mapped> {
+    let mut files: Vec<Mapped> = Vec::new();
+    for line in text.strip_prefix(HEADER).unwrap_or("").lines() {
+        let parts: Vec<_> = line.split('\t').collect();
+        if let ["F", path, digest, ..] = parts[..] {
+            files.push(Mapped { path: path.into(), digest: digest.into(), records: Vec::new() });
+        } else if let Some(f) = files.last_mut() {
+            f.records.extend(read_record(&parts));
+        }
+    }
+    let mut table = FxHashMap::default();
+    for f in files {
+        table.entry(f.path.clone()).or_insert(f);
+    }
+    table
+}
+.end code
+
+.code rust name=f:read_record
+fn read_record(parts: &[&str]) -> Option<Record> {
+    let [kind, first, extent, document, line, shift, ..] = parts else { return None };
+    let shift = match shift.strip_prefix('-') {
+        Some(rest) => -read_number(rest)?,
+        None => read_number(shift)?,
+    };
+    Some(Record {
+        is_cell: *kind == "C",
+        first: read_number(first)?,
+        extent: read_number(extent)?,
+        document: document.to_string(),
+        line: read_number(line)?,
+        shift,
+    })
+}
+.end code
+
+`C` is a record for a part of a line, and `R` one for whole lines.
+
+.code rust name=impl:Mapped
+impl Mapped {
+    pub fn find_origin(&self, line: i64, column: Option<i64>) -> Option<Origin> {
+        let is_there = |r: &&Record| r.is_cell && r.first == line && column.is_some_and(|c| r.extent <= c);
+        let holds = |r: &&Record| !r.is_cell && r.first <= line && line < r.first + r.extent;
+        let r = self.records.iter().rfind(is_there).or_else(|| self.records.iter().rfind(holds))?;
+        Some(Origin {
+            document: r.document.clone(),
+            line: if r.is_cell { r.line } else { r.line + (line - r.first) },
+            column: column.map(|c| (c - r.shift).max(1)),
+        })
+    }
+}
+.end code
+
+== Finding a line
+.id 626C05mTIkB6tfrnx2O6vC
+
+.code rust name=rust/src/locate.rs file=rust/src/locate.rs
+use std::fmt;
+
+use crate::expand::{Plans, Tangled};
+use crate::model::Document;
+use crate::source_map::{chunk_title, spot_at, spots};
+use crate::store::read_number;
+use crate::text::*;
+
+<<data:Position>>
+<<impl:Display-Position>>
+<<f:read_position>>
+<<f:origins_of>>
+<<f:tangled_from>>
+<<f:is_used_from>>
+.end code
+
+.code rust name=data:Position
+#[derive(Clone)]
+pub struct Position {
+    pub path: String,
+    pub line: usize,
+    pub column: Option<usize>,
+}
+.end code
+
+.code rust name=impl:Display-Position
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}", self.path, self.line)?;
+        self.column.map_or(Ok(()), |c| write!(f, ":{c}"))
+    }
+}
+.end code
+
+.code rust name=f:read_position
+pub fn read_position(text: &str) -> Option<Position> {
+    let text = text.strip_suffix(':').unwrap_or(text);
+    let number = |s| read_number(s).map(|n| n as usize);
+    let (before, last) = text.rsplit_once(':')?;
+    let last = number(last)?;
+    let (path, line, column) = match before.rsplit_once(':').map(|(path, line)| (path, number(line))) {
+        Some((path, Some(line))) => (path, line, Some(last)),
+        _ => (before, last, None),
+    };
+    (!path.is_empty() && 0 < line).then(|| Position { path: path.into(), line, column })
+}
+.end code
+
+A path can have a colon in it, so we read from the end.
+
+.code rust name=f:origins_of
+pub fn origins_of(p: &Position, plans: &Plans, t: &Tangled) -> Vec<(Position, String, usize)> {
+    let Some(row) = t.rows.get(p.line - 1) else { return Vec::new() };
+    let all = spots(plans, t, row);
+    let Some(s) = spot_at(p.column, &all) else { return Vec::new() };
+    let column = p.column.map(|c| (c as i64 - s.shift).max(1) as usize);
+    let here = Position { path: s.plan.document.home.into(), line: s.line(), column };
+    let mut found = vec![(here, chunk_title(s.plan.chunk).into(), s.number)];
+    let mut user = s.user;
+    while let Some((outer, at)) = t.uses[user].from {
+        let plan = plans.plan_of(t, outer);
+        let bs = plan.document.source;
+        let line = line_of(bs, at.start);
+        let column = Some(characters(bs, line_start(bs, at.start), at.start) + 1);
+        let here = Position { path: plan.document.home.into(), line, column };
+        found.push((here, chunk_title(plan.chunk).into(), line - plan.row));
+        user = outer;
+    }
+    found
+}
+.end code
+
+Where a line of a tangled file comes from: the place, the chunk, and the line of the chunk.
+
+.code rust name=f:tangled_from
+pub fn tangled_from(p: &Position, d: &Document, plans: &Plans, files: &[Tangled]) -> Vec<Position> {
+    let bs = d.source;
+    let mut start = 0;
+    for _ in 1..p.line {
+        if bs.len() <= start {
+            break;
+        }
+        start = line_end(bs, start, bs.len()) + 1;
+    }
+    let whole = span(start, line_end(bs, start, bs.len()));
+    let mut found = Vec::new();
+    for t in files {
+        let mut was_inside = false;
+        for (i, row) in t.rows.iter().enumerate() {
+            let mut at = |column| found.push(Position { path: t.path.clone(), line: i + 1, column });
+            let mut direct = spots(plans, t, row);
+            direct.retain(|s| s.plan.document.number == d.number && s.line() == p.line);
+            let is_inside = is_used_from(d, whole, plans, t, row.user);
+            if let Some((first, rest)) = direct.split_first() {
+                at(p.column.map(|c| {
+                    let c = c as i64;
+                    let best = rest.iter().rfind(|s| s.column as i64 - s.shift <= c).unwrap_or(first);
+                    (c + best.shift).max(best.column as i64) as usize
+                }));
+            } else if is_inside && !was_inside {
+                at(None);
+            }
+            was_inside = is_inside;
+        }
+    }
+    found
+}
+.end code
+
+The lines of the tangled files that come from a line of a document.
+A line with a reference has no text of its own.
+For it, we show where the lines of the chunk start.
+
+.code rust name=f:is_used_from
+fn is_used_from(d: &Document, whole: Span, plans: &Plans, t: &Tangled, user: usize) -> bool {
+    let mut user = user;
+    while let Some((outer, at)) = t.uses[user].from {
+        if plans.plan_of(t, outer).document.number == d.number && whole.start <= at.start && at.start < whole.end {
+            return true;
+        }
+        user = outer;
+    }
+    false
+}
+.end code
+
+== Translating positions
+.id 7aTcxy7DFXMrfcOI4FGDSX
+
+.code rust name=rust/src/translate.rs file=rust/src/translate.rs
+use crate::source_map::Origin;
+use crate::store::read_number;
+use crate::text::*;
+
+<<data:Mention>>
+<<data:Numbers>>
+<<f:mentions>>
+<<f:ends_path>>
+<<f:numbers_after>>
+<<f:numbers>>
+<<f:trailing_path>>
+<<f:translated>>
+.end code
+
+.code rust name=data:Mention
+pub struct Mention<'s> {
+    pub path: &'s str,
+    at: Span,
+    place: Span,
+    pub line: i64,
+    pub column: Option<i64>,
+}
+.end code
+
+A position that is mentioned in the output of another program.
+
+.code rust name=data:Numbers
+struct Numbers {
+    line: i64,
+    column: Option<i64>,
+    end: usize,
+}
+.end code
+
+.code rust name=f:mentions
+pub fn mentions(bs: &str) -> Vec<Mention<'_>> {
+    if let Some(m) = trailing_path(bs) {
+        return vec![m];
+    }
+    let (mut found, mut pos, end) = (Vec::new(), 0, bs.len());
+    loop {
+        let start = skip_while(bs, pos, end, ends_path);
+        let stop = skip_while(bs, start, end, |b| !ends_path(b));
+        if end <= start {
+            return found;
+        }
+        pos = stop;
+        if let Some(n) = numbers_after(bs, stop, end) {
+            let place = span(skip_while(bs, stop, end, |b| !b.is_ascii_digit()), n.end);
+            let at = span(start, stop);
+            found.push(Mention { path: slice(bs, at), at, place, line: n.line, column: n.column });
+            pos = n.end;
+        }
+    }
+}
+.end code
+
+Compilers write positions in two ways: `FILE:3:5`, or `3:5: message (in FILE)`.
+
+.code rust name=f:ends_path
+fn ends_path(b: u8) -> bool {
+    b <= 32 || b":\"'`()[]{}<>,;|".contains(&b)
+}
+.end code
+
+.code rust name=f:numbers_after
+fn numbers_after(bs: &str, pos: usize, end: usize) -> Option<Numbers> {
+    if byte_at(bs, pos) != b':' {
+        None
+    } else if byte_at(bs, pos + 1) == b' ' {
+        numbers(bs, pos + 2, end).filter(|n| n.column.is_some())
+    } else {
+        numbers(bs, pos + 1, end)
+    }
+}
+.end code
+
+.code rust name=f:numbers
+fn numbers(bs: &str, pos: usize, end: usize) -> Option<Numbers> {
+    let is_digit = |b: u8| b.is_ascii_digit();
+    let stop = skip_while(bs, pos, end, is_digit);
+    let line = read_number(slice(bs, span(pos, stop)))?;
+    let after = skip_while(bs, stop + 1, end, is_digit);
+    let column = if byte_at(bs, stop) == b':' { read_number(slice(bs, span(stop + 1, after))) } else { None };
+    Some(Numbers { line, column, end: if column.is_some() { after } else { stop } })
+}
+.end code
+
+.code rust name=f:trailing_path
+fn trailing_path(bs: &str) -> Option<Mention<'_>> {
+    let end = bs.len();
+    let open = bs.rfind('(')?;
+    let colon = bs.find(':')?;
+    if !bs[open..].starts_with("(in ") || !bs.ends_with(')') || byte_at(bs, colon + 1) != b' ' {
+        return None;
+    }
+    let n = numbers(bs, colon + 2, end).filter(|n| n.column.is_some())?;
+    let at = span(open + 4, end - 1);
+    Some(Mention { path: slice(bs, at), at, place: span(colon + 2, n.end), line: n.line, column: n.column })
+}
+.end code
+
+A path at the end of the line, as in "Error: 3:5: message (in FILE)".
+
+.code rust name=f:translated
+pub fn translated(bs: &[u8], found: &[(Mention, Option<Origin>)], out: &mut Vec<u8>) {
+    let mut pos = 0;
+    for (m, origin) in found {
+        let Some(origin) = origin else { continue };
+        let numbers = match origin.column {
+            Some(c) => format!("{}:{c}", origin.line),
+            None => origin.line.to_string(),
+        };
+        let mut edits = [(m.at, &origin.document), (m.place, &numbers)];
+        edits.sort_by_key(|(at, _)| at.start);
+        for (at, text) in edits {
+            out.extend_from_slice(&bs[pos..at.start]);
+            out.extend_from_slice(text.as_bytes());
+            pos = at.end;
+        }
+    }
+    out.extend_from_slice(&bs[pos..]);
+}
+.end code
+
+The line with the positions that we found in the documents.
+We work on bytes here, because the output of another program can be anything.
