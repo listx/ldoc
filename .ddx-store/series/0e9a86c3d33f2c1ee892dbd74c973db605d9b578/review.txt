@@ -1,0 +1,749 @@
+series 0e9a86c3d33f2c1ee892dbd74c973db605d9b578
+author noreply@anthropic.com
+
+v1 on b8e71d1
+  cover letter:
+    experiments: convert all of Lilac's documents
+    
+    This is step 6 of the plan for Phase 1. It builds on series 5e0aad99 and
+    can't be merged before it.
+    
+    [patch 1] converts all 31 of Lilac's documents. "ldoc check" finds no
+    errors in the result. A second script compares it with the Org files,
+    and shares no code with the converter. All 1878 code blocks and the
+    words of the prose are the same, apart from a few places that [patch 2]
+    lists.
+    
+    [patch 2] also asks two questions, Q11 and Q12. Both are about something
+    that Lilac's documents use and ldoc can't express. They can wait until
+    we work on tangling.
+    
+    I didn't commit the converted documents. You can make them yourself:
+    
+        bb experiments/convert/convert.bb ~/prog/lilac/lilac.larc OUT
+        cd OUT && ldoc fmt && ldoc check
+        bb experiments/convert/compare.bb ~/prog/lilac OUT
+    
+    Reading a few of them is the best way to see how ldoc feels in use.
+    
+      [patch 1] experiments: convert Lilac's documents to ldoc
+      [patch 2] ldoc-grammar: say how the conversion went
+  1 f0b0a33
+  2 93cb563
+
+thread 082e54b on v1 2:93cb563 ldoc-grammar.org:1241-1244 (new), answered
+  082e54b noreply@anthropic.com:
+  │ Please answer this (Q11): should ldoc have an escape for a single
+  │ literal "<<"? I recommend waiting for a second case.
+  └── 3fa226d linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this (Q11): should ldoc have an escape for a single
+      │ > literal "<<"? I recommend waiting for a second case.
+      │ 
+      │ OK wait for a second case.
+      └── 1cdc304 noreply@anthropic.com:
+            Thanks. In the small series after this stack, I'll replace the question
+            with a sentence that says there is no escape until a second case turns up,
+            and that such a chunk can be split in two.
+
+thread 5ddd6a5 on v1 2:93cb563 ldoc-grammar.org:1254-1256 (new), answered
+  5ddd6a5 noreply@anthropic.com:
+  │ Please answer this (Q12): when tangling removes a line label and nothing
+  │ else is in the comment, should the comment character go too? I recommend
+  │ yes.
+  └── fadff89 linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this (Q12): when tangling removes a line label and nothing
+      │ > else is in the comment, should the comment character go too? I recommend
+      │ > yes.
+      │ 
+      │ OK
+      └── 65ad366 noreply@anthropic.com:
+            Thanks. I'll replace the question with the rule in the same small
+            series: tangling removes the comment character too when the label was the
+            only thing in the comment. The code for it comes with tangling, in
+            Phase 3.
+
+v1 of 0e9a86c, by noreply@anthropic.com
+
+cover letter
+    1  experiments: convert all of Lilac's documents
+    2  
+    3  This is step 6 of the plan for Phase 1. It builds on series 5e0aad99 and
+    4  can't be merged before it.
+    5  
+    6  [patch 1] converts all 31 of Lilac's documents. "ldoc check" finds no
+    7  errors in the result. A second script compares it with the Org files,
+    8  and shares no code with the converter. All 1878 code blocks and the
+    9  words of the prose are the same, apart from a few places that [patch 2]
+   10  lists.
+   11  
+   12  [patch 2] also asks two questions, Q11 and Q12. Both are about something
+   13  that Lilac's documents use and ldoc can't express. They can wait until
+   14  we work on tangling.
+   15  
+   16  I didn't commit the converted documents. You can make them yourself:
+   17  
+   18      bb experiments/convert/convert.bb ~/prog/lilac/lilac.larc OUT
+   19      cd OUT && ldoc fmt && ldoc check
+   20      bb experiments/convert/compare.bb ~/prog/lilac OUT
+   21  
+   22  Reading a few of them is the best way to see how ldoc feels in use.
+   23  
+   24    [patch 1] experiments: convert Lilac's documents to ldoc
+   25    [patch 2] ldoc-grammar: say how the conversion went
+
+commit 1 of 2: f0b0a33
+    1  experiments: convert Lilac's documents to ldoc
+    2  
+    3  We only had a script that made a first draft of a few documents, and it
+    4  couldn't handle quotes, figures and callouts. To try "ldoc check" and
+    5  "ldoc fmt" on real documents, we need all of them.
+    6  
+    7  Add a converter that reads Lilac's archive, and a script that compares
+    8  its output with the Org files. The two share no code, and the second one
+    9  doesn't look at the archive. This way a mistake in one of them doesn't
+   10  hide behind the same mistake in the other.
+   11  
+   12  Both are throwaway scripts like the ones in experiments/grammar, so they
+   13  aren't literate.
+   14  
+   15  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   16  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ experiments/convert/compare.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; Compares converted documents with the Org files that they came from.
+          3 +;;
+          4 +;;   bb compare.bb ORG-DIR LDOC-DIR
+          5 +;;
+          6 +;; It reads the Org files on its own, and doesn't use Lilac's archive or any
+          7 +;; code of convert.bb. The code blocks must be the same to the byte, apart from
+          8 +;; how a reference names another document. The prose must have the same words in
+          9 +;; the same order.
+         10 +(require '[babashka.fs :as fs]
+         11 +         '[clojure.string :as str])
+         12 +
+         13 +(def org-dir (first *command-line-args*))
+         14 +(def ldoc-dir (second *command-line-args*))
+         15 +
+         16 +(def digits "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+         17 +(defn base62 [uuid]
+         18 +  (loop [n (BigInteger. (str/replace uuid "-" "") 16) out ""]
+         19 +    (if (= 22 (count out))
+         20 +      out
+         21 +      (let [[q r] (.divideAndRemainder n (BigInteger. "62"))]
+         22 +        (recur q (str (nth digits (int r)) out))))))
+         23 +
+         24 +;; Splits lines into blocks and prose. (open line) returns the test for the closing line.
+         25 +(defn split-blocks [open lines]
+         26 +  (loop [[line & more :as lines] lines, closes? nil, block [], blocks [], prose []]
+         27 +    (cond (empty? lines) {:blocks blocks :prose prose}
+         28 +          closes? (if (closes? line)
+         29 +                    (recur more nil [] (conj blocks block) prose)
+         30 +                    (recur more closes? (conj block line) blocks prose))
+         31 +          :else (if-let [c (open line)]
+         32 +                  (recur more c [] blocks prose)
+         33 +                  (recur more nil [] blocks (conj prose line))))))
+         34 +
+         35 +(defn words [s] (re-seq #"[\p{L}\p{N}]+" s))
+         36 +
+         37 +;; Org
+         38 +
+         39 +(defn org-open [line]
+         40 +  (when-let [[_ kind] (re-find #"(?i)^#\+begin_(src|example)\b" line)]
+         41 +    #(re-find (re-pattern (str "(?i)^#\\+end_" kind)) %)))
+         42 +
+         43 +;; heading or document ID -> document ID
+         44 +(def owner
+         45 +  (into {} (for [f (fs/glob org-dir "**.org")
+         46 +                 :let [lines (:prose (split-blocks org-open (str/split-lines (slurp (str f)))))
+         47 +                       ids (keep #(second (re-find #"^:ID: +(\S+)" %)) lines)]
+         48 +                 id ids]
+         49 +             [id (first ids)])))
+         50 +
+         51 +(defn org-code [doc block]
+         52 +  (-> (str/join "\n" (map #(str/replace % #"^(\s*),(?=,*(\*|#\+))" "$1") block))
+         53 +      ;; <<id:UUID::name>> names the document
+         54 +      (str/replace #"<<id:([0-9a-f-]{36})::([^<>\n]+)>>"
+         55 +                   (fn [[all id nm]] (cond (not (owner id)) all
+         56 +                                               (= doc (owner id)) (str "<<" nm ">>")
+         57 +                                               :else (str "<<" (base62 (owner id)) "::" nm ">>"))))))
+         58 +
+         59 +;; Code in prose may show Org markup, so the replacements must skip it.
+         60 +(defn outside-code [s regex f]
+         61 +  (str/replace s (re-pattern (str "(?<![\\w])~(?:[^~\\\\]|\\\\.)+~|" regex))
+         62 +               (fn [m] (let [m (if (string? m) [m] m)] (if (str/starts-with? (first m) "~") (first m) (f m))))))
+         63 +
+         64 +(defn org-prose [lines]
+         65 +  (-> (str/join "\n" (remove #(re-find #"(?i)^(:|#\+(name|header|print_\w+|type|width|height|lilac_\w+|begin_\w+|end_\w+)|# |#$|\\(begin|end)|\\[\[\]])|^ *\|-|^ *\\(\[|\]|begin|end)" %) lines))
+         66 +      (str/replace #"(?mi)^#\+(caption|title):" "")
+         67 +      (outside-code #"\[fn:" (constantly "["))
+         68 +      (outside-code #"\[\[(?:[^\]]|\](?!\]|\[))+\]\[((?:[^\]]|\](?!\]))+)\]\]" second)
+         69 +      (outside-code #"\[\[(?:id:[^\]]*?::|file:)?" (constantly "[["))
+         70 +      (str/replace #"(?m)^( +)\d+\)" "$1")))
+         71 +
+         72 +;; ldoc
+         73 +
+         74 +(defn aliases [text]
+         75 +  (into {} (map (comp vec rest) (re-seq #"(?m)^\.alias (\S+) (\S+)$" text))))
+         76 +
+         77 +(defn ldoc-open [line]
+         78 +  (when (str/starts-with? line ".code ")
+         79 +    (let [end (or (second (re-find #" end=(\S+)" line)) "code")]
+         80 +      #(= (str/trimr %) (str ".end " end)))))
+         81 +
+         82 +(defn ldoc-code [known block]
+         83 +  (str/replace (str/join "\n" block) #"<<([^<>:\s]+)::([^<>\n]+)>>"
+         84 +               (fn [[all a nm]] (if (known a) (str "<<" (known a) "::" nm ">>") all))))
+         85 +
+         86 +(defn ldoc-prose [known lines]
+         87 +  (-> (str/join "\n" (remove #(re-find #"^(\.(id|alias|table|print|math|end (?!contents)|caption|quote|note|warning|aside)|; |\|-)" %) lines))
+         88 +      (str/replace #"(?ms)^\.contents$.*?^\.end contents$" "")
+         89 +      (str/replace #"(?m)^\.figure (\S+).*" "$1")
+         90 +      (str/replace #"(?m)^\.footnote" "")
+         91 +      ;; a link shows its text, or its target's name
+         92 +      (str/replace #"<#+ (?:\{([^}]*)\}|(\S+))((?: +(?!#+>)\S+)*?) +#+>"
+         93 +                   (fn [[_ a b text]]
+         94 +                     (cond (not (str/blank? text)) text
+         95 +                           (known (or a b)) ""
+         96 +                           :else (str/replace (or a b) #"^([^:\s]*::|file:)" ""))))
+         97 +      (str/replace #"<#+(fn|i|b|code|eq) " " ")
+         98 +      (str/replace #"\\(?=\p{Punct})" "")))
+         99 +
+        100 +;; The places where two lists of words differ, with a few words from each.
+        101 +(defn differences [a b]
+        102 +  (loop [a a, b b, found []]
+        103 +    (cond (and (empty? a) (empty? b)) found
+        104 +          (= (first a) (first b)) (recur (next a) (next b) found)
+        105 +          :else
+        106 +          (let [near (fn [xs n] (take 5 (drop n xs)))
+        107 +                [i j] (first (for [t (range 1 160) i (range 0 (inc t))
+        108 +                                   :when (let [x (near a i)] (and (seq x) (= x (near b (- t i)))))]
+        109 +                               [i (- t i)]))
+        110 +                found (conj found [(take (or i 8) a) (take (or j 8) b)])]
+        111 +            (if i (recur (drop i a) (drop j b) found) found)))))
+        112 +
+        113 +(defn compare-doc [org]
+        114 +  (let [path (str/replace (str (fs/relativize org-dir org)) #"\.org$" "")
+        115 +        org-text (slurp (str org))
+        116 +        ldoc-text (slurp (str ldoc-dir "/" path ".ldoc"))
+        117 +        doc (second (re-find #"(?m)^:ID: +(\S+)" org-text))
+        118 +        known (aliases ldoc-text)
+        119 +        o (split-blocks org-open (str/split-lines org-text))
+        120 +        l (split-blocks ldoc-open (str/split-lines ldoc-text))
+        121 +        index? (= "index" (str (fs/file-name path)))
+        122 +        org-blocks (cond->> (map #(org-code doc %) (:blocks o)) index? rest)
+        123 +        ;; #+header: :shebang is a first line in ldoc
+        124 +        ldoc-blocks (map (fn [org b]
+        125 +                           (let [added? (and (str/starts-with? (str (first b)) "#!") (not (str/starts-with? org "#!")))]
+        126 +                             (ldoc-code known (if added? (rest b) b))))
+        127 +                         (concat org-blocks (repeat "")) (:blocks l))
+        128 +        ;; "@<<" is a literal "<<" in Lilac, and ldoc can't write that yet
+        129 +        same? (fn [a b] (or (= a b) (= (str/replace a "@<<" "<<") b)))
+        130 +        same (count (filter true? (map same? org-blocks ldoc-blocks)))
+        131 +        ow (words (org-prose (:prose o)))
+        132 +        lw (words (ldoc-prose known (:prose l)))]
+        133 +    {:escaped (count (filter (fn [[a b]] (and (not= a b) (same? a b))) (map vector org-blocks ldoc-blocks)))
+        134 +     :path path :blocks (count org-blocks) :same same
+        135 +     :ok (= (count org-blocks) (count ldoc-blocks) same)
+        136 +     :bad (remove (fn [[_ a b]] (same? a b)) (map vector (range) org-blocks ldoc-blocks))
+        137 +     :words (count ow) :diffs (differences ow lw)}))
+        138 +
+        139 +(let [archived? (fn [org] (fs/exists? (str ldoc-dir "/" (str/replace (str (fs/relativize org-dir org)) #"\.org$" "") ".ldoc")))
+        140 +      results (pmap compare-doc (filter archived? (sort (map str (fs/glob org-dir "**.org")))))]
+        141 +  (doseq [{:keys [path blocks same ok bad words diffs]} results]
+        142 +    (println (format "%-55s %4d code blocks, %s; %6d words, %s" path blocks
+        143 +                     (if ok "all the same" (str (- blocks same) " DIFFER")) words
+        144 +                     (if (empty? diffs) "all the same" (str (count diffs) " places differ"))))
+        145 +    (doseq [[i a b] (take 3 bad)]
+        146 +      (let [[la lb] (first (remove (fn [[x y]] (= x y)) (map vector (concat (str/split-lines a) (repeat nil)) (str/split-lines b))))]
+        147 +        (println "    block" i "org: " (pr-str la)) (println "    block" i "ldoc:" (pr-str lb))))
+        148 +    (doseq [[a b] (take 40 diffs)]
+        149 +      (println "    org: " (str/join " " (take 14 a)) "| ldoc:" (str/join " " (take 14 b)))))
+        150 +  (println (count results) "documents," (reduce + (map :blocks results)) "code blocks," (reduce + (map :words results)) "words;"
+        151 +           (count (filter :ok results)) "documents with the same code,"
+        152 +           (reduce + (map :escaped results)) "blocks with a \"@<<\" that lost its \"@\"," (reduce + (map (comp count :diffs) results)) "places differ in the prose")
+        153 +  (shutdown-agents)
+        154 +  (System/exit (if (every? :ok results) 0 1)))
+
+@@ experiments/convert/convert.bb (new file) @@
+          1 +#!/usr/bin/env bb
+          2 +;; Throwaway converter from Lilac to ldoc.
+          3 +;;
+          4 +;;   bb convert.bb lilac.larc OUT   write each document of the archive below OUT
+          5 +;;
+          6 +;; It prints everything that it had to change or leave out. Run "ldoc fmt" and
+          7 +;; "ldoc check" in OUT afterwards, and compare.bb to see that nothing got lost.
+          8 +(require '[babashka.fs :as fs]
+          9 +         '[cheshire.core :as json]
+         10 +         '[clojure.string :as str])
+         11 +
+         12 +(def archive (json/parse-string (slurp (first *command-line-args*))))
+         13 +(def out-dir (second *command-line-args*))
+         14 +
+         15 +(def ^:dynamic *doc* nil)
+         16 +(def notes (atom []))
+         17 +(defn note [& words]
+         18 +  (swap! notes conj (str (:path *doc*) ": " (str/join " " words))))
+         19 +
+         20 +;; Documents and IDs
+         21 +
+         22 +(defn alias-of [path]
+         23 +  (let [parts (str/split path #"/")
+         24 +        name (last parts)]
+         25 +    (cond (not= name "index") name
+         26 +          (next parts) (last (butlast parts))
+         27 +          :else "index")))
+         28 +
+         29 +(def docs
+         30 +  (into {} (for [[object {:strs [orgDoc]}] (get archive "objects")
+         31 +                 :let [path (str/replace object #"\.lobj$" "")
+         32 +                       oid (get orgDoc "oid")]]
+         33 +             [oid {:oid oid :path path :alias (alias-of path)
+         34 +                   :title (get-in orgDoc ["meta" "title"]) :cells (get orgDoc "cells")}])))
+         35 +
+         36 +;; heading ID -> document ID
+         37 +(def heading-doc (into {} (get archive "oidAliases")))
+         38 +
+         39 +(def digits "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+         40 +(defn base62 [uuid]
+         41 +  (loop [n (BigInteger. (str/replace uuid "-" "") 16) out ""]
+         42 +    (if (= 22 (count out))
+         43 +      out
+         44 +      (let [[q r] (.divideAndRemainder n (BigInteger. "62"))]
+         45 +        (recur q (str (nth digits (int r)) out))))))
+         46 +
+         47 +;; The same heading gets the same new ID in every run.
+         48 +(defn made-up-id [& parts]
+         49 +  (base62 (str (java.util.UUID/nameUUIDFromBytes (.getBytes (str/join "\n" parts) "UTF-8")))))
+         50 +
+         51 +(def used-aliases (atom #{}))
+         52 +(defn doc-prefix [oid]
+         53 +  (when (not= oid (:oid *doc*))
+         54 +    (swap! used-aliases conj oid)
+         55 +    (:alias (docs oid))))
+         56 +
+         57 +;; "id:UUID::name", with the name in parentheses if it is a line label
+         58 +(defn split-target [target]
+         59 +  (let [[_ oid nm] (re-find #"^id:([^:]+)(?:::(.*))?$" target)]
+         60 +    [oid (some-> nm (str/replace #"^\((.*)\)$" "$1"))]))
+         61 +
+         62 +(defn target-of [{:strs [tag contents]}]
+         63 +  (case tag
+         64 +    "LinkTargetURI" contents
+         65 +    "LinkTargetFilePath" (str "file:" (str/replace contents #"^file:" ""))
+         66 +    (let [[oid nm] (split-target contents)]
+         67 +      (cond nm (str (doc-prefix (get heading-doc oid oid)) "::" nm)
+         68 +            (and (docs oid) (not= oid (:oid *doc*))) (doc-prefix oid)
+         69 +            :else (base62 oid)))))
+         70 +
+         71 +;; Inline markup. Prose becomes a list of pieces: [:text s] or [:element s].
+         72 +
+         73 +(defn element [tag content]
+         74 +  (let [signs (first (for [n (rest (range))
+         75 +                           :let [signs (apply str (repeat n "#"))]
+         76 +                           :when (not (str/includes? (str content " ") (str " " signs ">")))]
+         77 +                       signs))]
+         78 +    (str "<" signs tag " " content " " signs ">")))
+         79 +
+         80 +(defn code [s] (if (str/includes? s "`") (element "code" s) (str "`" s "`")))
+         81 +
+         82 +(defn escape [s]
+         83 +  (-> s (str/replace "\\" "\\\\") (str/replace "`" "\\`") (str/replace "<#" "\\<#")))
+         84 +
+         85 +(defn flat [pieces]
+         86 +  (str/join (map (fn [[kind s]] (if (= kind :text) (escape s) s)) pieces)))
+         87 +
+         88 +;; Emphasis can't start or end with a space, so the spaces move outside.
+         89 +(defn emphasis [tag pieces]
+         90 +  (let [[_ before s after] (re-find #"(?s)^(\s*)(.*?)(\s*)$" (flat pieces))]
+         91 +    [[:text before] [:element (element tag s)] [:text after]]))
+         92 +
+         93 +(declare pieces-of)
+         94 +
+         95 +;; The name of a glossary term is its text, so a link in it must have one.
+         96 +(def ^:dynamic *in-term* false)
+         97 +
+         98 +(defn cite [n]
+         99 +  (let [{:strs [cites]} (get-in *doc* [:citations n])
+        100 +        s (str "[cite:" (str/join ";" (for [{:strs [id locator]} cites]
+        101 +                                        (str "@" id (when locator (str " " (str/join " " locator)))))) "]")]
+        102 +    (note "a citation became code:" s)
+        103 +    [:element (code s)]))
+        104 +
+        105 +(defn link [{:strs [target name]}]
+        106 +  (if (= "LinkTargetFootnote" (get target "tag"))
+        107 +    [:element (element "fn" (get target "contents"))]
+        108 +    (let [to (target-of target)
+        109 +          text (str/join (map #(get % "body") name))
+        110 +          braced (if (re-find #"[ {}]" to) (str "{" to "}") to)
+        111 +          repeats? (or (and (not *in-term*) (= text to))
+        112 +                       (str/blank? text) (= text (get target "contents"))
+        113 +                       (and (str/includes? to "::") (= text (str/replace to #"^.*?::" ""))))]
+        114 +      [:element (element "" (if repeats? braced
+        115 +                                (str braced " " (flat (pieces-of (map (fn [t] {"tag" "PTokenStyledText" "contents" t}) name))))))])))
+        116 +
+        117 +(def bold 1) (def italic 2) (def underline 4) (def verbatim 24)
+        118 +(defn style-of [{:strs [tag contents]}] (if (= tag "PTokenStyledText") (get contents "style") 0))
+        119 +(defn has? [token bit] (pos? (bit-and bit (style-of token))))
+        120 +
+        121 +(defn piece [{:strs [tag contents] :as token}]
+        122 +  (case tag
+        123 +    "PTokenStyledText" (if (has? token verbatim)
+        124 +                         [:element (code (get contents "body"))]
+        125 +                         [:text (get contents "body")])
+        126 +    "PTokenLink" (link (first contents))
+        127 +    "PTokenMathFragment" [:element (element "eq" (str/trim (get contents "body")))]
+        128 +    "PTokenCitation" (cite contents)))
+        129 +
+        130 +(defn without [bit tokens] (map #(update-in % ["contents" "style"] bit-and-not bit) tokens))
+        131 +
+        132 +(defn pieces-of [tokens]
+        133 +  (mapcat (fn [group]
+        134 +            (cond (has? (first group) bold) (emphasis "b" (pieces-of (without bold group)))
+        135 +                  (has? (first group) italic) (emphasis "i" (pieces-of (without italic group)))
+        136 +                  (has? (first group) underline)
+        137 +                  (do (note "underlined text became italic:" (pr-str (get-in (first group) ["contents" "body"])))
+        138 +                      (emphasis "i" (pieces-of (without underline group))))
+        139 +                  :else (map piece group)))
+        140 +          (partition-by (fn [t] (cond (has? t bold) :b (has? t italic) :i (has? t underline) :u :else :plain)) tokens)))
+        141 +
+        142 +(defn prose [x] (pieces-of (get x "unProse")))
+        143 +
+        144 +;; Prose gets one sentence per line.
+        145 +
+        146 +(def abbreviation #"(?:e\.g|i\.e|etc|vs|Fig|cf)\.$")
+        147 +(def mark "\u0001")
+        148 +
+        149 +(defn sentences [pieces]
+        150 +  (let [pieces (vec (remove (fn [[k s]] (and (= k :text) (= s ""))) pieces))
+        151 +        ;; captions come word by word
+        152 +        pieces (mapcat (fn [g] (if (= :text (ffirst g)) [[:text (str/join (map second g))]] g))
+        153 +                       (partition-by first pieces))
+        154 +        n (count pieces)
+        155 +        marked (map-indexed
+        156 +                (fn [i [kind s]]
+        157 +                  (if (= kind :element)
+        158 +                    s
+        159 +                    (let [s (str/replace (escape s) #"([.?!:]?[.?!][)\"]*) +(?=[A-Z(\"0-9])" (str "$1" mark))]
+        160 +                      (if (and (< (inc i) n) (re-find #"[.?!][)\"]* +$" s)
+        161 +                               (not (re-find abbreviation (str/trimr s))))
+        162 +                        (str (str/trimr s) mark)
+        163 +                        s))))
+        164 +                pieces)]
+        165 +    (->> (str/split (str/join marked) (re-pattern mark))
+        166 +         (reduce (fn [acc s] (if (and (seq acc) (re-find abbreviation (peek acc)))
+        167 +                               (conj (pop acc) (str (peek acc) " " s))
+        168 +                               (conj acc s))) [])
+        169 +         (map str/trim)
+        170 +         (remove str/blank?)
+        171 +         vec)))
+        172 +
+        173 +;; A line of prose must not look like anything else.
+        174 +(defn guard [line]
+        175 +  (if (re-find #"^(\.[a-z]|;|=+ |\||[-+] )" line) (str "\\" line) line))
+        176 +
+        177 +(defn spaces [n] (apply str (repeat n " ")))
+        178 +(defn prose-lines [pieces] (map guard (sentences pieces)))
+        179 +
+        180 +;; Blocks
+        181 +
+        182 +(defn quoted [s]
+        183 +  (if (re-find #"[ \"=]" s)
+        184 +    (str "\"" (-> s (str/replace "\\" "\\\\") (str/replace "\"" "\\\"")) "\"")
+        185 +    s))
+        186 +
+        187 +(defn directive [name & words] (str "." (str/join " " (cons name (remove nil? words)))))
+        188 +(defn setting [k v] (when v (str k "=" (quoted v))))
+        189 +
+        190 +(defn caption-lines [caption]
+        191 +  (let [ls (prose-lines (prose caption))]
+        192 +    (when (seq ls) (concat [".caption"] ls [".end caption"]))))
+        193 +
+        194 +(def literal #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>|\(ref:[^)\n]+\)")
+        195 +
+        196 +(defn body-text [tokens refs?]
+        197 +  (str/join (for [{:strs [tag contents]} tokens]
+        198 +              (case tag
+        199 +                "BTokenString" contents
+        200 +                ;; ldoc adds the blank line between two references on its own
+        201 +                "BTokenPadding" ""
+        202 +                "BTokenLinkTarget"
+        203 +                (let [[oid nm] (split-target (get contents "contents"))]
+        204 +                  (if (= "LinkTargetLineLabel" (get contents "tag"))
+        205 +                    (str "(ref:" nm ")")
+        206 +                    (do (when-not refs? (note "a reference in a block without references:" nm))
+        207 +                        (str "<<" (doc-prefix (get heading-doc oid oid)) (when (not= (get heading-doc oid oid) (:oid *doc*)) "::") nm ">>"))))))))
+        208 +
+        209 +(defn code-block [{:strs [body meta]} lang]
+        210 +  (let [strings (str/join "\n" (keep #(when (= "BTokenString" (get % "tag")) (get % "contents")) body))
+        211 +        tokens? (some #(= "BTokenLinkTarget" (get % "tag")) body)
+        212 +        off? (boolean (and (not tokens?) (or (= "off" (get meta "noweb")) (= "off" (get meta "line-label"))
+        213 +                                             (re-find literal strings))))
+        214 +        ;; ldoc has one switch, and refs=off is only needed if the text holds something to switch off
+        215 +        off? (and off? (some? (re-find #"<<|\(ref:" strings)))
+        216 +        text (body-text body true)
+        217 +        text (if-let [s (get meta "shebang")] (str s "\n" text) text)
+        218 +        ends (first (remove (fn [e] (some #(= (str/trimr %) (str ".end " (or e "code"))) (str/split-lines text)))
+        219 +                            [nil "SAMPLE" "OUTER"]))]
+        220 +    (when (and tokens? (re-find literal strings)) (note "text that looks like a reference or label:" (get meta "name") (re-find literal strings)))
+        221 +    (when (= "tangle" (get meta "line-label")) (note "\":line-label tangle\" is lost:" (get meta "name")))
+        222 +    (concat [(directive "code" lang (setting "name" (get meta "name")) (setting "file" (get meta "tangle"))
+        223 +                        (when (get meta "shebang") "mode=755") (when (get meta "collapsed") "collapsed")
+        224 +                        (when (get meta "hidden") "hidden") (when off? "refs=off") (setting "end" ends))
+        225 +             text (str ".end " (or ends "code"))])))
+        226 +
+        227 +(defn index-paths [{:strs [body]}]
+        228 +  (concat [".contents"]
+        229 +          (for [line (str/split-lines (body-text body false)) :when (seq line)]
+        230 +            (if (str/ends-with? line ".org") (str/replace line #"\.org$" ".ldoc") (str line "/")))
+        231 +          [".end contents"]))
+        232 +
+        233 +(defn quote-block [{:strs [body]}]
+        234 +  ;; A quote is plain text in the archive, so it keeps its lines, and Org markup in it stays as it is.
+        235 +  (concat [".quote"] (map #(if (re-find #"^\s" %) (str/trim %) (guard (escape %))) (str/split-lines (body-text body false))) [".end quote"]))
+        236 +
+        237 +(defn block [{:strs [meta] :as b}]
+        238 +  (case (get meta "__block_type")
+        239 +    "quote" (quote-block b)
+        240 +    "example" (code-block b "txt")
+        241 +    (if (and (= "index" (get meta "name")) (str/ends-with? (:path *doc*) "index"))
+        242 +      (index-paths b)
+        243 +      (code-block b (get meta "__src_language" "txt")))))
+        244 +
+        245 +(defn table [{:strs [caption grid meta]}]
+        246 +  (let [rows (sort-by key (group-by ffirst grid))
+        247 +        ;; the archive marks a separator with a text that no document can hold
+        248 +        separator? (fn [cells] (some #(= "horizontal-line\u0000" (get-in % [1 "unProse" 0 "contents" "body"])) cells))
+        249 +        ;; an alignment cell, such as <c>, is another special text
+        250 +        alignment (fn [p] (second (re-find #"^text-align-(.)\u0000$" (get-in p ["unProse" 0 "contents" "body"] ""))))
+        251 +        cell (fn [[_ p]] (let [s (if-let [a (alignment p)] (str "<" a ">") (str/replace (str/join " " (sentences (prose p))) #"\s*\n\s*" " "))] (str/replace s #"(?<!\\)\|(?=[^`]*(?:`[^`]*`[^`]*)*$)" "\\\\|")))]
+        252 +    (concat (caption-lines caption)
+        253 +            [(directive "table" (setting "name" (get meta "name")))]
+        254 +            (for [[_ cells] rows] (if (separator? cells) "|-" (str "| " (str/join " | " (map cell (sort-by (comp second first) cells))) " |")))
+        255 +            [".end table"])))
+        256 +
+        257 +(defn figure [{:strs [caption link meta]}]
+        258 +  (concat (caption-lines caption)
+        259 +          [(directive "figure" (quoted (get-in link ["target" "contents"])) (setting "name" (get meta "name"))
+        260 +                      (setting "width" (get meta "width")) (setting "height" (get meta "height")))]))
+        261 +
+        262 +(defn math [{:strs [body meta]}]
+        263 +  (let [nm (or (get meta "name")
+        264 +               (when-let [n (get meta "__equation_number")]
+        265 +                 (note "a numbered equation had no name, so it got one: eq:" n)
+        266 +                 (str "eq:" n)))]
+        267 +    [(directive "math" (setting "name" nm)) body ".end math"]))
+        268 +
+        269 +(def asides #{"note" "tip" "important" "warning" "caution"})
+        270 +
+        271 +;; Cells. State: the open lists, outermost first; each is {:marker "-" or "+"}.
+        272 +;; :pending is the start of an item that waits for its first paragraph.
+        273 +;; :later holds what must wait for the end of the list, and :rich the open callouts.
+        274 +
+        275 +(defn in-list [lists pending lines]
+        276 +  (let [column (* 4 (count lists))]
+        277 +    (map-indexed (fn [i l] (str (if (and pending (zero? i)) (str (spaces (- column 2)) pending " ") (spaces column)) l)) lines)))
+        278 +
+        279 +(defn convert [cells]
+        280 +  (loop [[{:strs [tag contents]} & more :as cells] cells, lists [], pending nil, later [], rich (), out []]
+        281 +    (if (empty? cells)
+        282 +      (concat out (mapcat #(concat % [""]) later))
+        283 +      (let [add (fn [& ls] (concat out (apply concat ls) [""]))]
+        284 +        (case tag
+        285 +          "CListItem"
+        286 +          (let [[lists pending out]
+        287 +                (reduce (fn [[lists pending out] m]
+        288 +                          (let [empty-item (fn [out] (if pending
+        289 +                                                       (do (note "an empty list item got the text \"(empty)\"")
+        290 +                                                           (concat out (in-list lists pending ["(empty)"]) [""]))
+        291 +                                                       out))]
+        292 +                            (case (if (map? m) (get m "tag") m)
+        293 +                              ("LUnorderedStart" "LGlossaryGroupStart") [(conj lists "-") nil (empty-item out)]
+        294 +                              "LOrderedStart" [(conj lists "+") nil (empty-item out)]
+        295 +                              ("LItemStart" "LGlossaryItemStart") [lists (peek lists) out]
+        296 +                              ("LItemEnd" "LGlossaryItemEnd") [lists nil (empty-item out)]
+        297 +                              ("LUnorderedEnd" "LOrderedEnd" "LGlossaryGroupEnd") [(pop lists) nil out])))
+        298 +                        [lists pending (doall out)] contents)]
+        299 +            (if (and (empty? lists) (seq later))
+        300 +              (recur more lists pending [] rich (doall (concat out (mapcat #(concat % [""]) later))))
+        301 +              (recur more lists pending later rich (doall out))))
+        302 +
+        303 +          "CParagraph"
+        304 +          (let [ls (if (seq lists)
+        305 +                     ;; "::" in an item that isn't a glossary item needs a backslash
+        306 +                     (map #(str/replace % #"(?<=^| )::(?= |$)" "\\\\::") (prose-lines (prose contents)))
+        307 +                     (prose-lines (prose contents)))]
+        308 +            (recur more lists nil later rich (doall (add (in-list lists pending ls)))))
+        309 +
+        310 +          "CGlossaryTerm"
+        311 +          (let [term (str/trim (binding [*in-term* true] (flat (doall (prose (get contents "term"))))))
+        312 +                [d & ds] (sentences (prose (get contents "definition")))]
+        313 +            (recur more lists nil later rich (doall (add (in-list lists pending (cons (str term " :: " d) (map guard ds)))))))
+        314 +
+        315 +          "CHeading"
+        316 +          (let [{:strs [body level meta section]} contents
+        317 +                title (str/join " " (sentences (prose body)))]
+        318 +            (when-not (get meta "ID") (swap! notes conj :new-id))
+        319 +            (recur more lists pending later rich
+        320 +                   (doall (add [(str (apply str (repeat (inc level) "=")) " " title)
+        321 +                                (str ".id " (if-let [id (get meta "ID")] (base62 id) (made-up-id (:oid *doc*) (pr-str section) title)))]))))
+        322 +
+        323 +          "CRichBlock"
+        324 +          (let [{:strs [marker meta]} contents
+        325 +                kind (get meta "__rich_block_type")
+        326 +                kind (if (or (nil? kind) (asides kind)) kind (do (note "a block of the kind" (pr-str kind) "became an aside") "aside"))]
+        327 +            (if (= marker "RBStart")
+        328 +              (recur more lists pending later (cons kind rich) (doall (concat out [(str "." kind)])))
+        329 +              (recur more lists pending later (rest rich) (doall (concat (reverse (drop-while str/blank? (reverse out))) [(str ".end " (first rich)) ""])))))
+        330 +
+        331 +          (let [ls (case tag
+        332 +                     "CBlock" (block contents)
+        333 +                     "CTable" (table contents)
+        334 +                     "CFigure" (figure contents)
+        335 +                     "CMathFragment" (if (seq lists) nil (math contents))
+        336 +                     "CFootnote" (concat [(directive "footnote" (quoted (get contents "name")))] (prose-lines (prose (get contents "body"))) [".end footnote"])
+        337 +                     "CCommand" (case (get contents "tag")
+        338 +                                  "PrintGlossary" [(directive "print" "glossary" (when (get contents "contents") "site"))]
+        339 +                                  "PrintBibliography" (do (note "the bibliography is left out") nil)))]
+        340 +            (cond (and (seq lists) (= tag "CMathFragment"))
+        341 +                  (do (note "an equation in a list became inline")
+        342 +                      (recur more lists nil later rich (doall (add (in-list lists pending [(element "eq" (str/trim (get contents "body")))])))))
+        343 +                  (seq lists)
+        344 +                  (do (note "moved out of a list, below it:" tag)
+        345 +                      (recur more lists pending (concat later [ls]) rich out))
+        346 +                  (nil? ls) (recur more lists pending later rich out)
+        347 +                  :else (recur more lists pending later rich (doall (add ls))))))))))
+        348 +
+        349 +(defn document [doc]
+        350 +  (binding [*doc* doc]
+        351 +    (reset! used-aliases #{})
+        352 +    (let [body (doall (convert (:cells doc)))
+        353 +          aliases (sort (for [oid @used-aliases] (str ".alias " (:alias (docs oid)) " " (base62 oid))))]
+        354 +      (str/replace (str/join "\n" (concat [(str "= " (escape (:title doc))) (str ".id " (base62 (:oid doc)))] aliases [""] body))
+        355 +                   #"\n+$" "\n"))))
+        356 +
+        357 +(let [clashes (filter (fn [[_ n]] (< 1 n)) (frequencies (map :alias (vals docs))))]
+        358 +  (when (seq clashes) (println "aliases that stand for two documents:" (keys clashes))))
+        359 +(doseq [doc (sort-by :path (vals docs))
+        360 +        :let [doc (assoc doc :citations (get-in archive ["objects" (str (:path doc) ".lobj") "orgDoc" "citations"]))
+        361 +              file (str out-dir "/" (:path doc) ".ldoc")]]
+        362 +  (fs/create-dirs (fs/parent file))
+        363 +  (spit file (document doc)))
+        364 +(spit (str out-dir "/ldoc.toml") "")
+        365 +(doseq [[n times] (frequencies (remove #{:new-id} @notes))] (println (if (= 1 times) n (str n " (" times " times)"))))
+        366 +(println (count docs) "documents," (count (filter #{:new-id} @notes)) "headings got an ID")
+
+commit 2 of 2: 93cb563
+    1  ldoc-grammar: say how the conversion went
+    2  
+    3  All 31 of Lilac's documents convert without errors, and nothing gets
+    4  lost without us knowing about it. Write down what the converter had to
+    5  change.
+    6  
+    7  It also found two things that Lilac's documents use and ldoc has no
+    8  answer for. Add them as questions, because both can wait for one.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-grammar.org @@
+ 1177  1177      from the file name alone isn't enough: ~design/index.org~ and ~index.org~
+ 1178  1178      would both become ~index~.
+ 1179  1179  
+       1180 +** The whole corpus
+       1181 +:PROPERTIES:
+       1182 +:ID:       3d7f478b-0ee3-4f9e-94b6-ead45642578d
+       1183 +:END:
+       1184 +
+       1185 +The real converter is [[file:experiments/convert/convert.bb][convert.bb]]. It reads Lilac's archive, and so it covers everything
+       1186 +that Lilac can parse. All 31 of Lilac's documents come out without an error, and
+       1187 +~ldoc fmt~ has nothing to change in them, apart from one empty line.
+       1188 +
+       1189 +[[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1878
+       1190 +code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see Q11
+       1191 +below). The prose has the same words in the same order, apart from ten places. In all
+       1192 +ten the converter had to change something:
+       1193 +
+       1194 +  - The two tables in list items moved below their lists, as above.
+       1195 +
+       1196 +  - Three empty list items got the text "(empty)", and a numbered equation got a name.
+       1197 +
+       1198 +  - The four citations became code, and both bibliographies are left out, because ldoc has no
+       1199 +    citations yet.
+       1200 +
+       1201 +  - The header of one table has two line breaks inside of its cells. They became spaces.
+       1202 +
+       1203 +Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
+       1204 +
+ 1180  1205  * Questions from writing the parser
+ 1181  1206  :PROPERTIES:
+ 1182  1207  :ID:       5370cc40-357d-423d-8491-502c2fd0e768
+
+@@ ldoc-grammar.org @@
+ 1206  1231  
+ 1207  1232  *A10:*
+ 1208  1233  
+       1234 +** A literal reference in code
+       1235 +
+       1236 +In Lilac, ~@<<~ in a block stands for a plain ~<<~. ldoc only has ~refs=off~, which turns off
+       1237 +every reference in the chunk. So a chunk can't hold both a reference or a line label, and a
+       1238 +text that looks like a reference. This happens once in Lilac's documents. The test
+       1239 +~t:cli-tangle~ in ~cli.org~ has line labels, and a string that holds ~@<<two>>~.
+       1240 +
+       1241 +*Q11:* Should ldoc have a way to write a single literal ~<<~, as Lilac does? We could take
+       1242 +over ~@<<~. We recommend to wait until a second case turns up, because the escape
+       1243 +would make code that holds ~@<<~ itself harder to write. The one chunk can be split
+       1244 +in two.
+
+    thread 082e54b on v1 2:93cb563 ldoc-grammar.org:1241-1244 (new), answered
+      082e54b noreply@anthropic.com:
+      │ Please answer this (Q11): should ldoc have an escape for a single
+      │ literal "<<"? I recommend waiting for a second case.
+      └── 3fa226d linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this (Q11): should ldoc have an escape for a single
+          │ > literal "<<"? I recommend waiting for a second case.
+          │ 
+          │ OK wait for a second case.
+          └── 1cdc304 noreply@anthropic.com:
+                Thanks. In the small series after this stack, I'll replace the question
+                with a sentence that says there is no escape until a second case turns up,
+                and that such a chunk can be split in two.
+       1245 +
+       1246 +*A11:*
+       1247 +
+       1248 +** Line labels in tangled files
+       1249 +
+       1250 +Lilac removes a line label from the tangled file, unless the block has ~:line-label tangle~.
+       1251 +Eight blocks in ~build.org~ use it, because a linter complains about the empty comment that
+       1252 +stays behind.
+       1253 +
+       1254 +*Q12:* What should ldoc do with the comment? We recommend to remove the
+       1255 +comment character along with the label when nothing else is in the comment. Then no setting is needed.
+       1256 +This has to be settled before tangling, in Phase 3.
+
+    thread 5ddd6a5 on v1 2:93cb563 ldoc-grammar.org:1254-1256 (new), answered
+      5ddd6a5 noreply@anthropic.com:
+      │ Please answer this (Q12): when tangling removes a line label and nothing
+      │ else is in the comment, should the comment character go too? I recommend
+      │ yes.
+      └── fadff89 linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this (Q12): when tangling removes a line label and nothing
+          │ > else is in the comment, should the comment character go too? I recommend
+          │ > yes.
+          │ 
+          │ OK
+          └── 65ad366 noreply@anthropic.com:
+                Thanks. I'll replace the question with the rule in the same small
+                series: tangling removes the comment character too when the label was the
+                only thing in the comment. The code for it comes with tangling, in
+                Phase 3.
+       1257 +
+       1258 +*A12:*
+       1259 +
+ 1209  1260  * Not covered yet
+ 1210  1261  
+ 1211  1262    - Citations. ~<#cite x #>~ is reserved, and using it is an error for now.
