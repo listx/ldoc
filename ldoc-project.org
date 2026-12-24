@@ -9,6 +9,7 @@ are, so that ~ldoc check~ and ~ldoc fmt~ can find all of them on their own.
 #+name: module:project
 #+header: :tangle src/ldoc/project.cinch
 #+begin_src haskell
+import data/bytes
 import data/list
 import data/path
 import data/result
@@ -17,7 +18,7 @@ import effect/file
 import effect/fs
 import text/toml
 
-export Project (..), read-settings, find-project, find-documents, normal-path, join
+export Project (..), read-settings, find-project, find-documents, normal-path, join, read-file
 
 <<data:Project>>
 <<f:settings-file>>
@@ -26,6 +27,7 @@ export Project (..), read-settings, find-project, find-documents, normal-path, j
 <<f:source-paths>>
 <<f:normal-path>>
 <<f:toml-problem>>
+<<f:read-file>>
 <<f:find-project>>
 <<f:join>>
 <<data:Search>>
@@ -136,7 +138,7 @@ toml-problem e = case e of
 #+begin_src haskell
 #[diverges]
 find-project: String -> [IO] Result String (Option Project)
-find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+find-project dir = case read-file (join dir settings-file) of
   Ok bs -> case string-from-bytes bs of
     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
     Some text -> case read-settings text of
@@ -148,6 +150,22 @@ find-project dir = case fs-read (path-from-string (join dir settings-file)) of
     Err _ -> Err (string-concat "can't read the directory " dir)
   Err _ -> Err (string-concat "can't read " (join dir settings-file))
 #+end_src
+
+#+name: f:read-file
+#+begin_src haskell
+#[diverges]
+read-file: String -> [IO] Result FsError Bytes
+read-file path =
+  let file = path-from-string path in
+  case fs-stat file of
+    Err e -> Err e
+    Ok stat -> case file-stat-kind stat of
+      StatDir -> Err IsADirectory
+      _ -> fs-read file
+#+end_src
+
+All files are read through this function. ~fs-read~ alone would crash the program when it
+gets a directory, as in ~ldoc check doc~.
 
 You can run ldoc in any directory of a project. It looks for the project file in the
 current directory, then in the one above it, and so on. The search ends at the root of the

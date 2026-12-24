@@ -174,7 +174,7 @@ data Reading = { documents: List Document, chosen: List Document, unread: List C
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
   Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
-  Cons c rest -> case fs-read (path-from-string c.source.path) of
+  Cons c rest -> case read-file c.source.path of
     Ok bs ->
       let d = read-document c.source bs in
       read-choices rest (Reading { ..r, documents = Cons d r.documents
@@ -334,7 +334,7 @@ open-atlas = do
     Ok (Some project) -> do
       base <- base-of project.root
       let file = own-file project.root "tangle.map"
-      case fs-read (path-from-string file) of
+      case read-file file of
         Err _ -> do
           _ <- warn (string-concat-all ["ldoc: can't read ", file, ". Run \"ldoc tangle\" first.\n"])
           empty
@@ -405,7 +405,7 @@ look-up-each atlas ms acc = case ms of
 check-mapped: Atlas -> Mapped -> [IO] Bool
 check-mapped atlas f = do
   let path = join atlas.root f.path
-  current <- fs-read (path-from-string path)
+  current <- read-file path
   let good = case current of
         Ok bs -> fingerprint bs == f.digest
         Err _ -> False
@@ -442,7 +442,7 @@ from-document root p found = case found of
 #[diverges]
 from-tangled: String -> Position -> Position -> Tangled -> [IO] Bool
 from-tangled root p here t = do
-  current <- fs-read (path-from-string (join root t.path))
+  current <- read-file (join root t.path)
   _ <- case current of
     Ok bs | bs == file-bytes t.rows -> ()
     _ -> warn (string-concat-all
@@ -536,7 +536,7 @@ format-one check path = case read-input path of
 #[diverges]
 read-input: String -> [IO] Result FsError Bytes
 read-input path =
-  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+  if path == "-" then Ok (read-all Nil) else read-file path
 
 #[diverges]
 read-all: List Bytes -> [IO] Bytes
@@ -613,7 +613,7 @@ unwritable path = do
 outlines: List String -> [IO] Int
 outlines files = case files of
   Nil -> 0
-  Cons path rest -> case fs-read (path-from-string path) of
+  Cons path rest -> case read-file path of
     Err _ -> do
       _ <- unreadable path
       1

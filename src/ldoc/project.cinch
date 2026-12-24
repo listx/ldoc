@@ -1,3 +1,4 @@
+import data/bytes
 import data/list
 import data/path
 import data/result
@@ -6,7 +7,7 @@ import effect/file
 import effect/fs
 import text/toml
 
-export Project (..), read-settings, find-project, find-documents, normal-path, join
+export Project (..), read-settings, find-project, find-documents, normal-path, join, read-file
 
 data Project = { root: String, sources: List String }
 
@@ -53,8 +54,18 @@ toml-problem e = case e of
   TomlNotRepresentable what -> what
 
 #[diverges]
+read-file: String -> [IO] Result FsError Bytes
+read-file path =
+  let file = path-from-string path in
+  case fs-stat file of
+    Err e -> Err e
+    Ok stat -> case file-stat-kind stat of
+      StatDir -> Err IsADirectory
+      _ -> fs-read file
+
+#[diverges]
 find-project: String -> [IO] Result String (Option Project)
-find-project dir = case fs-read (path-from-string (join dir settings-file)) of
+find-project dir = case read-file (join dir settings-file) of
   Ok bs -> case string-from-bytes bs of
     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
     Some text -> case read-settings text of
