@@ -65,6 +65,10 @@ rust: tangle
 	$(CARGO) build --release --manifest-path rust/Cargo.toml --target-dir build/rust
 .PHONY: rust
 
+rust-test: rust
+	LDOC=build/rust/release/ldoc bb tests/run.bb _test.bb
+.PHONY: rust-test
+
 gitconfig:
 	git config diff.orderfile .git-orderfile
 .PHONY: gitconfig

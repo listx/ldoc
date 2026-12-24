@@ -4,6 +4,7 @@
 .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
 .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
 .alias rust-check 3GmoQW5QSxRepO4WBXdZcK
+.alias rust-command 4q9HrDb3ii3c2UBRT1c7Pm
 .alias rust-model 0G2ZvXQKIrCZFWtx12fP6B
 .alias rust-parser 4Oza0iIEgzONyBC6CjNUCQ
 .alias rust-project 3pMgZCX2FfKvIyKuWMRYWq
@@ -29,6 +30,7 @@ check.ldoc
 tangle.ldoc
 project.ldoc
 weave.ldoc
+command.ldoc
 .end contents
 
 == The package
@@ -43,8 +45,10 @@ publish = false
 
 [dependencies]
 form_urlencoded = "1.2"
+getrandom = "0.4"
 httparse = "1.10"
 memchr = "2.8"
+mimalloc = "3.7"
 notify = "9.0"
 path-clean = "1.0"
 percent-encoding = "2.3"
@@ -59,7 +63,7 @@ walkdir = "3.1"
 `Cargo.lock` has the exact version of every crate.
 Cargo writes this file, so it's in no document.
 
-The package is a library.
+The package is a library, and a small program that uses it.
 Its functions can still change at any time.
 
 .code rust name=rust/src/lib.rs file=rust/src/lib.rs
@@ -67,9 +71,12 @@ pub mod address;
 pub mod chunks;
 pub mod diagnostic;
 pub mod directive;
+pub mod dump;
 pub mod event;
 pub mod expand;
+pub mod format;
 pub mod html;
+pub mod id;
 pub mod index;
 pub mod inline;
 pub mod input;
@@ -78,6 +85,7 @@ pub mod links;
 pub mod locate;
 pub mod model;
 pub mod numbers;
+pub mod outline;
 pub mod page;
 pub mod parser;
 pub mod path;
@@ -109,6 +117,8 @@ Each document explains some of these modules:
 
   - <# rust-weave The site and the preview server #>.
 
+  - <# rust-command The command line, and what only one command needs #>.
+
 == Building it
 .id 690ljFrM6Bjii980LRGLBC
 
@@ -118,7 +128,30 @@ CARGO ?= cargo
 rust: tangle
 	$(CARGO) build --release --manifest-path rust/Cargo.toml --target-dir build/rust
 .PHONY: rust
+
+rust-test: rust
+	LDOC=build/rust/release/ldoc bb tests/run.bb _test.bb
+.PHONY: rust-test
 .end code
 
-`make rust` builds the library.
+`make rust` builds `build/rust/release/ldoc`.
 You need Cargo on your `PATH`, because it isn't part of the project's Nix shell.
+
+`make rust-test` runs <# ldoc-cases the cases #> and all the other test scripts with it.
+The tests that are written in Cinch call functions of the Cinch version, so there is nothing to run them on here.
+
+To compare the two versions on random projects, use <# ldoc-cases::tests/compare.bb the script that compares two programs #>:
+
+.code sh
+LDOC=build/rust/release/ldoc OTHER=build/ldoc bb tests/compare.bb 7 100
+.end code
+
+== Differences
+.id 1hEP4QieJH4KYutxGB5qYE
+
+There are a few places where the output isn't the same:
+
+  - The messages about mistakes in the syntax of `ldoc.toml` come from the `toml` crate.
+    They have the same line number, but other words.
+
+  - New IDs are random, and the passes take a different time.
