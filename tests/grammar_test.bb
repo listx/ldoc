@@ -3,12 +3,13 @@
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def example-block
-  #"(?s)#\+name: (ex:\S+)\n(?:#\+header:[^\n]*\n)*#\+begin_src txt\n(.*?)\n#\+end_src")
-
-(defn examples [org]
-  (for [[_ name body] (re-seq example-block org)
-        :let [[input output] (str/split body #"\n--->\n")]]
+(defn examples [grammar]
+  (for [chunk (rest (str/split grammar #"(?m)^\.code txt name=(?=ex:)"))
+        :let [[opener text] (str/split chunk #"\n" 2)
+              name (re-find #"^\S+" opener)
+              end (or (second (re-find #" end=(\S+)" opener)) "code")
+              body (subs text 0 (str/index-of text (str "\n.end " end "\n")))
+              [input output] (str/split body #"\n--->\n")]]
     {:name name :input (str input "\n") :want (str/split-lines output)}))
 
 (defn error-line? [line]
@@ -27,7 +28,7 @@
                [file lines]))))
 
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-grammar"}))
-      tests (vec (for [{:keys [name input] :as example} (examples (slurp "ldoc-grammar.org"))
+      tests (vec (for [{:keys [name input] :as example} (examples (slurp "ldoc-grammar.ldoc"))
                        :let [file (str dir "/" (subs name 3) ".ldoc")]]
                    (do (spit file input)
                        (assoc example :file file))))

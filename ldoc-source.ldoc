@@ -1,26 +1,17 @@
-:PROPERTIES:
-:ID:       d060071f-2f57-4d7e-a322-5c6a6505ec65
-:END:
-#+title: Sources and errors
+= Sources and errors
+.id 6LCHuKuLCgz4N4p3fzawi5
 
-Every command of ldoc starts by reading files, and most runs of it end by telling
-someone what is wrong in them. This document covers what both need: how we point
-at a part of a file, how we report an error there, and which files we refuse to
-read at all.
+Every command of ldoc starts by reading files, and most runs of it end by telling someone what is wrong in them.
+This document covers what both need: how we point at a part of a file, how we report an error there, and which files we refuse to read at all.
 
-* Text as offsets
-:PROPERTIES:
-:ID:       72f14349-1abb-40ff-abd0-96a1c596717d
-:END:
+== Text as offsets
+.id 3UtNj668uof2y2N6giM3uH
 
-We never cut a file into strings to parse it. A file stays in the one buffer that
-we read it into, and everything else refers to a part of that buffer by its byte
-offsets. The Phase 0 [[id:34eaeca8-dfee-404c-99d6-47d32b65b940][scanning experiment]] showed that copying each line into a
-string is twelve times slower.
+We never cut a file into strings to parse it.
+A file stays in the one buffer that we read it into, and everything else refers to a part of that buffer by its byte offsets.
+The Phase 0 <# 1bqxd4amGSEENqC3SH88jg scanning experiment #> showed that copying each line into a string is twelve times slower.
 
-#+name: module:text
-#+header: :tangle src/ldoc/text.cinch
-#+begin_src haskell
+.code haskell name=module:text file=src/ldoc/text.cinch
 import data/bytes
 import data/machine
 import ldoc/ascii
@@ -58,62 +49,52 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:is-blank>>
 <<f:read-number>>
 <<f:add-digits>>
-#+end_src
+.end code
 
-** Spans
-:PROPERTIES:
-:ID:       c4d16126-c10a-4234-a87f-1ca6999126e3
-:END:
+=== Spans
+.id 5zOBKdJRqJCZUSWSrtMHhL
 
-#+name: data:Span
-#+begin_src haskell
+.code haskell name=data:Span
 data Span = { start: I64, end: I64 }
-#+end_src
+.end code
 
-A /span/ is a part of a file. It runs from ~start~ up to, but not including, ~end~.
+A <#i span #> is a part of a file.
+It runs from `start` up to, but not including, `end`.
 
-#+name: f:span-of
-#+begin_src haskell
+.code haskell name=f:span-of
 span-of: I64 -> I64 -> Span
 span-of start end = Span { start = start, end = end }
-#+end_src
+.end code
 
-#+name: f:span-length
-#+begin_src haskell
+.code haskell name=f:span-length
 span-length: Span -> I64
 span-length s = wrapping-sub-i64 s.end s.start
-#+end_src
+.end code
 
-A span doesn't say which file it belongs to. The caller always has the file's
-bytes at hand, and passes both.
+A span doesn't say which file it belongs to.
+The caller always has the file's bytes at hand, and passes both.
 
-** Reading bytes
-:PROPERTIES:
-:ID:       4976bff5-018f-4805-827c-2c57e1420d8b
-:END:
+=== Reading bytes
+.id 2EchwDs3XHI3n8eNaBGkDz
 
-#+name: f:byte-at
-#+begin_src haskell
+.code haskell name=f:byte-at
 byte-at: Bytes -> I64 -> U8
 byte-at bs i = if 0 <= i && i < bytes-len-i64 bs then bytes-get-u8-at bs i else 0
-#+end_src
+.end code
 
-Cinch only lets us read a byte after we've shown that the offset is inside of the
-buffer, and the ~if~ is what shows it. For any other offset, the answer is a NUL
-byte. This is a useful answer, because the [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]] keep NUL bytes out of the
-files that we parse. So the parser can look one byte ahead at the end of a file,
-and what it finds there is never a character that it is looking for.
+Cinch only lets us read a byte after we've shown that the offset is inside of the buffer, and the `if` is what shows it.
+For any other offset, the answer is a NUL byte.
+This is a useful answer, because the <# 1amY4avNJws6k5vAyat9W7 input rules #> keep NUL bytes out of the files that we parse.
+So the parser can look one byte ahead at the end of a file, and what it finds there is never a character that it is looking for.
 
-#+name: f:slice
-#+begin_src haskell
+.code haskell name=f:slice
 slice: Bytes -> Span -> Bytes
 slice bs s = case (checked-nat-from-i64 s.start, checked-nat-from-i64 (span-length s)) of
   (Some from, Some n) -> cut bs from n
   _ -> bytes-new 0
-#+end_src
+.end code
 
-#+name: f:cut
-#+begin_src haskell
+.code haskell name=f:cut
 cut: Bytes -> Nat -> Nat -> Bytes
 cut bs from n =
   if from + n <= bytes-len bs then
@@ -121,48 +102,42 @@ cut bs from n =
         done = bytes-copy-range out bs 0 from n
     in out
   else bytes-new 0
-#+end_src
+.end code
 
-#+name: f:slice-string
-#+begin_src haskell
+.code haskell name=f:slice-string
 slice-string: Bytes -> Span -> String
 slice-string bs s = from-option "" (string-from-bytes (slice bs s))
-#+end_src
+.end code
 
-These two do copy. We only call them for the few things that need a string, such
-as the name of a directive, or for output. ~slice-string~ gives an empty string if
-the span isn't valid UTF-8. That can only happen if the span cuts a character in
-half, or if the file isn't valid in the first place.
+These two do copy.
+We only call them for the few things that need a string, such as the name of a directive, or for output.
+`slice-string` gives an empty string if the span isn't valid UTF-8.
+That can only happen if the span cuts a character in half, or if the file isn't valid in the first place.
 
-** Searching
-:PROPERTIES:
-:ID:       d7607934-d05f-4a6e-a66a-db0396692941
-:END:
+=== Searching
+.id 6YPRCjk2yS7u67X4YuANUn
 
-All of these functions look at the bytes from ~pos~ up to ~end~, and nothing after
-~end~. This is what keeps an inline element from closing on the next line.
+All of these functions look at the bytes from `pos` up to `end`, and nothing after `end`.
+This is what keeps an inline element from closing on the next line.
 
-#+name: f:starts-with
-#+begin_src haskell
+.code haskell name=f:starts-with
 starts-with: Bytes -> I64 -> I64 -> Bytes -> Bool
 starts-with bs pos end prefix =
   let n = bytes-len-i64 prefix in
   le-i64 n (wrapping-sub-i64 end pos) && bytes-match-range bs pos prefix 0 n
-#+end_src
+.end code
 
-#+name: f:find-byte
-#+begin_src haskell
+.code haskell name=f:find-byte
 find-byte: Bytes -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
   let at = bytes-find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
-#+end_src
+.end code
 
-The function from the standard library compares many bytes at once, but it returns
-a negative number if there is no such byte. An ~Option~ is harder to misuse.
+The function from the standard library compares many bytes at once, but it returns a negative number if there is no such byte.
+An `Option` is harder to misuse.
 
-#+name: f:find-text
-#+begin_src haskell
+.code haskell name=f:find-text
 #[diverges]
 find-text: Bytes -> I64 -> I64 -> Bytes -> Option I64
 find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
@@ -170,149 +145,127 @@ find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
   Some at ->
     if starts-with bs at end needle then Some at
     else find-text bs (wrapping-add-i64 at 1) end needle
-#+end_src
+.end code
 
-#+name: f:skip-byte
-#+begin_src haskell
+.code haskell name=f:skip-byte
 skip-byte: Bytes -> I64 -> I64 -> U8 -> I64
 skip-byte bs pos end b = skip-while (\x -> eq-u8 x b) bs pos end
-#+end_src
+.end code
 
-#+name: f:skip-while
-#+begin_src haskell
+.code haskell name=f:skip-while
 skip-while: (U8 -> Bool) -> Bytes -> I64 -> I64 -> I64
 skip-while p bs pos end =
   if pos < end && p (byte-at bs pos) then skip-while p bs (wrapping-add-i64 pos 1) end
   else pos
-#+end_src
+.end code
 
-Both return the offset of the first byte that doesn't match, or ~end~.
+Both return the offset of the first byte that doesn't match, or `end`.
 
-#+name: f:line-end
-#+begin_src haskell
+.code haskell name=f:line-end
 line-end: Bytes -> I64 -> I64 -> I64
 line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
-#+end_src
+.end code
 
-~line-end~ gives the offset of the newline that ends the line, and not of the byte
-after it. The last line of a file may lack a newline, and then it ends where the
-file does.
+`line-end` gives the offset of the newline that ends the line, and not of the byte after it.
+The last line of a file may lack a newline, and then it ends where the file does.
 
-#+name: f:trimmed-end
-#+begin_src haskell
+.code haskell name=f:trimmed-end
 #[diverges]
 trimmed-end: Bytes -> I64 -> I64 -> I64
 trimmed-end bs pos end = with (sub = WrappingSubI64) in
   if pos < end && is-blank-byte (byte-at bs (end - 1)) then trimmed-end bs pos (end - 1) else end
-#+end_src
+.end code
 
-#+name: f:is-blank
-#+begin_src haskell
+.code haskell name=f:is-blank
 is-blank: Bytes -> I64 -> I64 -> Bool
 is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
-#+end_src
+.end code
 
 A line that holds only spaces and tabs is as blank as an empty one.
 
-#+name: f:line-of
-#+begin_src haskell
+.code haskell name=f:line-of
 line-of: Bytes -> I64 -> I64
 line-of bs at = count-lines bs 0 at 1
-#+end_src
+.end code
 
-#+name: f:count-lines
-#+begin_src haskell
+.code haskell name=f:count-lines
 #[diverges]
 count-lines: Bytes -> I64 -> I64 -> I64 -> I64
 count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
   None -> n
   Some at -> count-lines bs (at + 1) end (n + 1)
-#+end_src
+.end code
 
-~line-of~ gives the number of the line that holds the offset ~at~. It counts from the top of the file every
-time, so it is only for the rare case. That is a message that names a second place,
-such as "already the name of a chunk in line 12".
+`line-of` gives the number of the line that holds the offset `at`.
+It counts from the top of the file every time, so it is only for the rare case.
+That is a message that names a second place, such as "already the name of a chunk in line 12".
 
-#+name: f:characters
-#+begin_src haskell
+.code haskell name=f:characters
 characters: Bytes -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
   else characters bs (wrapping-add-i64 pos 1) end
     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
-#+end_src
+.end code
 
-#+name: f:is-continuation
-#+begin_src haskell
+.code haskell name=f:is-continuation
 is-continuation: U8 -> Bool
 is-continuation b = 128 <= b && b < 192
-#+end_src
+.end code
 
-A column counts characters, not bytes. In UTF-8, the first byte of a character is
-the only one that isn't a continuation byte, so we count those.
+A column counts characters, not bytes.
+In UTF-8, the first byte of a character is the only one that isn't a continuation byte, so we count those.
 
-** Kinds of bytes
-:PROPERTIES:
-:ID:       0cc83004-0589-4225-a3de-f98586f112d3
-:END:
+=== Kinds of bytes
+.id 0O7OQ8E4odgNmJ7PeZd6vr
 
-The syntax is made of ASCII characters only. In UTF-8, no byte of any other
-character looks like an ASCII character, so we can look for these byte by byte
-without decoding anything.
+The syntax is made of ASCII characters only.
+In UTF-8, no byte of any other character looks like an ASCII character, so we can look for these byte by byte without decoding anything.
 
-#+name: f:is-blank-byte
-#+begin_src haskell
+.code haskell name=f:is-blank-byte
 is-blank-byte: U8 -> Bool
 is-blank-byte b = eq-u8 b ascii-space || eq-u8 b ascii-tab
-#+end_src
+.end code
 
-#+name: f:is-lower
-#+begin_src haskell
+.code haskell name=f:is-lower
 is-lower: U8 -> Bool
 is-lower b = 97 <= b && b <= 122
-#+end_src
+.end code
 
-#+name: f:is-upper
-#+begin_src haskell
+.code haskell name=f:is-upper
 is-upper: U8 -> Bool
 is-upper b = 65 <= b && b <= 90
-#+end_src
+.end code
 
-#+name: f:is-digit
-#+begin_src haskell
+.code haskell name=f:is-digit
 is-digit: U8 -> Bool
 is-digit b = 48 <= b && b <= 57
-#+end_src
+.end code
 
-#+name: f:is-name-byte
-#+begin_src haskell
+.code haskell name=f:is-name-byte
 is-name-byte: U8 -> Bool
 is-name-byte b = is-lower b || eq-u8 b ascii-dash
-#+end_src
+.end code
 
 These are the bytes in the name of a directive or of a setting.
 
-#+name: f:is-base62
-#+begin_src haskell
+.code haskell name=f:is-base62
 is-base62: U8 -> Bool
 is-base62 b = is-lower b || is-digit b || is-upper b
-#+end_src
+.end code
 
-#+name: f:is-punctuation
-#+begin_src haskell
+.code haskell name=f:is-punctuation
 is-punctuation: U8 -> Bool
 is-punctuation b = 33 <= b && b <= 126 && not (is-base62 b)
-#+end_src
+.end code
 
-A backslash can stand in front of these. They are all the visible ASCII characters
-other than letters and digits.
+A backslash can stand in front of these.
+They are all the visible ASCII characters other than letters and digits.
 
-The rest of the code calls the characters by these names, because a bare ~96~ says
-nothing to a reader. They are all alike, so this is one block.
+The rest of the code calls the characters by these names, because a bare `96` says nothing to a reader.
+They are all alike, so this is one block.
 
-#+name: module:ascii
-#+header: :tangle src/ldoc/ascii.cinch
-#+begin_src haskell
+.code haskell name=module:ascii file=src/ldoc/ascii.cinch
 import data/machine
 
 export ascii-tab, ascii-newline, ascii-carriage-return, ascii-space, ascii-double-quote
@@ -382,12 +335,12 @@ ascii-bar = 124
 
 ascii-close-brace: U8
 ascii-close-brace = 125
-#+end_src
+.end code
 
-** Numbers
+=== Numbers
+.id 1VuRJoO5Ox88hUs6s516sE
 
-#+name: f:read-number
-#+begin_src haskell
+.code haskell name=f:read-number
 read-number: String -> Option I64
 read-number text =
   let bs = string-to-bytes text
@@ -395,30 +348,25 @@ read-number text =
       value = add-digits bs 0 n 0
   in if 0 < n && n < 20 && eq-i64 (skip-while is-digit bs 0 n) n && 0 <= value then Some value
     else None
-#+end_src
+.end code
 
-#+name: f:add-digits
-#+begin_src haskell
+.code haskell name=f:add-digits
 add-digits: Bytes -> I64 -> I64 -> I64 -> I64
 add-digits bs pos end n =
   if end <= pos then n
   else
     let digit = wrapping-sub-i64 (u8-to-i64 (byte-at bs pos)) 48 in
     add-digits bs (wrapping-add-i64 pos 1) end (wrapping-add-i64 (wrapping-mul-i64 n 10) digit)
-#+end_src
+.end code
 
-This reads the numbers in the files that ldoc writes for itself, and in the messages of
-compilers. A number of 19 digits can be too large for an ~I64~. Then it turns out negative, and
-we reject it.
+This reads the numbers in the files that ldoc writes for itself, and in the messages of compilers.
+A number of 19 digits can be too large for an `I64`.
+Then it turns out negative, and we reject it.
 
-** Tests
-:PROPERTIES:
-:ID:       9a4a36a3-8086-4e16-bac1-80434cd0775a
-:END:
+=== Tests
+.id 4h8jVSCofON2dibUcgh23G
 
-#+name: module:text_test
-#+header: :tangle tests/text_test.cinch
-#+begin_src haskell
+.code haskell name=module:text_test file=tests/text_test.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -434,24 +382,20 @@ import ldoc/text
 <<t:searches>>
 <<f:place>>
 <<t:classes>>
-#+end_src
+.end code
 
-#+name: t:text-tests
-#+begin_src haskell
+.code haskell name=t:text-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-slices, t-numbers, t-searches, t-classes])
-#+end_src
+.end code
 
-#+name: ti:line
-#+header: :noweb off
-#+begin_src haskell
+.code haskell name=ti:line refs=off
 ti-line: Bytes
 ti-line = string-to-bytes "a <b> <<c>>"
-#+end_src
+.end code
 
-#+name: t:slices
-#+begin_src haskell
+.code haskell name=t:slices
 t-slices: List Check
 t-slices =
   [ expect "a slice" (slice-string ti-line (span-of 2 5)) "<b>"
@@ -460,10 +404,9 @@ t-slices =
   , expect-that "a byte before the start" (eq-u8 (byte-at ti-line (-1)) 0)
   , expect-that "a byte past the end" (eq-u8 (byte-at ti-line 11) 0)
   ]
-#+end_src
+.end code
 
-#+name: t:numbers
-#+begin_src haskell
+.code haskell name=t:numbers
 #[diverges]
 t-numbers: List Check
 t-numbers =
@@ -473,11 +416,9 @@ t-numbers =
   , expect "other text" (string-join (map shown ["", "-1", "1x", "99999999999999999999"]) " ")
       "none none none none"
   ]
-#+end_src
+.end code
 
-#+name: t:searches
-#+header: :noweb off
-#+begin_src haskell
+.code haskell name=t:searches refs=off
 t-searches: List Check
 t-searches =
   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
@@ -487,21 +428,19 @@ t-searches =
       "none"
   , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
   ]
-#+end_src
+.end code
 
-A search must also stop at the end of its range when the text it looks for is only
-half inside. The check for "a text cut off by the range" covers that.
+A search must also stop at the end of its range when the text it looks for is only half inside.
+The check for "a text cut off by the range" covers that.
 
-#+name: f:place
-#+begin_src haskell
+.code haskell name=f:place
 place: Option I64 -> String
 place found = case found of
   None -> "none"
   Some at -> string-from-i64 at
-#+end_src
+.end code
 
-#+name: t:classes
-#+begin_src haskell
+.code haskell name=t:classes
 t-classes: List Check
 t-classes =
   [ expect-that "a dash belongs to a name" (is-name-byte 45)
@@ -510,19 +449,14 @@ t-classes =
   , expect-that "a space isn't" (not (is-punctuation 32))
   , expect-that "a line of blanks" (is-blank (string-to-bytes " \t ") 0 3)
   ]
-#+end_src
+.end code
 
-* Errors
-:PROPERTIES:
-:ID:       3c428fac-a2e3-4796-80e7-9682ae201b72
-:END:
+== Errors
+.id 1phxPGPQt4wROvUrfrsPQ2
 
-The design's section on [[id:81830483-368a-4916-8577-a93aff0c2e3f][diagnostics]] asks for a message that has a stable code, a
-position, and the line of source that it is about.
+The design's section on <# 3wNstUcUsixTiFeO6o6jcd diagnostics #> asks for a message that has a stable code, a position, and the line of source that it is about.
 
-#+name: module:diagnostic
-#+header: :tangle src/ldoc/diagnostic.cinch
-#+begin_src haskell
+.code haskell name=module:diagnostic file=src/ldoc/diagnostic.cinch
 import data/machine
 import ldoc/text
 
@@ -534,68 +468,57 @@ export Severity (..), Diagnostic (..), problem, warning, is-error, severity-name
 <<f:warning>>
 <<f:is-error>>
 <<f:severity-name>>
-#+end_src
+.end code
 
-#+name: data:Diagnostic
-#+begin_src haskell
+.code haskell name=data:Diagnostic
 data Diagnostic = { severity: Severity, code: String, span: Span, message: String }
-#+end_src
+.end code
 
-#+name: data:Severity
-#+begin_src haskell
+.code haskell name=data:Severity
 data Severity
   | Error
   | Warning
-#+end_src
+.end code
 
-An /error/ is a mistake, and ldoc can't build the document until it's fixed. A /warning/ is about
-something that may be fine, such as a chunk that nothing uses. It is printed like an error, but
-~ldoc check~ doesn't fail because of it.
+An <#i error #> is a mistake, and ldoc can't build the document until it's fixed.
+A <#i warning #> is about something that may be fine, such as a chunk that nothing uses.
+It is printed like an error, but `ldoc check` doesn't fail because of it.
 
-The ~code~ is a short name in kebab case, such as ~unclosed-element~. It stays the
-same when we find better words for the ~message~, so that a script can look for
-it, and so can a person with a search engine.
+The `code` is a short name in kebab case, such as `unclosed-element`.
+It stays the same when we find better words for the `message`, so that a script can look for it, and so can a person with a search engine.
 
-#+name: f:problem
-#+begin_src haskell
+.code haskell name=f:problem
 problem: String -> I64 -> I64 -> String -> Diagnostic
 problem code start end message =
   Diagnostic { severity = Error, code = code, span = span-of start end, message = message }
-#+end_src
+.end code
 
-#+name: f:warning
-#+begin_src haskell
+.code haskell name=f:warning
 warning: String -> I64 -> I64 -> String -> Diagnostic
 warning code start end message = Diagnostic { ..problem code start end message, severity = Warning }
-#+end_src
+.end code
 
-#+name: f:is-error
-#+begin_src haskell
+.code haskell name=f:is-error
 is-error: Diagnostic -> Bool
 is-error d = case d.severity of
   Error -> True
   Warning -> False
-#+end_src
+.end code
 
-#+name: f:severity-name
-#+begin_src haskell
+.code haskell name=f:severity-name
 severity-name: Diagnostic -> String
 severity-name d = if is-error d then "error" else "warning"
-#+end_src
+.end code
 
-** Finding the line
-:PROPERTIES:
-:ID:       5e98cc91-8b46-459b-a5cd-9267accb85d6
-:END:
+=== Finding the line
+.id 2sV6hbiMXMAnN54d4hPVsU
 
-A person needs a line and a column, but the parser only knows offsets. We could
-build a table of all the line starts while we parse. We don't, because most
-files have no errors, and then the table would be made for nothing. Instead we
-count lines when we print.
+A person needs a line and a column, but the parser only knows offsets.
+We could build a table of all the line starts while we parse.
+We don't, because most files have no errors, and then the table would be made for nothing.
+Instead we count lines when we print.
 
-#+name: module:report
-#+header: :tangle src/ldoc/report.cinch
-#+begin_src haskell
+.code haskell name=module:report file=src/ldoc/report.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -620,39 +543,35 @@ export terminal-report, json-report
 <<f:padding>>
 <<f:json-report>>
 <<f:show-json>>
-#+end_src
+.end code
 
-#+name: data:Place
-#+begin_src haskell
+.code haskell name=data:Place
 data Place = { line: I64, start: I64 }
-#+end_src
+.end code
 
-A ~Place~ is a line together with its number. The lines are counted from 1.
+A `Place` is a line together with its number.
+The lines are counted from 1.
 
-#+name: f:place-of
-#+begin_src haskell
+.code haskell name=f:place-of
 #[diverges]
 place-of: Bytes -> I64 -> Place -> Place
 place-of bs at from = case find-byte bs from.start at ascii-newline of
   None -> from
   Some eol -> place-of bs at
       (Place { line = wrapping-add-i64 from.line 1, start = wrapping-add-i64 eol 1 })
-#+end_src
+.end code
 
-This counts the newlines from a place that we know already up to the offset ~at~.
-If we did this from the top of the file for every message, a file with thousands of
-errors would take very long. So we sort the messages first, and count on from the
-line of the message before.
+This counts the newlines from a place that we know already up to the offset `at`.
+If we did this from the top of the file for every message, a file with thousands of errors would take very long.
+So we sort the messages first, and count on from the line of the message before.
 
-#+name: f:each-place
-#+begin_src haskell
+.code haskell name=f:each-place
 #[diverges]
 each-place: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> List String
 each-place f bs ds = placed f bs (sort-by by-place ds) (Place { line = 1, start = 0 }) Nil
-#+end_src
+.end code
 
-#+name: f:placed
-#+begin_src haskell
+.code haskell name=f:placed
 #[diverges]
 placed: (Diagnostic -> Place -> String) -> Bytes -> List Diagnostic -> Place -> List String ->
     List String
@@ -661,10 +580,9 @@ placed f bs ds from acc = case ds of
   Cons d rest ->
     let place = place-of bs d.span.start from in
     placed f bs rest place (Cons (f d place) acc)
-#+end_src
+.end code
 
-#+name: f:by-place
-#+begin_src haskell
+.code haskell name=f:by-place
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
   if a.span.start < b.span.start then LT
@@ -674,25 +592,21 @@ by-place a b =
   else
     let c = string-compare a.code b.code in
     if c < 0 then LT else if 0 < c then GT else EQ
-#+end_src
+.end code
 
-Two messages can be about the same span. We go by the code then, so that the
-output never depends on the order in which the parser found them.
+Two messages can be about the same span.
+We go by the code then, so that the output never depends on the order in which the parser found them.
 
-** In the terminal
-:PROPERTIES:
-:ID:       e9f70e01-7e38-44e2-80c9-6a4428eac774
-:END:
+=== In the terminal
+.id 77U7DqebCoASmrmjOENvLI
 
-#+name: f:terminal-report
-#+begin_src haskell
+.code haskell name=f:terminal-report
 #[diverges]
 terminal-report: String -> Bytes -> List Diagnostic -> String
 terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
-#+end_src
+.end code
 
-#+name: f:show-terminal
-#+begin_src haskell
+.code haskell name=f:show-terminal
 show-terminal: String -> Bytes -> Diagnostic -> Place -> String
 show-terminal path bs d place =
   let shown = excerpt bs place.start d.span.start
@@ -711,57 +625,50 @@ show-terminal path bs d place =
     , number, " | ", source, "\n"
     , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
     ]
-#+end_src
+.end code
 
-The first line has the form ~path:line:column:~, which editors and terminals know
-how to follow. Then come the line of source and a row of carets below it.
+The first line has the form `path:line:column:`, which editors and terminals know how to follow.
+Then come the line of source and a row of carets below it.
 
-If the error runs over several lines, we only show the part on the first line. If
-it covers no characters, there is still one caret.
+If the error runs over several lines, we only show the part on the first line.
+If it covers no characters, there is still one caret.
 
-#+name: f:nat-from-i64-or-one
-#+begin_src haskell
+.code haskell name=f:nat-from-i64-or-one
 nat-from-i64-or-one: I64 -> Nat
 nat-from-i64-or-one n = if 1 <= n then nat-from-i64 n else 1
-#+end_src
+.end code
 
-#+name: f:padding
-#+begin_src haskell
+.code haskell name=f:padding
 padding: String -> String
 padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
-#+end_src
+.end code
 
-The spaces that push the carets to the right place must be as wide as the text
-above them. A tab has no fixed width, so we keep the tabs as they are.
+The spaces that push the carets to the right place must be as wide as the text above them.
+A tab has no fixed width, so we keep the tabs as they are.
 
-#+name: f:excerpt
-#+begin_src haskell
+.code haskell name=f:excerpt
 excerpt: Bytes -> I64 -> I64 -> Span
 excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let eol = line-end bs line (bytes-len-i64 bs)
       start = if line + 100 < at then skip-while is-continuation bs (at - 60) at else line
       end = if start + 160 < eol then skip-while is-continuation bs (start + 160) eol else eol
   in span-of start end
-#+end_src
+.end code
 
-Lines in ldoc can be very long, because prose isn't wrapped. For an error far to
-the right we show a window that starts 60 bytes before it, and no line is shown for
-more than 160 bytes. We move both ends to the next full character.
+Lines in ldoc can be very long, because prose isn't wrapped.
+For an error far to the right we show a window that starts 60 bytes before it, and no line is shown for more than 160 bytes.
+We move both ends to the next full character.
 
-** As JSON
-:PROPERTIES:
-:ID:       7472ebf4-1d5c-45ed-ba6f-8d151064bcc5
-:END:
+=== As JSON
+.id 3Xjd0zils1HRvC6ZubyoJp
 
-#+name: f:json-report
-#+begin_src haskell
+.code haskell name=f:json-report
 #[diverges]
 json-report: String -> Bytes -> List Diagnostic -> String
 json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
-#+end_src
+.end code
 
-#+name: f:show-json
-#+begin_src haskell
+.code haskell name=f:show-json
 #[diverges]
 show-json: String -> Bytes -> Diagnostic -> Place -> String
 show-json path bs d place =
@@ -779,20 +686,16 @@ show-json path bs d place =
     (number "end_column" (column last d.span.end)
     (number "start" (int-from-i64 d.span.start)
     (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
-#+end_src
+.end code
 
-For tools, there is one JSON object on each line. Tools want the end of the error
-too, and many of them want offsets instead of columns, so there are both. A reader
-that sees a key it doesn't know should ignore it, so that we can add more later.
+For tools, there is one JSON object on each line.
+Tools want the end of the error too, and many of them want offsets instead of columns, so there are both.
+A reader that sees a key it doesn't know should ignore it, so that we can add more later.
 
-** Tests
-:PROPERTIES:
-:ID:       bb8bd3d4-629d-48de-bb65-6e33db5a67da
-:END:
+=== Tests
+.id 5htSv7pxwD6WPl1lkn44gk
 
-#+name: module:report_test
-#+header: :tangle tests/report_test.cinch
-#+begin_src haskell
+.code haskell name=module:report_test file=tests/report_test.cinch
 import data/list
 import data/string
 import ldoc/diagnostic
@@ -808,26 +711,22 @@ import ldoc/testing
 <<f:late>>
 <<t:json>>
 <<t:long-line>>
-#+end_src
+.end code
 
-#+name: t:report-tests
-#+begin_src haskell
+.code haskell name=t:report-tests
 main: [IO] Int
 main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
-#+end_src
+.end code
 
-#+name: ti:file
-#+begin_src haskell
+.code haskell name=ti:file
 ti-file: Bytes
 ti-file = string-to-bytes "first line\nna\u{ef}ve <#b text\n"
-#+end_src
+.end code
 
-The second line has a letter that takes two bytes. If we counted bytes, the column
-in the next two tests would be 8, and the carets would be one place too far to the
-right.
+The second line has a letter that takes two bytes.
+If we counted bytes, the column in the next two tests would be 8, and the carets would be one place too far to the right.
 
-#+name: t:terminal
-#+begin_src haskell
+.code haskell name=t:terminal
 t-terminal: Check
 t-terminal = expect "a problem in the terminal"
   (terminal-report "a.ldoc" ti-file [problem "unclosed-element" 18 27 "not closed"])
@@ -839,63 +738,53 @@ t-terminal = expect "a problem in the terminal"
     , ""
     , ""
     ] "\n")
-#+end_src
+.end code
 
-#+name: t:warning
-#+begin_src haskell
+.code haskell name=t:warning
 t-warning: Check
 t-warning = expect-that "a warning says that it is one"
   (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
       (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
-#+end_src
+.end code
 
-#+name: t:json
-#+begin_src haskell
+.code haskell name=t:json
 t-json: Check
 t-json = expect "a problem as JSON"
   (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
   "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
-#+end_src
+.end code
 
-#+name: t:order
-#+begin_src haskell
+.code haskell name=t:order
 t-order: Check
 t-order = expect-that "problems are sorted by position"
   (terminal-report "a" ti-file [late, early] == terminal-report "a" ti-file [early, late])
-#+end_src
+.end code
 
-#+name: f:early
-#+begin_src haskell
+.code haskell name=f:early
 early: Diagnostic
 early = problem "early" 0 5 "x"
-#+end_src
+.end code
 
-#+name: f:late
-#+begin_src haskell
+.code haskell name=f:late
 late: Diagnostic
 late = problem "late" 18 20 "x"
-#+end_src
+.end code
 
-#+name: t:long-line
-#+begin_src haskell
+.code haskell name=t:long-line
 t-long-line: Check
 t-long-line = expect-that "the source of a long line is cut"
   (string-length (terminal-report "a" (string-to-bytes (string-repeat 5000 "word "))
     [problem "x" 20000 20004 "x"]) < 500)
-#+end_src
+.end code
 
-* Input rules
-:PROPERTIES:
-:ID:       400cd34e-e6ad-4585-a3eb-1e06a58eb382
-:END:
+== Input rules
+.id 1wrMwttabd5nWjgH3mIy9K
 
-The design lists the [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]]. The ones about the bytes of a file are checked
-here, before the parser sees them. If a file breaks one of these, we don't parse it
-at all, because the parser relies on them.
+The design lists the <# 1amY4avNJws6k5vAyat9W7 input rules #>.
+The ones about the bytes of a file are checked here, before the parser sees them.
+If a file breaks one of these, we don't parse it at all, because the parser relies on them.
 
-#+name: module:input
-#+header: :tangle src/ldoc/input.cinch
-#+begin_src haskell
+.code haskell name=module:input file=src/ldoc/input.cinch
 import data/bytes
 import data/bytes/utf8
 import data/list
@@ -915,10 +804,9 @@ export input-problems, unix-line-endings
 <<f:unix-line-endings>>
 <<f:without-returns>>
 <<f:crlf>>
-#+end_src
+.end code
 
-#+name: f:input-problems
-#+begin_src haskell
+.code haskell name=f:input-problems
 input-problems: Bytes -> List Diagnostic
 input-problems bs =
   if starts-with bs 0 (bytes-len-i64 bs) byte-order-mark then
@@ -931,27 +819,24 @@ input-problems bs =
     , forbidden bs ascii-carriage-return "carriage-return"
         "the file has Windows line endings (run \"ldoc fmt\" to convert them)"
     ]
-#+end_src
+.end code
 
-There is at most one message for each kind of problem. A file with Windows line
-endings has one on every line, and thousands of equal messages help nobody.
+There is at most one message for each kind of problem.
+A file with Windows line endings has one on every line, and thousands of equal messages help nobody.
 
-#+name: f:byte-order-mark
-#+begin_src haskell
+.code haskell name=f:byte-order-mark
 byte-order-mark: Bytes
 byte-order-mark = bytes-from-u8s [239, 187, 191]
-#+end_src
+.end code
 
-#+name: f:forbidden
-#+begin_src haskell
+.code haskell name=f:forbidden
 forbidden: Bytes -> U8 -> String -> String -> List Diagnostic
 forbidden bs b code message = case find-byte bs 0 (bytes-len-i64 bs) b of
   None -> Nil
   Some at -> [problem code at (wrapping-add-i64 at 1) message]
-#+end_src
+.end code
 
-#+name: f:first-invalid
-#+begin_src haskell
+.code haskell name=f:first-invalid
 #[diverges]
 first-invalid: Bytes -> I64 -> I64 -> I64
 first-invalid bs pos end =
@@ -959,14 +844,13 @@ first-invalid bs pos end =
   if end <= pos then 0
   else if utf8-valid (slice bs (span-of pos eol)) then first-invalid bs (wrapping-add-i64 eol 1) end
   else invalid-from bs pos eol (wrapping-add-i64 pos 1)
-#+end_src
+.end code
 
-~utf8-valid~ is fast, but it only says yes or no. To say where the problem is, we go
-through the file line by line until we find a line that isn't valid. This is slow,
-but it only happens for a broken file.
+`utf8-valid` is fast, but it only says yes or no.
+To say where the problem is, we go through the file line by line until we find a line that isn't valid.
+This is slow, but it only happens for a broken file.
 
-#+name: f:invalid-from
-#+begin_src haskell
+.code haskell name=f:invalid-from
 #[diverges]
 invalid-from: Bytes -> I64 -> I64 -> I64 -> I64
 invalid-from bs pos eol to =
@@ -974,55 +858,46 @@ invalid-from bs pos eol to =
   else if utf8-valid (slice bs (span-of pos to)) then invalid-from bs to eol (wrapping-add-i64 to 1)
   else if wrapping-add-i64 pos 3 < to then pos
   else invalid-from bs pos eol (wrapping-add-i64 to 1)
-#+end_src
+.end code
 
-Within that line we go character by character. A character takes up to four bytes.
-If none of the first four prefixes that start at ~pos~ is valid, the byte at ~pos~ is
-the bad one.
+Within that line we go character by character.
+A character takes up to four bytes.
+If none of the first four prefixes that start at `pos` is valid, the byte at `pos` is the bad one.
 
-** Converting line endings
-:PROPERTIES:
-:ID:       8c324a12-0531-4e87-a86a-1be573b5a024
-:END:
+=== Converting line endings
+.id 4GXuIcPNoNOlss5eBgm1WW
 
-The message for Windows line endings promises that the formatter fixes them. This
-is the function that does it.
+The message for Windows line endings promises that the formatter fixes them.
+This is the function that does it.
 
-#+name: f:unix-line-endings
-#+begin_src haskell
+.code haskell name=f:unix-line-endings
 unix-line-endings: Bytes -> Bytes
 unix-line-endings bs = case find-byte bs 0 (bytes-len-i64 bs) ascii-carriage-return of
   None -> bs
   Some _ -> builder-bytes (without-returns bs 0 (bytes-len-i64 bs) builder-new)
-#+end_src
+.end code
 
-#+name: f:without-returns
-#+begin_src haskell
+.code haskell name=f:without-returns
 #[diverges]
 without-returns: Bytes -> I64 -> I64 -> Builder -> Builder
 without-returns bs pos end acc = case find-text bs pos end crlf of
   None -> builder-add-bytes (slice bs (span-of pos end)) acc
   Some at -> without-returns bs (wrapping-add-i64 at 1) end
       (builder-add-bytes (slice bs (span-of pos at)) acc)
-#+end_src
+.end code
 
-#+name: f:crlf
-#+begin_src haskell
+.code haskell name=f:crlf
 crlf: Bytes
 crlf = bytes-from-u8s [13, 10]
-#+end_src
+.end code
 
-We only drop a carriage return that stands in front of a newline. One that stands
-anywhere else is probably damage, so it stays, and the user hears about it.
+We only drop a carriage return that stands in front of a newline.
+One that stands anywhere else is probably damage, so it stays, and the user hears about it.
 
-** Tests
-:PROPERTIES:
-:ID:       7b85423b-a25a-4525-91a2-a36f14ab85f5
-:END:
+=== Tests
+.id 3l4xFQMqo0LSpt4xAWSZS1
 
-#+name: module:input_test
-#+header: :tangle tests/input_test.cinch
-#+begin_src haskell
+.code haskell name=module:input_test file=tests/input_test.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -1035,24 +910,21 @@ import ldoc/testing
 <<f:found>>
 <<t:input-rules>>
 <<t:conversion>>
-#+end_src
+.end code
 
-#+name: t:input-tests
-#+begin_src haskell
+.code haskell name=t:input-tests
 main: [IO] Int
 main = run-checks (concat [t-input-rules, [t-conversion]])
-#+end_src
+.end code
 
-#+name: f:found
-#+begin_src haskell
+.code haskell name=f:found
 found: Bytes -> String
 found bs = string-join
   (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) (input-problems bs))
       ", "
-#+end_src
+.end code
 
-#+name: t:input-rules
-#+begin_src haskell
+.code haskell name=t:input-rules
 t-input-rules: List Check
 t-input-rules =
   [ expect "a good file" (found (string-to-bytes "one\ntwo \u{e9}\n")) ""
@@ -1062,12 +934,11 @@ t-input-rules =
   , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
       "nul-byte 3, carriage-return 1"
   ]
-#+end_src
+.end code
 
-#+name: t:conversion
-#+begin_src haskell
+.code haskell name=t:conversion
 t-conversion: Check
 t-conversion = expect "Windows line endings are converted"
   (from-option "" (string-from-bytes (unix-line-endings (string-to-bytes "a\r\nb\r\n\r\nc"))))
   "a\nb\n\nc"
-#+end_src
+.end code

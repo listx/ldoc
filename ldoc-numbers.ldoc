@@ -1,15 +1,11 @@
-:PROPERTIES:
-:ID:       40aa9b97-034c-4b01-9aa7-3852d2ea80fe
-:END:
-#+title: Numbers
+= Numbers
+.id 1y1TZBzFkND4kUXsq1HHRe
 
-Sections, figures, tables, equations and footnotes have numbers. A page must show the same
-number at the figure and in the text that refers to it. So we give out all the numbers in
-one pass, before anything is woven.
+Sections, figures, tables, equations and footnotes have numbers.
+A page must show the same number at the figure and in the text that refers to it.
+So we give out all the numbers in one pass, before anything is woven.
 
-#+name: module:numbers
-#+header: :tangle src/ldoc/numbers.cinch
-#+begin_src haskell
+.code haskell name=module:numbers file=src/ldoc/numbers.cinch
 import data/hash-map
 import data/list
 import data/machine
@@ -44,49 +40,40 @@ export Backlink (..), backlinks, target-key, section-key
 <<f:backlinks>>
 <<f:links-from>>
 <<f:first-uses>>
-#+end_src
+.end code
 
-* The result
-:PROPERTIES:
-:ID:       795a0b12-06d8-4b79-ba13-a58880ee375c
-:END:
+== The result
+.id 3gzDjE1YBVdYjZ6xbqSARg
 
-#+name: data:Numbers
-#+begin_src haskell
+.code haskell name=data:Numbers
 data Numbers =
   { levels: List I64, sections: List (Section, String), things: List Numbered, notes: List Note
   , links: List NumberedLink }
-#+end_src
+.end code
 
-#+name: data:Numbered
-#+begin_src haskell
+.code haskell name=data:Numbered
 data Numbered = { kind: Kind, number: I64, name: Option String, from: Document, at: Span }
-#+end_src
+.end code
 
-#+name: data:Note
-#+begin_src haskell
+.code haskell name=data:Note
 data Note = { number: I64, name: String, from: Document }
-#+end_src
+.end code
 
-#+name: data:NumberedLink
-#+begin_src haskell
+.code haskell name=data:NumberedLink
 data NumberedLink = { number: I64, written: String, from: Document, at: Span }
-#+end_src
+.end code
 
-~from~ is the document where a thing is written. With fragments, this isn't always the
-document that shows it.
+`from` is the document where a thing is written.
+With fragments, this isn't always the document that shows it.
 
-Links are numbered too. The number is not for the reader.
-[[id:c7aea593-d72c-4f65-85a7-ee59f9b94c1d][A backlink]] needs it, to lead to the exact place of the link on the
-page.
+Links are numbered too.
+The number is not for the reader.
+<# 64nHmkNNkeKeXiHJDSCgUn A backlink #> needs it, to lead to the exact place of the link on the page.
 
-* Counting
-:PROPERTIES:
-:ID:       5a7db465-b217-40a4-980c-e9e2b84eb4fd
-:END:
+== Counting
+.id 2kkkuTJQVnqdLN2skFbev7
 
-#+name: f:numbers-of
-#+begin_src haskell
+.code haskell name=f:numbers-of
 #[diverges]
 numbers-of: Index -> Document -> Numbers
 numbers-of index d =
@@ -94,17 +81,15 @@ numbers-of index d =
       n = count-marks index (Context { document = d, reader = d, given = Nil }) d.marks start
   in Numbers { ..n, sections = reverse n.sections, things = reverse n.things
       , notes = reverse n.notes, links = reverse n.links }
-#+end_src
+.end code
 
-#+name: f:count-marks
-#+begin_src haskell
+.code haskell name=f:count-marks
 #[diverges]
 count-marks: Index -> Context -> List Mark -> Numbers -> Numbers
 count-marks index c marks n = foldl (\m mark -> count-mark index c mark m) n marks
-#+end_src
+.end code
 
-#+name: f:count-mark
-#+begin_src haskell
+.code haskell name=f:count-mark
 #[diverges]
 count-mark: Index -> Context -> Mark -> Numbers -> Numbers
 count-mark index c mark n = case mark of
@@ -126,50 +111,45 @@ count-mark index c mark n = case mark of
     Some (_, _, marks) ->
       count-marks index (Context { document = c.reader, reader = c.reader, given = Nil }) marks n
     None -> n
-#+end_src
+.end code
 
-We go through the marks in the order of the text. At a ~use~ line, we go on with the marks
-of the fragment, as if its text stood right there. So a figure in a fragment gets a new
-number each time the fragment is used, and the numbers on a page never have gaps.
+We go through the marks in the order of the text.
+At a `use` line, we go on with the marks of the fragment, as if its text stood right there.
+So a figure in a fragment gets a new number each time the fragment is used, and the numbers on a page never have gaps.
 
-#+name: data:Context
-#+begin_src haskell
+.code haskell name=data:Context
 data Context = { document: Document, reader: Document, given: List (String, Span, List Mark) }
-#+end_src
+.end code
 
-The ~Context~ says where we are. Inside of a fragment, ~document~ is where the fragment is
-defined. A link such as ~::table~ means a name in that document. ~reader~ is the document
-that uses the fragment, and ~given~ has the values for its parameters. When we get to a
-parameter, we go through the marks of its value, and those belong to the ~reader~.
+The `Context` says where we are.
+Inside of a fragment, `document` is where the fragment is defined.
+A link such as `::table` means a name in that document.
+`reader` is the document that uses the fragment, and `given` has the values for its parameters.
+When we get to a parameter, we go through the marks of its value, and those belong to the `reader`.
 
-This can't run forever, because the grammar doesn't allow ~use~ in a fragment.
+This can't run forever, because the grammar doesn't allow `use` in a fragment.
 
-#+name: f:next-number
-#+begin_src haskell
+.code haskell name=f:next-number
 next-number: (Numbered -> Bool) -> List Numbered -> I64
 next-number wanted things = case find wanted things of
   Some t -> wrapping-add-i64 t.number 1
   None -> 1
-#+end_src
+.end code
 
-#+name: f:next-link
-#+begin_src haskell
+.code haskell name=f:next-link
 next-link: List NumberedLink -> I64
 next-link links = case links of
   Cons l _ -> wrapping-add-i64 l.number 1
   Nil -> 1
-#+end_src
+.end code
 
-The newest entry is at the front of the list. So the first figure that we find is the last
-one we counted.
+The newest entry is at the front of the list.
+So the first figure that we find is the last one we counted.
 
-** Sections
-:PROPERTIES:
-:ID:       fd27f4d3-4454-47d6-9e7e-bc3de312dd60
-:END:
+=== Sections
+.id 7hhJla7L3oeOhxoTQJ6gFM
 
-#+name: f:count-section
-#+begin_src haskell
+.code haskell name=f:count-section
 count-section: Section -> Numbers -> Numbers
 count-section s n =
   if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
@@ -177,10 +157,9 @@ count-section s n =
     let levels = next-levels (wrapping-sub-i64 s.level 1) n.levels
         number = string-join (map string-from-i64 (reverse levels)) "."
     in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
-#+end_src
+.end code
 
-#+name: f:next-levels
-#+begin_src haskell
+.code haskell name=f:next-levels
 next-levels: I64 -> List I64 -> List I64
 next-levels depth levels =
   let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
@@ -188,31 +167,27 @@ next-levels depth levels =
   else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
     Cons n rest -> Cons (wrapping-add-i64 n 1) rest
     Nil -> Nil
-#+end_src
+.end code
 
-#+name: f:grown
-#+begin_src haskell
+.code haskell name=f:grown
 grown: I64 -> List I64 -> List I64
 grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
-#+end_src
+.end code
 
-#+name: f:nat-from-i64-or-zero
-#+begin_src haskell
+.code haskell name=f:nat-from-i64-or-zero
 nat-from-i64-or-zero: I64 -> Nat
 nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
-#+end_src
+.end code
 
-~levels~ holds the current number of each level, and the deepest level comes first. In
-section 2.1.3 it is ~[3, 1, 2]~. The next level-3 heading makes it ~[1, 2]~ first, by
-dropping what is deeper, and then ~[2, 2]~. The title has no number.
+`levels` holds the current number of each level, and the deepest level comes first.
+In section 2.1.3 it is `[3, 1, 2]`.
+The next level-3 heading makes it `[1, 2]` first, by dropping what is deeper, and then `[2, 2]`.
+The title has no number.
 
-** Footnotes
-:PROPERTIES:
-:ID:       86bfae13-d2e8-4a4f-be95-b4686795e6ea
-:END:
+=== Footnotes
+.id 46GZKNDc1kyAyDbcbqUnUo
 
-#+name: f:count-note
-#+begin_src haskell
+.code haskell name=f:count-note
 count-note: Document -> String -> Numbers -> Numbers
 count-note d name n =
   if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
@@ -221,31 +196,26 @@ count-note d name n =
           Cons t _ -> wrapping-add-i64 t.number 1
           Nil -> 1
     in Numbers { ..n, notes = Cons (Note { number = number, name = name, from = d }) n.notes }
-#+end_src
+.end code
 
-A footnote gets its number at the first reference to it. So the numbers go up in the text,
-in whatever order the footnotes are written.
+A footnote gets its number at the first reference to it.
+So the numbers go up in the text, in whatever order the footnotes are written.
 
-* Backlinks
-:PROPERTIES:
-:ID:       c7aea593-d72c-4f65-85a7-ee59f9b94c1d
-:END:
+== Backlinks
+.id 64nHmkNNkeKeXiHJDSCgUn
 
-#+name: data:Backlink
-#+begin_src haskell
+.code haskell name=data:Backlink
 data Backlink = { from: Document, number: I64 }
-#+end_src
+.end code
 
-#+name: f:backlinks
-#+begin_src haskell
+.code haskell name=f:backlinks
 #[diverges]
 backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
 backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
     (reverse all)
-#+end_src
+.end code
 
-#+name: f:links-from
-#+begin_src haskell
+.code haskell name=f:links-from
 #[diverges]
 links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
     HashMap String (List Backlink)
@@ -257,13 +227,12 @@ links-from index d links m =
       let before = from-option Nil (hash-map-lookup-str key acc) in
       hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
           m (reverse once)
-#+end_src
+.end code
 
-A backlink leads from a thing to one of the links that lead there. The table has a list of
-them for each thing.
+A backlink leads from a thing to one of the links that lead there.
+The table has a list of them for each thing.
 
-#+name: f:first-uses
-#+begin_src haskell
+.code haskell name=f:first-uses
 first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
 first-uses links seen = case links of
   Nil -> Nil
@@ -272,35 +241,29 @@ first-uses links seen = case links of
     case hash-map-lookup-str key seen of
       Some _ -> first-uses rest seen
       None -> Cons l (first-uses rest (hash-map-insert-str key True seen))
-#+end_src
+.end code
 
-If a document uses a fragment ten times, then the page shows each link in it ten times. A
-list of ten backlinks to the same page would only be noise. So we take the first one of
-them.
+If a document uses a fragment ten times, then the page shows each link in it ten times.
+A list of ten backlinks to the same page would only be noise.
+So we take the first one of them.
 
-#+name: f:target-key
-#+begin_src haskell
+.code haskell name=f:target-key
 target-key: Target -> Option String
 target-key target = case target of
   ToSection d s -> Some (section-key d s)
   ToName d n -> Some (name-key d n.name)
   _ -> None
-#+end_src
+.end code
 
-#+name: f:section-key
-#+begin_src haskell
+.code haskell name=f:section-key
 section-key: Document -> Section -> String
 section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
-#+end_src
+.end code
 
-* Tests
-:PROPERTIES:
-:ID:       b49aed26-b913-454a-a5f0-e1c6fb3dbd0a
-:END:
+== Tests
+.id 5UnQ42t7RRXhogL5eftBww
 
-#+name: module:numbers_test
-#+header: :tangle tests/numbers_test.cinch
-#+begin_src haskell
+.code haskell name=module:numbers_test file=tests/numbers_test.cinch
 import data/hash-map
 import data/list
 import data/option
@@ -320,24 +283,21 @@ import ldoc/testing
 <<ti:reader>>
 <<t:fragments>>
 <<t:backlinks>>
-#+end_src
+.end code
 
-#+name: t:numbers-tests
-#+begin_src haskell
+.code haskell name=t:numbers-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-section-numbers, t-things, t-fragments, t-backlinks])
-#+end_src
+.end code
 
-#+name: f:numbers
-#+begin_src haskell
+.code haskell name=f:numbers
 #[diverges]
 numbers: List Document -> Document -> Numbers
 numbers ds d = numbers-of (make-index True ds) d
-#+end_src
+.end code
 
-#+name: t:section-numbers
-#+begin_src haskell
+.code haskell name=t:section-numbers
 #[diverges]
 t-section-numbers: List Check
 t-section-numbers =
@@ -345,10 +305,9 @@ t-section-numbers =
       n = numbers [d] d
       shown = map (\p -> case p of (s, number) -> string-join [s.title, number] " ") n.sections
   in [expect "sections" (string-join shown ", ") "T , A 1, B 1.1, C 1.2, D 2, E 2.1"]
-#+end_src
+.end code
 
-#+name: t:things
-#+begin_src haskell
+.code haskell name=t:things
 #[diverges]
 t-things: List Check
 t-things =
@@ -365,35 +324,31 @@ t-things =
   , expect "footnotes count in the order of their references"
       (string-join (map (\t -> t.name) n.notes) " ") "y x"
   ]
-#+end_src
+.end code
 
-#+name: f:show-things
-#+begin_src haskell
+.code haskell name=f:show-things
 show-things: Numbers -> String
 show-things n = string-join (map (\t -> string-concat-all
   [kind-name t.kind, " ", string-from-i64 t.number]) n.things) ", "
-#+end_src
+.end code
 
-#+name: ti:shared
-#+begin_src haskell
+.code haskell name=ti:shared
 #[diverges]
 ti-shared: Document
 ti-shared = sample "b.ldoc" id-b (string-concat-all
   [ "\n.fragment name=f params=p\n.figure a\n\n<#param p #> <# ::t #> <#fn x #>\n.end fragment\n"
   , ".table name=t\n.end table\n.footnote x\nText.\n.end footnote\n" ])
-#+end_src
+.end code
 
-#+name: ti:reader
-#+begin_src haskell
+.code haskell name=ti:reader
 #[diverges]
 ti-reader: Document
 ti-reader = sample "a.ldoc" id-a (string-concat-all
   [ ".alias b ", id-b, "\n\n.figure c\n.use b::f p=\"<# b #>\"\n.use b::f p=x\n.figure d\n"
   , "\n<#fn y #>\n\n.footnote y\nText.\n.end footnote\n" ])
-#+end_src
+.end code
 
-#+name: t:fragments
-#+begin_src haskell
+.code haskell name=t:fragments
 #[diverges]
 t-fragments: List Check
 t-fragments =
@@ -409,10 +364,9 @@ t-fragments =
       (string-join (map (\t -> string-concat-all [t.from.home, " ", t.name]) n.notes) ", ")
       "b.ldoc x, a.ldoc y"
   ]
-#+end_src
+.end code
 
-#+name: t:backlinks
-#+begin_src haskell
+.code haskell name=t:backlinks
 #[diverges]
 t-backlinks: List Check
 t-backlinks =
@@ -424,4 +378,4 @@ t-backlinks =
             ", "
   in [ expect "a link in a fragment counts once for each reader" (seen (name-key ti-shared "t"))
       "a.ldoc 2" ]
-#+end_src
+.end code

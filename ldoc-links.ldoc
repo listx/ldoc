@@ -1,20 +1,14 @@
-:PROPERTIES:
-:ID:       f83c594a-5bb4-46c2-897d-3ccaf9846158
-:END:
-#+title: Links
+= Links
+.id 7YPfwiuJswj5tfKCgR03WS
 
-A document refers to other things in many ways. It links to headings, uses chunks and
-fragments, and points to files. This document covers how we find what such a reference leads
-to, and what we report if it leads nowhere.
+A document refers to other things in many ways.
+It links to headings, uses chunks and fragments, and points to files.
+This document covers how we find what such a reference leads to, and what we report if it leads nowhere.
 
-* Targets
-:PROPERTIES:
-:ID:       5ecbe4cb-5292-4d87-bf06-fc8f771c1319
-:END:
+== Targets
+.id 2ssSQCqxkIBJvP5hpvEdlR
 
-#+name: module:target
-#+header: :tangle src/ldoc/target.cinch
-#+begin_src haskell
+.code haskell name=module:target file=src/ldoc/target.cinch
 import data/hash-map
 import data/list
 import data/option
@@ -36,91 +30,83 @@ export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
 <<f:find-id>>
 <<f:resolve-name>>
 <<f:named-in>>
-#+end_src
+.end code
 
-#+name: data:Target
-#+begin_src haskell
+.code haskell name=data:Target
 data Target
   | Outside
   | ToSection Document Section
   | ToName Document Named
   | Broken String String
   | Unsure
-#+end_src
+.end code
 
-This is what a written target such as ~parse::greet~ can turn out to be:
+This is what a written target such as `parse::greet` can turn out to be:
 
-  - ~Outside~ is a web page, a commit or a file. The index knows nothing about those.
+  - `Outside` is a web page, a commit or a file.
+    The index knows nothing about those.
 
-  - ~ToSection~ and ~ToName~ are a heading or a named thing, together with their document.
+  - `ToSection` and `ToName` are a heading or a named thing, together with their document.
 
-  - ~Broken~ leads nowhere. It holds the code and the text of the message.
+  - `Broken` leads nowhere.
+    It holds the code and the text of the message.
 
-  - ~Unsure~ also leads nowhere, but we can't blame the link for it. This happens if a
-    document has syntax errors, if two headings have the same ID, or if we haven't read the
-    whole project.
+  - `Unsure` also leads nowhere, but we can't blame the link for it.
+    This happens if a document has syntax errors, if two headings have the same ID, or if we haven't read the whole project.
 
-#+name: f:resolve
-#+begin_src haskell
+.code haskell name=f:resolve
 resolve: Index -> Document -> String -> Target
 resolve index d target =
   if is-some (file-target target) || is-outside target then Outside
   else if string-has-substring "::" target then resolve-name index d target
   else find-section index d target
-#+end_src
+.end code
 
-#+name: f:file-target
-#+begin_src haskell
+.code haskell name=f:file-target
 file-target: String -> Option String
 file-target target =
   if has-scheme target "file:"
     then Some (string-slice target 5 (string-length target)) else None
-#+end_src
+.end code
 
-#+name: f:is-outside
-#+begin_src haskell
+.code haskell name=f:is-outside
 is-outside: String -> Bool
 is-outside target = any (has-scheme target) ["http:", "https:", "mailto:", "commit:"]
-#+end_src
+.end code
 
-#+name: f:has-scheme
-#+begin_src haskell
+.code haskell name=f:has-scheme
 has-scheme: String -> String -> Bool
 has-scheme target scheme = string-has-prefix scheme target
   && not (string-has-prefix (string-concat scheme ":") target)
-#+end_src
+.end code
 
-The parser only gives us the text of a target, and it doesn't care what the text means. So
-this is the place to change if another program wants its own kinds of targets.
+The parser only gives us the text of a target, and it doesn't care what the text means.
+So this is the place to change if another program wants its own kinds of targets.
 
-A single colon ends a scheme, and two colons stand between a document and a name. So
-~http::x~ is the name ~x~ in the document with the alias ~http~.
+A single colon ends a scheme, and two colons stand between a document and a name.
+So `http::x` is the name `x` in the document with the alias `http`.
 
-#+name: f:is-reserved
-#+begin_src haskell
+.code haskell name=f:is-reserved
 is-reserved: String -> Bool
 is-reserved name =
   is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
-#+end_src
+.end code
 
-#+name: f:is-id-text
-#+begin_src haskell
+.code haskell name=f:is-id-text
 is-id-text: String -> Bool
 is-id-text s = string-length s == 22 && all is-id-char (unpack s)
-#+end_src
+.end code
 
-#+name: f:is-id-char
-#+begin_src haskell
+.code haskell name=f:is-id-char
 is-id-char: Char -> Bool
 is-id-char c = let n = char-code c in
   (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
-#+end_src
+.end code
 
-An alias must not look like any other kind of target. Otherwise it would depend on the order
-of our checks what a link means.
+An alias must not look like any other kind of target.
+Otherwise it would depend on the order of our checks what a link means.
 
-#+name: f:find-section
-#+begin_src haskell
+.code haskell name=f:find-section
 find-section: Index -> Document -> String -> Target
 find-section index d written =
   if is-id-text written then find-id index written
@@ -130,10 +116,9 @@ find-section index d written =
       _ -> Unsure
     None -> if d.broken then Unsure
       else Broken "unknown-alias" (string-concat-all ["this document has no alias \"", written, "\""])
-#+end_src
+.end code
 
-#+name: f:find-id
-#+begin_src haskell
+.code haskell name=f:find-id
 find-id: Index -> String -> Target
 find-id index id = case hash-map-lookup-str id index.ids of
   Some _ | is-some (hash-map-lookup-str id index.repeated) -> Unsure
@@ -142,13 +127,12 @@ find-id index id = case hash-map-lookup-str id index.ids of
     if not index.whole || is-some (hash-map-lookup-str id index.lost) then Unsure
     else Broken "unknown-id"
         (string-concat-all ["there is no document or heading with the ID ", id])
-#+end_src
+.end code
 
-If an alias itself is wrong, all links that use it are ~Unsure~. We report the alias, and
-that's enough.
+If an alias itself is wrong, all links that use it are `Unsure`.
+We report the alias, and that's enough.
 
-#+name: f:resolve-name
-#+begin_src haskell
+.code haskell name=f:resolve-name
 resolve-name: Index -> Document -> String -> Target
 resolve-name index d written = case string-substring-index "::" written of
   None -> named-in d d written
@@ -162,10 +146,9 @@ resolve-name index d written = case string-substring-index "::" written of
           else Broken "heading-with-name"
               "names belong to documents, and this is the ID of a heading"
         other -> other
-#+end_src
+.end code
 
-#+name: f:named-in
-#+begin_src haskell
+.code haskell name=f:named-in
 named-in: Document -> Document -> String -> Target
 named-in from d name = case find-name name d of
   Some n -> ToName d n
@@ -174,21 +157,16 @@ named-in from d name = case find-name name d of
     else Broken "unknown-name" (string-concat-all
       [ "there is nothing with the name \"", name, "\" in "
       , if from.home == d.home then "this document" else d.path ])
-#+end_src
+.end code
 
-This finds what a chunk reference or a ~use~ line means. They can only lead to names, so
-they don't go through [[f:resolve]]. A name belongs to a document, so in front of the two
-colons there must be the ID or the alias of a document, and not the ID of one of its
-headings.
+This finds what a chunk reference or a `use` line means.
+They can only lead to names, so they don't go through <# ::f:resolve #>.
+A name belongs to a document, so in front of the two colons there must be the ID or the alias of a document, and not the ID of one of its headings.
 
-** Tests
-:PROPERTIES:
-:ID:       ada18ff9-7db6-4094-8f40-402e5da2f4e5
-:END:
+=== Tests
+.id 5HdVQ6lLq7wXstLDJPwOMH
 
-#+name: module:target_test
-#+header: :tangle tests/target_test.cinch
-#+begin_src haskell
+.code haskell name=module:target_test file=tests/target_test.cinch
 import data/list
 import data/string
 import ldoc/index
@@ -204,33 +182,29 @@ import ldoc/testing
 <<t:targets>>
 <<f:target-check>>
 <<t:unsure>>
-#+end_src
+.end code
 
-#+name: t:target-tests
-#+begin_src haskell
+.code haskell name=t:target-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (append-list t-targets t-unsure)
-#+end_src
+.end code
 
-#+name: ti:here
-#+begin_src haskell
+.code haskell name=ti:here
 #[diverges]
 ti-here: Document
 ti-here = sample "a.ldoc" id-a (string-concat-all
   [".alias other ", id-b, "\n.alias part ", id-c, "\n\n.table name=\"my table\"\n.end table\n"])
-#+end_src
+.end code
 
-#+name: ti:other
-#+begin_src haskell
+.code haskell name=ti:other
 #[diverges]
 ti-other: Document
 ti-other = sample "b.ldoc" id-b (string-concat-all
   ["\n.code c name=one\n.end code\n\n== Part\n.id ", id-c, "\n"])
-#+end_src
+.end code
 
-#+name: t:targets
-#+begin_src haskell
+.code haskell name=t:targets
 #[diverges]
 t-targets: List Check
 t-targets = map target-check
@@ -250,19 +224,17 @@ t-targets = map target-check
   , ("other::two", "unknown-name")
   , (string-concat id-c "::one", "heading-with-name")
   ]
-#+end_src
+.end code
 
-#+name: f:target-check
-#+begin_src haskell
+.code haskell name=f:target-check
 #[diverges]
 target-check: (String, String) -> Check
 target-check c = case c of
   (written, want) ->
     expect written (show-target (resolve (make-index True [ti-here, ti-other]) ti-here written)) want
-#+end_src
+.end code
 
-#+name: f:show-target
-#+begin_src haskell
+.code haskell name=f:show-target
 show-target: Target -> String
 show-target target = case target of
   Outside -> "outside"
@@ -270,10 +242,9 @@ show-target target = case target of
   ToName d n -> string-concat-all [d.home, " ", kind-name n.kind, " ", n.name]
   Broken code _ -> code
   Unsure -> "unsure"
-#+end_src
+.end code
 
-#+name: t:unsure
-#+begin_src haskell
+.code haskell name=t:unsure
 #[diverges]
 t-unsure: List Check
 t-unsure =
@@ -290,16 +261,12 @@ t-unsure =
   , expect "without the whole project"
       (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
   ]
-#+end_src
+.end code
 
-* Checking links
-:PROPERTIES:
-:ID:       3b4638e2-6ede-46e7-a2dd-3e146149e807
-:END:
+== Checking links
+.id 1nqdc2oytBLCBoPBBun9T5
 
-#+name: module:links
-#+header: :tangle src/ldoc/links.cinch
-#+begin_src haskell
+.code haskell name=module:links file=src/ldoc/links.cinch
 import data/list
 import data/option
 import data/path
@@ -321,18 +288,16 @@ export link-problems, FileUse (..), files-of, beside
 <<f:files-of>>
 <<f:linked-file>>
 <<f:beside>>
-#+end_src
+.end code
 
-#+name: f:link-problems
-#+begin_src haskell
+.code haskell name=f:link-problems
 #[diverges]
 link-problems: Index -> Document -> List Diagnostic
 link-problems index d = append-list (alias-problems index d.aliases Nil)
   (filter-map (bad-link index d) (all-marks d))
-#+end_src
+.end code
 
-#+name: f:bad-link
-#+begin_src haskell
+.code haskell name=f:bad-link
 bad-link: Index -> Document -> Mark -> Option Diagnostic
 bad-link index d m = case m of
   LinkTo written at -> case resolve index d written of
@@ -341,19 +306,17 @@ bad-link index d m = case m of
       (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
     _ -> None
   _ -> None
-#+end_src
+.end code
 
-A fragment is only shown where it is used. So a link to its name has no place to go to.
+A fragment is only shown where it is used.
+So a link to its name has no place to go to.
 
 A link in a fragment is checked in the document that holds the fragment, and only there.
 
-** Aliases
-:PROPERTIES:
-:ID:       0f37a3e9-2bba-485b-b483-acf1cadd6fa1
-:END:
+=== Aliases
+.id 0SiJNZ75dXFvQimsY06uVl
 
-#+name: f:alias-problems
-#+begin_src haskell
+.code haskell name=f:alias-problems
 alias-problems: Index -> List Alias -> List String -> List Diagnostic
 alias-problems index aliases seen = case aliases of
   Nil -> Nil
@@ -362,10 +325,9 @@ alias-problems index aliases seen = case aliases of
     case bad-alias index a seen of
       Some (code, message) -> Cons (problem code a.at.start a.at.end message) more
       None -> more
-#+end_src
+.end code
 
-#+name: f:bad-alias
-#+begin_src haskell
+.code haskell name=f:bad-alias
 bad-alias: Index -> Alias -> List String -> Option (String, String)
 bad-alias index a seen =
   if elem a.name seen
@@ -376,63 +338,52 @@ bad-alias index a seen =
     ToSection _ s | not (s.level == 1) ->
         Some ("bad-alias", "an alias stands for a document, and this is the ID of a heading")
     _ -> None
-#+end_src
+.end code
 
-** Files
-:PROPERTIES:
-:ID:       3edb72af-3d3b-4b8c-bf3a-8d6afd64aeac
-:END:
+=== Files
+.id 1uboMPqaqNUZuJsS75iMDU
 
-#+name: data:FileUse
-#+begin_src haskell
+.code haskell name=data:FileUse
 data FileUse = { path: Option String, is-image: Bool, at: Span }
-#+end_src
+.end code
 
-#+name: f:files-of
-#+begin_src haskell
+.code haskell name=f:files-of
 files-of: Document -> List FileUse
 files-of d = append-list
   (map (\i -> case i of
     (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
   (filter-map (linked-file d) (all-marks d))
-#+end_src
+.end code
 
-#+name: f:linked-file
-#+begin_src haskell
+.code haskell name=f:linked-file
 linked-file: Document -> Mark -> Option FileUse
 linked-file d m = case m of
   LinkTo written at -> case file-target written of
     Some path -> Some (FileUse { path = beside d.home path, is-image = False, at = at })
     None -> None
   _ -> None
-#+end_src
+.end code
 
-This only collects the files that a document mentions. This module doesn't touch the disk,
-so [[id:9b626b42-5bcb-42ec-88df-e7e5cc795fe0][the main program]] looks if they are there.
+This only collects the files that a document mentions.
+This module doesn't touch the disk, so <# 4jCms9vvLZ70jKVnXzyhuK the main program #> looks if they are there.
 
-#+name: f:beside
-#+begin_src haskell
+.code haskell name=f:beside
 beside: String -> String -> Option String
 beside home written =
   if written == "" || path-is-absolute (path-from-string written) then None
   else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
-#+end_src
+.end code
 
-The path of an image or of a ~file:~ link starts at the directory of the document, as in
-HTML and Markdown. The ~file=~ of a chunk is different: it starts at the project's
-directory. If a document moves, its images usually move with it, but the program that it
-describes stays where it is.
+The path of an image or of a `file:` link starts at the directory of the document, as in HTML and Markdown.
+The `file=` of a chunk is different: it starts at the project's directory.
+If a document moves, its images usually move with it, but the program that it describes stays where it is.
 
-If the path leads out of the project, the result is ~None~.
+If the path leads out of the project, the result is `None`.
 
-** Tests
-:PROPERTIES:
-:ID:       5812a243-7eab-4020-a40d-1ca853e99944
-:END:
+=== Tests
+.id 2gBq6kFJnuZ4ghPBlq6ofU
 
-#+name: module:links_test
-#+header: :tangle tests/links_test.cinch
-#+begin_src haskell
+.code haskell name=module:links_test file=tests/links_test.cinch
 import data/list
 import data/option
 import data/string
@@ -447,17 +398,15 @@ import ldoc/testing
 <<t:links>>
 <<t:aliases>>
 <<t:files>>
-#+end_src
+.end code
 
-#+name: t:links-tests
-#+begin_src haskell
+.code haskell name=t:links-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-links, t-aliases, t-files])
-#+end_src
+.end code
 
-#+name: t:links
-#+begin_src haskell
+.code haskell name=t:links
 #[diverges]
 t-links: List Check
 t-links = map link-check
@@ -472,10 +421,9 @@ t-links = map link-check
   , ("in an argument", "\n.use f a=\"<# nobody #>\"\n", "4 unknown-alias")
   , ("to a fragment", "\n.fragment name=f\nText.\n.end fragment\n\n<# ::f #>\n", "8 wrong-kind")
   ]
-#+end_src
+.end code
 
-#+name: f:link-check
-#+begin_src haskell
+.code haskell name=f:link-check
 #[diverges]
 link-check: (String, String, String) -> Check
 link-check c = case c of
@@ -483,10 +431,9 @@ link-check c = case c of
     let d = sample "a.ldoc" id-a body
         other = sample "b.ldoc" id-b (string-concat-all ["\n== Part\n.id ", id-c, "\n"])
     in expect what (codes d (link-problems (make-index True [d, other]) d)) want
-#+end_src
+.end code
 
-#+name: t:aliases
-#+begin_src haskell
+.code haskell name=t:aliases
 #[diverges]
 t-aliases: List Check
 t-aliases = map link-check
@@ -498,10 +445,9 @@ t-aliases = map link-check
   , ("an alias that is given twice",
       string-concat-all [".alias b ", id-b, "\n.alias b ", id-b, "\n"], "4 repeated-alias")
   ]
-#+end_src
+.end code
 
-#+name: t:files
-#+begin_src haskell
+.code haskell name=t:files
 #[diverges]
 t-files: List Check
 t-files =
@@ -510,16 +456,12 @@ t-files =
       paths = map (\u -> from-option "outside" u.path) (files-of d)
   in [expect "files are looked up from the document's directory" (string-join paths " ")
       "doc/b.svg doc/part/c.txt outside outside"]
-#+end_src
+.end code
 
-* Other references
-:PROPERTIES:
-:ID:       8ccb7a85-1247-4195-94d7-09579922d10e
-:END:
+== Other references
+.id 4HfumA4AOhe4r4JnOsbqcI
 
-#+name: module:references
-#+header: :tangle src/ldoc/references.cinch
-#+begin_src haskell
+.code haskell name=module:references file=src/ldoc/references.cinch
 import data/hash-map
 import data/list
 import data/machine
@@ -550,10 +492,9 @@ export reference-problems
 <<f:depth-problems>>
 <<f:too-deep>>
 <<f:bad-print>>
-#+end_src
+.end code
 
-#+name: f:reference-problems
-#+begin_src haskell
+.code haskell name=f:reference-problems
 #[diverges]
 reference-problems: Index -> Document -> List Diagnostic
 reference-problems index d =
@@ -567,21 +508,17 @@ reference-problems index d =
     , depth-problems d
     , filter-map bad-print d.prints
     ]
-#+end_src
+.end code
 
-#+name: f:complaint
-#+begin_src haskell
+.code haskell name=f:complaint
 complaint: String -> Span -> List String -> Diagnostic
 complaint code at parts = problem code at.start at.end (string-concat-all parts)
-#+end_src
+.end code
 
-** Footnotes
-:PROPERTIES:
-:ID:       9236ade3-f132-4998-bc72-7f643810e01a
-:END:
+=== Footnotes
+.id 4RtrpTrIz1evuNuuGmM7Vi
 
-#+name: f:footnote-problems
-#+begin_src haskell
+.code haskell name=f:footnote-problems
 footnote-problems: Document -> List Mark -> List Diagnostic
 footnote-problems d marks =
   let references = filter-map (\m -> case m of
@@ -600,26 +537,22 @@ footnote-problems d marks =
       (map unknown-footnote missing)
       (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
           unused)
-#+end_src
+.end code
 
-#+name: f:unknown-footnote
-#+begin_src haskell
+.code haskell name=f:unknown-footnote
 unknown-footnote: (String, Span) -> Diagnostic
 unknown-footnote reference = case reference of
   (name, at) -> complaint "unknown-footnote" at ["there is no footnote \"", name, "\" in this document"]
-#+end_src
+.end code
 
-A footnote that nothing refers to is an error, because no reader would ever see it. If the
-document has syntax errors, we skip this check. The missing half may be in the part that got
-lost.
+A footnote that nothing refers to is an error, because no reader would ever see it.
+If the document has syntax errors, we skip this check.
+The missing half may be in the part that got lost.
 
-** Fragments
-:PROPERTIES:
-:ID:       d7490eac-562f-43f7-89ff-57650aca9ae1
-:END:
+=== Fragments
+.id 6YEjjICba5E9Ff6FUYHJKb
 
-#+name: f:use-problems
-#+begin_src haskell
+.code haskell name=f:use-problems
 use-problems: Index -> Document -> Mark -> List Diagnostic
 use-problems index d m = case m of
   Used written at given -> case resolve-name index d written of
@@ -629,10 +562,9 @@ use-problems index d m = case m of
       Some f -> parameter-problems f at given
     _ -> Nil
   _ -> Nil
-#+end_src
+.end code
 
-#+name: f:parameter-problems
-#+begin_src haskell
+.code haskell name=f:parameter-problems
 parameter-problems: Fragment -> Span -> List (String, Span, List Mark) -> List Diagnostic
 parameter-problems f at given =
   let names = map (\g -> case g of (name, _, _) -> name) given
@@ -641,54 +573,47 @@ parameter-problems f at given =
   in append-list
     (map extra-parameter extra)
     (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
-#+end_src
+.end code
 
-#+name: f:extra-parameter
-#+begin_src haskell
+.code haskell name=f:extra-parameter
 extra-parameter: (String, Span, List Mark) -> Diagnostic
 extra-parameter given = case given of
   (name, at, _) ->
       complaint "unknown-parameter" at ["this fragment has no parameter \"", name, "\""]
-#+end_src
+.end code
 
-Each parameter of a fragment needs a value. There are no default values.
+Each parameter of a fragment needs a value.
+There are no default values.
 
-#+name: f:stray-parameter
-#+begin_src haskell
+.code haskell name=f:stray-parameter
 stray-parameter: Mark -> Option Diagnostic
 stray-parameter m = case m of
   Hole _ at -> Some (complaint "stray-parameter" at ["a parameter can only stand inside a fragment"])
   _ -> None
-#+end_src
+.end code
 
-#+name: f:outside-fragment
-#+begin_src haskell
+.code haskell name=f:outside-fragment
 outside-fragment: Mark -> List Mark
 outside-fragment m = case m of
   Used _ _ given -> concat-map (\g -> case g of (_, _, marks) -> marks) given
   _ -> [m]
-#+end_src
+.end code
 
-#+name: f:unknown-parameters
-#+begin_src haskell
+.code haskell name=f:unknown-parameters
 unknown-parameters: Fragment -> List Diagnostic
 unknown-parameters f = filter-map (\m -> case m of
   Hole name at | not (elem name f.parameters) ->
     Some (complaint "unknown-parameter" at ["\"", name, "\" is not in the \"params\" of this fragment"])
   _ -> None) f.marks
-#+end_src
+.end code
 
-~stray-parameter~ gets the marks that aren't in any fragment, including the values of ~use~
-lines. A value belongs to the document that the ~use~ line is in, so it can't hold a
-parameter either.
+`stray-parameter` gets the marks that aren't in any fragment, including the values of `use` lines.
+A value belongs to the document that the `use` line is in, so it can't hold a parameter either.
 
-** The site tree
-:PROPERTIES:
-:ID:       cb10b75b-fec6-43fe-bbc6-82c3a002ab4f
-:END:
+=== The site tree
+.id 6BB549IJRUpxsc1UedlC4l
 
-#+name: f:contents-problems
-#+begin_src haskell
+.code haskell name=f:contents-problems
 contents-problems: Index -> Document -> List Diagnostic
 contents-problems index d =
   let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
@@ -699,10 +624,9 @@ contents-problems index d =
       else append-list
         (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
         (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
-#+end_src
+.end code
 
-#+name: f:bad-entry
-#+begin_src haskell
+.code haskell name=f:bad-entry
 bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-entry index d entry = case entry of
   (written, at) ->
@@ -712,22 +636,19 @@ bad-entry index d entry = case entry of
           None -> False
     in if known then None
       else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
-#+end_src
+.end code
 
-An entry that ends in a slash is a directory, and stands for the ~index.ldoc~ in it.
+An entry that ends in a slash is a directory, and stands for the `index.ldoc` in it.
 
-Nothing tells you about a document that no ~contents~ mentions. It's easy to forget the
-entry for a new file, but some files are left out on purpose, such as Lilac's old design
-documents. So a warning needs a way to say so. Both are left for the phase that builds the
-site.
+Nothing tells you about a document that no `contents` mentions.
+It's easy to forget the entry for a new file, but some files are left out on purpose, such as Lilac's old design documents.
+So a warning needs a way to say so.
+Both are left for the phase that builds the site.
 
-** Limits
-:PROPERTIES:
-:ID:       ba309fff-84d2-4ce5-b82f-8afc51b1d789
-:END:
+=== Limits
+.id 5fKnG4NK8rULQwvZcXy3Jp
 
-#+name: f:depth-problems
-#+begin_src haskell
+.code haskell name=f:depth-problems
 depth-problems: Document -> List Diagnostic
 depth-problems d = append-list
   (case lookup "heading-depth" d.limits of
@@ -738,42 +659,34 @@ depth-problems d = append-list
     None -> Nil
     Some most -> map (\l -> case l of (_, at) -> too-deep "lists" most at)
         (filter (\l -> case l of (depth, _) -> most < depth) d.lists))
-#+end_src
+.end code
 
-#+name: f:too-deep
-#+begin_src haskell
+.code haskell name=f:too-deep
 too-deep: String -> I64 -> Span -> Diagnostic
 too-deep what most at =
   complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
-#+end_src
+.end code
 
 There is no limit unless the document sets one.
 
-** Printed lists
-:PROPERTIES:
-:ID:       900e4a75-9dcc-4a0a-b801-51de29e66520
-:END:
+=== Printed lists
+.id 4NpQPdwJNByeundhtzPhnk
 
-#+name: f:bad-print
-#+begin_src haskell
+.code haskell name=f:bad-print
 bad-print: (String, Span) -> Option Diagnostic
 bad-print p = case p of
   ("glossary", _) -> None
   ("bibliography", at) -> Some (complaint "citation" at ["citations are not supported yet"])
   (what, at) -> Some (complaint "bad-print" at ["ldoc can't print \"", what, "\", only a glossary"])
-#+end_src
+.end code
 
-Citations are left for later. Until then, asking for a bibliography is an error, and not an
-empty page.
+Citations are left for later.
+Until then, asking for a bibliography is an error, and not an empty page.
 
-** Tests
-:PROPERTIES:
-:ID:       2368e747-ace5-4d31-892a-644ecf566170
-:END:
+=== Tests
+.id 14ofgtWjaTvpvOCrtT741g
 
-#+name: module:references_test
-#+header: :tangle tests/references_test.cinch
-#+begin_src haskell
+.code haskell name=module:references_test file=tests/references_test.cinch
 import data/list
 import data/string
 import ldoc/index
@@ -791,26 +704,23 @@ import ldoc/testing
 <<t:contents>>
 <<t:depths>>
 <<t:prints>>
-#+end_src
+.end code
 
-#+name: t:references-tests
-#+begin_src haskell
+.code haskell name=t:references-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
-#+end_src
+.end code
 
-#+name: f:reference-check
-#+begin_src haskell
+.code haskell name=f:reference-check
 #[diverges]
 reference-check: (String, String, String) -> Check
 reference-check c = case c of
   (what, body, want) ->
     let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
-#+end_src
+.end code
 
-#+name: t:footnotes
-#+begin_src haskell
+.code haskell name=t:footnotes
 #[diverges]
 t-footnotes: List Check
 t-footnotes = map reference-check
@@ -820,16 +730,14 @@ t-footnotes = map reference-check
   , ("a reference to a table", "\nText.<#fn x #>\n\n.table name=x\n.end table\n", "4 unknown-footnote")
   , ("a footnote that nothing refers to", "\n.footnote x\nMore.\n.end footnote\n", "4 unused-footnote")
   ]
-#+end_src
+.end code
 
-#+name: ti:fragment
-#+begin_src haskell
+.code haskell name=ti:fragment
 ti-fragment: String
 ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
-#+end_src
+.end code
 
-#+name: t:uses
-#+begin_src haskell
+.code haskell name=t:uses
 #[diverges]
 t-uses: List Check
 t-uses = map reference-check
@@ -842,10 +750,9 @@ t-uses = map reference-check
       "\n.fragment name=f\n<#param a #>\n.end fragment\n", "5 unknown-parameter")
   , ("a parameter outside of a fragment", "\n<#param a #>\n", "4 stray-parameter")
   ]
-#+end_src
+.end code
 
-#+name: t:contents
-#+begin_src haskell
+.code haskell name=t:contents
 #[diverges]
 t-contents: List Check
 t-contents =
@@ -858,20 +765,18 @@ t-contents =
   , expect "twice" (contents "doc/index.ldoc"
       "\n.contents\nb.ldoc\n.end contents\n.contents\npart/\n.end contents\n") "7 stray-contents"
   ]
-#+end_src
+.end code
 
-#+name: f:contents
-#+begin_src haskell
+.code haskell name=f:contents
 #[diverges]
 contents: String -> String -> String
 contents home body =
   let d = sample home id-a body
       others = [sample "doc/b.ldoc" id-b "", sample "doc/part/index.ldoc" id-c ""]
   in codes d (reference-problems (make-index True (Cons d others)) d)
-#+end_src
+.end code
 
-#+name: t:depths
-#+begin_src haskell
+.code haskell name=t:depths
 #[diverges]
 t-depths: List Check
 t-depths =
@@ -883,10 +788,9 @@ t-depths =
     , ("lists that fit", string-concat ".list-depth 2\n" nested, "")
     , ("a list that is too deep", string-concat ".list-depth 1\n" nested, "7 too-deep")
     ]
-#+end_src
+.end code
 
-#+name: t:prints
-#+begin_src haskell
+.code haskell name=t:prints
 #[diverges]
 t-prints: List Check
 t-prints = map reference-check
@@ -894,4 +798,4 @@ t-prints = map reference-check
   , ("a bibliography", "\n.print bibliography\n", "4 citation")
   , ("something else", "\n.print money\n", "4 bad-print")
   ]
-#+end_src
+.end code

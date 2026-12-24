@@ -1,0 +1,557 @@
+= ldoc in Cinch
+.id 2HjpX2sW7lEYaULZzBhp3J
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+.alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
+
+ldoc is written in Cinch.
+This is an experiment.
+The Rust design (<# ldoc-design ldoc: design notes #>) stays as a separate, parallel design, on hiatus while we try Cinch.
+Everything that design says about goals, syntax, the build pipeline, IDs, tangling, weaving and the performance budget holds here too, except where this document leaves something out of the first release.
+This document covers only what changes with the implementation language.
+
+The survey behind this document was done on 2026-12-20 against the Cinch repository (`~/prog/cinch`).
+It checked that modules <#b exist #>, not how good they are.
+Every "available" below means "there is a module with that name and purpose", and each still needs a small trial before the design depends on it.
+
+== What Cinch already has
+.id 4Eps9lrjzfvOX2qJtVPUX4
+
+Most of what the Rust design takes from crates is in Cinch's standard library.
+
+.table
+| ldoc needs | Cinch module |
+|-
+| Read, write, stat, atomic rename | `effect/fs`, `effect/file` (mtime in ns) |
+| Walk a source tree | `effect/find` |
+| Parallel passes | `effect/concurrent` (`par-map-scope`, OS threads) |
+| Bump allocation for a pass | `effect/arena` |
+| Hashing for the cache and manifest | `text/xx-hash`, `text/sha256`, `text/fnv` |
+| UTF-8 checks, Unicode tables | `text/utf8`, `data/unicode` (Unicode 17) |
+| Searching bytes, splitting lines | `data/bytes` (SIMD byte search), `text/scan` |
+| Parsers for small grammars | `text/parse` (combinators over `text/lex` tokens) |
+| The project file | `text/toml` |
+| The Lilac converter (`.larc` is JSON) | `text/json` |
+| HTML output | `text/html` |
+| Command line | `text/args`, `text/option-parser`, `packages/cli` |
+| Terminal diagnostics | `packages/terminal-ui`, `text/tab-writer` |
+| `serve`: file watching | `effect/watch` (inotify, kqueue) |
+| `serve`: HTTP | `net/http/server` |
+| Language server transport | `text/rpc`, `effect/rpc` (JSON-RPC), `text/json` |
+| Calling C | `foreign import ccall` |
+| Browser-side code | the `wasm32` target, with a JavaScript host |
+.end table
+
+`text/parse` runs over the tokens of `text/lex`, which is Cinch's own lexer, and it lexes the whole input first.
+So it doesn't suit ldoc's main parser, which reads prose one line at a time.
+It may suit a small grammar with a lexer of its own in front.
+
+Two things come for free that Rust doesn't give:
+
+  - <#b Linear types #> (`%1`) can make "every output file is written exactly once" and "every opened handle is closed" compile-time facts instead of tests.
+
+  - <#b Proofs over real code. #> Invariants such as "tangling is a pure function of the inputs" or "the formatter is idempotent" could become checked properties rather than only fuzz targets.
+
+== What Cinch lacks
+.id 0igB5TwVg3qGqQIUMwXluB
+
+Ordered by how much they threaten the design.
+Most of them are handled by leaving something out of the first release, or by waiting for Cinch.
+
+  + <#b Performance. #> The whole design is shaped by a mold-style budget (a 20 ms warm build).
+    Rust's speed is a known quantity; Cinch's was not.
+    This is the risk that decides everything else, so it was measured first, in <# 2tGPXxONHvPUXHzMAqg1hJ Phase 0 in Cinch #>.
+    Cinch came within about 2.5 times of C on every step, which we judged fast enough (see <# 20GmPvZZCafLZhCldkYD9l Phase 0 results #>).
+    It needs the build setting `CINCH_BASE_ARTIFACT=0` to get there.
+
+  + <#b Syntax highlighting. #> The Rust design uses tree-sitter through its crate.
+    Cinch has no tree-sitter bindings. tree-sitter is a C library, so it can be reached with `foreign import ccall`, but ldoc would have to write and maintain the bindings.
+    Freeing C-owned trees automatically (`Managed`, `ForeignPtr`) and scoped cleanup (`using`, `bracket`) are marked "coming soon" in Cinch, so for now cleanup would be by hand, helped by linear types.
+
+    So the first release has no syntax highlighting, and chunks are woven as plain code.
+    The bindings wait until we want highlighting back.
+    A tree-sitter grammar for Cinch already exists (`tooling/tree-sitter-cinch`), so Cinch chunks can be highlighted then too.
+
+  + <#b Math. #> The Rust design picks a LaTeX-to-MathML crate.
+    Cinch has none.
+    Because a build may not run external programs, ldoc would have to write its own converter, limited to the subset Lilac's documents use.
+
+    So the first release has no math, but the `m` tag stays reserved, as in item 4.
+    If we want math before writing a converter, ldoc can hand it to MathJax, as Lilac does now.
+    That gives up the Rust design's "no scripts for math", in exchange for much less work.
+
+  + <#b Citations. #> The Rust design uses `hayagriva`.
+    Cinch has no bibliography parser or citation formatter, so ldoc would have to write a small one, for one style, sized to Lilac's bibliography.
+
+    So the first release has no citations, but the `cite` tag stays reserved.
+    An unknown inline tag is already an error, so the first release rejects `[cite …]` with "citations are not supported yet".
+    No document can then give that syntax another meaning before ldoc supports it.
+
+  + <#b Getting the compiler. #> The Rust design commits the tangled sources so that `cargo build` works anywhere.
+    With Cinch, a user also needs a Cinch compiler, and today that means building Cinch from source (a Rust seed compiler, plus clang).
+    Cinch also changes fast.
+
+    So ldoc pins a Cinch commit, builds it in CI, and expects library changes when it moves the pin.
+    This is acceptable, because lilac-ng v1 is released only once Cinch is more widely adopted.
+
+  + <#b Fuzzing. #> The parser's exit criteria include a day of fuzzing.
+    Cinch has property tests (`#[property]`) but no coverage-guided fuzzer like `cargo fuzz`.
+
+    So property tests stand in for the day of fuzzing until Cinch gains a fuzzing library.
+
+  + <#b Browser-side code. #> The Rust design compiles it to WebAssembly.
+    Cinch compiles to `wasm32` as well.
+    Its `browser` artifact profile is only a name so far, and Cinch has no DOM bindings.
+    So Cinch can't touch the page itself.
+
+    ldoc's browser-side code is still Cinch compiled to WebAssembly.
+    The decisions are made in Cinch, and a small JavaScript host applies them to the DOM through imported functions.
+    <# 20GmPvZZCafLZhCldkYD9l Phase 0 results #> shows that this works for tab groups.
+
+  + <#b The detangling test bed. #> Phase 8 tests detangling by editing ldoc's own sources with rust-analyzer and reformatting them with rustfmt.
+    Cinch's language server doesn't yet do rename, references or formatting, and there is no `cinch fmt`.
+
+    So detangling is out of scope for now, and Phase 8 and its test bed are deferred.
+
+  + <#b The ldoc language server. #> Cinch has JSON-RPC and JSON, but its own language server is part of the compiler, not a library.
+    The protocol types for LSP would have to be written.
+    (The Rust design would use a crate for these.)
+    The ldoc language server is out of scope for now.
+
+    The Emacs mode is out of scope for good. ldoc leaves editors to downstream consumers.
+
+  + <#b Debugging. #> The Cinch repository says not to trust `lldb` on its programs.
+    Debugging is by printing, by looking at the generated IR, and by small reproducers.
+
+== Phase 0 in Cinch
+.id 2tGPXxONHvPUXHzMAqg1hJ
+
+The Rust design's Phase 0 replaces guessed costs with measured ones.
+In Cinch it does one more job: it checks that Cinch is fast enough for ldoc.
+Each item is a small throwaway program.
+
+  + <#b Scanning speed. #> Split a 5 MB file into sections and lines in Cinch, on one thread.
+    Compare with the 300 MB/s per core in the cost table.
+
+  + <#b Filesystem and threads. #> The Rust design's filesystem experiment (walk, read with 1, 2, 4 and 8 threads, stat, write by temporary file and rename), written in Cinch.
+
+  + <#b A page in the browser. #> One small piece of browser-side behaviour through Cinch's `browser` target, to check that it can do what the pages need.
+
+If 1) or 2) misses its target by a wide margin, stop and reconsider Cinch before going further.
+
+The threshold for "a wide margin" is three times the target.
+
+=== Phase 0 results
+.id 20GmPvZZCafLZhCldkYD9l
+
+Phase 0 was run on 2026-12-23, on a Xeon E5-1650 v4 (6 cores, 12 threads) with an ext4 file system, using Cinch at commit `ff4a9558db320eb5dd8c49c417ad81f395215795`.
+The programs are in <# file:experiments/phase0/run.bb experiments/phase0 #>, and `run.bb` there builds and runs all of them.
+Each number is the median of 5 runs after 1 warmup run.
+Each of the first two experiments has a C version of the same algorithm, compiled with clang, so that a gap can be blamed on Cinch or on the target.
+
+We count Phase 0 as passed.
+Experiment 1 clears its target easily.
+Experiment 2 misses its wall-time target by more than three times, but C misses the same target by about two times on this machine, and Cinch stays within 2.5 times of C on every step.
+So the target, not Cinch, is what doesn't hold here.
+Experiment 3 works.
+
+==== Build setting
+.id 0G0T7baL3zuXx9HTF68kIs
+
+By default, Cinch links every program against a prebuilt object that holds the standard library, the <#i base artifact #>.
+Calls into it can't be inlined, so a loop that reads one byte at a time makes several real function calls per byte.
+The calls also carry wrong attributes, which is a codegen bug: passing a top-level `Bytes` constant to a function twice reads freed memory.
+
+With `CINCH_BASE_ARTIFACT=0`, the standard library is compiled into the program instead.
+That fixes both problems, at the cost of slower compiles.
+All the numbers below use this setting.
+Without it, the scan in experiment 1 takes 7.7 ms instead of 2.5 ms, and a byte-at-a-time loop runs at 140 MB/s instead of 1.8 GB/s.
+
+==== Experiment 1: scanning
+.id 1bqxd4amGSEENqC3SH88jg
+
+The input is a generated 5 MB ldoc file with 139,440 lines and 3,388 code chunks.
+The scan validates UTF-8, then finds the line starts, tracks the verbatim environments, and records the 1,246 section boundaries.
+A Babashka version of the scan gives the same counts.
+
+.caption
+Scanning 5.2 MB on one thread.
+The target is 300 MB/s.
+.end caption
+.table name=tbl:phase0-scan
+| Step | C | Cinch | Cinch's speed | Cinch vs C |
+|-
+| Validate UTF-8 | 0.60 ms | 1.06 ms | 4.9 GB/s | 1.8 |
+| Find sections and lines | 1.26 ms | 2.50 ms | 2.1 GB/s | 2.0 |
+.end table
+
+Cinch is seven times faster than the target.
+It doesn't reach the "several GB/s" that <# 0ee6S51pLhXYwJZ6nhuUuZ Sections are independent #> hopes for, but 2.5 ms for a 5 MB file is small next to the rest of a build.
+Most of the scan's time is the search for each newline: 17 ns per line in Cinch, against 9 ns in C.
+
+How the scan is written matters more than the language.
+The same scan, written the way a first Cinch program would be, with `text/scan`'s `string-lines` and `string-starts-with`, takes 28.8 ms.
+With the 1.7 ms that it takes to turn the file into a `String`, that is 170 MB/s: below the target, and twelve times slower than the hand-written scan.
+The difference is that `string-lines` copies every line into a new string, about 200 ns per line.
+`text/scan` finds the newlines with the same `bytes-find-byte-from` as the hand-written scan.
+So ldoc's hot loops work on byte offsets into the file, as spans already do in the design, and don't use the `String` helpers.
+
+==== Experiment 2: files and threads
+.id 0WvZCRoYw4qIxIiVy6QlPO
+
+The input is a generated tree of 10,000 files in 100 directories, 52 MB in all, with sizes from 189 bytes to 121 kB.
+All files are in the page cache.
+
+Other work was running on the machine, and it visibly slowed some steps in two of our four passes over this experiment.
+The other two passes agree within about 12 percent, and the table shows the last of them.
+
+.caption
+Filesystem costs for 10k files, in milliseconds.
+.end caption
+.table name=tbl:phase0-files
+| Step | C, 1 thread | Cinch, 1 thread | C, 8 threads | Cinch, 8 threads |
+|-
+| Walk the tree (one thread) | 19 | 47 | 20 | 48 |
+| Read every file | 68 | 86 | 22 | 32 |
+| Stat (size and mtime only) | 14 | 17 | 2.7 | 4.2 |
+| Write by temporary and rename | 447 | 490 | 332 | 338 |
+.end table
+
+The cost table's line for this is "find and read 10k files": 150 ms of core time, and 20 ms of wall time on 8 cores.
+
+  - On one thread, Cinch takes 133 ms to walk and read, inside the 150 ms of core time.
+
+  - On 8 threads, Cinch takes 80 ms, four times the 20 ms target.
+    C takes 42 ms, about twice the target.
+
+The walk is what misses.
+It runs on one thread, and even in C it takes 20 ms, the whole budget.
+So meeting the target needs a parallel walk, in any language.
+Reading scales well in both languages up to 4 threads, where it stops.
+Writing is limited by the file system, and costs the same in both.
+
+==== Experiment 3: a page in the browser
+.id 6R4pXZMJ7jAXTjQyqsOQ8t
+
+The behaviour is synced tab selection, as <# 0EGaQ2SuHF9k8lyOJERqpS Tabbed alternatives #> describes it: clicking a tab selects it, selects the tab with the same label in every other group, and remembers the label for later pages.
+
+The decisions are made in Cinch, compiled to WebAssembly.
+A JavaScript host of 50 lines owns the DOM and the storage, and gives Cinch six functions that work on small integers: count the groups, count a group's tabs, get a tab's label, mark a tab selected, and get or set the remembered label.
+Labels are turned into integers on the JavaScript side, so no strings cross the boundary.
+
+The module is 1.8 kB, or 726 bytes compressed, and the Cinch runtime adds no imports of its own.
+A click costs well under a microsecond.
+Four tests run the module under Node.js with a small fake DOM, and the page works in Firefox.
+
+==== What Phase 0 found in Cinch
+.id 0h7FKJxxK0xuVpianTun6D
+
+Besides the base artifact, Phase 0 ran into these.
+Each was reported to the session that owns the Cinch repository, which made no changes.
+
+  - The standard library doesn't build for `wasm32` at the moment.
+    `effect/fs` needs `sys-rename`, which `prim/sys/portable` lacks.
+    `run.bb` works around this with a patched copy of the standard library.
+
+  - A spawned task may not call `bytes-find-byte-from`, directly or through `fs-rename`, nor `fs-read` or `fs-write`.
+    Their loops are marked as possibly endless, and a task must then reach a cancellation checkpoint.
+    The loops do end, so termination proofs would fix this.
+    Until then, a task can wrap such a call in `run-blocking-with-cancel`. ldoc's parallel parse needs this search, but the parser can start out on one thread, so this doesn't hold up Phase 1.
+
+  - A `Bytes` buffer can't be handed to a task, even to a single one.
+    The tasks in experiment 2 allocate their output themselves instead.
+
+  - `cinch/cli` only dispatches to commands whose effect row is `[IO]`.
+    A command that runs tasks, such as a parallel build, can't be one of its commands.
+
+  - One call of a primitive with a computed argument, anywhere in the program, makes byte loops twelve times slower.
+    The compiler then stops lending arguments to that primitive in the whole program, so the loop in `var.cinch` counts references for every byte.
+    `string-byte-length-i64` contains such a call.
+    We first saw this when importing `cinch/cli`, which reaches that function even when nothing from it is used. ldoc could hit it by accident at any time, so this should be fixed in Cinch early in Phase 1.
+    Until then, the Phase 0 programs read their arguments by hand.
+
+  - Nix's `clang` wrapper adds hardening flags that `wasm32` rejects.
+    This is a problem of our environment, not of Cinch.
+
+== Phase 1 in Cinch
+.id 5sco2tVR3ZxK02Pi26ivMq
+
+Phase 1 turns <# ldoc-grammar the grammar #> into a program: `ldoc check` reports syntax errors, and `ldoc fmt` formats files.
+The design's Phase 1 has ten items.
+This is the order in which we build them here, and what we do differently:
+
+  + <#b A package with a build and tests. #> See <# ldoc-code The ldoc program #>.
+
+  + <#b Sources and errors. #> Spans, the input rules, and messages for the terminal and as JSON.
+    There is no numbering of files yet, because nothing in this phase looks at two files at once.
+
+  + <#b The parser. #> It splits a file into sections first, and parses each of them on its own.
+    That is what later lets several threads work on one file, but this phase stays on one thread.
+    The parser is done when it agrees with every example in the grammar.
+
+  + <#b The formatter #>, with `ldoc fmt` and the IDs that it adds.
+    It can only change files that have no other errors.
+
+  + <#b The project file #>, and `ldoc check`.
+
+  + <#b The converter from Lilac. #> This one is a Babashka script, not a part of ldoc.
+    It runs once for each document that we convert, so its speed doesn't matter, and it can be thrown away afterwards.
+
+  + <#b Random tests. #> The design wants a fuzzer that runs for a day.
+    We start with one that takes a few seconds, so that it runs along with all the other tests.
+
+  + <#b Speed. #> We measure the parser on one thread, against the 300 MB/s in the cost table.
+
+We leave out the Emacs mode, because an editor is up to the people who build on ldoc.
+We also leave out the interface that hands out a file's bytes from the disk or from memory.
+It serves the language server, and can come with it.
+
+=== How we write the code
+.id 4tRb16jL2TpNBVtPXbMqfJ
+
+Phase 0 showed that style matters more for speed than the language does.
+So the code follows these rules:
+
+  - A position is a byte offset into the file, as an `I64`.
+    Text stays in the file's own buffer until it is printed, and a <#i span #> (two offsets) stands for it until then.
+
+  - A loop that looks at every byte is a function of its own, which takes only offsets.
+    Everything that allocates stays outside of it.
+
+  - A module that isn't about files or output has no effects, so that its tests are plain calls.
+
+  - An error never stops the parser.
+    It writes the error down and goes on with something harmless in place of the bad part.
+
+=== How fast it is
+.id 4d8v1w0JwZTdLUXQdKQBsl
+
+The cost table in the design assumes that the parser reads 300 MB/s on one core.
+It doesn't get there.
+It reads 60 to 70 MB/s, so it is between four and five times too slow.
+We measured it on Lilac's documents after <# ldoc-grammar converting #> them, with `make bench`:
+
+.caption
+The parts of ldoc on one thread.
+The largest document is `parse.ldoc`, with 754 kB.
+The large file holds all 31 documents ten times, 19 MB in all.
+.end caption
+.table name=tbl:phase1-speed
+| Part | Largest document | Large file |
+|-
+| Check of UTF-8 | 3.2 GB/s | 4.8 GB/s |
+| Input rules | 2.1 GB/s | 2.8 GB/s |
+| Finding sections | 403 MB/s | 424 MB/s |
+| Parser | 69 MB/s | 63 MB/s |
+| Formatter | 87 MB/s | 71 MB/s |
+.end table
+
+The parser includes finding the sections.
+The compiler was a release build of Cinch.
+The programs that a debug build makes are just as fast, but it takes several times longer to make them.
+
+For documents like Lilac's this is fast enough.
+`ldoc check` takes 37 ms for all of them, and 11 ms of that is for the largest one.
+For the 50 MB in the cost table, the parser would need about 770 ms of core time instead of 170 ms.
+On 8 cores that is at best 100 ms of waiting instead of 21 ms.
+
+Where the time goes:
+
+  - About 40% is spent on allocating and freeing memory.
+    Every event is an object of its own, and so is its span, and the element of the list that holds it.
+
+  - The rest is spread thinly, with no function above 6%.
+
+Writing the events into one flat piece of memory would remove most of the first part.
+In a small test with 1.1 million events, making and freeing the list took 67 ms, and writing the same numbers to a flat buffer took 28 ms.
+But even if the first part went away altogether, the parser would only reach about 110 MB/s, so we would need more than that.
+
+This speed is fine for now.
+We go on with Phase 2, and come back to it when ldoc uses several threads.
+All readers of the events go through the list only once, so we can still change how it is stored.
+But the more code reads events, the more there is to change.
+
+== Phase 2 in Cinch
+.id 1PjdXRYPy9VDMOpdyWKuIL
+
+Phase 1 looks at one file at a time.
+Phase 2 looks at all of them together.
+After it, `ldoc check` also reports a link that leads nowhere, an ID that is used twice, or a chunk that uses itself.
+The design's Phase 2 has six items.
+This is the order in which we build them here:
+
+  + <#b Warnings. #> So far, every message is an error.
+    We need a second kind for things that are only suspicious, such as a chunk that nothing uses.
+
+  + <#b The model. #> It turns the events of one document into tables: its headings, names, chunks and links.
+    Everything after this step reads the tables, and not the events.
+
+  + <#b The index. #> It covers the whole project.
+    It finds a document or a heading by its ID, and knows which files the chunks are tangled to.
+
+  + <#b Targets. #> The written form of a link, such as `parse::greet`, becomes the thing that it leads to.
+
+  + <#b Chunks. #> References that lead nowhere, cycles, and chunks that no file uses.
+
+  + <#b Links and other references. #> This also covers footnotes, fragments, images and the site tree.
+
+  + <#b Numbers and backlinks. #> No check needs these, but weaving will, and so does the last step.
+
+  + <#b `ldoc dump`. #> It prints the tables as JSON, for other tools.
+
+As in Phase 1, all of this runs on one thread.
+The model of a document depends only on that document.
+After the index is built, each document is also checked on its own, except for the search for cycles.
+So several threads can share the work later.
+
+=== A mistake is reported once
+.id 2pZMQPf5eKKOXxYeju3wQM
+
+One mistake can easily lead to a hundred messages.
+If a `.end code` is misspelled, the rest of the file becomes a part of that chunk.
+Every heading and every name in it is gone, and so every link to them looks broken.
+The real mistake is then hard to find.
+So we follow two rules:
+
+  - If something is missing from a document with syntax errors, we don't report it.
+    It may well be there once the syntax is fixed.
+    This hides a link that really is broken, but only until the next run.
+
+  - If a problem belongs to a declaration, such as an alias for an unknown ID, we report it there, and not again at each use.
+
+=== The parser stays a library
+.id 5eIxRsa70uiMG6hXzaxAdx
+
+<# ldoc-parser The parser #> will have a second user. ddx, our tool for code review, is going to read ldoc syntax in commit messages and comments.
+It needs links to patches, which ldoc doesn't have, and it will show the formatted text next to the diff.
+Nothing for ddx is built in this phase, but we keep it possible with these rules:
+
+  - The parser turns bytes into events.
+    It doesn't read files, doesn't print, and doesn't know what a project is.
+    The project code imports the parser, and never the other way around.
+
+  - The parser reports the target of a link as it is written, together with its position.
+    What the target means is decided in the project code.
+    So ddx can have its own kinds of targets.
+
+  - Any piece of text parses, even without a title or an ID.
+    What only makes sense for a whole file is checked by `parse-document`, and not by `parse`.
+    There is one exception: `parse` does report a heading without an ID.
+    That problem has a code of its own, `missing-id`, so a caller can leave it out.
+    The formatter already does this.
+
+=== How fast it is after Phase 2
+.id 4hW1AUUuhPZYb9xlWR5qXK
+
+The new checks make `ldoc check` 42 to 69% slower.
+We ran the program from the end of Phase 1 and the one with all the checks right after each other, on the same files:
+
+.caption
+The best of several runs, on one thread.
+The large project has ten copies of Lilac's documents, each with IDs of its own.
+.end caption
+.table name=tbl:phase2-speed
+| Command | Lilac's documents, 1.9 MB | Large project, 19 MB |
+|-
+| `ldoc check` in Phase 1 | 64 ms | 616 ms |
+| `ldoc check` in Phase 2 | 91 ms | 1042 ms |
+| `ldoc dump` | 122 ms | 1447 ms |
+.end table
+
+These numbers can't be compared with <# 4d8v1w0JwZTdLUXQdKQBsl those above #>.
+The computer was slower this time, and we don't know why.
+The parser of Phase 1 alone took almost twice as long as in that table.
+
+The time grows evenly with the size of the project.
+Most of it is still spent in the parser.
+For the largest document, parsing takes 21 ms, and building the model from the events takes another 9 ms.
+
+The last number in the table comes from a later run.
+In the first one, we got 2022 ms, but measuring again didn't confirm that.
+
+There is one case that is slow.
+A message about a repeated name or ID counts the lines up to the first place, from the top of the file.
+With thousands of such errors in one huge file, this takes several seconds.
+
+== Phase 3 in Cinch
+.id 0otL6XeUugvYdwnt0AB95e
+
+After this phase, `ldoc tangle` can do what `lilac tangle` does.
+It is the first point at which ldoc could build itself.
+The design's Phase 3 has four items.
+This is the order in which we build them here:
+
+  + <#b The text of chunks. #> So far, the model only knows which references a chunk has.
+    Now it also keeps the text around them.
+
+  + <#b Expansion. #> First we work out how large each file will be, and only then do we put it together.
+    This also finds a chunk with several lines that is used in the middle of a line.
+
+  + <#b `ldoc tangle` #>, with the manifest.
+    It writes only the files that changed, deletes those that no chunk produces any more, and never overwrites one that was edited by hand.
+
+  + <#b Source maps #>, with `ldoc where` and `ldoc map`.
+
+  + <#b `ldoc lint`. #>
+
+  + <#b A comparison with Lilac #>, for its own documents and for ours.
+
+All of this still runs on one thread.
+These are the points where we do something else than <# 2ArSxD8SQ8VL5Y7utrkhdi the design #>:
+
+  - The sizes that we work out in advance are upper bounds.
+    The exact size depends on which spaces are trimmed at the end of a line, and we only know that while we put the lines together.
+    The bound is still enough to stop before a mistake fills the memory.
+
+  - The script that reads the map without ldoc is written in Babashka instead of awk, like all other scripts in this repository.
+
+  - Cinch puts the position and the path in different places of a message, as in `3:7: type mismatch (in src/a.cinch)`.
+    So `ldoc map` needs to know this form, too.
+
+  - `ldoc lint` has no list of exceptions.
+    It reads the files to check from its input.
+    Git can already leave files out of such a list.
+
+This repository stays with Lilac until this phase is done.
+Moving it over is a separate step.
+
+=== What the comparison showed
+.id 4PjmYtiPokfwb1GeHNV6AP
+
+The goal was that nobody can tell if a file was tangled by Lilac or by ldoc.
+For our own documents, that's true.
+The files are the same to the byte.
+For Lilac's documents, there are two differences, and <# 4IXHLUtwV3RDLRIzcjE9im both are on purpose #>.
+
+We also planted mistakes in the converted documents, tangled them, and gave the files to Cinch.
+`ldoc map` turned each message into the line and the column of the mistake in the document.
+The script does the same.
+
+A <# ldoc-random random test #> compares ldoc with a second, very simple tangler.
+It found a mistake in the source map: positions in a prefix that isn't blank, such as `foo(`, led to the wrong chunk.
+
+=== How fast it is after Phase 3
+.id 0cGzB9IsevAzQbivhJxFn0
+
+.caption
+The best of several runs, on one thread, with the projects of <# ::tbl:phase2-speed #>.
+The large project has 4570 files to tangle, with 8.5 MB.
+.end caption
+.table name=tbl:phase3-speed
+| Command | Lilac's documents, 1.9 MB | Large project, 19 MB |
+|-
+| `ldoc check` | 139 ms | 1487 ms |
+| `ldoc dump` | 131 ms | 1447 ms |
+| `ldoc tangle`, all files are new | 218 ms | 2469 ms |
+| `ldoc tangle`, nothing has changed | 201 ms | 2298 ms |
+.end table
+
+`ldoc check` got slower again, because it now cuts all chunks into lines and works out the size of every file.
+For the large project, we also know where `ldoc tangle` spends its time.
+About a quarter of it is the parser and the model.
+The source map takes 380 ms, putting the lines together 230 ms, and the fingerprints 80 ms.
+
+`lilac tangle` takes 1.7 seconds for Lilac's documents.
+But it starts from an archive in which everything is parsed already, and ldoc starts from the documents each time.

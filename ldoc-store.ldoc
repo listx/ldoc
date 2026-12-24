@@ -1,31 +1,26 @@
-:PROPERTIES:
-:ID:       3d8c9833-98e9-4e8d-a412-f58f684a0a7a
-:END:
-#+title: Writing the tangled files
+= Writing the tangled files
+.id 1s8mb2TNkEOU0yOsQht2HS
+.alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
 
-[[id:09fc31a3-58c8-4a34-9270-3f09a6c23ae4][Expanding the chunks]] gives us the text of every file. This document
-is about getting it onto the disk. That sounds easy, but these files are in the middle of a
-repository, next to files that ldoc knows nothing about. So we have to be careful:
+<# ldoc-expand Expanding the chunks #> gives us the text of every file.
+This document is about getting it onto the disk.
+That sounds easy, but these files are in the middle of a repository, next to files that ldoc knows nothing about.
+So we have to be careful:
 
-  - A file that already has the right text must not be touched, because ~make~ and other
-    tools look at the time of the last change.
+  - A file that already has the right text must not be touched, because `make` and other tools look at the time of the last change.
 
   - If somebody edited a tangled file by hand, we can't just throw that away.
 
-  - If a chunk is removed, its file must go, too. But we must never delete a file that isn't
-    ours.
+  - If a chunk is removed, its file must go, too.
+    But we must never delete a file that isn't ours.
 
-* The manifest
-:PROPERTIES:
-:ID:       a793d3f5-ad24-4f21-aae4-0eea556ed185
-:END:
+== The manifest
+.id 56DH7ce8bEYFFBL09aph3N
 
-ldoc remembers what it wrote in ~.ldoc/manifest~. See
-[[id:9551f8c2-283b-4db8-979f-4fdd3d179d95][the design]] for the reasons.
+ldoc remembers what it wrote in `.ldoc/manifest`.
+See <# 4XlJi05CohuXa2WjGjZpO1 the design #> for the reasons.
 
-#+name: module:manifest
-#+header: :tangle src/ldoc/manifest.cinch
-#+begin_src haskell
+.code haskell name=module:manifest file=src/ldoc/manifest.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -45,53 +40,47 @@ export Entry (..), read-manifest, show-manifest, fingerprint
 <<f:show-entry>>
 <<f:read-manifest>>
 <<f:read-entry>>
-#+end_src
+.end code
 
-#+name: data:Entry
-#+begin_src haskell
+.code haskell name=data:Entry
 data Entry = { path: String, digest: String, size: I64, changed: I64 }
-#+end_src
+.end code
 
-#+name: f:fingerprint
-#+begin_src haskell
+.code haskell name=f:fingerprint
 fingerprint: Bytes -> String
 fingerprint bs = digest-hex DigestSha256 bs
-#+end_src
+.end code
 
-~digest~ is the SHA-256 of the file's text. ~changed~ is the time of the last change, in
-nanoseconds. If the size and the time are still the same, we don't have to read the file.
+`digest` is the SHA-256 of the file's text.
+`changed` is the time of the last change, in nanoseconds.
+If the size and the time are still the same, we don't have to read the file.
 
-#+name: f:show-manifest
-#+begin_src haskell
+.code haskell name=f:show-manifest
 show-manifest: List Entry -> String
 show-manifest entries = string-concat-all
   (Cons (string-concat manifest-header "\n") (map show-entry entries))
-#+end_src
+.end code
 
-#+name: f:manifest-header
-#+begin_src haskell
+.code haskell name=f:manifest-header
 manifest-header: String
 manifest-header = "ldoc-manifest 1"
-#+end_src
+.end code
 
-#+name: f:show-entry
-#+begin_src haskell
+.code haskell name=f:show-entry
 show-entry: Entry -> String
 show-entry e = string-concat-all
   [e.digest, "\t", string-from-i64 e.size, "\t", string-from-i64 e.changed, "\t", e.path, "\n"]
-#+end_src
+.end code
 
-#+name: f:read-manifest
-#+begin_src haskell
+.code haskell name=f:read-manifest
 #[diverges]
 read-manifest: String -> List Entry
 read-manifest text = case string-split-on "\n" text of
   Cons header rest | header == manifest-header -> filter-map read-entry rest
   _ -> Nil
-#+end_src
+.end code
 
-#+name: f:read-entry
-#+begin_src haskell
+.code haskell name=f:read-entry
 #[diverges]
 read-entry: String -> Option Entry
 read-entry line = case string-split-on "\t" line of
@@ -102,26 +91,22 @@ read-entry line = case string-split-on "\t" line of
         Some (Entry { path = path, digest = digest, size = n, changed = at })
       _ -> None
   _ -> None
-#+end_src
+.end code
 
-A manifest has one line for each file, with tabs between the fields. The path comes last,
-because it's the only field that can have a tab in it.
+A manifest has one line for each file, with tabs between the fields.
+The path comes last, because it's the only field that can have a tab in it.
 
-If the first line is a different one, the file comes from another version of ldoc. We treat
-it like a missing manifest. The worst that can happen is that ldoc doesn't recognize its own
-files, and then it refuses to overwrite them.
+If the first line is a different one, the file comes from another version of ldoc.
+We treat it like a missing manifest.
+The worst that can happen is that ldoc doesn't recognize its own files, and then it refuses to overwrite them.
 
-A manifest could also be damaged, or somebody could have changed it. We delete files based
-on what it says, so a path that leads out of the project is ignored.
+A manifest could also be damaged, or somebody could have changed it.
+We delete files based on what it says, so a path that leads out of the project is ignored.
 
-* Looking before writing
-:PROPERTIES:
-:ID:       4ad4f702-49aa-481e-92e7-ffa9b20e49e2
-:END:
+== Looking before writing
+.id 2HCkxW3PYCsW1yXTTRdpti
 
-#+name: module:store
-#+header: :tangle src/ldoc/store.cinch
-#+begin_src haskell
+.code haskell name=module:store file=src/ldoc/store.cinch
 import data/bytes
 import data/hash-map
 import data/list
@@ -165,10 +150,9 @@ export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, sa
 <<f:set-mode>>
 <<f:save-manifest>>
 <<f:save-own>>
-#+end_src
+.end code
 
-#+name: f:store-files
-#+begin_src haskell
+.code haskell name=f:store-files
 #[diverges]
 store-files: String -> Bool -> List Wanted -> [IO] Stored
 store-files root force files = do
@@ -182,38 +166,35 @@ store-files root force files = do
   let refused = filter-map refusal (append-list fresh stale)
   if is-empty refused then carry-out root table stale fresh nothing
     else Stored { ..nothing, refused = refused }
-#+end_src
+.end code
 
-#+name: data:Wanted
-#+begin_src haskell
+.code haskell name=data:Wanted
 data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
-#+end_src
+.end code
 
-#+name: f:wanted
-#+begin_src haskell
+.code haskell name=f:wanted
 wanted: String -> Option String -> Bytes -> Wanted
 wanted path mode bs = Wanted
   { path = path, mode = map-option mode-number mode, content = bs, digest = fingerprint bs }
-#+end_src
+.end code
 
-#+name: f:mode-number
-#+begin_src haskell
+.code haskell name=f:mode-number
 mode-number: String -> U32
 mode-number text = wrapping-u64-to-u32 (wrapping-i64-to-u64 (foldl (\n c ->
   wrapping-add-i64 (wrapping-mul-i64 n 8) (wrapping-sub-i64 (nat-to-i64 (char-code c)) 48)) 0 (unpack text)))
-#+end_src
+.end code
 
-#+name: data:Stored
-#+begin_src haskell
+.code haskell name=data:Stored
 data Stored = { written: List String, deleted: List String, refused: List (String, String)
   , failed: List String }
-#+end_src
+.end code
 
-~Wanted~ is a file that should be there. We go through all files twice. The first time, we
-only look at what is on the disk, and decide what to do with each file. This is an ~Action~:
+`Wanted` is a file that should be there.
+We go through all files twice.
+The first time, we only look at what is on the disk, and decide what to do with each file.
+This is an `Action`:
 
-#+name: data:Action
-#+begin_src haskell
+.code haskell name=data:Action
 data Action
   | Keep Entry
   | Allow Wanted Entry U32
@@ -221,46 +202,41 @@ data Action
   | Forget
   | Delete String
   | Refuse String String
-#+end_src
+.end code
 
-#+name: f:refusal
-#+begin_src haskell
+.code haskell name=f:refusal
 refusal: Action -> Option (String, String)
 refusal action = case action of
   Refuse path why -> Some (path, why)
   _ -> None
-#+end_src
+.end code
 
-#+name: f:each-action
-#+begin_src haskell
+.code haskell name=f:each-action
 each-action: forall a. (a -> [IO] Action) -> List a -> List Action -> [IO] List Action
 each-action f xs acc = case xs of
   Nil -> reverse acc
   Cons x rest -> do
     action <- f x
     each-action f rest (Cons action acc)
-#+end_src
+.end code
 
-#+name: f:old-manifest
-#+begin_src haskell
+.code haskell name=f:old-manifest
 #[diverges]
 old-manifest: String -> [IO] List Entry
 old-manifest root = case read-file (own-file root "manifest") of
   Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
   Err _ -> Nil
-#+end_src
+.end code
 
-#+name: f:own-file
-#+begin_src haskell
+.code haskell name=f:own-file
 own-file: String -> String -> String
 own-file root name = join root (string-concat ".ldoc/" name)
-#+end_src
+.end code
 
-If a single one is a ~Refuse~, we do nothing at all. It would be confusing if half of the
-files were new and the other half were not.
+If a single one is a `Refuse`, we do nothing at all.
+It would be confusing if half of the files were new and the other half were not.
 
-#+name: f:look-at
-#+begin_src haskell
+.code haskell name=f:look-at
 #[diverges]
 look-at: String -> Bool -> HashMap String Entry -> Wanted -> [IO] Action
 look-at root force old w =
@@ -278,10 +254,9 @@ look-at root force old w =
         if inside then action else Refuse w.path "a link leads out of the project"
       StatDir -> Refuse w.path "it is a directory"
       _ -> if force then saving root w None else Refuse w.path "it is a link or a special file"
-#+end_src
+.end code
 
-#+name: f:look-inside
-#+begin_src haskell
+.code haskell name=f:look-inside
 #[diverges]
 look-inside: String -> Bool -> Option Entry -> Wanted -> FileStat -> [IO] Action
 look-inside root force recorded w stat =
@@ -301,56 +276,55 @@ look-inside root force recorded w stat =
         else case recorded of
           Some _ -> Refuse w.path "it was changed after ldoc wrote it"
           None -> Refuse w.path "it isn't a file that ldoc wrote"
-#+end_src
+.end code
 
-#+name: f:permissions
-#+begin_src haskell
+.code haskell name=f:permissions
 permissions: FileStat -> U32
 permissions stat = rem-u32 (file-stat-mode stat) 512
-#+end_src
+.end code
 
-#+name: f:entry-of
-#+begin_src haskell
+.code haskell name=f:entry-of
 entry-of: Wanted -> FileStat -> Entry
 entry-of w stat = Entry { path = w.path, digest = w.digest
   , size = wrapping-u64-to-i64 (file-stat-size stat), changed = file-stat-mtime-ns stat }
-#+end_src
+.end code
 
-#+name: f:is-same-entry
-#+begin_src haskell
+.code haskell name=f:is-same-entry
 is-same-entry: Entry -> Entry -> Bool
 is-same-entry a b =
   a.digest == b.digest && eq-i64 a.size b.size && eq-i64 a.changed b.changed
-#+end_src
+.end code
 
-#+name: f:is-ours
-#+begin_src haskell
+.code haskell name=f:is-ours
 is-ours: String -> Option Entry -> Bool
 is-ours digest recorded = case recorded of
   Some e -> e.digest == digest
   None -> False
-#+end_src
+.end code
 
-[[f:look-inside]] is the heart of this. It first asks if the file is the one that we want,
-going by its entry in the manifest. If it isn't, it reads the file:
+<# ::f:look-inside #> is the heart of this.
+It first asks if the file is the one that we want, going by its entry in the manifest.
+If it isn't, it reads the file:
 
-  - The text is what we want already. Then we keep the file, whoever wrote it. So the same
-    change made in both places isn't a conflict. This also repairs a manifest that was
-    deleted.
+  - The text is what we want already.
+    Then we keep the file, whoever wrote it.
+    So the same change made in both places isn't a conflict.
+    This also repairs a manifest that was deleted.
 
-  - The text is what ldoc wrote the last time. Then nobody has touched it, and we can
-    replace it.
+  - The text is what ldoc wrote the last time.
+    Then nobody has touched it, and we can replace it.
 
-  - Anything else is the work of somebody else, so we refuse. ~--force~ skips this.
+  - Anything else is the work of somebody else, so we refuse.
+    `--force` skips this.
 
-A chunk without a ~mode=~ leaves the permissions of an existing file alone.
+A chunk without a `mode=` leaves the permissions of an existing file alone.
 
-A link is not followed. It is in the way, like any other file that we didn't write. With
-~--force~ we replace the link itself, and not the file that it leads to. A directory is
-never replaced.
+A link is not followed.
+It is in the way, like any other file that we didn't write.
+With `--force` we replace the link itself, and not the file that it leads to.
+A directory is never replaced.
 
-#+name: f:saving
-#+begin_src haskell
+.code haskell name=f:saving
 #[diverges]
 saving: String -> Wanted -> Option U32 -> [IO] Action
 saving root w mode =
@@ -360,19 +334,17 @@ saving root w mode =
   in do
     inside <- stays-inside root w.path
     if inside then Save w chosen else Refuse w.path "a link leads out of the project"
-#+end_src
+.end code
 
-#+name: f:stays-inside
-#+begin_src haskell
+.code haskell name=f:stays-inside
 #[diverges]
 stays-inside: String -> String -> [IO] Bool
 stays-inside root path = case fs-canonicalize (path-from-string root) of
   Err _ -> False
   Ok top -> is-inside (path-to-string top) root (path-dirname (path-from-string path))
-#+end_src
+.end code
 
-#+name: f:is-inside
-#+begin_src haskell
+.code haskell name=f:is-inside
 #[diverges]
 is-inside: String -> String -> String -> [IO] Bool
 is-inside top root dir = case fs-canonicalize (path-from-string (join root dir)) of
@@ -381,15 +353,14 @@ is-inside top root dir = case fs-canonicalize (path-from-string (join root dir))
     there == top || string-has-prefix (if top == "/" then top else string-concat top "/") there
   Err _ -> if dir == "." then False
     else is-inside top root (path-dirname (path-from-string dir))
-#+end_src
+.end code
 
-The path of a file never leads out of the project, because the index
-[[id:064ff479-5b3c-4895-aa20-3e3e2457fd41][checks that]]. But one of the directories on the way could be a link
-to another place. So we ask the system for the real path. The directory may not exist yet,
-and in that case we ask about the one above it.
+The path of a file never leads out of the project, because the index <# 0BuUay6ixoFfLDxPudCieH checks that #>.
+But one of the directories on the way could be a link to another place.
+So we ask the system for the real path.
+The directory may not exist yet, and in that case we ask about the one above it.
 
-#+name: f:look-at-stale
-#+begin_src haskell
+.code haskell name=f:look-at-stale
 #[diverges]
 look-at-stale: String -> Bool -> Entry -> [IO] Action
 look-at-stale root force e = do
@@ -404,21 +375,19 @@ look-at-stale root force e = do
           if force || fingerprint bs == e.digest then Delete e.path
           else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
       _ -> Forget
-#+end_src
+.end code
 
-These are the files in the manifest that no chunk is tangled to any more. We delete such a
-file if nobody has changed it since. We leave its directory there, even if it's empty.
+These are the files in the manifest that no chunk is tangled to any more.
+We delete such a file if nobody has changed it since.
+We leave its directory there, even if it's empty.
 
-Here, too, a directory could have become a link to another place since the last run. A file outside of
-the project isn't ours any more, so we only forget about it.
+Here, too, a directory could have become a link to another place since the last run.
+A file outside of the project isn't ours any more, so we only forget about it.
 
-* Writing
-:PROPERTIES:
-:ID:       d621a2eb-cc96-4b1c-aefd-c77e294e2a71
-:END:
+== Writing
+.id 6W3jFZWoP5cyQOLYW6AEoD
 
-#+name: f:carry-out
-#+begin_src haskell
+.code haskell name=f:carry-out
 #[diverges]
 carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
 carry-out root table stale fresh nothing = do
@@ -428,10 +397,9 @@ carry-out root table stale fresh nothing = do
   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
   if saved then result
     else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
-#+end_src
+.end code
 
-#+name: f:act
-#+begin_src haskell
+.code haskell name=f:act
 #[diverges]
 act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [IO] (List Entry, Stored)
 act root old actions entries done = case actions of
@@ -455,14 +423,14 @@ act root old actions entries done = case actions of
         Err _ -> act root old rest (keep-old path) (fail path)
         Ok _ -> act root old rest entries (Stored { ..done, deleted = Cons path done.deleted })
       _ -> act root old rest entries done
-#+end_src
+.end code
 
-The second time, we carry the actions out. Files are deleted first, because an old file can
-be in the place of a new directory. If something fails, such as when the disk is full, we go
-on with the rest. The new manifest then keeps the old entry of that file.
+The second time, we carry the actions out.
+Files are deleted first, because an old file can be in the place of a new directory.
+If something fails, such as when the disk is full, we go on with the rest.
+The new manifest then keeps the old entry of that file.
 
-#+name: f:save-wanted
-#+begin_src haskell
+.code haskell name=f:save-wanted
 save-wanted: String -> Wanted -> Option U32 -> [IO] Option Entry
 save-wanted root w mode =
   let target = path-from-string (join root w.path) in
@@ -473,10 +441,9 @@ save-wanted root w mode =
       Ok _ -> case fs-lstat target of
         Err _ -> None
         Ok stat -> Some (entry-of w stat)
-#+end_src
+.end code
 
-#+name: f:replace-file
-#+begin_src haskell
+.code haskell name=f:replace-file
 replace-file: Path -> Bytes -> Option U32 -> [IO] Result FsError Unit
 replace-file target bs mode =
   let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
@@ -485,28 +452,25 @@ replace-file target bs mode =
     Ok _ -> case set-mode temporary mode of
       Err e -> Err e
       Ok _ -> fs-rename temporary target
-#+end_src
+.end code
 
-#+name: f:set-mode
-#+begin_src haskell
+.code haskell name=f:set-mode
 set-mode: Path -> Option U32 -> [IO] Result FsError Unit
 set-mode path mode = case mode of
   Some m -> fs-chmod path m
   None -> Ok ()
-#+end_src
+.end code
 
 We write the text into a new file next to the old one, and then move it over the old one.
 This way, nobody ever sees half a file, even if ldoc is stopped at the wrong moment.
 
-#+name: f:save-manifest
-#+begin_src haskell
+.code haskell name=f:save-manifest
 #[diverges]
 save-manifest: String -> String -> [IO] Bool
 save-manifest root text = save-own root "manifest" (string-to-bytes text)
-#+end_src
+.end code
 
-#+name: f:save-own
-#+begin_src haskell
+.code haskell name=f:save-own
 #[diverges]
 save-own: String -> String -> Bytes -> [IO] Bool
 save-own root name bs = do
@@ -521,20 +485,16 @@ save-own root name bs = do
       Ok _ -> case replace-file target bs None of
         Err _ -> False
         Ok _ -> True
-#+end_src
+.end code
 
-The manifest is written last. If ldoc is stopped before that, some files are newer than the
-manifest says. The next run finds that they have the right text, and writes a correct
-manifest.
+The manifest is written last.
+If ldoc is stopped before that, some files are newer than the manifest says.
+The next run finds that they have the right text, and writes a correct manifest.
 
-* Tests
-:PROPERTIES:
-:ID:       434bf4c8-8950-4d59-a00f-67fed17291a1
-:END:
+== Tests
+.id 22zCH2ZHz7MmxIA6SHsV7J
 
-#+name: module:manifest_test
-#+header: :tangle tests/manifest_test.cinch
-#+begin_src haskell
+.code haskell name=module:manifest_test file=tests/manifest_test.cinch
 import data/list
 import data/string
 import ldoc/manifest
@@ -542,17 +502,15 @@ import ldoc/testing
 
 <<t:manifest-tests>>
 <<t:manifest>>
-#+end_src
+.end code
 
-#+name: t:manifest-tests
-#+begin_src haskell
+.code haskell name=t:manifest-tests
 #[diverges]
 main: [IO] Int
 main = run-checks t-manifest
-#+end_src
+.end code
 
-#+name: t:manifest
-#+begin_src haskell
+.code haskell name=t:manifest
 #[diverges]
 t-manifest: List Check
 t-manifest =
@@ -566,14 +524,13 @@ t-manifest =
   , expect "bad lines" (paths "ldoc-manifest 1\nabc\nabc\tx\t5\tb.c\nabc\t5\t5\tc.c\n") "c.c"
   , expect "paths outside of the project" (paths "ldoc-manifest 1\nabc\t5\t5\t../b.c\nabc\t5\t5\t/etc/passwd\n") ""
   ]
-#+end_src
+.end code
 
-Everything else needs a real disk. So this test runs the program in a project of its own.
+Everything else needs a real disk.
+So this test runs the program in a project of its own.
 
-#+name: tests/tangle_test.bb
-#+header: :tangle tests/tangle_test.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=tests/tangle_test.bb file=tests/tangle_test.bb mode=755
+#!/usr/bin/env bb
 <<tangle:helpers>>
 <<t:tangle-first>>
 <<t:tangle-again>>
@@ -583,12 +540,11 @@ Everything else needs a real disk. So this test runs the program in a project of
 <<t:tangle-errors>>
 <<t:tangle-links>>
 <<tangle:summary>>
-#+end_src
+.end code
 
-The project is in the directory ~p~, so that there is room for things outside of it.
+The project is in the directory `p`, so that there is room for things outside of it.
 
-#+name: tangle:helpers
-#+begin_src clojure
+.code clojure name=tangle:helpers
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -627,10 +583,9 @@ The project is in the directory ~p~, so that there is room for things outside of
 
 (def main-chunk (chunk "file=src/main.c" "main();"))
 (def run-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 0"))
-#+end_src
+.end code
 
-#+name: t:tangle-first
-#+begin_src clojure
+.code clojure name=t:tangle-first
 (write-file "p/ldoc.toml" "sources = [\"doc\"]\n")
 (write-document main-chunk run-chunk)
 
@@ -641,10 +596,9 @@ The project is in the directory ~p~, so that there is room for things outside of
 
 (check "the map knows where the text is from" ["R\t1\t1\tdoc/a.ldoc\t5\t0\tsrc/main.c\t1"]
        (filter #(str/starts-with? % "R\t1\t1\t") (str/split-lines (slurp (at "p/.ldoc/tangle.map")))))
-#+end_src
+.end code
 
-#+name: t:tangle-again
-#+begin_src clojure
+.code clojure name=t:tangle-again
 (defn times []
   (mapv #(fs/last-modified-time (at %)) ["p/src/main.c" "p/bin/run" "p/.ldoc/manifest"]))
 
@@ -686,12 +640,11 @@ The project is in the directory ~p~, so that there is room for things outside of
 (fs/set-posix-file-permissions (at "p/bin/run") "rw-r--r--")
 (check "the mode is restored" [[0 "wrote bin/run\n" ""] "rwxr-xr-x"]
        [(tangle) (fs/posix->str (fs/posix-file-permissions (at "p/bin/run")))])
-#+end_src
+.end code
 
 A file that was edited by hand stops everything, and not just the writing of that file:
 
-#+name: t:tangle-by-hand
-#+begin_src clojure
+.code clojure name=t:tangle-by-hand
 (write-file "p/src/main.c" "by hand();\n")
 (write-document main-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 1"))
 (check "a file that was edited by hand" true (refused? "src/main.c" (tangle)))
@@ -702,24 +655,22 @@ A file that was edited by hand stops everything, and not just the writing of tha
 (write-file "p/src/main.c" "changed();\n")
 (write-document (chunk "file=src/main.c" "changed();") run-chunk)
 (check "the same edit in the document and in the file" [0 "wrote bin/run\n" ""] (tangle))
-#+end_src
+.end code
 
 The next ones are about files whose chunk is gone:
 
-#+name: t:tangle-stale
-#+begin_src clojure
+.code clojure name=t:tangle-stale
 (write-document run-chunk)
 (write-file "p/src/main.c" "by hand();\n")
 (check "a file without a chunk that was edited by hand" true (refused? "src/main.c" (tangle)))
 (write-file "p/src/main.c" "changed();\n")
 (check "a file without a chunk is deleted" [[0 "deleted src/main.c\n" ""] false]
        [(tangle) (fs/exists? (at "p/src/main.c"))])
-#+end_src
+.end code
 
 Files that ldoc didn't write, and a manifest that is gone:
 
-#+name: t:tangle-foreign
-#+begin_src clojure
+.code clojure name=t:tangle-foreign
 (write-file "p/src/main.c" "not ours();\n")
 (write-document main-chunk run-chunk)
 (check "a file that ldoc didn't write" true (refused? "src/main.c" (tangle)))
@@ -728,11 +679,9 @@ Files that ldoc didn't write, and a manifest that is gone:
 (fs/delete-tree (at "p/.ldoc"))
 (check "the manifest is gone" [0 "" ""] (tangle))
 (check "it is there again" true (fs/exists? (at "p/.ldoc/manifest")))
-#+end_src
+.end code
 
-#+name: t:tangle-errors
-#+header: :noweb off
-#+begin_src clojure
+.code clojure name=t:tangle-errors refs=off
 (write-document (chunk "file=src/main.c" "<<nothing>>") (chunk "file=new.c" "x"))
 (let [[exit _ err] (tangle)]
   (check "a project with an error" [1 true false]
@@ -747,13 +696,11 @@ Files that ldoc didn't write, and a manifest that is gone:
        (count (re-seq #"error\[unknown-file\]" (:out (p/sh [program "check"] {:dir (at "p")})))))
 (tangle)
 (check "there is no way to tangle a single file" 2 (first (tangle "doc/a.ldoc")))
-#+end_src
+.end code
 
-Links and directories are the most dangerous part, because a mistake here could change files
-outside of the project:
+Links and directories are the most dangerous part, because a mistake here could change files outside of the project:
 
-#+name: t:tangle-links
-#+begin_src clojure
+.code clojure name=t:tangle-links
 (write-file "outside/x.c" "x\n")
 (fs/create-sym-link (at "p/link") (at "outside"))
 (write-document main-chunk run-chunk (chunk "file=link/deep/y.c" "y"))
@@ -783,11 +730,10 @@ outside of the project:
 
 (write-document main-chunk run-chunk (chunk "file=x.c/y.c" "y"))
 (check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
-#+end_src
+.end code
 
-#+name: tangle:summary
-#+begin_src clojure
+.code clojure name=tangle:summary
 (fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))
-#+end_src
+.end code

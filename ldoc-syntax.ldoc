@@ -1,0 +1,572 @@
+= Settling the ldoc syntax
+.id 1mb2yFDWzUdN52ggmaOnsu
+.alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+
+  - Status: Draft
+
+  - Started: 2026-12-21
+
+  - Base: `d7813834f8ac902c71846b3baf07401c91fd76a4`
+
+  - ADRs: none
+
+== Objective
+.id 6EBzfd8TNZi36HrzMJQNUD
+
+The syntax in <# ldoc-design ldoc: design notes #> was designed for people who type `.ldoc` files by hand, character by character.
+We now expect something else.
+People write ldoc documents in an editor that hides the syntax, much as Word does.
+They see bold text, link titles and lined-up tables, not the characters behind them.
+Coding agents and the converter from Lilac write the raw syntax directly.
+A person sees it in <#i diffs #>, in review and in the history, and edits it only as an exception.
+
+ldoc doesn't provide that editor.
+We expect downstream consumers to build their own.
+
+This document settles the syntax for that situation.
+It answers three questions:
+
+  + Where do lines break, so that a small change in meaning gives a small diff?
+
+  + Which conveniences can move from the syntax into the editor?
+
+  + What should we make explicit instead, so that parsing becomes simpler and a mistake stays local?
+
+The answer is a list of changes to the Syntax chapter of the design notes.
+That chapter is shared by the Cinch design (<# ldoc-design-cinch ldoc in Cinch #>), so the changes apply to both.
+Writing the grammar down as a full specification is still the job of Phase 0 (see <# 3rb2do5RtiJCNo9C8ajZmW Phase 0: measure and specify #>).
+This document decides what goes into it.
+
+== Background
+.id 3qinaOc5Srwvo1HxB6s3u7
+
+=== The syntax as designed
+.id 7AJ3aOVMZm470uhJRlSWTh
+
+<# ldoc-design::ldoc-draft-syntax The draft sample #> shows the current syntax.
+Here is a smaller piece of it, a paragraph and a chunk:
+
+.code txt name=background-current refs=off
+Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
+@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
+linked by its name: the chunk @::greet is defined below.
+
+.code rust
+ [name main
+  file src/main.rs]
+fn main() {
+    <<greet>>
+}
+.end
+.end code
+
+Several of its rules exist to make typing comfortable:
+
+  - Paragraphs are wrapped at a fixed width, and the formatter reflows them (see the Formatter section of the design notes).
+
+  - Bold, italic and code are written with `*`, `_` and backticks, as in Markdown.
+    Strict rules decide when such a character opens or closes emphasis.
+
+  - A link is an `@` at the start of a word, so it needs no brackets.
+
+  - An environment's settings go in a header in square brackets under the opening line, one entry per line, with long values continued on indented lines (see <# ldoc-design::ldoc-draft-environments the environments sample #>).
+
+  - Tables are written as in Org, with padded columns, so that Emacs's `orgtbl-mode` can edit them (see <# 68qw98ldBDM2u6yzUW7cMw Tables #>).
+
+=== What Lilac's documents use
+.id 2Em999hZO1tbnzCyHNarhB
+
+Lilac's own documents are the first real corpus, so we counted what their prose uses.
+<# ::tbl:lilac-prose #> shows the counts.
+They come from a quick script with regular expressions, so they are approximate.
+
+.caption
+Markup in the prose of Lilac's 13 Org documents (about 10,000 lines of prose, outside code blocks).
+.end caption
+.table name=tbl:lilac-prose
+| Construct | Count |
+|-
+| Inline code (`~x~`) | 4124 |
+| Links | 3958 |
+| Italic (`/x/`) | 147 |
+| Verbatim (`=x=`) | 111 |
+| Bold (`*x*`) | 17 |
+| Tables | 17 |
+| Lines with a sentence break inside the line | 2348 |
+.end table
+
+Code and links are everywhere: about four of each in every ten lines of prose.
+Emphasis of any kind is rare.
+And almost a quarter of all prose lines hold the end of one sentence and the start of the next, because Org fills paragraphs to a fixed width.
+
+== Problem
+.id 3NS15pF6jxPCCZ9apxPfGD
+
+=== Diffs show reflowing, not the change
+.id 4UYOX6bvQpm8KY51PF3rcL
+
+Say an agent changes "is defined below" to "is defined further below" in the paragraph above.
+The formatter reflows the paragraph, and the diff looks like this:
+
+.code diff name=problem-reflow-diff
+-Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
+-@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
+-linked by its name: the chunk @::greet is defined below.
++Links go by ID: @7Hq2pXw9LmA4cE6tR0zK1s, or with text:
++@7Hq2pXw9LmA4cE6tR0zK1s[the parser section]. A named thing is
++linked by its name: the chunk @::greet is defined further
++below.
+.end code
+
+In this case, only the last line really changed.
+But in a long paragraph, a word added in the first line moves every line after it.
+The reviewer then has to compare the old and new paragraphs word by word, to find the one change that matters.
+Tables have the same problem: one cell that grows wider pads every other cell in its column.
+
+=== Comfort for typing costs robustness
+.id 4Z6GsPW0WK3hiYOiZRTXI5
+
+The rules that make typing comfortable all need context to be read correctly:
+
+  - Whether a `*` or `_` opens emphasis depends on the characters around it.
+    The same characters occur in prose without meaning emphasis: a glob such as `*.org`, or a name such as `max_depth`.
+    A writer has to know the rules to tell which case applies.
+
+  - Every `@` at the start of a word starts a link.
+    So `@Override` in prose is a broken link until someone escapes it.
+
+  - The header of an environment ends where its brackets balance, and a value continues on lines that are indented deeper.
+    A header that a writer forgets to close swallows the body.
+    And a verbatim body whose first line starts with a space and a bracket needs an empty header in front of it.
+
+  - A caption is the body of a figure, but a header entry everywhere else.
+
+  - A closing line names what it closes only if the environment holds another one.
+
+None of these is hard to implement.
+But each is a rule that a coding agent can get wrong, and so can a person who drops into the raw syntax.
+Each turns a small mistake into a confusing one.
+An inline element that never closes, for example, runs to the end of its paragraph, so the error is reported far from the mistake.
+
+== Constraints
+.id 0fI6QBITQLMxpiiPBeZ0UG
+
+=== Keep diffs small
+.id 0ndHhgiAGbQt213mE8Af8N
+
+A change in meaning should change as few lines as possible, and no line whose meaning didn't change.
+
+=== Keep diffs readable
+.id 6ZyQcAJ0cXdha0Vb8eBvxQ
+
+A reviewer reads a hunk as text, without rendering it.
+So the markup must stay light enough that the prose can be read through it.
+
+=== Decide everything locally
+.id 2cnbRBnw3rIfORGYZgGx0v
+
+The parser should decide what a line means from that line, plus the stack of open environments and list items.
+An inline element should be read from its own line alone.
+
+=== Keep the fast scan
+.id 1sq6JxPvMNKtoaSjthe0Qu
+
+Directive lines still start with a dot in the first column.
+So one byte search still finds every verbatim environment before parsing, and sections stay independent (see <# 0ee6S51pLhXYwJZ6nhuUuZ Sections are independent #>).
+
+=== Keep the raw syntax writable
+.id 5YuIxif6GcsZxj1Ku5V8w9
+
+A person who drops into the raw syntax should be able to write any element without tools.
+It doesn't have to be comfortable, because comfort is the editor's job.
+But the rules must be few enough to remember.
+
+=== Non-goals
+.id 5qq5ry6CpUwtxGWLDLVT3H
+
+  - An editor.
+    Downstream consumers build their own.
+    This document only lists what the syntax asks of one, in <# 7Q0Zb0nmJJ9zEM5RQmzePk What the syntax asks of the editor #>.
+
+  - Compatibility with Org mode or `orgtbl-mode`.
+
+  - A table syntax for complex tables, with cells that span rows or columns.
+    That is still undesigned, as <# 68qw98ldBDM2u6yzUW7cMw Tables #> says.
+
+  - The syntax inside math and citations, which the first release leaves out anyway (see <# 0igB5TwVg3qGqQIUMwXluB What Cinch lacks #>).
+
+== Solution Design
+.id 2fuA4cmHB5O4DAlOO57ul0
+
+<# ::syntax-proposed #> shows the piece of the sample from <# ::background-current #> again, in the proposed syntax.
+
+.code txt name=syntax-proposed refs=off end=SAMPLE
+Links go by ID: <# 7Hq2pXw9LmA4cE6tR0zK1s #>, or with text: <# 7Hq2pXw9LmA4cE6tR0zK1s the parser section #>.
+A named thing is linked by its name: the chunk <# ::greet #> is defined below.
+
+.code rust name=main file=src/main.rs
+fn main() {
+    <<greet>>
+}
+.end code
+.end SAMPLE
+
+The rest of this section explains each change.
+
+=== One sentence per line
+.id 520dIRFRkQyXaZZJ2pNrx9
+
+Prose is never wrapped at a fixed width.
+Instead, each sentence starts on a new line, and a line holds one sentence.
+Let's call this the <#i sentence-per-line #> rule.
+It applies to paragraphs, list items, glossary definitions and captions alike.
+
+With this rule, the change from <# ::problem-reflow-diff #> becomes a one-line diff:
+
+.code diff name=solution-sentence-diff
+-A named thing is linked by its name: the chunk <# ::greet #> is defined below.
++A named thing is linked by its name: the chunk <# ::greet #> is defined further below.
+.end code
+
+Lines get long, but that costs little.
+Diff tools can highlight the changed words within a line, and the editor wraps long lines on screen.
+The editor also puts in the line breaks between sentences, so a writer never has to think about them.
+A very long sentence may still be broken after a clause, if that reads better in a diff.
+
+The parser doesn't know about sentences.
+It joins the lines of a paragraph with a space, exactly as it does now.
+So a line break in the wrong place can never change what a document means, only how its diffs look.
+This matters because the editor and the converter from Lilac both have to find where sentences end, and they will sometimes guess wrong (after "e.g.", for example).
+Those mistakes are harmless, and can be fixed whenever someone notices them.
+
+The formatter changes to match.
+It no longer reflows anything.
+It removes trailing spaces, and it puts exactly one blank line between cells, but it never joins or splits the lines of prose.
+
+Sentence-per-line is a convention for writers. ldoc doesn't check it, and the formatter doesn't enforce it.
+
+=== Inline elements share one form, and end on their line
+.id 7iQk0UXHHPThmmYIT2zmIi
+
+Every inline element starts with `<#` and ends with `#>`.
+There is one exception, inline code in backticks.
+<# ::tbl:inline-old-new #> maps the old forms onto the new ones.
+
+.caption
+Inline markup, before and after.
+.end caption
+.table name=tbl:inline-old-new
+| What | Before | After |
+|-
+| Code | <#code `x` #> | same |
+| Code holding a backtick | `[code x]` | `<#code x #>` |
+| Bold | `*x*` | `<#b x #>` |
+| Italic | `_x_` | `<#i x #>` |
+| Link | `@ID` | `<# ID #>` |
+| Link with text | `@ID[text]` | `<# ID text #>` |
+| Link to a name in this document | `@::greet` | `<# ::greet #>` |
+| Link to a name in another document | `@ID::greet` | `<# ID::greet #>` |
+| Link whose target has a space | `@{::root chunk}` | `<# {::root chunk} #>` |
+| Math | `[m x]` | `<#m x #>` |
+| Citation | `[cite k]` | `<#cite k #>` |
+| Footnote | `[fn n]` | `<#fn n #>` |
+| Parameter of a fragment | `[param p]` | `<#param p #>` |
+.end table
+
+Three rules cover all of them:
+
+  + A word directly after the `#` is the <#i tag #>, which says what the element is.
+    A space there means that the element is a link.
+    An unknown tag is an error.
+
+  + An element that opens with some number of `#` signs ends at the first run of exactly as many `#` signs that is followed by `>`.
+    It must end on the line where it starts.
+
+  + One space before the closing `#>` is required, and isn't part of the content.
+    This keeps `<#code C# #>` unambiguous.
+
+The second rule means that the content never has to escape a `#>`.
+The writer adds a sign to the outside instead, as in these two lines:
+
+.code txt name=solution-more-signs
+<##code a #> b ##>
+<##b see <# 7Hq2pXw9LmA4cE6tR0zK1s #> ##>
+.end code
+
+The second line shows that an element holding another one needs more signs than the one inside it.
+The parser doesn't count nested openers.
+It searches the line for one fixed string, and it doesn't treat backticks or backslashes specially while it does so.
+
+The point of this form is that very little is special in prose: only `<#`, the backtick and the backslash.
+`*`, `_`, `@` and square brackets become ordinary characters.
+So a glob, a name with underscores, an e-mail address or an array index needs no escaping, and there are no rules about which side of a word a character stands on.
+The pairs `<#` and `#>` appear nowhere in Lilac's 50 Org files, so the converter has almost nothing to escape.
+
+The cost is longer markup, and it lands where it hurts least.
+The editor hides the markup from people who write, so the cost is mostly in diffs.
+Emphasis is rare in Lilac's documents (see <# ::tbl:lilac-prose #>), so the longer form of bold and italic hardly matters.
+Links are common, and each one gets 5 characters longer.
+Code is the most common of all, so it keeps its backticks as the only shorthand.
+A code span ends at the next backtick on its line, and nothing inside it is special.
+
+Because <#b an inline element must end on the line where it starts #>, an element that a writer forgets to close is reported on its own line.
+The parser carries on with the next line as if nothing happened.
+Inline parsing needs no state from one line to the next, so lines can even be parsed in any order.
+Under the sentence-per-line rule this restriction costs little, because an element rarely needs to cross from one sentence to the next.
+If someone selects two sentences in the editor and makes them bold, the editor writes one element for each.
+
+In a link, the first space ends the target, and the rest is the text.
+So a name with a space in it, such as `root chunk`, needs braces to keep it together:
+
+.code txt name=solution-link-braces
+<# ::root chunk #>
+<# {::root chunk} #>
+<# {::root chunk} the root #>
+.end code
+
+The first line links to a chunk named `root`, with the text "chunk".
+The second links to the chunk named `root chunk`.
+The third links to the same chunk, with the text "the root".
+Such names are common: in Lilac's documents, 161 of the 1,776 `#+name:` lines have a space in the name.
+
+The targets themselves don't change, only the markup around them.
+The full list is in <# ldoc-design::tbl:link-targets Link targets #>.
+It also has aliases, URLs, files and commits.
+
+A link needs no text of its own.
+Without it, the page shows the target's title, and so does the editor.
+A writer adds text only when the sentence needs different words, so ldoc doesn't warn about text that differs from the title.
+A raw diff then shows only the ID, which says nothing about where the link goes.
+We accept that, because the alternative is a copy of the title in every link, which goes stale when a heading is renamed.
+
+A line label has no title, so a link to one shows a number instead, as in Lilac.
+The labels of a document are numbered from 1, in the order in which they appear.
+The numbers don't start again in each chunk.
+If the label is in another document, the name of its chunk comes before the number.
+
+=== Environments open with one line
+.id 1yPgU5bqBavQtBNeihF9qf
+
+The header in square brackets goes away.
+An environment's settings move onto its opening line, as `key=value` pairs and bare switches:
+
+.code txt name=solution-openers
+.code sh name=install file=bin/install mode=755 collapsed
+.tab label="Apple silicon"
+.code txt end=SAMPLE
+.end code
+
+The opening line has a small grammar of its own.
+It holds the environment's name, then an optional argument (the language of a chunk, the image of a figure), and then the settings.
+A value that holds a space goes in double quotes, with a backslash in front of any quote inside it.
+The body of the environment always starts on the next line.
+
+Captions move out of the environment that they describe.
+A caption becomes an environment of its own, which stands directly in front of the other one:
+
+.code txt name=solution-caption
+.caption
+Estimated cost of each step.
+A long caption takes one line per sentence.
+.end caption
+.table name=tbl:cost
+| Step | Wall time |
+|-
+| Read | 20 ms |
+| Parse | 21 ms |
+.end table
+.end code
+
+A caption's body is a single paragraph, and a caption must be followed by something that takes one.
+With this, captions work the same way everywhere.
+A figure no longer needs a body at all, so it becomes a single line, as `.use` already is:
+
+.code txt name=solution-figure
+.caption
+The passes, in the order they run.
+.end caption
+.figure image/pipeline.svg name=fig:pipeline
+.end code
+
+A caption of one sentence takes three lines this way.
+We don't add a shorter form for it, because then there would be two ways to write the same thing.
+
+All of this removes several rules at once.
+There is no bracket counting in headers, no continuation indent, and no empty header in front of a body that starts with a bracket.
+A mistake on the opening line is reported on that line and stays there.
+It also helps diffs: changing a chunk's file path changes the one line that holds it.
+
+=== Closing lines always name what they close
+.id 1WDiszlUpz9bhD0Z0OrRc6
+
+Every closing line names its environment: `.end code`, `.end table`, `.end caption`.
+An environment with an `end` setting is closed by that label instead, as now (`.end SAMPLE`).
+
+Currently only an environment that holds another one has a named closing line, and naming it anywhere else is an error.
+So a writer has to look inside an environment before closing it, and adding a nested environment later means changing the outer closing line as well.
+With one rule for all, a closing line can be checked against the stack of open environments wherever it stands, and a mismatch is reported where it happens.
+
+Note that a verbatim body still can't hold the line that closes it.
+But that line is now `.end code` rather than `.end`, so ldoc syntax shown inside a code chunk needs an `end` label less often: only when the sample itself holds a code chunk.
+
+=== Tables without padding
+.id 4HacNZQnNcuDk5ACzAV11k
+
+Table rows keep their vertical bars, but cells are no longer padded to line up in columns.
+One space goes on each side of a cell's content, and a separator row is just `|-`, as in <# ::solution-caption #>.
+The formatter enforces this spacing.
+
+So changing a cell changes one row, and nothing else.
+The price is that the source of a table is harder to read as a grid.
+The editor makes up for that, because it lines the columns up on screen.
+This is display only: the padding never reaches the file.
+Column groups, alignment and hidden rows keep their Org conventions, which live inside the rows.
+
+Lilac's documents have only 17 tables (see <# ::tbl:lilac-prose #>), so the noise from padding has been small so far.
+But generated reference tables, such as lists of options, can be much larger and change often.
+
+=== What stays the same
+.id 4K0oKb23lv10s8u5fXA3iK
+
+The rest of the syntax already gives small diffs and can be parsed locally, so it stays as it is:
+
+  - Cells are separated by blank lines, and the first line of a cell decides its kind (see <# 3YIbRqsJn6TLTKEvBxWTAH Cells and blank lines #>).
+
+  - Headings are runs of `=`, each with its `.id` line under it, and metadata lines follow the title's ID.
+
+  - Lists keep their markers, their indentation and their strict rules (see <# 5xDZfpUqb7Glo6PNPJZ5A3 Lists #>).
+    Under the sentence-per-line rule, each sentence of an item starts on a new line in the column of the item's text.
+
+  - Glossary items keep the `::` separator.
+
+  - Chunk references (`<<name>>`), line labels, `.use` lines, comments (`;`) and the escape for a line that starts with a dot (`\.`) don't change.
+
+=== What the syntax asks of the editor
+.id 7Q0Zb0nmJJ9zEM5RQmzePk
+
+The syntax gives up comfort for typing, so the editor has to provide it. ldoc doesn't come with an editor, so this list is for whoever builds one.
+These are the things that the syntax relies on:
+
+  - It hides the markup of an element until the cursor is on it.
+    Bold text looks bold, and a link without text shows its target's title.
+
+  - It has commands that insert elements, so that nobody has to count `#` signs or look up an ID.
+
+  - It wraps long lines on screen, and breaks lines between sentences in the file.
+
+  - It lines up the columns of tables on screen, without writing the padding to the file.
+
+  - It writes the `.id` lines and the closing lines itself.
+
+All of it can be switched off to show the raw syntax.
+
+=== What this changes elsewhere
+.id 2aHWhFskoEgj2KSsyiO6Oz
+
+  - The parser gets simpler.
+    One routine reads every inline element except code in backticks, and it never looks past the line.
+    Opening lines have a grammar of their own, but it is a small one, and it never reaches past its line.
+
+  - The formatter no longer reflows prose or lines up tables.
+    It still adds missing IDs and normalizes blank lines and spacing.
+
+  - The converter from Lilac has new work to do.
+    It splits paragraphs into sentences, rewrites emphasis and links into the new form, moves captions into `.caption` environments, and names every closing line.
+
+  - The Emacs mode is dropped.
+    The design notes plan one in <# 4THvoU70YgnfaOnzRrFETm Emacs major mode #>, but editors are now left to downstream consumers.
+
+  - The grammar specification from Phase 0 is what the editor, the converter and coding agents all follow.
+    Agents also depend on its numbered examples, and on error messages that say how to fix the input.
+
+== Alternatives considered
+.id 2jq65fqpEXFZYuwC4tMZLs
+
+=== Keep the syntax as designed
+.id 3Xwz7oUuVE5mHCDZeBHg7c
+
+The current syntax is already worked out in detail, it reads well, and it is close to Lilac's.
+A formatter that reflows paragraphs gives tidy source, and light markup such as `*bold*` is pleasant to type.
+
+However, an editor can give the same comfort without any help from the syntax, and the reflowing costs every reviewer on every diff, as <# ::problem-reflow-diff #> shows.
+So we don't keep it as it is.
+
+=== Keep `*` and `_` for emphasis
+.id 2HgxCGY8ntyWxj6NvV7oVE
+
+Markdown made `*bold*` and `_italic_` familiar to everyone, and coding agents produce them naturally.
+They are also shorter than `<#b x #>`.
+
+However, they bring back exactly the rules about flanking that the uniform form removes, and they make `*` and `_` special again in all prose.
+Globs and names with underscores are far more common in technical prose than emphasis is.
+For these reasons, emphasis takes the same form as everything else.
+
+=== Use square brackets for every inline element
+.id 1I6SFlBg0JcP1LMSVXlRkB
+
+The design already writes math and citations as `[m x]` and `[cite k]`.
+Bold could be `[b x]` and a link `[@ID]` in the same way.
+This is just as uniform as `<#b x #>`, and it's shorter.
+
+However, square brackets are common in technical prose.
+Lilac's has about 140 of them, and each would need escaping.
+Math and code can also hold brackets that don't balance, such as the interval `[0,1)`, so the parser would have to count brackets and skip escapes to find the end of an element.
+For these reasons, this has been rejected.
+
+=== Use Markdown
+.id 5vgVEKQYXFUCjPbXY1dqVn
+
+Markdown is what most people and programs already know, and there are mature parsers and editors for it.
+
+However, CommonMark's rules for emphasis and links depend on context in all the ways that <# 3NS15pF6jxPCCZ9apxPfGD Problem #> describes.
+And ldoc would still need extensions for IDs, chunks, environments and fragments.
+We would end up with a Markdown dialect that no other tool reads correctly, so this has been rejected.
+
+=== Use a data format such as JSON
+.id 5tzWI8PkRfPkRtFTRmFmXd
+
+If the editor hides the syntax anyway, the file could hold a data format, such as JSON or S-expressions.
+Word does much the same with XML.
+Parsing would be trivial.
+
+However, prose then lives in quoted strings, with every quote and newline escaped.
+A paragraph becomes one long string on one line, and a diff of it is hard to read.
+It would also be painful to write without the editor.
+Both go against our <# 0fI6QBITQLMxpiiPBeZ0UG Constraints #>, so this has been rejected.
+
+=== Put each header entry on a directive line
+.id 52VA2kjng5v0UHlQIElrHY
+
+Instead of putting the settings on the opening line, each could stand on a line of its own under it, such as `.name main` and `.file src/main.rs`.
+Each entry would then be its own line in a diff.
+
+However, the body of a verbatim environment can start with a dot.
+A Makefile chunk that starts with `.PHONY:` would be read as a header entry.
+To avoid that, the body would need a line of its own to mark where it starts, which costs more than it saves.
+So this has been rejected.
+
+=== Wrap at a fixed width, and keep diffs small some other way
+.id 0KcrrKB7us57QrMJyex5xT
+
+A formatter could wrap paragraphs at a fixed width but try to keep line breaks where they were, so that an edit moves as few of them as possible.
+Lines would stay short and easy to read in a terminal.
+
+However, an insertion that makes one line too long must push a word onto the next line, and so on until the paragraph ends.
+Any such scheme leaves some diffs as large as before, and it makes the formatter depend on the previous version of the file.
+So this has been rejected.
+
+== Future work
+.id 6IOJZQVOKQz1hX7yYormzp
+
+=== A table syntax for complex tables
+.id 0xboATwNPAN9as5oBFfuhz
+
+Removing the padding makes it easier to move away from Org's table syntax later.
+A syntax that can express any table on Wikipedia, with cells that span rows and columns, is still to be designed.
+
+=== A guide for coding agents
+.id 2GmhTmvsS9ha5BMR6qA3hw
+
+Once the specification exists, a short guide could be generated from it, for agents to read before they edit ldoc documents.
+It would hold the examples and the rules that agents most often get wrong.

@@ -1,47 +1,40 @@
-:PROPERTIES:
-:ID:       2a0dc85c-aec8-402c-a457-fdd8ea499ddf
-:END:
-#+title: The ldoc program
+= The ldoc program
+.id 1HLyXOH104cNPxSSu45DIt
+.alias index 79kUPZ5zSB8nf5HnvlgGUp
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+.alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+.alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+.alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+.alias ldoc-project 476PknRprEmB8HnaWAyHmW
+.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
 
-This document holds the parts of ldoc's source that belong to no single
-feature: the package, the build, the test setup, and the command line. ldoc is
-written in Cinch. [[id:4b1d560d-486e-40b7-b341-576a1c8adf91][ldoc in Cinch]] says why, and holds the plan that the code follows.
+This document holds the parts of ldoc's source that belong to no single feature: the package, the build, the test setup, and the command line. ldoc is written in Cinch.
+<# ldoc-design-cinch ldoc in Cinch #> says why, and holds the plan that the code follows.
 
-* Layout
-:PROPERTIES:
-:ID:       46e3c993-cfbb-473e-9cf6-b3f0c7a841ec
-:END:
+== Layout
+.id 29lYqQo39GKDx2BlK7Ah9o
 
-The sources are tangled from the Org documents in this repository, and the
-tangled files are committed, so that a checkout builds without Lilac. They go
-to the places that a Cinch package expects:
+The sources are tangled from the documents in this repository, and the tangled files are committed, so that a checkout builds without an ldoc that is already there.
+They go to the places that a Cinch package expects:
 
-  - ~src/main.cinch~ is the program. It only reads the command line, calls the
-    modules, and prints.
+  - `src/main.cinch` is the program.
+    It only reads the command line, calls the modules, and prints.
 
-  - ~src/ldoc/~ holds the modules, one file for each. Almost all of them are pure
-    functions, so that a test can call them without any files.
+  - `src/ldoc/` holds the modules, one file for each.
+    Almost all of them are pure functions, so that a test can call them without any files.
 
-  - ~tests/~ holds the test programs, and the Babashka scripts that test ldoc
-    from the outside.
+  - `tests/` holds the test programs, and the Babashka scripts that test ldoc from the outside.
 
-  - ~build/~ holds what the build makes. Git ignores it.
+  - `build/` holds what the build makes.
+    Git ignores it.
 
-Lilac doesn't know Cinch, so it can't highlight it. The blocks with Cinch code
-say that they hold Haskell, whose syntax is close enough for the colors to be
-useful.
+== Package
+.id 6j7POag9IL4B9piCLNnjnS
 
-* Package
-:PROPERTIES:
-:ID:       dd0d5c0f-725f-4138-863c-6ee9f06ef5f6
-:END:
+Cinch finds a module of the package through this file.
+Every new module needs a line here, or an import of it fails.
 
-Cinch finds a module of the package through this file. Every new module needs a
-line here, or an import of it fails.
-
-#+name: package.toml
-#+header: :tangle package.toml
-#+begin_src toml
+.code toml name=package.toml file=package.toml
 schema = 2
 name = "ldoc/ldoc"
 version = "0.1.0"
@@ -77,18 +70,14 @@ modules = [
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
 ]
-#+end_src
+.end code
 
-* Command line
-:PROPERTIES:
-:ID:       a2826d89-481b-4500-8719-19e7708b6b25
-:END:
+== Command line
+.id 4weMU8GYdlOMSIMt8eCqIP
 
 The program looks at its first argument, and calls the function for that command.
 
-#+name: module:main
-#+header: :tangle src/main.cinch
-#+begin_src haskell
+.code haskell name=module:main file=src/main.cinch
 import data/bytes
 import data/bytes/build (bytes-concat)
 import data/hash-map
@@ -196,10 +185,9 @@ import text/string-builder (fd-write-all-span)
 <<f:write-file>>
 <<f:unwritable>>
 <<f:outlines>>
-#+end_src
+.end code
 
-#+name: f:main
-#+begin_src haskell
+.code haskell name=f:main
 #[diverges]
 main: [IO r] Int
 main = case process-args of
@@ -216,50 +204,42 @@ main = case process-args of
     _ -> do
       _ <- warn usage
       2
-#+end_src
+.end code
 
-What ~main~ returns is the exit status of the program. We use 2 for a command
-line that we can't make sense of, as many Unix tools do. That leaves 1 for "I
-did what you asked, and found problems", so that a script can tell the two
-apart.
+What `main` returns is the exit status of the program.
+We use 2 for a command line that we can't make sense of, as many Unix tools do.
+That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
 
-#+name: f:usage
-#+begin_src haskell
+.code haskell name=f:usage
 usage: String
 usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
-#+end_src
+.end code
 
-#+name: f:say
-#+begin_src haskell
+.code haskell name=f:say
 say: String -> [IO] Unit
 say s = ioWrite (string-to-bytes s)
-#+end_src
+.end code
 
-This is for what the user asked for, such as the errors that ~ldoc check~ finds. A message
-about why ldoc couldn't do its work goes to the standard error stream instead:
+This is for what the user asked for, such as the errors that `ldoc check` finds.
+A message about why ldoc couldn't do its work goes to the standard error stream instead:
 
-#+name: f:warn
-#+begin_src haskell
+.code haskell name=f:warn
 #[diverges]
 warn: String -> [IO] Unit
 warn s =
   let bs = string-to-bytes s
   in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
-#+end_src
+.end code
 
-The 2 is the number that Unix gives to that stream. If writing to it fails, there is
-nobody left to tell, so we ignore the result.
+The 2 is the number that Unix gives to that stream.
+If writing to it fails, there is nobody left to tell, so we ignore the result.
 
-This way a script can read the output of ~ldoc check --json~ without tripping over a message
-about a file that is missing.
+This way a script can read the output of `ldoc check --json` without tripping over a message about a file that is missing.
 
-** Options and files
-:PROPERTIES:
-:ID:       73ab977f-1116-4604-9555-295bf4e81810
-:END:
+=== Options and files
+.id 3WGXBZBWz9RrhTWXS0uyLA
 
-#+name: f:with-flag
-#+begin_src haskell
+.code haskell name=f:with-flag
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-flag flag args run =
@@ -271,15 +251,15 @@ with-flag flag args run =
       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> run given files
-#+end_src
+.end code
 
-Each command has a single option, which is either there or not. So this is all the option
-parsing that we need. An option that we don't know is an error, because a typo in ~--check~
-would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It stands for
-the standard input, as in many Unix tools.
+Each command has a single option, which is either there or not.
+So this is all the option parsing that we need.
+An option that we don't know is an error, because a typo in `--check` would otherwise make `ldoc fmt` change files.
+A single `-` isn't an option.
+It stands for the standard input, as in many Unix tools.
 
-#+name: f:with-options
-#+begin_src haskell
+.code haskell name=f:with-options
 #[diverges]
 with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-options flag args run = with-flag flag args (\given files -> case files of
@@ -289,44 +269,39 @@ with-options flag args run = with-flag flag args (\given files -> case files of
       2
     Ok found -> run given found
   _ -> run given files)
-#+end_src
+.end code
 
-#+name: f:project-files
-#+begin_src haskell
+.code haskell name=f:project-files
 #[diverges]
 project-files: [IO] Result String (List String)
 project-files = case find-project "." of
   Err e -> Err e
   Ok None -> Err no-project
   Ok (Some project) -> find-documents project
-#+end_src
+.end code
 
-#+name: f:no-project
-#+begin_src haskell
+.code haskell name=f:no-project
 no-project: String
 no-project = "there is no ldoc.toml in this directory or in one above it"
-#+end_src
+.end code
 
-Without any file names, ~ldoc fmt~ works on the whole
-[[id:87312099-4e36-46b4-a875-32a1810c3744][project]]. With them, it doesn't need a project
-at all. This is different for ~ldoc check~ (see
-[[id:c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26][Reading the project]]).
+Without any file names, `ldoc fmt` works on the whole <# ldoc-project project #>.
+With them, it doesn't need a project at all.
+This is different for `ldoc check` (see <# 61DCt88bM3Fl0XFs6AVfZW Reading the project #>).
 
-#+name: f:each
-#+begin_src haskell
+.code haskell name=f:each
 each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
 each f files failed = case files of
   Nil -> failed
   Cons path rest -> do
     ok <- f path
     each f rest (if ok then failed else failed + 1)
-#+end_src
+.end code
 
-~each~ runs a command on one file after the other. It counts the files that had a problem,
-and doesn't stop at the first one.
+`each` runs a command on one file after the other.
+It counts the files that had a problem, and doesn't stop at the first one.
 
-#+name: f:show-problems
-#+begin_src haskell
+.code haskell name=f:show-problems
 #[diverges]
 show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
 show-problems print json path bs ps = case ps of
@@ -334,32 +309,30 @@ show-problems print json path bs ps = case ps of
   _ -> do
     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
     not (any is-error ps)
-#+end_src
+.end code
 
-The result says whether the file is good. A file with nothing but warnings is.
+The result says whether the file is good.
+A file with nothing but warnings is.
 
-The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
-[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes
-[[f:warn]].
+The caller chooses where the errors go.
+For `ldoc check` they are the result, so it passes <# ::f:say #>.
+For `ldoc fmt` they are the reason why it left a file alone, so it passes <# ::f:warn #>.
 
-#+name: f:unreadable
-#+begin_src haskell
+.code haskell name=f:unreadable
 unreadable: String -> [IO] Bool
 unreadable path = do
   _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
   False
-#+end_src
+.end code
 
-** Reading the project
-:PROPERTIES:
-:ID:       c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26
-:END:
+=== Reading the project
+.id 61DCt88bM3Fl0XFs6AVfZW
 
-A link can lead to any document of the project. So even if you ask ldoc to check a single
-file, it has to read all of them. It only reports the problems of that one file, though.
+A link can lead to any document of the project.
+So even if you ask ldoc to check a single file, it has to read all of them.
+It only reports the problems of that one file, though.
 
-#+name: f:with-index
-#+begin_src haskell
+.code haskell name=f:with-index
 #[diverges]
 with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
 with-index files run = case find-workspace files of
@@ -371,24 +344,20 @@ with-index files run = case find-workspace files of
     let index = make-index (is-some w.root && is-empty r.unread) r.documents
     ok <- run w.root index r.chosen
     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
-#+end_src
+.end code
 
-A command such as ~ldoc check~ passes in the function that does its work. This function gets
-[[id:7a04252e-4870-4428-b12d-86b424643326][the index]] of all the documents, and the list of
-those that were asked for.
+A command such as `ldoc check` passes in the function that does its work.
+This function gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
 
-#+name: data:Workspace
-#+begin_src haskell
+.code haskell name=data:Workspace
 data Workspace = { root: Option String, choices: List Choice }
-#+end_src
+.end code
 
-#+name: data:Choice
-#+begin_src haskell
+.code haskell name=data:Choice
 data Choice = { source: Source, chosen: Bool }
-#+end_src
+.end code
 
-#+name: f:find-workspace
-#+begin_src haskell
+.code haskell name=f:find-workspace
 #[diverges]
 find-workspace: List String -> [IO] Result String Workspace
 find-workspace files = case find-project "." of
@@ -407,24 +376,22 @@ find-workspace files = case find-project "." of
       let others = filter (\s -> not (elem s.home homes)) given
       let extra = map (\s -> Choice { source = s, chosen = True }) others
       Ok (Workspace { root = Some project.root, choices = append-list known extra })
-#+end_src
+.end code
 
-If there is no project, we take the files that were given, and leave out everything that
-needs the others. If there is a project, but a given file isn't among its documents, we add
-it. This way you can check a draft before you put it in its place.
+If there is no project, we take the files that were given, and leave out everything that needs the others.
+If there is a project, but a given file isn't among its documents, we add it.
+This way you can check a draft before you put it in its place.
 
-#+name: f:with-homes
-#+begin_src haskell
+.code haskell name=f:with-homes
 with-homes: String -> List String -> List Source -> [IO] List Source
 with-homes root files acc = case files of
   Nil -> reverse acc
   Cons f rest -> do
     home <- real-home root f
     with-homes root rest (Cons (Source { path = f, home = home }) acc)
-#+end_src
+.end code
 
-#+name: f:real-home
-#+begin_src haskell
+.code haskell name=f:real-home
 real-home: String -> String -> [IO] String
 real-home root path =
   case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
@@ -434,37 +401,33 @@ real-home root path =
       in if string-has-prefix inside real
         then string-slice real (string-length inside) (string-length real) else path
     _ -> path
-#+end_src
+.end code
 
-#+name: f:home-in
-#+begin_src haskell
+.code haskell name=f:home-in
 home-in: String -> String -> String
 home-in root path =
   if root == "." then path
   else string-slice path (string-length root + 1) (string-length path)
-#+end_src
+.end code
 
-#+name: f:choose
-#+begin_src haskell
+.code haskell name=f:choose
 choose: List String -> List Source -> (String, String) -> Choice
 choose files given document = case document of
   (path, home) -> case find (\s -> s.home == home) given of
     Some s -> Choice { source = s, chosen = True }
     None -> Choice { source = Source { path = path, home = home }, chosen = is-empty files }
-#+end_src
+.end code
 
-There are many ways to write the path of a file, such as ~a.ldoc~ and ~../doc/a.ldoc~. We
-ask the operating system for the real path of each given file, and take the part inside of
-the project. This is how we recognize it among the documents that we found. In the messages,
-we use the path that was given.
+There are many ways to write the path of a file, such as `a.ldoc` and `../doc/a.ldoc`.
+We ask the operating system for the real path of each given file, and take the part inside of the project.
+This is how we recognize it among the documents that we found.
+In the messages, we use the path that was given.
 
-#+name: data:Reading
-#+begin_src haskell
+.code haskell name=data:Reading
 data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
-#+end_src
+.end code
 
-#+name: f:read-choices
-#+begin_src haskell
+.code haskell name=f:read-choices
 #[diverges]
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
@@ -477,18 +440,15 @@ read-choices choices r = case choices of
     Err _ -> do
       _ <- unreadable c.source.path
       read-choices rest (Reading { ..r, unread = Cons c r.unread })
-#+end_src
+.end code
 
-If one of the project's files can't be read, we say so and go on. But then we can't claim
-that an ID doesn't exist, so the index is no longer ~whole~.
+If one of the project's files can't be read, we say so and go on.
+But then we can't claim that an ID doesn't exist, so the index is no longer `whole`.
 
-** ~ldoc check~
-:PROPERTIES:
-:ID:       abf0f3fb-713c-4c00-ac5f-c684161bd478
-:END:
+=== `ldoc check`
+.id 5ERnpgcJUKaZWApdC2t9LM
 
-#+name: f:check
-#+begin_src haskell
+.code haskell name=f:check
 #[diverges]
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
@@ -496,10 +456,9 @@ check json files = with-index files (\root index chosen -> do
   let plans = make-plans index graph
   failed <- check-each (show-problems say json) root index graph plans chosen 0
   failed == 0)
-#+end_src
+.end code
 
-#+name: f:check-each
-#+begin_src haskell
+.code haskell name=f:check-each
 #[diverges]
 check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
     List Document -> Nat -> [IO] Nat
@@ -510,10 +469,9 @@ check-each show root index graph plans ds failed = case ds of
     let found = append-list files (problems-in index graph plans d)
     ok <- show d.path d.original found
     check-each show root index graph plans rest (if ok then failed else failed + 1)
-#+end_src
+.end code
 
-#+name: f:problems-in
-#+begin_src haskell
+.code haskell name=f:problems-in
 #[diverges]
 problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
 problems-in index graph plans d =
@@ -521,18 +479,14 @@ problems-in index graph plans d =
   else concat
     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
     , size-problems plans d, link-problems index d, reference-problems index d ]
-#+end_src
+.end code
 
-If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
-report nothing else about it.
+If a file breaks one of the <# 1wrMwttabd5nWjgH3mIy9K input rules #>, we report nothing else about it.
 
-*** Files
-:PROPERTIES:
-:ID:       9b626b42-5bcb-42ec-88df-e7e5cc795fe0
-:END:
+==== Files
+.id 4jCms9vvLZ70jKVnXzyhuK
 
-#+name: f:missing-files
-#+begin_src haskell
+.code haskell name=f:missing-files
 missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
 missing-files root index uses = case (root, uses) of
   (Some top, Cons u rest) -> do
@@ -541,10 +495,9 @@ missing-files root index uses = case (root, uses) of
       Some p -> Cons p more
       None -> more
   _ -> Nil
-#+end_src
+.end code
 
-#+name: f:missing-file
-#+begin_src haskell
+.code haskell name=f:missing-file
 missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
 missing-file root index u =
   let bad = \code message -> Some (problem code u.at.start u.at.end message)
@@ -561,34 +514,31 @@ missing-file root index u =
           else None
       _ | is-tangled index path -> None
       _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
-#+end_src
+.end code
 
-These are the images and ~file:~ links of a document. We ask the system for the real path of
-each. This way, a symbolic link can't lead out of the project unnoticed. Without a project
-file we don't know where the project ends, so we don't check them.
+These are the images and `file:` links of a document.
+We ask the system for the real path of each.
+This way, a symbolic link can't lead out of the project unnoticed.
+Without a project file we don't know where the project ends, so we don't check them.
 
-A link can also lead to a file that is going to be tangled. In a fresh copy of a project, that
-file doesn't exist yet, but the link is still fine.
+A link can also lead to a file that is going to be tangled.
+In a fresh copy of a project, that file doesn't exist yet, but the link is still fine.
 
-#+name: f:is-directory
-#+begin_src haskell
+.code haskell name=f:is-directory
 is-directory: String -> [IO] Bool
 is-directory path = case fs-stat (path-from-string path) of
   Ok stat -> case file-stat-kind stat of
     StatDir -> True
     _ -> False
   Err _ -> False
-#+end_src
+.end code
 
 A link may lead to a directory, but an image can't be one.
 
-** ~ldoc tangle~
-:PROPERTIES:
-:ID:       4c5ff0a4-2ef0-4bb8-a8a7-1f0fbf3f2c0e
-:END:
+=== `ldoc tangle`
+.id 2K7GDQ6DwMPkDyCLWIAEus
 
-#+name: f:tangle
-#+begin_src haskell
+.code haskell name=f:tangle
 #[diverges]
 tangle: Bool -> List String -> [IO] Int
 tangle force files = case files of
@@ -596,10 +546,9 @@ tangle force files = case files of
   _ -> do
     _ <- warn "ldoc: tangling always works on the whole project\n"
     2
-#+end_src
+.end code
 
-#+name: f:tangle-project
-#+begin_src haskell
+.code haskell name=f:tangle-project
 #[diverges]
 tangle-project: Bool -> String -> Index -> [IO] Bool
 tangle-project force root index = do
@@ -612,10 +561,9 @@ tangle-project force root index = do
       mapped <- if is-empty stored.refused then save-map root files all else True
       report-stored root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
-#+end_src
+.end code
 
-#+name: f:expand-project
-#+begin_src haskell
+.code haskell name=f:expand-project
 #[diverges]
 expand-project: Index -> [IO] Option (List Tangled)
 expand-project index = do
@@ -623,43 +571,40 @@ expand-project index = do
   let plans = make-plans index graph
   failed <- check-each show-errors None index graph plans index.documents 0
   if index.whole && failed == 0 then Some (expand-all plans index) else None
-#+end_src
+.end code
 
-#+name: f:show-errors
-#+begin_src haskell
+.code haskell name=f:show-errors
 #[diverges]
 show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
 show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
-#+end_src
+.end code
 
-#+name: f:to-wanted
-#+begin_src haskell
+.code haskell name=f:to-wanted
 to-wanted: Tangled -> Wanted
 to-wanted t = wanted t.path t.mode (file-bytes t.rows)
-#+end_src
+.end code
 
-If there is an error anywhere in the project, we write nothing at all. Otherwise a compiler
-could run on a mixture of old and new files. The warnings are left to ~ldoc check~, because it would
-be tiresome to see the same ones before every build.
+If there is an error anywhere in the project, we write nothing at all.
+Otherwise a compiler could run on a mixture of old and new files.
+The warnings are left to `ldoc check`, because it would be tiresome to see the same ones before every build.
 
-The files that the links lead to don't matter here, so we don't look for them. This is why
-[[f:check-each]] gets no project directory. Such a file could even be made by a later step of the build.
+The files that the links lead to don't matter here, so we don't look for them.
+This is why <# ::f:check-each #> gets no project directory.
+Such a file could even be made by a later step of the build.
 
-There is no way to tangle a single document. The files of the others would look as if no chunk
-produced them any more, and ldoc would delete them.
+There is no way to tangle a single document.
+The files of the others would look as if no chunk produced them any more, and ldoc would delete them.
 
-#+name: f:save-map
-#+begin_src haskell
+.code haskell name=f:save-map
 #[diverges]
 save-map: String -> List Tangled -> List Wanted -> [IO] Bool
 save-map root files all =
   save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
-#+end_src
+.end code
 
-The [[id:5a003889-460f-45c7-8937-d700401f6bdf][source map]] goes next to the manifest.
+The <# ldoc-map source map #> goes next to the manifest.
 
-#+name: f:report-stored
-#+begin_src haskell
+.code haskell name=f:report-stored
 report-stored: String -> Stored -> [IO] Bool
 report-stored root s = do
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
@@ -671,15 +616,12 @@ report-stored root s = do
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
     , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
   is-empty s.failed && is-empty s.refused
-#+end_src
+.end code
 
-** ~ldoc where~
-:PROPERTIES:
-:ID:       60f57fa9-1147-4c0c-b830-59f902a06a0a
-:END:
+=== `ldoc where`
+.id 2wxSJA6nTlp58CdIhtdld4
 
-#+name: f:where-is
-#+begin_src haskell
+.code haskell name=f:where-is
 #[diverges]
 where-is: List String -> [IO] Int
 where-is args = case map read-position args of
@@ -687,10 +629,9 @@ where-is args = case map read-position args of
   _ -> do
     _ <- warn usage
     2
-#+end_src
+.end code
 
-#+name: f:where-in
-#+begin_src haskell
+.code haskell name=f:where-in
 #[diverges]
 where-in: String -> Index -> Position -> [IO] Bool
 where-in root index p = do
@@ -706,13 +647,12 @@ where-in root index p = do
         _ <- warn (string-concat-all ["ldoc: no chunk is tangled to ", p.path, "\n"])
         False
       Some t -> from-tangled root p here t
-#+end_src
+.end code
 
-Like ~ldoc tangle~, this needs a project without errors. If a reference is broken, nobody can
-say what the tangled file looks like.
+Like `ldoc tangle`, this needs a project without errors.
+If a reference is broken, nobody can say what the tangled file looks like.
 
-#+name: f:from-document
-#+begin_src haskell
+.code haskell name=f:from-document
 from-document: String -> Position -> List Position -> [IO] Bool
 from-document root p found = case found of
   Nil -> do
@@ -722,10 +662,9 @@ from-document root p found = case found of
     _ <- say (string-concat-all (map (\q ->
       string-concat (show-position (Position { ..q, path = join root q.path })) "\n") found))
     True
-#+end_src
+.end code
 
-#+name: f:from-tangled
-#+begin_src haskell
+.code haskell name=f:from-tangled
 #[diverges]
 from-tangled: String -> Position -> Position -> Tangled -> [IO] Bool
 from-tangled root p here t = do
@@ -745,15 +684,12 @@ from-tangled root p here t = do
               , string-from-i64 line, " of \"", chunk, "\"\n" ]
       _ <- say (string-concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
       True
-#+end_src
+.end code
 
-** ~ldoc lint~
-:PROPERTIES:
-:ID:       456d8a6c-a721-435d-9702-dd1ce814bb48
-:END:
+=== `ldoc lint`
+.id 270WuRAzRQ8njs4acBUNOS
 
-#+name: f:lint
-#+begin_src haskell
+.code haskell name=f:lint
 #[diverges]
 lint: [IO] Int
 lint = with-index Nil (\root index _ -> do
@@ -763,64 +699,60 @@ lint = with-index Nil (\root index _ -> do
   let unknown = filter (\f -> not (is-known base index f)) listed
   _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
   index.whole && is-empty unknown)
-#+end_src
+.end code
 
-In a literate project, a file that no chunk is tangled to is often a mistake. Somebody may have written it by hand, or
-the chunk is gone and Git still has the file. ~git ls-files | ldoc lint~ finds such files.
+In a literate project, a file that no chunk is tangled to is often a mistake.
+Somebody may have written it by hand, or the chunk is gone and Git still has the file.
+`git ls-files | ldoc lint` finds such files.
 
-Some files are fine without a chunk, such as images. Git can leave them out of its list:
+Some files are fine without a chunk, such as images.
+Git can leave them out of its list:
 
-#+begin_src sh
+.code sh
 git ls-files -- ':!*.png' ':!LICENSE' | ldoc lint
-#+end_src
+.end code
 
-#+name: f:lint-list
-#+begin_src haskell
+.code haskell name=f:lint-list
 #[diverges]
 lint-list: String -> List String
 lint-list text =
   let separator = if string-has-substring "\u{0}" text then "\u{0}" else "\n" in
   filter (\f -> not (f == "")) (string-split-on separator text)
-#+end_src
+.end code
 
-Git puts quotes around a path with special characters. ~git ls-files -z~ doesn't, and puts a zero
-byte after each path, so we also understand that.
+Git puts quotes around a path with special characters.
+`git ls-files -z` doesn't, and puts a zero byte after each path, so we also understand that.
 
-#+name: f:is-known
-#+begin_src haskell
+.code haskell name=f:is-known
 is-known: Base -> Index -> String -> Bool
 is-known base index path = case home-of base path of
   None -> False
   Some home -> home == "ldoc.toml" || is-some (hash-map-lookup-str home index.homes)
     || is-output index home
-#+end_src
+.end code
 
-** ~ldoc map~
-:PROPERTIES:
-:ID:       09516add-d4d8-4a21-9ca9-ee7d2d1645ae
-:END:
+=== `ldoc map`
+.id 0Ha8bclmQMFrOyGPVJ3T7G
 
-#+name: f:map-input
-#+begin_src haskell
+.code haskell name=f:map-input
 #[diverges]
 map-input: [IO] Int
 map-input = do
   atlas <- open-atlas
   map-chunks atlas (bytes-new 0)
-#+end_src
+.end code
 
-This [[id:73a30aac-5243-4b39-890d-680475851642][translates the output of a compiler]]. Whatever goes wrong, we still copy the text.
+This <# 3WCcvVn4xG7GcKVWJAmep8 translates the output of a compiler #>.
+Whatever goes wrong, we still copy the text.
 Nobody wants to lose the messages of a long build, only because there is no map.
 
-#+name: data:Atlas
-#+begin_src haskell
+.code haskell name=data:Atlas
 data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: HashMap String Bool }
-#+end_src
+.end code
 
-~known~ remembers for each file if we can trust its part of the map.
+`known` remembers for each file if we can trust its part of the map.
 
-#+name: f:open-atlas
-#+begin_src haskell
+.code haskell name=f:open-atlas
 #[diverges]
 open-atlas: [IO] Atlas
 open-atlas = do
@@ -842,10 +774,9 @@ open-atlas = do
           empty
         Ok bs -> Atlas { ..empty, root = project.root, base = base
             , files = read-map (from-option "" (string-from-bytes bs)) }
-#+end_src
+.end code
 
-#+name: f:map-chunks
-#+begin_src haskell
+.code haskell name=f:map-chunks
 #[diverges]
 map-chunks: Atlas -> Bytes -> [IO] Int
 map-chunks atlas pending = case ioRead 65536 of
@@ -857,30 +788,27 @@ map-chunks atlas pending = case ioRead 65536 of
     let end = after-last-line bs (bytes-len-i64 bs)
     next <- map-lines atlas (slice bs (span-of 0 end))
     map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
-#+end_src
+.end code
 
-#+name: f:after-last-line
-#+begin_src haskell
+.code haskell name=f:after-last-line
 after-last-line: Bytes -> I64 -> I64
 after-last-line bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
   else after-last-line bs (wrapping-sub-i64 pos 1)
-#+end_src
+.end code
 
 We print each line as soon as it's complete, so you can watch a long build.
 
-#+name: f:map-lines
-#+begin_src haskell
+.code haskell name=f:map-lines
 #[diverges]
 map-lines: Atlas -> Bytes -> [IO] Atlas
 map-lines atlas bs = do
   (next, out) <- map-each atlas bs 0 Nil
   _ <- ioWrite (bytes-concat (reverse out))
   next
-#+end_src
+.end code
 
-#+name: f:map-each
-#+begin_src haskell
+.code haskell name=f:map-each
 #[diverges]
 map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
 map-each atlas bs pos out =
@@ -893,10 +821,9 @@ map-each atlas bs pos out =
     (next, found) <- look-up-each atlas (mentions line) Nil
     let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
     map-each next bs after done
-#+end_src
+.end code
 
-#+name: f:look-up-each
-#+begin_src haskell
+.code haskell name=f:look-up-each
 #[diverges]
 look-up-each: Atlas -> List Mention -> List (Mention, Option Origin) ->
     [IO] (Atlas, List (Mention, Option Origin))
@@ -905,10 +832,9 @@ look-up-each atlas ms acc = case ms of
   Cons m rest -> do
     (next, origin) <- look-up atlas m
     look-up-each next rest (Cons (m, origin) acc)
-#+end_src
+.end code
 
-#+name: f:look-up
-#+begin_src haskell
+.code haskell name=f:look-up
 #[diverges]
 look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
 look-up atlas m = case home-of atlas.base m.path of
@@ -922,10 +848,9 @@ look-up atlas m = case home-of atlas.base m.path of
       let next = Atlas { ..atlas, known = hash-map-insert-str home good atlas.known }
       let origin = if good then find-origin f m.line m.column else None
       (next, map-option (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
-#+end_src
+.end code
 
-#+name: f:check-mapped
-#+begin_src haskell
+.code haskell name=f:check-mapped
 #[diverges]
 check-mapped: Atlas -> Mapped -> [IO] Bool
 check-mapped atlas f = do
@@ -937,33 +862,28 @@ check-mapped atlas f = do
   _ <- if good then () else warn (string-concat-all
     ["ldoc: ", path, " was changed after ldoc wrote it, so its positions are left alone\n"])
   good
-#+end_src
+.end code
 
-A wrong position is worse than none. So if the file isn't the one that the map is about, we leave
-its positions alone, and say so once.
+A wrong position is worse than none.
+So if the file isn't the one that the map is about, we leave its positions alone, and say so once.
 
-*** Paths
-:PROPERTIES:
-:ID:       80dcaa00-bc6c-436c-b7f9-800ebb699f72
-:END:
+==== Paths
+.id 3v9rQ3eixEDVmYD5XqPSrK
 
-#+name: data:Base
-#+begin_src haskell
+.code haskell name=data:Base
 data Base = { top: String, here: String }
-#+end_src
+.end code
 
-#+name: f:base-of
-#+begin_src haskell
+.code haskell name=f:base-of
 base-of: String -> [IO] Base
 base-of root = do
   here <- real-home root "."
   case fs-canonicalize (path-from-string root) of
     Ok top -> Base { top = path-to-string top, here = here }
     Err _ -> Base { top = root, here = here }
-#+end_src
+.end code
 
-#+name: f:home-of
-#+begin_src haskell
+.code haskell name=f:home-of
 home-of: Base -> String -> Option String
 home-of base path =
   let inside = string-concat base.top "/" in
@@ -971,51 +891,45 @@ home-of base path =
     then normal-path (string-slice path (string-length inside) (string-length path))
     else if path-is-absolute (path-from-string path) then None
     else normal-path (join base.here path)
-#+end_src
+.end code
 
-The user can be in any directory of the project, and can also give a full path. The index only knows
-paths that start at the project's directory. [[f:real-home]] can't help here, because it only works
-for files that exist.
+The user can be in any directory of the project, and can also give a full path.
+The index only knows paths that start at the project's directory.
+<# ::f:real-home #> can't help here, because it only works for files that exist.
 
-** ~ldoc dump~
-:PROPERTIES:
-:ID:       6f0c8f0e-0f2b-4b86-9d0a-5a4c1f8f2c37
-:END:
+=== `ldoc dump`
+.id 3NXt2GeYFTR0QlGmI1yYRr
 
-#+name: f:dump-all
-#+begin_src haskell
+.code haskell name=f:dump-all
 #[diverges]
 dump-all: List String -> [IO] Int
 dump-all files = with-index files (\root index chosen -> do
   _ <- say (dump index chosen)
   True)
-#+end_src
+.end code
 
-This is all that the command needs, because [[id:eea27471-5d89-485a-aaed-64929627e1ea][the dump]] does the work.
+This is all that the command needs, because <# ldoc-dump the dump #> does the work.
 
-** ~ldoc fmt~
-:PROPERTIES:
-:ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
-:END:
+=== `ldoc fmt`
+.id 6ceqTLSJckRYseniojvdWA
 
-#+name: f:format-all
-#+begin_src haskell
+.code haskell name=f:format-all
 #[diverges]
 format-all: Bool -> List String -> [IO] Int
 format-all check files = do
   failed <- each (format-one check) files 0
   if failed == 0 then 0 else 1
-#+end_src
+.end code
 
-With ~--check~, no file is changed. The command only names the files that aren't formatted,
-and exits with 1 if there are any. This is meant for a CI job.
+With `--check`, no file is changed.
+The command only names the files that aren't formatted, and exits with 1 if there are any.
+This is meant for a CI job.
 
-The file name ~-~ stands for the standard input. Then the formatted text goes to the standard output,
-and no file is involved. This is for programs that hold a document in memory, such as an
-editor, and want to format it before they save it.
+The file name `-` stands for the standard input.
+Then the formatted text goes to the standard output, and no file is involved.
+This is for programs that hold a document in memory, such as an editor, and want to format it before they save it.
 
-#+name: f:format-one
-#+begin_src haskell
+.code haskell name=f:format-one
 #[diverges]
 format-one: Bool -> String -> [IO] Bool
 format-one check path = case read-input path of
@@ -1033,43 +947,39 @@ format-one check path = case read-input path of
             let events = reverse log.events
             ids <- fresh-ids (missing-ids events) Nil
             store check path raw bs (format bs events ids)
-#+end_src
+.end code
 
-We only format a file that has no errors. The parser has to guess after an error, and we
-don't want to write a guess into somebody's file. There are two exceptions, because the
-formatter exists to repair these: a heading without an ID, and Windows line endings.
+We only format a file that has no errors.
+The parser has to guess after an error, and we don't want to write a guess into somebody's file.
+There are two exceptions, because the formatter exists to repair these: a heading without an ID, and Windows line endings.
 
-#+name: f:read-input
-#+begin_src haskell
+.code haskell name=f:read-input
 #[diverges]
 read-input: String -> [IO] Result FsError Bytes
 read-input path =
   if path == "-" then Ok (read-all Nil) else read-file path
-#+end_src
+.end code
 
-#+name: f:read-all
-#+begin_src haskell
+.code haskell name=f:read-all
 #[diverges]
 read-all: List Bytes -> [IO] Bytes
 read-all chunks = case ioRead 65536 of
   None -> bytes-concat (reverse chunks)
   Some chunk -> read-all (Cons chunk chunks)
-#+end_src
+.end code
 
 We can't know how long the standard input is, so we read it in pieces until it ends.
 
-#+name: f:fresh-ids
-#+begin_src haskell
+.code haskell name=f:fresh-ids
 fresh-ids: Nat -> List String -> [IO] List String
 fresh-ids n acc =
   if n == 0 then acc
   else do
     id <- new-id
     fresh-ids (nat-sub n 1) (Cons id acc)
-#+end_src
+.end code
 
-#+name: f:store
-#+begin_src haskell
+.code haskell name=f:store
 #[diverges]
 store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
 store check path raw old new =
@@ -1077,14 +987,14 @@ store check path raw old new =
   else if check then not-formatted path
   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
   else save path raw new
-#+end_src
+.end code
 
-Before we replace a file, we parse the new text too, and compare the two outlines. They
-must be the same, apart from the IDs. This costs some time, but only for files that change.
+Before we replace a file, we parse the new text too, and compare the two outlines.
+They must be the same, apart from the IDs.
+This costs some time, but only for files that change.
 A bug in the formatter then leads to a message, and not to a damaged document.
 
-#+name: f:save
-#+begin_src haskell
+.code haskell name=f:save
 save: String -> Bytes -> Bytes -> [IO] Bool
 save path raw new =
   if path == "-" then do
@@ -1092,53 +1002,48 @@ save path raw new =
     True
   else if new == raw then True
   else write-file path new
-#+end_src
+.end code
 
-A file that is formatted already is left alone, so that its modification time stays the same. But
-text from the standard input is always printed, even if nothing changed. Otherwise a program that
-puts the output in place of its text would end up with nothing.
+A file that is formatted already is left alone, so that its modification time stays the same.
+But text from the standard input is always printed, even if nothing changed.
+Otherwise a program that puts the output in place of its text would end up with nothing.
 
-If the text has errors, nothing goes to the standard output, and the exit status is 1. So such a
-program must look at the exit status before it uses the output.
+If the text has errors, nothing goes to the standard output, and the exit status is 1.
+So such a program must look at the exit status before it uses the output.
 
-#+name: f:outline-without-ids
-#+begin_src haskell
+.code haskell name=f:outline-without-ids
 #[diverges]
 outline-without-ids: Bytes -> String
 outline-without-ids bs =
   let log = parse bs
       other = filter (\d -> not (d.code == "missing-id")) log.problems
   in outline bs (Log { events = filter is-not-id log.events, problems = other })
-#+end_src
+.end code
 
-#+name: f:is-not-id
-#+begin_src haskell
+.code haskell name=f:is-not-id
 is-not-id: Event -> Bool
 is-not-id e = case e of
   Id _ -> False
   _ -> True
-#+end_src
+.end code
 
-#+name: f:would-damage
-#+begin_src haskell
+.code haskell name=f:would-damage
 would-damage: String -> [IO] Bool
 would-damage path = do
   _ <- warn (string-concat-all
     ["ldoc: this is a bug in ldoc: formatting ", path,
         " would change its meaning, so it is left alone\n"])
   False
-#+end_src
+.end code
 
-#+name: f:not-formatted
-#+begin_src haskell
+.code haskell name=f:not-formatted
 not-formatted: String -> [IO] Bool
 not-formatted path = do
   _ <- say (string-concat path " is not formatted\n")
   False
-#+end_src
+.end code
 
-#+name: f:write-file
-#+begin_src haskell
+.code haskell name=f:write-file
 write-file: String -> Bytes -> [IO] Bool
 write-file path bs =
   case fs-canonicalize (path-from-string path) of
@@ -1151,28 +1056,24 @@ write-file path bs =
           Ok _ -> do
             _ <- say (string-concat-all ["formatted ", path, "\n"])
             True
-#+end_src
+.end code
 
-As the design asks, we [[id:3d8c9833-98e9-4e8d-a412-f58f684a0a7a::f:replace-file][write to a new file]] and move it over the old one, so that nobody
-ever sees half a file. Two details need care, because the new file is not the old one. If
-the path is a symbolic link, we must replace the file that it points to, and not the link.
+As the design asks, we <# ldoc-store::f:replace-file write to a new file #> and move it over the old one, so that nobody ever sees half a file.
+Two details need care, because the new file is not the old one.
+If the path is a symbolic link, we must replace the file that it points to, and not the link.
 And the new file has to get the permissions of the old one.
 
-#+name: f:unwritable
-#+begin_src haskell
+.code haskell name=f:unwritable
 unwritable: String -> [IO] Bool
 unwritable path = do
   _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
   False
-#+end_src
+.end code
 
-** ~ldoc outline~
-:PROPERTIES:
-:ID:       e18f409a-0b56-4733-a631-1d94974150bd
-:END:
+=== `ldoc outline`
+.id 6rcjsraRpHOfpQJR9oAUM1
 
-#+name: f:outlines
-#+begin_src haskell
+.code haskell name=f:outlines
 #[diverges]
 outlines: List String -> [IO] Int
 outlines files = case files of
@@ -1184,21 +1085,18 @@ outlines files = case files of
     Ok bs -> do
       _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
       outlines rest
-#+end_src
+.end code
 
-This command is for testing and for the curious. It prints the [[id:88a58bd4-fef9-4b6e-b32e-d8c45e8df0ef][outline]] of each
-file, with the name of the file above it. It takes any piece of ldoc, so it doesn't
-complain if there is no title.
+This command is for testing and for the curious.
+It prints the <# 49qbtqltvodtNhSiYbyaPX outline #> of each file, with the name of the file above it.
+It takes any piece of ldoc, so it doesn't complain if there is no title.
 
-* Building
-:PROPERTIES:
-:ID:       378ba339-512a-49f9-94b3-fbc6c5b7f79a
-:END:
+== Building
+.id 1goOKvw1IlJ4hAOrA1Vyhe
 
-~make build~ compiles the program to ~build/ldoc~.
+`make build` compiles the program to `build/ldoc`.
 
-#+name: make:build
-#+begin_src makefile
+.code makefile name=make:build
 CINCH ?= cinch
 
 cinch_files = $(shell find src -name '*.cinch')
@@ -1210,47 +1108,64 @@ build: tangle
 build/ldoc: package.toml $(cinch_files)
 	mkdir -p build
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
-#+end_src
+.end code
 
-The ~build~ target calls Make a second time, because tangling can add a file.
-Make works out the list of files in ~cinch_files~ before it runs anything, so in
-a single run it would miss the new one. We also don't want ~build/ldoc~ to depend
-on ~tangle~ directly, because then every change to a sentence of prose would
-compile the program again. Lilac leaves a tangled file alone if its contents
-didn't change, so a change to the prose leaves ~build/ldoc~ up to date.
+The `build` target calls Make a second time, because tangling can add a file.
+Make works out the list of files in `cinch_files` before it runs anything, so in a single run it would miss the new one.
+We also don't want `build/ldoc` to depend on `tangle` directly, because then every change to a sentence of prose would compile the program again.
+ldoc leaves a tangled file alone if its contents didn't change, so a change to the prose leaves `build/ldoc` up to date.
 
-~CINCH_BASE_ARTIFACT=0~ is needed for speed, and to avoid a bug in Cinch. See
-[[id:087bb339-e824-4ba1-8010-e0bc437c8f4a][Build setting]].
+`CINCH_BASE_ARTIFACT=0` is needed for speed, and to avoid a bug in Cinch.
+See <# 0G0T7baL3zuXx9HTF68kIs Build setting #>.
 
-~make all~ doesn't build the program, because ~all~ is what you run after a
-change to a document, and most of those don't touch the code. ~CINCH~ can name
-another compiler. The default is the ~cinch~ on your ~PATH~, which
-direnv puts there (see [[id:eb2a37ce-dc01-4555-b740-ca1fa78ed6f7][Introduction]]).
+`make all` doesn't build the program, because `all` is what you run after a change to a document, and most of those don't touch the code.
+`CINCH` can name another compiler.
+The default is the `cinch` on your `PATH`, which direnv puts there (see <# index Introduction #>).
 
-* Testing
-:PROPERTIES:
-:ID:       8914cdd2-ccf0-4875-9098-d4d953cbc730
-:END:
+=== The tangler
+.id 4WWzR3FIR0mwGhSUuKKcW8
 
-There are two kinds of tests. A file ~tests/*_test.cinch~ is a Cinch program that
-calls ldoc's modules, and a file ~tests/*_test.bb~ is a Babashka script that runs
-~build/ldoc~ and looks at what it prints. Either kind passes if it exits with 0.
+ldoc's own source is tangled with ldoc.
+But the ldoc that we are working on may be broken, and then it couldn't tangle the change that repairs it.
+So we use a copy that is known to work, which we call the <#i tangler #>.
+
+.code makefile name=make:tangler
+TANGLER ?= build/tangler
+
+build/tangler:
+	$(MAKE) build/ldoc
+	cp build/ldoc $@
+
+tangler: test
+	cp build/ldoc build/tangler
+.PHONY: tangler
+.end code
+
+In a fresh checkout there is no tangler yet.
+The tangled files are committed, so Make builds ldoc from them and copies it.
+After that, the copy only changes when you run `make tangler`, which tests the new ldoc first.
+This is necessary when the documents start to use something that the old copy doesn't know.
+
+If both are broken, check out a commit that works, and run `make build/tangler` there.
+`TANGLER` can also name an ldoc from anywhere else.
+
+== Testing
+.id 4AfSHpKKF6oeIHD8MKLJpo
+
+There are two kinds of tests.
+A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs `build/ldoc` and looks at what it prints.
+Either kind passes if it exits with 0.
 The last line it prints should be a summary.
 
-** Checks in Cinch
-:PROPERTIES:
-:ID:       704d68a1-6f90-46a7-bc57-80df8f94f32d
-:END:
+=== Checks in Cinch
+.id 3PuW1RDGtbJee9ZIdl9ytZ
 
-Cinch has its own test runner, ~cinch test~. We don't use it, because it
-compiles and runs one file after the other, and compiling a program takes most
-of a minute with the compiler that we have. Plain programs can be compiled in
-parallel by the runner below. This small module is all that they
-need.
+Cinch has its own test runner, `cinch test`.
+We don't use it, because it compiles and runs one file after the other, and compiling a program takes most of a minute with the compiler that we have.
+Plain programs can be compiled in parallel by the runner below.
+This small module is all that they need.
 
-#+name: module:testing
-#+header: :tangle tests/testing.cinch
-#+begin_src haskell
+.code haskell name=module:testing file=tests/testing.cinch
 import data/list
 import data/string
 
@@ -1261,51 +1176,45 @@ export Check (..), expect, expect-that, run-checks
 <<f:expect-that>>
 <<f:run-checks>>
 <<f:report-failures>>
-#+end_src
+.end code
 
-#+name: data:Check
-#+begin_src haskell
+.code haskell name=data:Check
 data Check = { name: String, failure: Option String }
-#+end_src
+.end code
 
-A /check/ is one thing that a test looked at, together with what was wrong with
-it, if anything.
+A <#i check #> is one thing that a test looked at, together with what was wrong with it, if anything.
 
-#+name: f:expect
-#+begin_src haskell
+.code haskell name=f:expect
 expect: String -> String -> String -> Check
 expect name got want =
   if got == want then Check { name = name, failure = None }
   else Check { name = name, failure = Some
     (string-concat-all ["wanted:\n", want, "\ngot:\n", got]) }
-#+end_src
+.end code
 
-Most of our checks compare two strings, even where the values compared are not
-strings to begin with. This way a failure can always show both. For everything
-else there is ~expect-that~, which can only say that a condition doesn't hold.
+Most of our checks compare two strings, even where the values compared are not strings to begin with.
+This way a failure can always show both.
+For everything else there is `expect-that`, which can only say that a condition doesn't hold.
 
-#+name: f:expect-that
-#+begin_src haskell
+.code haskell name=f:expect-that
 expect-that: String -> Bool -> Check
 expect-that name holds =
   Check { name = name, failure = if holds then None else Some "this doesn't hold" }
-#+end_src
+.end code
 
-#+name: f:run-checks
-#+begin_src haskell
+.code haskell name=f:run-checks
 run-checks: List Check -> [IO] Int
 run-checks checks = do
   failed <- report-failures checks 0
   _ <- ioWrite (string-to-bytes (string-concat-all
     [string-from-nat (list-length checks), " checks, ", string-from-nat failed, " failed\n"]))
   if failed == 0 then 0 else 1
-#+end_src
+.end code
 
-~run-checks~ returns the exit status of the program, so the ~main~ of a test
-program is one call of it. It runs all the checks, even after one has failed.
+`run-checks` returns the exit status of the program, so the `main` of a test program is one call of it.
+It runs all the checks, even after one has failed.
 
-#+name: f:report-failures
-#+begin_src haskell
+.code haskell name=f:report-failures
 report-failures: List Check -> Nat -> [IO] Nat
 report-failures checks failed = case checks of
   Nil -> failed
@@ -1314,63 +1223,52 @@ report-failures checks failed = case checks of
     Some why -> do
       _ <- ioWrite (string-to-bytes (string-concat-all ["FAILED: ", c.name, "\n", why, "\n"]))
       report-failures rest (failed + 1)
-#+end_src
+.end code
 
-Here is the test of the checks themselves. A failing check can't be tested by
-running it, because its message would look like a real failure, so we look at
-the ~Check~ instead.
+Here is the test of the checks themselves.
+A failing check can't be tested by running it, because its message would look like a real failure, so we look at the `Check` instead.
 
-#+name: module:testing_test
-#+header: :tangle tests/testing_test.cinch
-#+begin_src haskell
+.code haskell name=module:testing_test file=tests/testing_test.cinch
 import data/list
 import data/string
 import ldoc/testing
 
 <<t:testing-tests>>
 <<f:passes>>
-#+end_src
+.end code
 
-#+name: t:testing-tests
-#+begin_src haskell
+.code haskell name=t:testing-tests
 main: [IO] Int
 main = run-checks
   [ expect-that "equal strings pass" (passes (expect "x" "a" "a"))
   , expect-that "different strings fail" (not (passes (expect "x" "a" "b")))
   , expect-that "a condition that doesn't hold fails" (not (passes (expect-that "x" False)))
   ]
-#+end_src
+.end code
 
-#+name: f:passes
-#+begin_src haskell
+.code haskell name=f:passes
 passes: Check -> Bool
 passes c = case c.failure of
   None -> True
   Some _ -> False
-#+end_src
+.end code
 
-** The test runner
-:PROPERTIES:
-:ID:       f588d52b-5f8e-4295-89d9-4f18262173fd
-:END:
+=== The test runner
+.id 7TJeTT0hufdzuufZXYbc5N
 
-~make test~ builds the program and runs every test. To run only some of
-them, call the runner yourself, with a part of the name of each one:
-~tests/run.bb parser format~.
+`make test` builds the program and runs every test.
+To run only some of them, call the runner yourself, with a part of the name of each one: `tests/run.bb parser format`.
 
-#+name: make:test
-#+begin_src makefile
+.code makefile name=make:test
 test: build
 	CINCH=$(CINCH) bb tests/run.bb
 .PHONY: test
-#+end_src
+.end code
 
 The runner is a Babashka script, like all of our scripts.
 
-#+name: tests/run.bb
-#+header: :tangle tests/run.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=tests/run.bb file=tests/run.bb mode=755
+#!/usr/bin/env bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -1383,22 +1281,20 @@ The runner is a Babashka script, like all of our scripts.
 <<runner:report>>
 <<runner:in-parallel>>
 <<runner:main>>
-#+end_src
+.end code
 
-#+name: runner:settings
-#+begin_src clojure
+.code clojure name=runner:settings
 (def out-dir "build/tests")
 
 (def compiler (or (System/getenv "CINCH") "cinch"))
 
 (def jobs (max 1 (quot (.availableProcessors (Runtime/getRuntime)) 3)))
-#+end_src
+.end code
 
-The Cinch compiler keeps more than one core busy, and needs a good deal of
-memory. So we run one job for every three processors, not one for each.
+The Cinch compiler keeps more than one core busy, and needs a good deal of memory.
+So we run one job for every three processors, not one for each.
 
-#+name: runner:fresh
-#+begin_src clojure
+.code clojure name=runner:fresh
 (defn sources []
   (concat ["package.toml"] (fs/glob "src" "**.cinch") (fs/glob "tests" "**.cinch")))
 
@@ -1406,21 +1302,18 @@ memory. So we run one job for every three processors, not one for each.
   (and (fs/exists? binary)
        (every? #(neg? (compare (fs/last-modified-time %) (fs/last-modified-time binary)))
                (cons (fs/which compiler) (sources)))))
-#+end_src
+.end code
 
-A test program is compiled again only if something is newer than it: any Cinch
-file, the package file, or the compiler. We don't work out which modules a test
-imports. That would save time after some changes, but a mistake in it would let
-a test pass on old code.
+A test program is compiled again only if something is newer than it: any Cinch file, the package file, or the compiler.
+We don't work out which modules a test imports.
+That would save time after some changes, but a mistake in it would let a test pass on old code.
 
-#+name: runner:sh
-#+begin_src clojure
+.code clojure name=runner:sh
 (defn sh [& args]
   (p/sh args {:err :out :extra-env {"CINCH_BASE_ARTIFACT" "0"}}))
-#+end_src
+.end code
 
-#+name: runner:compile-test
-#+begin_src clojure
+.code clojure name=runner:compile-test
 (defn compile-test [source]
   (let [binary (str out-dir "/" (fs/strip-ext (fs/file-name source)))]
     (if (fresh? binary)
@@ -1429,10 +1322,9 @@ a test pass on old code.
         (if (zero? (:exit result))
           {:command [binary]}
           {:failure (:out result)})))))
-#+end_src
+.end code
 
-#+name: runner:run-test
-#+begin_src clojure
+.code clojure name=runner:run-test
 (defn run-test [source]
   (let [{:keys [command failure]} (if (str/ends-with? source ".bb")
                                     {:command ["bb" source]}
@@ -1441,33 +1333,29 @@ a test pass on old code.
                  {:exit 1 :out failure}
                  (apply sh "timeout" "120" command))]
     (assoc result :source source)))
-#+end_src
+.end code
 
-Everything runs under ~timeout~, because a parser that doesn't move forward is a
-likely bug here, and it would hang the tests.
+Everything runs under `timeout`, because a parser that doesn't move forward is a likely bug here, and it would hang the tests.
 
-#+name: runner:report
-#+begin_src clojure
+.code clojure name=runner:report
 (defn report [{:keys [source exit out]}]
   (println (if (zero? exit) "ok    " "FAILED") source "-" (last (str/split-lines out)))
   (when-not (zero? exit)
     (println out)))
-#+end_src
+.end code
 
-#+name: runner:in-parallel
-#+begin_src clojure
+.code clojure name=runner:in-parallel
 (defn in-parallel [f xs]
   (let [pool (java.util.concurrent.Executors/newFixedThreadPool jobs)
         futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
     (.shutdown pool)
     (mapv deref futures)))
-#+end_src
+.end code
 
-The results come back in the order of the tests, whichever finishes first. That
-is why we print them only at the end.
+The results come back in the order of the tests, whichever finishes first.
+That is why we print them only at the end.
 
-#+name: runner:main
-#+begin_src clojure
+.code clojure name=runner:main
 (let [wanted *command-line-args*
       tests (->> (concat (fs/glob "tests" "*_test.cinch") (fs/glob "tests" "*_test.bb"))
                  (map str)
@@ -1477,23 +1365,19 @@ is why we print them only at the end.
   (let [results (in-parallel run-test tests)]
     (run! report results)
     (System/exit (if (and (seq results) (every? (comp zero? :exit) results)) 0 1))))
-#+end_src
+.end code
 
-If no test matches, that counts as a failure. Otherwise a misspelled name would
-look like success.
+If no test matches, that counts as a failure.
+Otherwise a misspelled name would look like success.
 
-** Testing the program
-:PROPERTIES:
-:ID:       6df092e6-95bc-4891-8fbd-5b9117a63505
-:END:
+=== Testing the program
+.id 3LS6aBwno16XqQUPDM69jh
 
-This script runs the program the way a user would. It checks the exit status
-and the output of each command.
+This script runs the program the way a user would.
+It checks the exit status and the output of each command.
 
-#+name: tests/cli_test.bb
-#+header: :tangle tests/cli_test.bb
-#+header: :shebang #!/usr/bin/env bb
-#+begin_src clojure
+.code clojure name=tests/cli_test.bb file=tests/cli_test.bb mode=755
+#!/usr/bin/env bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -1505,10 +1389,9 @@ and the output of each command.
 <<t:cli-fmt-documents>>
 <<t:cli-check>>
 <<cli:summary>>
-#+end_src
+.end code
 
-#+name: cli:helpers
-#+begin_src clojure
+.code clojure name=cli:helpers
 (def program (str (fs/absolutize "build/ldoc")))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
@@ -1522,20 +1405,17 @@ and the output of each command.
   (when-not (= want got)
     (swap! failures inc)
     (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
-#+end_src
+.end code
 
-The program runs in an empty temporary directory, so that a test can't touch the
-repository.
+The program runs in an empty temporary directory, so that a test can't touch the repository.
 
-#+name: t:cli-usage
-#+begin_src clojure
+.code clojure name=t:cli-usage
 (let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
-#+end_src
+.end code
 
-#+name: t:cli-fmt
-#+begin_src clojure
+.code clojure name=t:cli-fmt
 (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
 
 (def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
@@ -1574,13 +1454,12 @@ repository.
          ["" true]
          [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
 (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
-#+end_src
+.end code
 
-The same goes for the standard input. The long text is there because a pipe
-hands it over in many pieces.
+The same goes for the standard input.
+The long text is there because a pipe hands it over in many pieces.
 
-#+name: t:cli-fmt-input
-#+begin_src clojure
+.code clojure name=t:cli-fmt-input
 (defn ldoc-on [input & args]
   (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
                [:exit :out :err]))
@@ -1599,20 +1478,18 @@ hands it over in many pieces.
 (let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
   (check "fmt - prints only errors for a text that has any"
          [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
-#+end_src
+.end code
 
 The three rewritten documents are formatted already, so formatting must not change them.
 
-#+name: t:cli-fmt-documents
-#+begin_src clojure
+.code clojure name=t:cli-fmt-documents
 (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
   (check "the rewritten documents are formatted"
          {:exit 0 :out ""}
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
-#+end_src
+.end code
 
-#+name: t:cli-check
-#+begin_src clojure
+.code clojure name=t:cli-check
 (fs/delete-tree workspace)
 (fs/create-dirs (str workspace "/doc/part"))
 (fs/create-dirs (str workspace "/other"))
@@ -1692,26 +1569,21 @@ The three rewritten documents are formatted already, so formatting must not chan
 (check "a source that is a symbolic link is an error"
        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
        (select-keys (ldoc "check") [:exit :out :err]))
-#+end_src
+.end code
 
-#+name: cli:summary
-#+begin_src clojure
+.code clojure name=cli:summary
 (fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
 (System/exit (if (zero? @failures) 0 1))
-#+end_src
+.end code
 
-* Measuring speed
-:PROPERTIES:
-:ID:       ba23e0d9-ba6e-4994-9fed-77e22c8348c1
-:END:
+== Measuring speed
+.id 5fEy5pT6vionQRXAXPuRRR
 
-This program measures how fast the parts of ldoc work on one file, on one thread. [[id:982bf3bb-789a-4efc-827d-b5dbea9ac5ff][How fast it is]]
-has the results for Lilac's documents.
+This program measures how fast the parts of ldoc work on one file, on one thread.
+<# 4d8v1w0JwZTdLUXQdKQBsl How fast it is #> has the results for Lilac's documents.
 
-#+name: module:speed
-#+header: :tangle bench/speed.cinch
-#+begin_src haskell
+.code haskell name=module:speed file=bench/speed.cinch
 import data/bytes
 import data/bytes/utf8 (utf8-valid)
 import data/list
@@ -1732,10 +1604,9 @@ import ldoc/parser
 <<bench:measure>>
 <<bench:fastest>>
 <<bench:length-of>>
-#+end_src
+.end code
 
-#+name: bench:main
-#+begin_src haskell
+.code haskell name=bench:main
 #[diverges]
 main: [IO r] Int
 main = case process-args of
@@ -1753,10 +1624,9 @@ main = case process-args of
       _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
       0
   _ -> 2
-#+end_src
+.end code
 
-#+name: bench:measure
-#+begin_src haskell
+.code haskell name=bench:measure
 #[diverges]
 measure: String -> Bytes -> (Unit -> I64) -> [IO] Unit
 measure name bs run = do
@@ -1764,10 +1634,9 @@ measure name bs run = do
   let speed = from-option 0 (checked-div-i64 (wrapping-mul-i64 (bytes-len-i64 bs) 1000) ns)
   ioWrite (string-to-bytes (string-concat-all
     [name, ": ", string-from-i64 (from-option 0 (checked-div-i64 ns 1000)), " us, ", string-from-i64 speed, " MB/s\n"]))
-#+end_src
+.end code
 
-#+name: bench:fastest
-#+begin_src haskell
+.code haskell name=bench:fastest
 #[diverges]
 fastest: (Unit -> I64) -> Nat -> I64 -> [IO] I64
 fastest run n low =
@@ -1778,29 +1647,27 @@ fastest run n low =
     after <- if result < 0 then clock-monotonic-ns else clock-monotonic-ns
     let ns = from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))
     fastest run (nat-sub n 1) (if ns < low then ns else low)
-#+end_src
+.end code
 
-Other programs can only make a run slower, and never faster. So we take the fastest of nine
-runs, and not their average.
+Other programs can only make a run slower, and never faster.
+So we take the fastest of nine runs, and not their average.
 
-~result~ must be used for something, because the compiler could otherwise drop the call whose
-time we want to know. This is why both branches of the ~if~ do the same.
+`result` must be used for something, because the compiler could otherwise drop the call whose time we want to know.
+This is why both branches of the `if` do the same.
 
-#+name: bench:length-of
-#+begin_src haskell
+.code haskell name=bench:length-of
 length-of: List a -> I64 -> I64
 length-of xs n = case xs of
   Nil -> n
   Cons _ rest -> length-of rest (wrapping-add-i64 n 1)
-#+end_src
+.end code
 
-#+name: make:bench
-#+begin_src makefile
+.code makefile name=make:bench
 bench: tangle
 	mkdir -p build
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 bench/speed.cinch -o build/speed
 	build/speed $(FILE)
 .PHONY: bench
-#+end_src
+.end code
 
-Run it with a file, as in ~make bench FILE=parse.ldoc~.
+Run it with a file, as in `make bench FILE=parse.ldoc`.

@@ -1,14 +1,10 @@
-:PROPERTIES:
-:ID:       87312099-4e36-46b4-a875-32a1810c3744
-:END:
-#+title: Projects
+= Projects
+.id 476PknRprEmB8HnaWAyHmW
 
-A project is a directory with a file ~ldoc.toml~ in it. The file says where the documents
-are, so that ~ldoc check~ and ~ldoc fmt~ can find all of them on their own.
+A project is a directory with a file `ldoc.toml` in it.
+The file says where the documents are, so that `ldoc check` and `ldoc fmt` can find all of them on their own.
 
-#+name: module:project
-#+header: :tangle src/ldoc/project.cinch
-#+begin_src haskell
+.code haskell name=module:project file=src/ldoc/project.cinch
 import data/bytes
 import data/list
 import data/path
@@ -38,49 +34,42 @@ export Project (..), read-settings, find-project, find-documents, normal-path, j
 <<f:visit-all>>
 <<f:by-name>>
 <<f:without-repeats>>
-#+end_src
+.end code
 
-* The project file
-:PROPERTIES:
-:ID:       b58712ca-743b-4296-93be-b21881ddda00
-:END:
+== The project file
+.id 5WXL4a5dPTZM8TlvnwUBQu
 
-#+name: data:Project
-#+begin_src haskell
+.code haskell name=data:Project
 data Project = { root: String, sources: List String }
-#+end_src
+.end code
 
-~root~ is the path of the project's directory, seen from the directory that ldoc runs in.
-It isn't an absolute path. This way the paths in ldoc's messages are the ones that you
-would type, and they are the same on every computer.
+`root` is the path of the project's directory, seen from the directory that ldoc runs in.
+It isn't an absolute path.
+This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
 
-There is only one setting for now. ~sources~ lists the directories or files to search for
-documents, seen from the project's directory:
+There is only one setting for now.
+`sources` lists the directories or files to search for documents, seen from the project's directory:
 
-#+name: example:ldoc.toml
-#+begin_src toml
+.code toml name=example:ldoc.toml
 sources = ["doc", "README.ldoc"]
-#+end_src
+.end code
 
 Without it, ldoc searches the whole project.
 
-#+name: f:settings-file
-#+begin_src haskell
+.code haskell name=f:settings-file
 settings-file: String
 settings-file = "ldoc.toml"
-#+end_src
+.end code
 
-#+name: f:read-settings
-#+begin_src haskell
+.code haskell name=f:read-settings
 read-settings: String -> Result String (List String)
 read-settings text = case toml-decode text of
   Err e -> Err (toml-problem e)
   Ok (TTable entries) -> sources-of entries ["."]
   Ok _ -> Err "the project file is not a table"
-#+end_src
+.end code
 
-#+name: f:sources-of
-#+begin_src haskell
+.code haskell name=f:sources-of
 sources-of: List (String, TomlValue) -> List String -> Result String (List String)
 sources-of entries sources = case entries of
   Nil -> Ok sources
@@ -89,12 +78,11 @@ sources-of entries sources = case entries of
     Ok found -> sources-of rest found
   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
-#+end_src
+.end code
 
-An unknown setting is an error, as the [[id:34599a4e-fca4-44c7-ae5b-e3ceb98823f3][input rules]] ask.
+An unknown setting is an error, as the <# 1amY4avNJws6k5vAyat9W7 input rules #> ask.
 
-#+name: f:source-paths
-#+begin_src haskell
+.code haskell name=f:source-paths
 source-paths: List TomlValue -> Result String (List String)
 source-paths values = case values of
   Nil -> Ok Nil
@@ -104,22 +92,21 @@ source-paths values = case values of
       Err e -> Err e
       Ok paths -> Ok (Cons path paths)
   Cons _ _ -> Err "\"sources\" must hold only strings"
-#+end_src
+.end code
 
-#+name: f:normal-path
-#+begin_src haskell
+.code haskell name=f:normal-path
 normal-path: String -> Option String
 normal-path s =
   let p = path-to-string (path-normalize (path-from-string s)) in
   if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
   else Some p
-#+end_src
+.end code
 
-A source must be inside of the project. This function removes every ~.~ and ~..~ that it
-can. If there is still a ~..~ at the front, the path leads outside.
+A source must be inside of the project.
+This function removes every `.` and `..` that it can.
+If there is still a `..` at the front, the path leads outside.
 
-#+name: f:toml-problem
-#+begin_src haskell
+.code haskell name=f:toml-problem
 toml-problem: TomlError -> String
 toml-problem e = case e of
   TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
@@ -127,15 +114,12 @@ toml-problem e = case e of
   TomlDateTime line ->
       string-concat-all ["line ", string-from-nat line, ": this is not a valid date or time"]
   TomlNotRepresentable what -> what
-#+end_src
+.end code
 
-* Finding the project
-:PROPERTIES:
-:ID:       549803a2-a5ea-4b85-9aca-028012abe9a1
-:END:
+== Finding the project
+.id 2ZcpDiqOEm19AUTNedlvEX
 
-#+name: f:find-project
-#+begin_src haskell
+.code haskell name=f:find-project
 #[diverges]
 find-project: String -> [IO] Result String (Option Project)
 find-project dir = case read-file (join dir settings-file) of
@@ -149,10 +133,9 @@ find-project dir = case read-file (join dir settings-file) of
     Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
     Err _ -> Err (string-concat "can't read the directory " dir)
   Err _ -> Err (string-concat "can't read " (join dir settings-file))
-#+end_src
+.end code
 
-#+name: f:read-file
-#+begin_src haskell
+.code haskell name=f:read-file
 #[diverges]
 read-file: String -> [IO] Result FsError Bytes
 read-file path =
@@ -162,32 +145,29 @@ read-file path =
     Ok stat -> case file-stat-kind stat of
       StatDir -> Err IsADirectory
       _ -> fs-read file
-#+end_src
+.end code
 
-All files are read through this function. ~fs-read~ alone would crash the program when it
-gets a directory, as in ~ldoc check doc~.
+All files are read through this function.
+`fs-read` alone would crash the program when it gets a directory, as in `ldoc check doc`.
 
-You can run ldoc in any directory of a project. It looks for the project file in the
-current directory, then in the one above it, and so on. The search ends at the root of the
-file system.
+You can run ldoc in any directory of a project.
+It looks for the project file in the current directory, then in the one above it, and so on.
+The search ends at the root of the file system.
 
-If there is no project file at all, the result is ~None~, and not an error. A command that got the names of
-some files can do without a project. But a project file with a mistake in it is always an error.
+If there is no project file at all, the result is `None`, and not an error.
+A command that got the names of some files can do without a project.
+But a project file with a mistake in it is always an error.
 
-#+name: f:join
-#+begin_src haskell
+.code haskell name=f:join
 join: String -> String -> String
 join dir name =
   if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
-#+end_src
+.end code
 
-* Finding the documents
-:PROPERTIES:
-:ID:       2af8dc40-4df9-459c-8c5a-b228df3255d6
-:END:
+== Finding the documents
+.id 1J5PFPHp8ApVkdG64UbxXq
 
-#+name: f:find-documents
-#+begin_src haskell
+.code haskell name=f:find-documents
 #[diverges]
 find-documents: Project -> [IO] Result String (List String)
 find-documents project = do
@@ -195,38 +175,34 @@ find-documents project = do
   case search.failed of
     Nil -> Ok (without-repeats (sort-by by-name search.found))
     Cons path _ -> Err (string-concat "can't read " path)
-#+end_src
+.end code
 
-The operating system lists the files of a directory in any order that it likes. We sort the
-paths, so that the messages always come in the same order. A file can turn up twice if one
-source is inside of another, so we remove repeats.
+The operating system lists the files of a directory in any order that it likes.
+We sort the paths, so that the messages always come in the same order.
+A file can turn up twice if one source is inside of another, so we remove repeats.
 
-#+name: data:Search
-#+begin_src haskell
+.code haskell name=data:Search
 data Search = { found: List String, failed: List String }
-#+end_src
+.end code
 
-#+name: f:in-sources
-#+begin_src haskell
+.code haskell name=f:in-sources
 in-sources: Project -> List String -> Search -> [IO] Search
 in-sources project sources search = case sources of
   Nil -> search
   Cons s rest -> do
     next <- visit-source (join project.root s) search
     in-sources project rest next
-#+end_src
+.end code
 
-#+name: f:visit-source
-#+begin_src haskell
+.code haskell name=f:visit-source
 #[diverges]
 visit-source: String -> Search -> [IO] Search
 visit-source path search = case fs-lstat (path-from-string path) of
   Ok stat | not (file-stat-is-symlink stat) -> visit path search
   _ -> Search { ..search, failed = Cons path search.failed }
-#+end_src
+.end code
 
-#+name: f:visit
-#+begin_src haskell
+.code haskell name=f:visit
 #[diverges]
 visit: String -> Search -> [IO] Search
 visit path search = case fs-lstat (path-from-string path) of
@@ -238,15 +214,14 @@ visit path search = case fs-lstat (path-from-string path) of
     StatFile -> if string-has-suffix ".ldoc" path
         then Search { ..search, found = Cons path search.found } else search
     _ -> search
-#+end_src
+.end code
 
-A document is a regular file whose name ends in ~.ldoc~. We don't follow symbolic links,
-because they could lead out of the project, or in circles. Inside of a directory we skip them.
-But if a source itself is a link, that is an error, because otherwise ldoc would
-report that everything is fine without having read a single file.
+A document is a regular file whose name ends in `.ldoc`.
+We don't follow symbolic links, because they could lead out of the project, or in circles.
+Inside of a directory we skip them.
+But if a source itself is a link, that is an error, because otherwise ldoc would report that everything is fine without having read a single file.
 
-#+name: f:visit-all
-#+begin_src haskell
+.code haskell name=f:visit-all
 #[diverges]
 visit-all: String -> List String -> Search -> [IO] Search
 visit-all dir names search = case names of
@@ -256,38 +231,32 @@ visit-all dir names search = case names of
     else do
       next <- visit (join dir name) search
       visit-all dir rest next
-#+end_src
+.end code
 
-Names that start with a dot are skipped, as most tools do. This leaves out ~.git~, for
-example.
+Names that start with a dot are skipped, as most tools do.
+This leaves out `.git`, for example.
 
-#+name: f:by-name
-#+begin_src haskell
+.code haskell name=f:by-name
 by-name: String -> String -> Ordering
 by-name a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
-#+end_src
+.end code
 
-#+name: f:without-repeats
-#+begin_src haskell
+.code haskell name=f:without-repeats
 without-repeats: List String -> List String
 without-repeats xs = case xs of
   Nil -> Nil
   Cons x rest -> case without-repeats rest of
     Cons y more | x == y -> Cons y more
     kept -> Cons x kept
-#+end_src
+.end code
 
-* Tests
-:PROPERTIES:
-:ID:       eb7c13fc-e771-4b42-a88f-6f1327c58879
-:END:
+== Tests
+.id 7ALtqDiCUnQpPBRun9yiNd
 
-These are the tests of the settings. The search for files is tested with the whole program,
-in [[id:6df092e6-95bc-4891-8fbd-5b9117a63505][Testing the program]].
+These are the tests of the settings.
+The search for files is tested with the whole program, in <# 3LS6aBwno16XqQUPDM69jh Testing the program #>.
 
-#+name: module:project_test
-#+header: :tangle tests/project_test.cinch
-#+begin_src haskell
+.code haskell name=module:project_test file=tests/project_test.cinch
 import data/list
 import data/result
 import data/string
@@ -299,24 +268,21 @@ import ldoc/testing
 <<t:settings>>
 <<t:paths>>
 <<f:path>>
-#+end_src
+.end code
 
-#+name: t:project-tests
-#+begin_src haskell
+.code haskell name=t:project-tests
 main: [IO] Int
 main = run-checks (concat [t-settings, t-paths])
-#+end_src
+.end code
 
-#+name: f:settings-of
-#+begin_src haskell
+.code haskell name=f:settings-of
 settings-of: String -> String
 settings-of text = case read-settings text of
   Err e -> string-concat "error: " e
   Ok sources -> string-join sources " "
-#+end_src
+.end code
 
-#+name: t:settings
-#+begin_src haskell
+.code haskell name=t:settings
 t-settings: List Check
 t-settings =
   [ expect "no settings" (settings-of "") "."
@@ -328,10 +294,9 @@ t-settings =
   , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
       "error: the source \"a/../../b\" is outside of the project"
   ]
-#+end_src
+.end code
 
-#+name: t:paths
-#+begin_src haskell
+.code haskell name=t:paths
 t-paths: List Check
 t-paths =
   [ expect "a plain path" (path "a/./b/../c") "a/c"
@@ -340,10 +305,9 @@ t-paths =
   , expect "the parent directory" (path "..") "none"
   , expect "a name that starts with dots" (path "..a") "..a"
   ]
-#+end_src
+.end code
 
-#+name: f:path
-#+begin_src haskell
+.code haskell name=f:path
 path: String -> String
 path s = from-option "none" (normal-path s)
-#+end_src
+.end code
