@@ -541,3 +541,45 @@ another 9 ms.
 There is one case that is slow. A message about a repeated name or ID counts the lines up to
 the first place, from the top of the file. With thousands of such errors in one huge file,
 this takes several seconds.
+
+* Phase 3 in Cinch
+:PROPERTIES:
+:ID:       1af8720c-2ec9-492f-a09f-23e39aa6db0a
+:END:
+
+After this phase, ~ldoc tangle~ can do what ~lilac tangle~ does. It is the first point at which
+ldoc could build itself. The design's Phase 3 has four items. This is the order in which we build
+them here:
+
+  1) *The text of chunks.* So far, the model only knows which references a chunk has. Now it also
+     keeps the text around them.
+
+  2) *Expansion.* First we work out how large each file will be, and only then do we put
+     it together. This also finds a chunk with several lines that is used in the middle of a line.
+
+  3) *~ldoc tangle~*, with the manifest. It writes only the files that changed, deletes those that no
+     chunk produces any more, and never overwrites one that was edited by hand.
+
+  4) *Source maps*, with ~ldoc where~ and ~ldoc map~.
+
+  5) *~ldoc lint~.*
+
+  6) *A comparison with Lilac*, for its own documents and for ours.
+
+All of this still runs on one thread. These are the points where we do something else than
+[[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][the design]]:
+
+  - The sizes that we work out in advance are upper bounds. The exact size depends on which
+    spaces are trimmed at the end of a line, and we only know that while we put the lines together.
+    The bound is still enough to stop before a mistake fills the memory.
+
+  - The script that reads the map without ldoc is written in Babashka instead of awk, like all other
+    scripts in this repository.
+
+  - Cinch puts the position and the path in different places of a message, as in ~3:7: type
+    mismatch (in src/a.cinch)~. So ~ldoc map~ needs to know this form, too.
+
+  - ~ldoc lint~ has no list of exceptions. It reads the files to check from its input. Git
+    can already leave files out of such a list.
+
+This repository stays with Lilac until this phase is done. Moving it over is a separate step.
