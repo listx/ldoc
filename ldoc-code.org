@@ -51,6 +51,7 @@ modules = [
   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+  { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
@@ -93,6 +94,7 @@ import effect/fs
 import effect/process
 import ldoc/chunks
 import ldoc/diagnostic
+import ldoc/dump
 import ldoc/event
 import ldoc/format
 import ldoc/id
@@ -131,6 +133,7 @@ import text/string-builder (fd-write-all-span)
 <<f:check>>
 <<f:check-each>>
 <<f:problems-in>>
+<<f:dump-all>>
 <<f:missing-files>>
 <<f:missing-file>>
 <<f:is-directory>>
@@ -159,6 +162,7 @@ main = case process-args of
   Err _ -> 2
   Ok args -> case args of
     Cons "check" rest -> with-flag "--json" rest check
+    Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -174,7 +178,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 #+end_src
 
 #+name: f:say
@@ -523,6 +527,22 @@ is-directory path = case fs-stat (path-from-string path) of
 #+end_src
 
 A link may lead to a directory, but an image can't be one.
+
+** ~ldoc dump~
+:PROPERTIES:
+:ID:       6f0c8f0e-0f2b-4b86-9d0a-5a4c1f8f2c37
+:END:
+
+#+name: f:dump-all
+#+begin_src haskell
+#[diverges]
+dump-all: List String -> [IO] Int
+dump-all files = with-index files (\root index chosen -> do
+  _ <- say (dump index chosen)
+  True)
+#+end_src
+
+This is all that the command needs, because [[id:eea27471-5d89-485a-aaed-64929627e1ea][the dump]] does the work.
 
 ** ~ldoc fmt~
 :PROPERTIES:
@@ -1219,6 +1239,12 @@ The three rewritten documents are formatted already, so formatting must not chan
        ["../draft.ldoc:1:1: error[duplicate-id]"]
        (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
 (fs/delete (str workspace "/doc/copy.ldoc"))
+
+(let [{:keys [exit out err]} (ldoc "dump")]
+  (check "dump prints one line for each document, in order"
+         [0 ["doc/part/good.ldoc" "doc/z.ldoc"] ""]
+         [exit (map second (re-seq #"(?m)^\{\"path\":\"([^\"]+)\"" out)) err])
+  (check "dump of one file" (last (str/split-lines out)) (str/trim (:out (ldoc "dump" "doc/z.ldoc")))))
 
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")

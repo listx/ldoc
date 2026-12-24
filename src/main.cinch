@@ -9,6 +9,7 @@ import effect/fs
 import effect/process
 import ldoc/chunks
 import ldoc/diagnostic
+import ldoc/dump
 import ldoc/event
 import ldoc/format
 import ldoc/id
@@ -38,6 +39,7 @@ main = case process-args of
   Err _ -> 2
   Ok args -> case args of
     Cons "check" rest -> with-flag "--json" rest check
+    Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -45,7 +47,7 @@ main = case process-args of
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -201,6 +203,12 @@ problems-in index graph d =
   else concat
     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
     , link-problems index d, reference-problems index d ]
+
+#[diverges]
+dump-all: List String -> [IO] Int
+dump-all files = with-index files (\root index chosen -> do
+  _ <- say (dump index chosen)
+  True)
 
 missing-files: Option String -> List FileUse -> [IO] List Diagnostic
 missing-files root uses = case (root, uses) of

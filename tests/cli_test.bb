@@ -149,6 +149,12 @@
        (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
 (fs/delete (str workspace "/doc/copy.ldoc"))
 
+(let [{:keys [exit out err]} (ldoc "dump")]
+  (check "dump prints one line for each document, in order"
+         [0 ["doc/part/good.ldoc" "doc/z.ldoc"] ""]
+         [exit (map second (re-seq #"(?m)^\{\"path\":\"([^\"]+)\"" out)) err])
+  (check "dump of one file" (last (str/split-lines out)) (str/trim (:out (ldoc "dump" "doc/z.ldoc")))))
+
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")
 (check "a source that is a symbolic link is an error"
