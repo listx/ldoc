@@ -74,6 +74,12 @@
 (defn aliases [text]
   (into {} (map (comp vec rest) (re-seq #"(?m)^\.alias (\S+) (\S+)$" text))))
 
+;; The converter puts a literal "<<x>>" into a small chunk. This puts it back.
+(defn without-literals [text]
+  (let [chunk #"(?m)^\.code txt name=\"(literal \d+)\" refs=off\n(.*)\n\.end code\n\n?"]
+    (reduce (fn [t [_ name literal]] (str/replace t (str "<<" name ">>") literal))
+            (str/replace text chunk "") (re-seq chunk text))))
+
 (defn ldoc-open [line]
   (when (str/starts-with? line ".code ")
     (let [end (or (second (re-find #" end=(\S+)" line)) "code")]
@@ -113,7 +119,7 @@
 (defn compare-doc [org]
   (let [path (str/replace (str (fs/relativize org-dir org)) #"\.org$" "")
         org-text (slurp (str org))
-        ldoc-text (slurp (str ldoc-dir "/" path ".ldoc"))
+        ldoc-text (without-literals (slurp (str ldoc-dir "/" path ".ldoc")))
         doc (second (re-find #"(?m)^:ID: +(\S+)" org-text))
         known (aliases ldoc-text)
         o (split-blocks org-open (str/split-lines org-text))
@@ -125,7 +131,7 @@
                            (let [added? (and (str/starts-with? (str (first b)) "#!") (not (str/starts-with? org "#!")))]
                              (ldoc-code known (if added? (rest b) b))))
                          (concat org-blocks (repeat "")) (:blocks l))
-        ;; "@<<" is a literal "<<" in Lilac, and ldoc can't write that yet
+        ;; "@<<" is a literal "<<" in Lilac
         same? (fn [a b] (or (= a b) (= (str/replace a "@<<" "<<") b)))
         same (count (filter true? (map same? org-blocks ldoc-blocks)))
         ow (words (org-prose (:prose o)))

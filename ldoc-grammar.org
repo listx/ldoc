@@ -1200,10 +1200,14 @@ It turned up three cases that we hadn't covered:
 :END:
 
 The real converter is [[file:experiments/convert/convert.bb][convert.bb]]. It reads Lilac's archive, and so it covers everything
-that Lilac can parse. All 31 of Lilac's documents come out without an error, and
-~ldoc fmt~ has nothing to change in them, apart from one empty line.
+that Lilac can parse. All 31 of Lilac's documents come out without an error. This includes
+the errors that need the whole project, such as broken links. ~ldoc fmt~ has nothing to
+change in them, apart from one empty line.
 
-[[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1878
+~ldoc check~ does give six warnings about [[id:3dbe4784-597b-4f01-bf8e-0030a6f3e0cf][chunks that nothing uses]]. They are examples that
+don't need their name.
+
+[[file:experiments/convert/compare.bb][compare.bb]] compares the result with the Org files, without using the archive. All 1876
 code blocks are the same to the byte, apart from five that hold an escaped ~<<~ (see
 [[id:70044517-188f-4714-816c-cbae69d44a59][A literal reference in code]]). The prose has the same words in the same order, apart from ten places. In all
 ten the converter had to change something:
@@ -1216,6 +1220,9 @@ ten the converter had to change something:
     citations yet.
 
   - The header of one table has two line breaks inside of its cells. They became spaces.
+
+The link to the Developer Certificate of Origin in ~index.org~ is plain text now. It leads to a
+quote with a name, and quotes have no names in ldoc.
 
 Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
 
@@ -1250,12 +1257,33 @@ directive, where an extra space is an error.
 
 In Lilac, ~@<<~ in a block stands for a plain ~<<~. ldoc only has ~refs=off~, which turns off
 every reference in the chunk. So a chunk can't hold both a reference or a line label, and a
-text that looks like a reference. This happens once in Lilac's documents. The test
-~t:cli-tangle~ in ~cli.org~ has line labels, and a string that holds ~@<<two>>~.
+text that looks like a reference. This happens twice in Lilac's documents. In both cases it
+is in a test, inside of a string: ~<<two>>~ in ~cli.org~, and ~<<quux\n>>~ in ~parse.org~.
 
-ldoc has no way to write a single literal ~<<~ for now. We could take over ~@<<~, but
-then code that holds ~@<<~ itself would be harder to write. The one chunk that needs it can be
-split in two, so we wait until a second case turns up.
+There is a way to write this without any new syntax. The text goes into a small chunk of its
+own, which has ~refs=off~:
+
+#+name: ex:literal-reference
+#+header: :noweb off
+#+begin_src txt
+.code c
+<<setup>>
+print("<<literal two>>");
+.end code
+
+.code txt name="literal two" refs=off
+<<two>>
+.end code
+--->
+code c
+  raw ref "setup"
+  raw "print(\"" ref "literal two" "\");"
+code txt name="literal two" refs=off
+  raw "<<two>>"
+#+end_src
+
+The converter does this for both cases. We could also have added an escape such as ~@<<~. But
+then code that holds ~@<<~ itself would be harder to write, and the small chunk is enough.
 
 ** Line labels in tangled files
 

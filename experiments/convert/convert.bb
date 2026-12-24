@@ -102,9 +102,24 @@
     (note "a citation became code:" s)
     [:element (code s)]))
 
+(defn named-quote? [{:strs [tag contents]}]
+  (when-let [[oid nm] (and (string? contents) (str/starts-with? contents "id:") (split-target contents))]
+    (some #(and (= "CBlock" (get % "tag"))
+                (= ["quote" nm] (map (get-in % ["contents" "meta"]) ["__block_type" "name"])))
+          (when nm (:cells (docs (get heading-doc oid oid)))))))
+
 (defn link [{:strs [target name]}]
-  (if (= "LinkTargetFootnote" (get target "tag"))
+  (cond
+    (= "LinkTargetFootnote" (get target "tag"))
     [:element (element "fn" (get target "contents"))]
+
+    ;; quotes have no names in ldoc
+    (named-quote? target)
+    (let [text (str/join (map #(get % "body") name))]
+      (note "a link to a quote became text:" text)
+      [:text text])
+
+    :else
     (let [to (target-of target)
           text (str/join (map #(get % "body") name))
           braced (if (re-find #"[ {}]" to) (str "{" to "}") to)
@@ -193,6 +208,18 @@
 
 (def literal #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>|\(ref:[^)\n]+\)")
 
+;; A chunk with references can't hold a literal "<<x>>". So that text goes into a small chunk of
+;; its own, which has refs=off.
+(def literals (atom []))
+
+(defn literal-reference [text]
+  (when-not (some #{text} @literals) (swap! literals conj text))
+  (str "<<literal " (inc (.indexOf @literals text)) ">>"))
+
+(defn literal-chunks [before]
+  (mapcat (fn [n text] ["" (str ".code txt name=\"literal " (inc n) "\" refs=off") text ".end code"])
+          (iterate inc before) (drop before @literals)))
+
 (defn body-text [tokens refs?]
   (str/join (for [{:strs [tag contents]} tokens]
               (case tag
@@ -213,16 +240,22 @@
                                              (re-find literal strings))))
         ;; ldoc has one switch, and refs=off is only needed if the text holds something to switch off
         off? (and off? (some? (re-find #"<<|\(ref:" strings)))
+        before (count @literals)
+        body (if tokens?
+               (map (fn [t] (if (= "BTokenString" (get t "tag")) (update t "contents" str/replace #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>" literal-reference) t)) body)
+               body)
         text (body-text body true)
         text (if-let [s (get meta "shebang")] (str s "\n" text) text)
         ends (first (remove (fn [e] (some #(= (str/trimr %) (str ".end " (or e "code"))) (str/split-lines text)))
                             [nil "SAMPLE" "OUTER"]))]
-    (when (and tokens? (re-find literal strings)) (note "text that looks like a reference or label:" (get meta "name") (re-find literal strings)))
+    (when (and tokens? (re-find #"\(ref:[^)\n]+\)" strings)) (note "text that looks like a label:" (get meta "name")))
+    (when (< before (count @literals)) (note "a literal reference went into a chunk of its own:" (str/join " " (drop before @literals))))
     (when (= "tangle" (get meta "line-label")) (note "\":line-label tangle\" is lost:" (get meta "name")))
     (concat [(directive "code" lang (setting "name" (get meta "name")) (setting "file" (get meta "tangle"))
                         (when (get meta "shebang") "mode=755") (when (get meta "collapsed") "collapsed")
                         (when (get meta "hidden") "hidden") (when off? "refs=off") (setting "end" ends))
-             text (str ".end " (or ends "code"))])))
+             text (str ".end " (or ends "code"))]
+            (literal-chunks before))))
 
 (defn index-paths [{:strs [body]}]
   (concat [".contents"]
@@ -349,6 +382,7 @@
 (defn document [doc]
   (binding [*doc* doc]
     (reset! used-aliases #{})
+    (reset! literals [])
     (let [body (doall (convert (:cells doc)))
           aliases (sort (for [oid @used-aliases] (str ".alias " (:alias (docs oid)) " " (base62 oid))))]
       (str/replace (str/join "\n" (concat [(str "= " (escape (:title doc))) (str ".id " (base62 (:oid doc)))] aliases [""] body))
