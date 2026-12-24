@@ -14,12 +14,14 @@ import effect/file
 import effect/fs
 import text/toml
 
-export Project (..), read-settings, find-project, find-documents, normal-path, join, read-file
+export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, join, read-file
 
 <<data:Project>>
+<<data:Settings>>
+<<f:defaults>>
 <<f:settings-file>>
 <<f:read-settings>>
-<<f:sources-of>>
+<<f:settings-in>>
 <<f:source-paths>>
 <<f:normal-path>>
 <<f:toml-problem>>
@@ -40,21 +42,33 @@ export Project (..), read-settings, find-project, find-documents, normal-path, j
 .id 5WXL4a5dPTZM8TlvnwUBQu
 
 .code cinch name=data:Project
-data Project = { root: String, sources: List String }
+data Project = { root: String, settings: Settings }
 .end code
 
 `root` is the path of the project's directory, seen from the directory that ldoc runs in.
 It isn't an absolute path.
 This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
 
-There is only one setting for now.
-`sources` lists the directories or files to search for documents, seen from the project's directory:
+.code cinch name=data:Settings
+data Settings = { sources: List String, name: String, site: String }
+.end code
+
+These are all the settings that there are:
 
 .code toml
 sources = ["doc", "README.ldoc"]
+name = "The name of the site"
+site = "public"
 .end code
 
+`sources` lists the directories or files to search for documents, seen from the project's directory.
 Without it, ldoc searches the whole project.
+`name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
+
+.code cinch name=f:defaults
+defaults: Settings
+defaults = Settings { sources = ["."], name = "", site = "site" }
+.end code
 
 .code cinch name=f:settings-file
 settings-file: String
@@ -62,21 +76,27 @@ settings-file = "ldoc.toml"
 .end code
 
 .code cinch name=f:read-settings
-read-settings: String -> Result String (List String)
+read-settings: String -> Result String Settings
 read-settings text = case toml-decode text of
   Err e -> Err (toml-problem e)
-  Ok (TTable entries) -> sources-of entries ["."]
+  Ok (TTable entries) -> settings-in entries defaults
   Ok _ -> Err "the project file is not a table"
 .end code
 
-.code cinch name=f:sources-of
-sources-of: List (String, TomlValue) -> List String -> Result String (List String)
-sources-of entries sources = case entries of
-  Nil -> Ok sources
+.code cinch name=f:settings-in
+settings-in: List (String, TomlValue) -> Settings -> Result String Settings
+settings-in entries settings = case entries of
+  Nil -> Ok settings
   Cons ("sources", TArray values) rest -> case source-paths values of
     Err e -> Err e
-    Ok found -> sources-of rest found
+    Ok found -> settings-in rest (Settings { ..settings, sources = found })
+  Cons ("name", TString s) rest -> settings-in rest (Settings { ..settings, name = s })
+  Cons ("site", TString s) rest -> case normal-path s of
+    None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
+    Some path -> settings-in rest (Settings { ..settings, site = path })
   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+  Cons ("name", _) _ -> Err "\"name\" must be a string"
+  Cons ("site", _) _ -> Err "\"site\" must be a string"
   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
 .end code
 
@@ -102,7 +122,7 @@ normal-path s =
   else Some p
 .end code
 
-A source must be inside of the project.
+The sources and the site must be inside of the project.
 This function removes every `.` and `..` that it can.
 If there is still a `..` at the front, the path leads outside.
 
@@ -127,7 +147,7 @@ find-project dir = case read-file (join dir settings-file) of
     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
     Some text -> case read-settings text of
       Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
-      Ok sources -> Ok (Some (Project { root = dir, sources = sources }))
+      Ok settings -> Ok (Some (Project { root = dir, settings = settings }))
   Err NotFound -> case fs-canonicalize (path-from-string dir) of
     Ok here | path-to-string here == "/" -> Ok None
     Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
@@ -171,11 +191,17 @@ join dir name =
 #[diverges]
 find-documents: Project -> [IO] Result String (List String)
 find-documents project = do
-  search <- in-sources project project.sources (Search { found = Nil, failed = Nil })
+  search <- in-sources project project.settings.sources (Search { found = Nil, failed = Nil })
   case search.failed of
-    Nil -> Ok (without-repeats (sort-by by-name search.found))
+    Nil ->
+      let site = string-concat (join project.root project.settings.site) "/"
+          found = filter (\f -> not (string-has-prefix site f)) search.found
+      in Ok (without-repeats (sort-by by-name found))
     Cons path _ -> Err (string-concat "can't read " path)
 .end code
+
+A document that another one links to as a file is copied into the site.
+That copy isn't a document of the project, so we leave out everything in the site.
 
 The operating system lists the files of a directory in any order that it likes.
 We sort the paths, so that the messages always come in the same order.
@@ -279,14 +305,17 @@ main = run-checks (concat [t-settings, t-paths])
 settings-of: String -> String
 settings-of text = case read-settings text of
   Err e -> string-concat "error: " e
-  Ok sources -> string-join sources " "
+  Ok s -> string-join (append-list s.sources [s.name, s.site]) " "
 .end code
 
 .code cinch name=t:settings
 t-settings: List Check
 t-settings =
-  [ expect "no settings" (settings-of "") "."
-  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes"
+  [ expect "no settings" (settings-of "") ".  site"
+  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes  site"
+  , expect "a name and a site" (settings-of "name = \"N\"\nsite = \"./public/\"\n") ". N public"
+  , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+      "error: the site \"/tmp\" is outside of the project"
   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
       "error: unknown setting \"source\""
   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
