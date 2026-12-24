@@ -1,0 +1,293 @@
+:PROPERTIES:
+:ID:       f83c594a-5bb4-46c2-897d-3ccaf9846158
+:END:
+#+title: Links
+
+A document refers to other things in many ways. It links to headings, uses chunks and
+fragments, and points to files. This document covers how we find what such a reference leads
+to, and what we report if it leads nowhere.
+
+* Targets
+:PROPERTIES:
+:ID:       5ecbe4cb-5292-4d87-bf06-fc8f771c1319
+:END:
+
+#+name: module:target
+#+header: :tangle src/ldoc/target.cinch
+#+begin_src haskell
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/index
+import ldoc/model
+
+export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
+
+<<data:Target>>
+<<f:resolve>>
+<<f:file-target>>
+<<f:is-outside>>
+<<f:has-scheme>>
+<<f:is-reserved>>
+<<f:is-id-text>>
+<<f:is-id-char>>
+<<f:find-section>>
+<<f:find-id>>
+<<f:resolve-name>>
+<<f:named-in>>
+#+end_src
+
+#+name: data:Target
+#+begin_src haskell
+data Target
+  | Outside
+  | ToSection Document Section
+  | ToName Document Named
+  | Broken String String
+  | Unsure
+#+end_src
+
+This is what a written target such as ~parse::greet~ can turn out to be:
+
+  - ~Outside~ is a web page, a commit or a file. The index knows nothing about those.
+
+  - ~ToSection~ and ~ToName~ are a heading or a named thing, together with their document.
+
+  - ~Broken~ leads nowhere. It holds the code and the text of the message.
+
+  - ~Unsure~ also leads nowhere, but we can't blame the link for it. This happens if a
+    document has syntax errors, if two headings have the same ID, or if we haven't read the
+    whole project.
+
+#+name: f:resolve
+#+begin_src haskell
+resolve: Index -> Document -> String -> Target
+resolve index d target =
+  if is-some (file-target target) || is-outside target then Outside
+  else if string-has-substring "::" target then resolve-name index d target
+  else find-section index d target
+#+end_src
+
+#+name: f:file-target
+#+begin_src haskell
+file-target: String -> Option String
+file-target target =
+  if has-scheme target "file:"
+    then Some (string-slice target 5 (string-length target)) else None
+#+end_src
+
+#+name: f:is-outside
+#+begin_src haskell
+is-outside: String -> Bool
+is-outside target = any (has-scheme target) ["http:", "https:", "mailto:", "commit:"]
+#+end_src
+
+#+name: f:has-scheme
+#+begin_src haskell
+has-scheme: String -> String -> Bool
+has-scheme target scheme = string-has-prefix scheme target
+  && not (string-has-prefix (string-concat scheme ":") target)
+#+end_src
+
+The parser only gives us the text of a target, and it doesn't care what the text means. So
+this is the place to change if another program wants its own kinds of targets.
+
+A single colon ends a scheme, and two colons stand between a document and a name. So
+~http::x~ is the name ~x~ in the document with the alias ~http~.
+
+#+name: f:is-reserved
+#+begin_src haskell
+is-reserved: String -> Bool
+is-reserved name =
+  is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
+#+end_src
+
+#+name: f:is-id-text
+#+begin_src haskell
+is-id-text: String -> Bool
+is-id-text s = string-length s == 22 && all is-id-char (unpack s)
+#+end_src
+
+#+name: f:is-id-char
+#+begin_src haskell
+is-id-char: Char -> Bool
+is-id-char c = let n = char-code c in
+  (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
+#+end_src
+
+An alias must not look like any other kind of target. Otherwise it would depend on the order
+of our checks what a link means.
+
+#+name: f:find-section
+#+begin_src haskell
+find-section: Index -> Document -> String -> Target
+find-section index d written =
+  if is-id-text written then find-id index written
+  else case find (\a -> a.name == written) d.aliases of
+    Some a -> case find-id index a.id of
+      ToSection e s | s.level == 1 -> ToSection e s
+      _ -> Unsure
+    None -> if d.broken then Unsure
+      else Broken "unknown-alias" (string-concat-all ["this document has no alias \"", written, "\""])
+#+end_src
+
+#+name: f:find-id
+#+begin_src haskell
+find-id: Index -> String -> Target
+find-id index id = case hash-map-lookup-str id index.ids of
+  Some _ | is-some (hash-map-lookup-str id index.repeated) -> Unsure
+  Some p -> ToSection p.document p.section
+  None ->
+    if not index.whole || is-some (hash-map-lookup-str id index.lost) then Unsure
+    else Broken "unknown-id"
+        (string-concat-all ["there is no document or heading with the ID ", id])
+#+end_src
+
+If an alias itself is wrong, all links that use it are ~Unsure~. We report the alias, and
+that's enough.
+
+#+name: f:resolve-name
+#+begin_src haskell
+resolve-name: Index -> Document -> String -> Target
+resolve-name index d written = case string-substring-index "::" written of
+  None -> named-in d d written
+  Some at ->
+    let name = string-slice written (at + 2) (string-length written)
+        before = string-slice written 0 at
+    in if before == "" then named-in d d name
+      else case find-section index d before of
+        ToSection e s ->
+          if s.level == 1 then named-in d e name
+          else Broken "heading-with-name"
+              "names belong to documents, and this is the ID of a heading"
+        other -> other
+#+end_src
+
+#+name: f:named-in
+#+begin_src haskell
+named-in: Document -> Document -> String -> Target
+named-in from d name = case find-name name d of
+  Some n -> ToName d n
+  None ->
+    if d.broken then Unsure
+    else Broken "unknown-name" (string-concat-all
+      [ "there is nothing with the name \"", name, "\" in "
+      , if from.home == d.home then "this document" else d.path ])
+#+end_src
+
+This finds what a chunk reference or a ~use~ line means. They can only lead to names, so
+they don't go through [[f:resolve]]. A name belongs to a document, so in front of the two
+colons there must be the ID or the alias of a document, and not the ID of one of its
+headings.
+
+** Tests
+:PROPERTIES:
+:ID:       ada18ff9-7db6-4094-8f40-402e5da2f4e5
+:END:
+
+#+name: module:target_test
+#+header: :tangle tests/target_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/target
+import ldoc/testing
+
+<<t:target-tests>>
+<<ti:here>>
+<<ti:other>>
+<<f:show-target>>
+<<t:targets>>
+<<f:target-check>>
+<<t:unsure>>
+#+end_src
+
+#+name: t:target-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (append-list t-targets t-unsure)
+#+end_src
+
+#+name: ti:here
+#+begin_src haskell
+#[diverges]
+ti-here: Document
+ti-here = sample "a.ldoc" id-a (string-concat-all
+  [".alias other ", id-b, "\n.alias part ", id-c, "\n\n.table name=\"my table\"\n.end table\n"])
+#+end_src
+
+#+name: ti:other
+#+begin_src haskell
+#[diverges]
+ti-other: Document
+ti-other = sample "b.ldoc" id-b (string-concat-all
+  ["\n.code c name=one\n.end code\n\n== Part\n.id ", id-c, "\n"])
+#+end_src
+
+#+name: t:targets
+#+begin_src haskell
+#[diverges]
+t-targets: List Check
+t-targets = map target-check
+  [ ("https://example.org/a::b", "outside")
+  , ("commit:7cfdf2e", "outside")
+  , ("file:LICENSE", "outside")
+  , (id-b, "b.ldoc T")
+  , (id-c, "b.ldoc Part")
+  , ("other", "b.ldoc T")
+  , ("::my table", "a.ldoc table my table")
+  , ("other::one", "b.ldoc chunk one")
+  , (string-concat id-b "::one", "b.ldoc chunk one")
+  , ("0000000000000000000000", "unknown-id")
+  , ("nobody", "unknown-alias")
+  , ("javascript:alert(1)", "unknown-alias")
+  , ("::one", "unknown-name")
+  , ("other::two", "unknown-name")
+  , (string-concat id-c "::one", "heading-with-name")
+  ]
+#+end_src
+
+#+name: f:target-check
+#+begin_src haskell
+#[diverges]
+target-check: (String, String) -> Check
+target-check c = case c of
+  (written, want) ->
+    expect written (show-target (resolve (make-index True [ti-here, ti-other]) ti-here written)) want
+#+end_src
+
+#+name: f:show-target
+#+begin_src haskell
+show-target: Target -> String
+show-target target = case target of
+  Outside -> "outside"
+  ToSection d s -> string-concat-all [d.home, " ", s.title]
+  ToName d n -> string-concat-all [d.home, " ", kind-name n.kind, " ", n.name]
+  Broken code _ -> code
+  Unsure -> "unsure"
+#+end_src
+
+#+name: t:unsure
+#+begin_src haskell
+#[diverges]
+t-unsure: List Check
+t-unsure =
+  let broken = sample "b.ldoc" id-b (string-concat-all
+        ["\n.code c name=one\n.end cod\n\n== Part\n.id ", id-c, "\n.table name=two\n.end table\n"])
+      copy = sample "c.ldoc" id-c ""
+      seen = \written -> show-target (resolve (make-index True [ti-here, broken]) ti-here written)
+  in
+  [ expect "a name that may be there" (seen "other::two") "unsure"
+  , expect "a heading that may be there" (seen id-c) "unsure"
+  , expect "a name that is still there" (seen "other::one") "b.ldoc chunk one"
+  , expect "an ID that two headings have"
+      (show-target (resolve (make-index True [ti-here, ti-other, copy]) ti-here id-c)) "unsure"
+  , expect "without the whole project"
+      (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
+  ]
+#+end_src

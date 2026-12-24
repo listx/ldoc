@@ -1,0 +1,72 @@
+import data/list
+import data/string
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/target
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (append-list t-targets t-unsure)
+
+#[diverges]
+ti-here: Document
+ti-here = sample "a.ldoc" id-a (string-concat-all
+  [".alias other ", id-b, "\n.alias part ", id-c, "\n\n.table name=\"my table\"\n.end table\n"])
+
+#[diverges]
+ti-other: Document
+ti-other = sample "b.ldoc" id-b (string-concat-all
+  ["\n.code c name=one\n.end code\n\n== Part\n.id ", id-c, "\n"])
+
+show-target: Target -> String
+show-target target = case target of
+  Outside -> "outside"
+  ToSection d s -> string-concat-all [d.home, " ", s.title]
+  ToName d n -> string-concat-all [d.home, " ", kind-name n.kind, " ", n.name]
+  Broken code _ -> code
+  Unsure -> "unsure"
+
+#[diverges]
+t-targets: List Check
+t-targets = map target-check
+  [ ("https://example.org/a::b", "outside")
+  , ("commit:7cfdf2e", "outside")
+  , ("file:LICENSE", "outside")
+  , (id-b, "b.ldoc T")
+  , (id-c, "b.ldoc Part")
+  , ("other", "b.ldoc T")
+  , ("::my table", "a.ldoc table my table")
+  , ("other::one", "b.ldoc chunk one")
+  , (string-concat id-b "::one", "b.ldoc chunk one")
+  , ("0000000000000000000000", "unknown-id")
+  , ("nobody", "unknown-alias")
+  , ("javascript:alert(1)", "unknown-alias")
+  , ("::one", "unknown-name")
+  , ("other::two", "unknown-name")
+  , (string-concat id-c "::one", "heading-with-name")
+  ]
+
+#[diverges]
+target-check: (String, String) -> Check
+target-check c = case c of
+  (written, want) ->
+    expect written (show-target (resolve (make-index True [ti-here, ti-other]) ti-here written)) want
+
+#[diverges]
+t-unsure: List Check
+t-unsure =
+  let broken = sample "b.ldoc" id-b (string-concat-all
+        ["\n.code c name=one\n.end cod\n\n== Part\n.id ", id-c, "\n.table name=two\n.end table\n"])
+      copy = sample "c.ldoc" id-c ""
+      seen = \written -> show-target (resolve (make-index True [ti-here, broken]) ti-here written)
+  in
+  [ expect "a name that may be there" (seen "other::two") "unsure"
+  , expect "a heading that may be there" (seen id-c) "unsure"
+  , expect "a name that is still there" (seen "other::one") "b.ldoc chunk one"
+  , expect "an ID that two headings have"
+      (show-target (resolve (make-index True [ti-here, ti-other, copy]) ti-here id-c)) "unsure"
+  , expect "without the whole project"
+      (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
+  ]
