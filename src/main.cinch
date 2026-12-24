@@ -14,6 +14,7 @@ import ldoc/format
 import ldoc/id
 import ldoc/index
 import ldoc/input
+import ldoc/links
 import ldoc/model
 import ldoc/outline
 import ldoc/parser
@@ -164,7 +165,7 @@ read-choices choices r = case choices of
       read-choices rest (Reading { ..r, unread = Cons c r.unread })
 
 #[diverges]
-with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
+with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
 with-index files run = case find-workspace files of
   Err e -> do
     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
@@ -172,30 +173,65 @@ with-index files run = case find-workspace files of
   Ok w -> do
     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
     let index = make-index (is-some w.root && is-empty r.unread) r.documents
-    ok <- run index r.chosen
+    ok <- run w.root index r.chosen
     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 
 #[diverges]
 check: Bool -> List String -> [IO] Int
-check json files = with-index files (\index chosen -> do
+check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
-  failed <- check-each json index graph chosen 0
+  failed <- check-each json root index graph chosen 0
   failed == 0)
 
 #[diverges]
-check-each: Bool -> Index -> Graph -> List Document -> Nat -> [IO] Nat
-check-each json index graph ds failed = case ds of
+check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
+check-each json root index graph ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
-    ok <- show-problems say json d.path d.original (problems-in index graph d)
-    check-each json index graph rest (if ok then failed else failed + 1)
+    files <- if d.usable then missing-files root (files-of d) else Nil
+    let found = append-list files (problems-in index graph d)
+    ok <- show-problems say json d.path d.original found
+    check-each json root index graph rest (if ok then failed else failed + 1)
 
 #[diverges]
 problems-in: Index -> Graph -> Document -> List Diagnostic
 problems-in index graph d =
   if not d.usable then d.problems
   else concat
-    [d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d]
+    [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
+    , link-problems index d ]
+
+missing-files: Option String -> List FileUse -> [IO] List Diagnostic
+missing-files root uses = case (root, uses) of
+  (Some top, Cons u rest) -> do
+    more <- missing-files root rest
+    case missing-file top u of
+      Some p -> Cons p more
+      None -> more
+  _ -> Nil
+
+missing-file: String -> FileUse -> [IO] Option Diagnostic
+missing-file root u =
+  let bad = \code message -> Some (problem code u.at.start u.at.end message)
+      outside = bad "bad-path" "this path doesn't lead to a file of the project"
+  in case u.path of
+    None -> outside
+    Some path -> case (fs-canonicalize (path-from-string root)
+        , fs-canonicalize (path-from-string (join root path))) of
+      (Ok top, Ok real) ->
+        let base = path-to-string top
+            file = path-to-string real
+        in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
+          else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
+          else None
+      _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
+
+is-directory: String -> [IO] Bool
+is-directory path = case fs-stat (path-from-string path) of
+  Ok stat -> case file-stat-kind stat of
+    StatDir -> True
+    _ -> False
+  Err _ -> False
 
 #[diverges]
 format-all: Bool -> List String -> [IO] Int

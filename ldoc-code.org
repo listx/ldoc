@@ -57,6 +57,7 @@ modules = [
   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+  { name = "ldoc/links", path = "src/ldoc/links.cinch" },
   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
@@ -95,6 +96,7 @@ import ldoc/format
 import ldoc/id
 import ldoc/index
 import ldoc/input
+import ldoc/links
 import ldoc/model
 import ldoc/outline
 import ldoc/parser
@@ -126,6 +128,9 @@ import text/string-builder (fd-write-all-span)
 <<f:check>>
 <<f:check-each>>
 <<f:problems-in>>
+<<f:missing-files>>
+<<f:missing-file>>
+<<f:is-directory>>
 <<f:format-all>>
 <<f:format-one>>
 <<f:read-input>>
@@ -301,7 +306,7 @@ file, it has to read all of them. It only reports the problems of that one file,
 #+name: f:with-index
 #+begin_src haskell
 #[diverges]
-with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
+with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
 with-index files run = case find-workspace files of
   Err e -> do
     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
@@ -309,7 +314,7 @@ with-index files run = case find-workspace files of
   Ok w -> do
     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
     let index = make-index (is-some w.root && is-empty r.unread) r.documents
-    ok <- run index r.chosen
+    ok <- run w.root index r.chosen
     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 #+end_src
 
@@ -431,21 +436,23 @@ that an ID doesn't exist, so the index is no longer ~whole~.
 #+begin_src haskell
 #[diverges]
 check: Bool -> List String -> [IO] Int
-check json files = with-index files (\index chosen -> do
+check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
-  failed <- check-each json index graph chosen 0
+  failed <- check-each json root index graph chosen 0
   failed == 0)
 #+end_src
 
 #+name: f:check-each
 #+begin_src haskell
 #[diverges]
-check-each: Bool -> Index -> Graph -> List Document -> Nat -> [IO] Nat
-check-each json index graph ds failed = case ds of
+check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
+check-each json root index graph ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
-    ok <- show-problems say json d.path d.original (problems-in index graph d)
-    check-each json index graph rest (if ok then failed else failed + 1)
+    files <- if d.usable then missing-files root (files-of d) else Nil
+    let found = append-list files (problems-in index graph d)
+    ok <- show-problems say json d.path d.original found
+    check-each json root index graph rest (if ok then failed else failed + 1)
 #+end_src
 
 #+name: f:problems-in
@@ -455,11 +462,64 @@ problems-in: Index -> Graph -> Document -> List Diagnostic
 problems-in index graph d =
   if not d.usable then d.problems
   else concat
-    [d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d]
+    [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
+    , link-problems index d ]
 #+end_src
 
 If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
 report nothing else about it.
+
+*** Files
+:PROPERTIES:
+:ID:       9b626b42-5bcb-42ec-88df-e7e5cc795fe0
+:END:
+
+#+name: f:missing-files
+#+begin_src haskell
+missing-files: Option String -> List FileUse -> [IO] List Diagnostic
+missing-files root uses = case (root, uses) of
+  (Some top, Cons u rest) -> do
+    more <- missing-files root rest
+    case missing-file top u of
+      Some p -> Cons p more
+      None -> more
+  _ -> Nil
+#+end_src
+
+#+name: f:missing-file
+#+begin_src haskell
+missing-file: String -> FileUse -> [IO] Option Diagnostic
+missing-file root u =
+  let bad = \code message -> Some (problem code u.at.start u.at.end message)
+      outside = bad "bad-path" "this path doesn't lead to a file of the project"
+  in case u.path of
+    None -> outside
+    Some path -> case (fs-canonicalize (path-from-string root)
+        , fs-canonicalize (path-from-string (join root path))) of
+      (Ok top, Ok real) ->
+        let base = path-to-string top
+            file = path-to-string real
+        in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
+          else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
+          else None
+      _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
+#+end_src
+
+These are the images and ~file:~ links of a document. We ask the system for the real path of
+each. This way, a symbolic link can't lead out of the project unnoticed. Without a project
+file we don't know where the project ends, so we don't check them.
+
+#+name: f:is-directory
+#+begin_src haskell
+is-directory: String -> [IO] Bool
+is-directory path = case fs-stat (path-from-string path) of
+  Ok stat -> case file-stat-kind stat of
+    StatDir -> True
+    _ -> False
+  Err _ -> False
+#+end_src
+
+A link may lead to a directory, but an image can't be one.
 
 ** ~ldoc fmt~
 :PROPERTIES:
@@ -1101,6 +1161,10 @@ The three rewritten documents are formatted already, so formatting must not chan
 
 (def good (document 0 "Text.\n"))
 
+(defn codes [dir & args]
+  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
+
 (write-file "doc/part/good.ldoc" good)
 (write-file "other/bad.ldoc" "text\n")
 
@@ -1122,8 +1186,18 @@ The three rewritten documents are formatted already, so formatting must not chan
          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
           "doc/z.ldoc:6:1: error[unclosed-element]"]
          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
-(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+(write-file "doc/pic.svg" "")
+(write-file "secret" "")
+(fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
+(write-file "doc/z.ldoc"
+            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
+                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
 (fs/delete (str workspace "/doc/b.ldoc"))
+(check "files that a document mentions"
+       ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
+        "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
+       (codes "."))
+(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
 (check "a warning is shown, but it isn't a failure"
        [0 true]
        (let [{:keys [exit out]} (ldoc "check")]
@@ -1134,10 +1208,6 @@ The three rewritten documents are formatted already, so formatting must not chan
 (check "check of a file that isn't there"
        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
-
-(defn codes [dir & args]
-  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
-                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
 
 (write-file "doc/copy.ldoc" good)
 (check "a problem with another document is reported in the file that was asked for"

@@ -291,3 +291,223 @@ t-unsure =
       (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
   ]
 #+end_src
+
+* Checking links
+:PROPERTIES:
+:ID:       3b4638e2-6ede-46e7-a2dd-3e146149e807
+:END:
+
+#+name: module:links
+#+header: :tangle src/ldoc/links.cinch
+#+begin_src haskell
+import data/list
+import data/option
+import data/path
+import data/string
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/project
+import ldoc/text
+
+export link-problems, FileUse (..), files-of, beside
+
+<<f:link-problems>>
+<<f:bad-link>>
+<<f:alias-problems>>
+<<f:bad-alias>>
+<<data:FileUse>>
+<<f:files-of>>
+<<f:linked-file>>
+<<f:beside>>
+#+end_src
+
+#+name: f:link-problems
+#+begin_src haskell
+#[diverges]
+link-problems: Index -> Document -> List Diagnostic
+link-problems index d = append-list (alias-problems index d.aliases Nil)
+  (filter-map (bad-link index d) (all-marks d))
+#+end_src
+
+#+name: f:bad-link
+#+begin_src haskell
+bad-link: Index -> Document -> Mark -> Option Diagnostic
+bad-link index d m = case m of
+  LinkTo written at -> case resolve index d written of
+    Broken code message -> Some (problem code at.start at.end message)
+    ToName _ n | is-kind FragmentName n.kind -> Some (problem "wrong-kind" at.start at.end
+      (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
+    _ -> None
+  _ -> None
+#+end_src
+
+A fragment is only shown where it is used. So a link to its name has no place to go to.
+
+A link in a fragment is checked in the document that holds the fragment, and only there.
+
+** Aliases
+:PROPERTIES:
+:ID:       0f37a3e9-2bba-485b-b483-acf1cadd6fa1
+:END:
+
+#+name: f:alias-problems
+#+begin_src haskell
+alias-problems: Index -> List Alias -> List String -> List Diagnostic
+alias-problems index aliases seen = case aliases of
+  Nil -> Nil
+  Cons a rest ->
+    let more = alias-problems index rest (Cons a.name seen) in
+    case bad-alias index a seen of
+      Some (code, message) -> Cons (problem code a.at.start a.at.end message) more
+      None -> more
+#+end_src
+
+#+name: f:bad-alias
+#+begin_src haskell
+bad-alias: Index -> Alias -> List String -> Option (String, String)
+bad-alias index a seen =
+  if elem a.name seen
+      then Some ("repeated-alias", string-concat-all ["the alias \"", a.name, "\" is given twice"])
+  else if is-reserved a.name then Some ("bad-alias", "an alias can't look like another kind of target")
+  else case find-id index a.id of
+    Broken code message -> Some (code, message)
+    ToSection _ s | not (s.level == 1) ->
+        Some ("bad-alias", "an alias stands for a document, and this is the ID of a heading")
+    _ -> None
+#+end_src
+
+** Files
+:PROPERTIES:
+:ID:       3edb72af-3d3b-4b8c-bf3a-8d6afd64aeac
+:END:
+
+#+name: data:FileUse
+#+begin_src haskell
+data FileUse = { path: Option String, is-image: Bool, at: Span }
+#+end_src
+
+#+name: f:files-of
+#+begin_src haskell
+files-of: Document -> List FileUse
+files-of d = append-list
+  (map (\i -> case i of
+    (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
+  (filter-map (linked-file d) (all-marks d))
+#+end_src
+
+#+name: f:linked-file
+#+begin_src haskell
+linked-file: Document -> Mark -> Option FileUse
+linked-file d m = case m of
+  LinkTo written at -> case file-target written of
+    Some path -> Some (FileUse { path = beside d.home path, is-image = False, at = at })
+    None -> None
+  _ -> None
+#+end_src
+
+This only collects the files that a document mentions. This module doesn't touch the disk,
+so [[id:9b626b42-5bcb-42ec-88df-e7e5cc795fe0][the main program]] looks if they are there.
+
+#+name: f:beside
+#+begin_src haskell
+beside: String -> String -> Option String
+beside home written =
+  if written == "" || path-is-absolute (path-from-string written) then None
+  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
+#+end_src
+
+The path of an image or of a ~file:~ link starts at the directory of the document, as in
+HTML and Markdown. The ~file=~ of a chunk is different: it starts at the project's
+directory. If a document moves, its images usually move with it, but the program that it
+describes stays where it is.
+
+If the path leads out of the project, the result is ~None~.
+
+** Tests
+:PROPERTIES:
+:ID:       5812a243-7eab-4020-a40d-1ca853e99944
+:END:
+
+#+name: module:links_test
+#+header: :tangle tests/links_test.cinch
+#+begin_src haskell
+import data/list
+import data/option
+import data/string
+import ldoc/links
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+<<t:links-tests>>
+<<f:link-check>>
+<<t:links>>
+<<t:aliases>>
+<<t:files>>
+#+end_src
+
+#+name: t:links-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-links, t-aliases, t-files])
+#+end_src
+
+#+name: t:links
+#+begin_src haskell
+#[diverges]
+t-links: List Check
+t-links = map link-check
+  [ ("good links", string-concat-all ["\n<# ", id-b, " #> <# https://example.org #>\n"], "")
+  , ("in a list item", "\n  - <# nobody #>\n", "4 unknown-alias")
+  , ("in a caption", "\n.caption\n<# nobody #>\n.end caption\n.table\n.end table\n", "5 unknown-alias")
+  , ("in a table", "\n.table\n| <# nobody #> |\n.end table\n", "5 unknown-alias")
+  , ("in a footnote", "\n.footnote x\n<# nobody #>\n.end footnote\n", "5 unknown-alias")
+  , ("in a term", "\n  - <# nobody x #> :: Text.\n", "4 unknown-alias")
+  , ("in bold text", "\n<##b <# nobody #> ##>\n", "4 unknown-alias")
+  , ("in a fragment", "\n.fragment name=f\n<# nobody #>\n.end fragment\n", "5 unknown-alias")
+  , ("in an argument", "\n.use f a=\"<# nobody #>\"\n", "4 unknown-alias")
+  , ("to a fragment", "\n.fragment name=f\nText.\n.end fragment\n\n<# ::f #>\n", "8 wrong-kind")
+  ]
+#+end_src
+
+#+name: f:link-check
+#+begin_src haskell
+#[diverges]
+link-check: (String, String, String) -> Check
+link-check c = case c of
+  (what, body, want) ->
+    let d = sample "a.ldoc" id-a body
+        other = sample "b.ldoc" id-b (string-concat-all ["\n== Part\n.id ", id-c, "\n"])
+    in expect what (codes d (link-problems (make-index True [d, other]) d)) want
+#+end_src
+
+#+name: t:aliases
+#+begin_src haskell
+#[diverges]
+t-aliases: List Check
+t-aliases = map link-check
+  [ ("a good alias", string-concat-all [".alias b ", id-b, "\n"], "")
+  , ("an alias for nothing", ".alias b 0000000000000000000000\n\n<# b #> <# b::x #>\n", "3 unknown-id")
+  , ("an alias for a heading", string-concat-all [".alias b ", id-c, "\n"], "3 bad-alias")
+  , ("an alias like an ID", string-concat-all [".alias ", id-c, " ", id-b, "\n"], "3 bad-alias")
+  , ("an alias like a scheme", string-concat-all [".alias http:x ", id-b, "\n"], "3 bad-alias")
+  , ("an alias that is given twice",
+      string-concat-all [".alias b ", id-b, "\n.alias b ", id-b, "\n"], "4 repeated-alias")
+  ]
+#+end_src
+
+#+name: t:files
+#+begin_src haskell
+#[diverges]
+t-files: List Check
+t-files =
+  let d = sample "doc/part/a.ldoc" id-a
+        "\n.figure ../b.svg\n<# file:c.txt #> <# file:/etc #> <# file:../../../x #>\n"
+      paths = map (\u -> from-option "outside" u.path) (files-of d)
+  in [expect "files are looked up from the document's directory" (string-join paths " ")
+      "doc/b.svg doc/part/c.txt outside outside"]
+#+end_src

@@ -93,6 +93,10 @@
 
 (def good (document 0 "Text.\n"))
 
+(defn codes [dir & args]
+  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
+
 (write-file "doc/part/good.ldoc" good)
 (write-file "other/bad.ldoc" "text\n")
 
@@ -114,8 +118,18 @@
          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
           "doc/z.ldoc:6:1: error[unclosed-element]"]
          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
-(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+(write-file "doc/pic.svg" "")
+(write-file "secret" "")
+(fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
+(write-file "doc/z.ldoc"
+            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
+                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
 (fs/delete (str workspace "/doc/b.ldoc"))
+(check "files that a document mentions"
+       ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
+        "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
+       (codes "."))
+(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
 (check "a warning is shown, but it isn't a failure"
        [0 true]
        (let [{:keys [exit out]} (ldoc "check")]
@@ -126,10 +140,6 @@
 (check "check of a file that isn't there"
        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
-
-(defn codes [dir & args]
-  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
-                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
 
 (write-file "doc/copy.ldoc" good)
 (check "a problem with another document is reported in the file that was asked for"
