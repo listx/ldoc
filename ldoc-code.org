@@ -75,6 +75,7 @@ The program looks at its first argument, and calls the function for that command
 #+header: :tangle src/main.cinch
 #+begin_src haskell
 import data/bytes
+import data/bytes/build (bytes-concat)
 import data/list
 import data/path
 import data/result
@@ -91,8 +92,10 @@ import ldoc/outline
 import ldoc/parser
 import ldoc/project
 import ldoc/report
+import text/string-builder (fd-write-all-span)
 
 <<f:say>>
+<<f:warn>>
 <<f:main>>
 <<f:usage>>
 <<f:with-options>>
@@ -105,7 +108,10 @@ import ldoc/report
 <<f:show-problems>>
 <<f:format-all>>
 <<f:format-one>>
+<<f:read-input>>
+<<f:read-all>>
 <<f:store>>
+<<f:save>>
 <<f:outline-without-ids>>
 <<f:is-not-id>>
 <<f:would-damage>>
@@ -128,7 +134,7 @@ main = case process-args of
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
-      _ <- say usage
+      _ <- warn usage
       2
 #+end_src
 
@@ -140,7 +146,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 #+end_src
 
 #+name: f:say
@@ -149,8 +155,23 @@ say: String -> [IO] Unit
 say s = ioWrite (string-to-bytes s)
 #+end_src
 
-Everything goes to the standard output, error messages included, because the
-Cinch runtime can't write to the standard error stream yet.
+This is for what the user asked for, such as the errors that ~ldoc check~ finds. A message
+about why ldoc couldn't do its work goes to the standard error stream instead:
+
+#+name: f:warn
+#+begin_src haskell
+#[diverges]
+warn: String -> [IO] Unit
+warn s =
+  let bs = string-to-bytes s
+  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
+#+end_src
+
+The 2 is the number that Unix gives to that stream. If writing to it fails, there is
+nobody left to tell, so we ignore the result.
+
+This way a script can read the output of ~ldoc check --json~ without tripping over a message
+about a file that is missing.
 
 ** Options and files
 :PROPERTIES:
@@ -164,15 +185,15 @@ with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO]
 with-options flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
-      unknown = find (\a -> string-has-prefix "-" a) files
+      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
   in case unknown of
     Some a -> do
-      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> case files of
       Nil -> case project-files of
         Err e -> do
-          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
           2
         Ok found -> run given found
       _ -> run given files
@@ -180,7 +201,8 @@ with-options flag args run =
 
 Each command has a single option, which is either there or not. So this is all the option
 parsing that we need. An option that we don't know is an error, because a typo in
-~--check~ would otherwise make ~ldoc fmt~ change files.
+~--check~ would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It
+stands for the standard input, as in many Unix tools.
 
 #+name: f:project-files
 #+begin_src haskell
@@ -209,19 +231,22 @@ and doesn't stop at the first one.
 #+name: f:show-problems
 #+begin_src haskell
 #[diverges]
-show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
-show-problems json path bs ps = case ps of
+show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+show-problems print json path bs ps = case ps of
   Nil -> True
   _ -> do
-    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
     False
 #+end_src
+
+The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
+[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
 
 #+name: f:unreadable
 #+begin_src haskell
 unreadable: String -> [IO] Bool
 unreadable path = do
-  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
   False
 #+end_src
 
@@ -245,7 +270,7 @@ check-all json files = do
 check-one: Bool -> String -> [IO] Bool
 check-one json path = case fs-read (path-from-string path) of
   Err _ -> unreadable path
-  Ok bs -> show-problems json path bs (problems-in bs)
+  Ok bs -> show-problems say json path bs (problems-in bs)
 #+end_src
 
 #+name: f:problems-in
@@ -276,21 +301,25 @@ format-all check files = do
 With ~--check~, no file is changed. The command only names the files that aren't formatted,
 and exits with 1 if there are any. This is meant for a CI job.
 
+The file name ~-~ stands for the standard input. Then the formatted text goes to the standard output,
+and no file is involved. This is for programs that hold a document in memory, such as an
+editor, and want to format it before they save it.
+
 #+name: f:format-one
 #+begin_src haskell
 #[diverges]
 format-one: Bool -> String -> [IO] Bool
-format-one check path = case fs-read (path-from-string path) of
+format-one check path = case read-input path of
   Err _ -> unreadable path
   Ok raw ->
     let bs = unix-line-endings raw in
     case input-problems bs of
-      Cons p ps -> show-problems False path bs (Cons p ps)
+      Cons p ps -> show-problems warn False path bs (Cons p ps)
       Nil ->
         let log = parse-document bs
             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
         in case fatal of
-          Cons p ps -> show-problems False path bs (Cons p ps)
+          Cons p ps -> show-problems warn False path bs (Cons p ps)
           Nil -> do
             let events = reverse log.events
             ids <- fresh-ids (missing-ids events) Nil
@@ -300,6 +329,25 @@ format-one check path = case fs-read (path-from-string path) of
 We only format a file that has no errors. The parser has to guess after an error, and we
 don't want to write a guess into somebody's file. There are two exceptions, because the
 formatter exists to repair these: a heading without an ID, and Windows line endings.
+
+#+name: f:read-input
+#+begin_src haskell
+#[diverges]
+read-input: String -> [IO] Result FsError Bytes
+read-input path =
+  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+#+end_src
+
+#+name: f:read-all
+#+begin_src haskell
+#[diverges]
+read-all: List Bytes -> [IO] Bytes
+read-all chunks = case ioRead 65536 of
+  None -> bytes-concat (reverse chunks)
+  Some chunk -> read-all (Cons chunk chunks)
+#+end_src
+
+We can't know how long the standard input is, so we read it in pieces until it ends.
 
 #+name: f:fresh-ids
 #+begin_src haskell
@@ -316,15 +364,33 @@ fresh-ids n acc =
 #[diverges]
 store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
 store check path raw old new =
-  if new == raw then True
+  if new == raw then (if check then True else save path raw new)
   else if check then not-formatted path
   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
-  else write-file path new
+  else save path raw new
 #+end_src
 
 Before we replace a file, we parse the new text too, and compare the two outlines. They
 must be the same, apart from the IDs. This costs some time, but only for files that change.
 A bug in the formatter then leads to a message, and not to a damaged document.
+
+#+name: f:save
+#+begin_src haskell
+save: String -> Bytes -> Bytes -> [IO] Bool
+save path raw new =
+  if path == "-" then do
+    _ <- ioWrite new
+    True
+  else if new == raw then True
+  else write-file path new
+#+end_src
+
+A file that is formatted already is left alone, so that its modification time stays the same. But
+text from the standard input is always printed, even if nothing changed. Otherwise a program that
+puts the output in place of its text would end up with nothing.
+
+If the text has errors, nothing goes to the standard output, and the exit status is 1. So such a
+program must look at the exit status before it uses the output.
 
 #+name: f:outline-without-ids
 #+begin_src haskell
@@ -348,7 +414,7 @@ is-not-id e = case e of
 #+begin_src haskell
 would-damage: String -> [IO] Bool
 would-damage path = do
-  _ <- say (string-concat-all
+  _ <- warn (string-concat-all
     ["ldoc: this is a bug in ldoc: formatting ", path,
         " would change its meaning, so it is left alone\n"])
   False
@@ -398,7 +464,7 @@ And the new file has to get the permissions of the old one.
 #+begin_src haskell
 unwritable: String -> [IO] Bool
 unwritable path = do
-  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
   False
 #+end_src
 
@@ -737,6 +803,7 @@ and the output of each command.
 <<cli:helpers>>
 <<t:cli-usage>>
 <<t:cli-fmt>>
+<<t:cli-fmt-input>>
 <<t:cli-fmt-documents>>
 <<t:cli-check>>
 <<cli:summary>>
@@ -764,9 +831,9 @@ repository.
 
 #+name: t:cli-usage
 #+begin_src clojure
-(let [{:keys [exit out]} (ldoc)]
+(let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
-  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
 #+end_src
 
 #+name: t:cli-fmt
@@ -801,10 +868,39 @@ repository.
        (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
 
 (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
-(check "a file with errors is left alone"
-       [1 "= Title\n\n\n<#b open\n"]
-       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
+  (check "a file with errors is left alone"
+         [1 "= Title\n\n\n<#b open\n"]
+         [exit (read-file "bad.ldoc")])
+  (check "fmt says why on the standard error stream"
+         ["" true]
+         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
 (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+#+end_src
+
+The same goes for the standard input. The long text is there because a pipe
+hands it over in many pieces.
+
+#+name: t:cli-fmt-input
+#+begin_src clojure
+(defn ldoc-on [input & args]
+  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
+               [:exit :out :err]))
+
+(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
+      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
+  (check "fmt - prints the formatted text, and nothing else"
+         [0 true ""] [exit (some? (re-matches tidy out)) err])
+  (check "fmt - prints text that is formatted already"
+         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
+  (check "fmt - reads all of a long text"
+         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
+  (check "fmt --check - prints no text"
+         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
+         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
+(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+  (check "fmt - prints only errors for a text that has any"
+         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
 #+end_src
 
 The three rewritten documents are formatted already, so formatting must not change them.
@@ -851,10 +947,12 @@ The three rewritten documents are formatted already, so formatting must not chan
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")
 (check "a source that is a symbolic link is an error"
-       {:exit 2 :out "ldoc: can't read linked\n"}
-       (select-keys (ldoc "check") [:exit :out]))
+       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+       (select-keys (ldoc "check") [:exit :out :err]))
 (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
-(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+(check "check of a file that isn't there"
+       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
 #+end_src
 
 #+name: cli:summary

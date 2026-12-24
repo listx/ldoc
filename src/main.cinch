@@ -1,4 +1,5 @@
 import data/bytes
+import data/bytes/build (bytes-concat)
 import data/list
 import data/path
 import data/result
@@ -15,9 +16,16 @@ import ldoc/outline
 import ldoc/parser
 import ldoc/project
 import ldoc/report
+import text/string-builder (fd-write-all-span)
 
 say: String -> [IO] Unit
 say s = ioWrite (string-to-bytes s)
+
+#[diverges]
+warn: String -> [IO] Unit
+warn s =
+  let bs = string-to-bytes s
+  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
 
 #[diverges]
 main: [IO r] Int
@@ -28,26 +36,26 @@ main = case process-args of
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
-      _ <- say usage
+      _ <- warn usage
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 
 #[diverges]
 with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-options flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
-      unknown = find (\a -> string-has-prefix "-" a) files
+      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
   in case unknown of
     Some a -> do
-      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> case files of
       Nil -> case project-files of
         Err e -> do
-          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
           2
         Ok found -> run given found
       _ -> run given files
@@ -75,11 +83,11 @@ each f files failed = case files of
 check-one: Bool -> String -> [IO] Bool
 check-one json path = case fs-read (path-from-string path) of
   Err _ -> unreadable path
-  Ok bs -> show-problems json path bs (problems-in bs)
+  Ok bs -> show-problems say json path bs (problems-in bs)
 
 unreadable: String -> [IO] Bool
 unreadable path = do
-  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
   False
 
 #[diverges]
@@ -89,11 +97,11 @@ problems-in bs = case input-problems bs of
   ps -> ps
 
 #[diverges]
-show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
-show-problems json path bs ps = case ps of
+show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+show-problems print json path bs ps = case ps of
   Nil -> True
   _ -> do
-    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+    _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
     False
 
 #[diverges]
@@ -104,28 +112,47 @@ format-all check files = do
 
 #[diverges]
 format-one: Bool -> String -> [IO] Bool
-format-one check path = case fs-read (path-from-string path) of
+format-one check path = case read-input path of
   Err _ -> unreadable path
   Ok raw ->
     let bs = unix-line-endings raw in
     case input-problems bs of
-      Cons p ps -> show-problems False path bs (Cons p ps)
+      Cons p ps -> show-problems warn False path bs (Cons p ps)
       Nil ->
         let log = parse-document bs
             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
         in case fatal of
-          Cons p ps -> show-problems False path bs (Cons p ps)
+          Cons p ps -> show-problems warn False path bs (Cons p ps)
           Nil -> do
             let events = reverse log.events
             ids <- fresh-ids (missing-ids events) Nil
             store check path raw bs (format bs events ids)
 
 #[diverges]
+read-input: String -> [IO] Result FsError Bytes
+read-input path =
+  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+
+#[diverges]
+read-all: List Bytes -> [IO] Bytes
+read-all chunks = case ioRead 65536 of
+  None -> bytes-concat (reverse chunks)
+  Some chunk -> read-all (Cons chunk chunks)
+
+#[diverges]
 store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
 store check path raw old new =
-  if new == raw then True
+  if new == raw then (if check then True else save path raw new)
   else if check then not-formatted path
   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+  else save path raw new
+
+save: String -> Bytes -> Bytes -> [IO] Bool
+save path raw new =
+  if path == "-" then do
+    _ <- ioWrite new
+    True
+  else if new == raw then True
   else write-file path new
 
 #[diverges]
@@ -142,7 +169,7 @@ is-not-id e = case e of
 
 would-damage: String -> [IO] Bool
 would-damage path = do
-  _ <- say (string-concat-all
+  _ <- warn (string-concat-all
     ["ldoc: this is a bug in ldoc: formatting ", path,
         " would change its meaning, so it is left alone\n"])
   False
@@ -182,7 +209,7 @@ replace-file temporary target bs mode = case fs-write temporary bs of
 
 unwritable: String -> [IO] Bool
 unwritable path = do
-  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
   False
 
 #[diverges]
