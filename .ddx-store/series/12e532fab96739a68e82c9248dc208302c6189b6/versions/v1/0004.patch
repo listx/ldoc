@@ -1,0 +1,858 @@
+From bd553f10197dff50c9898044326bfadeb06489f6 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:12 +1100
+Subject: [PATCH] ldoc serve: show the site while you write
+
+Until now, you had to run `ldoc weave` and reload the page to see what a
+change looks like.
+
+Add `ldoc serve`, which listens on http://127.0.0.1:8080/, or on the
+port given with --port. When you save a document, the pages that changed
+reload. When there is an error, the last good pages stay, with the error
+on top.
+
+The design has a WebSocket for this, but our pages just ask four times
+per second. Cinch has no way to wait for a new connection and for a
+changed file at the same time, so anything else would need a second
+thread, and this is good enough for now.
+
+We tested reloading, scrolling and the error message in Firefox by hand,
+because our tests have no browser. They ask the server the same
+questions that a page does.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc         |  22 ++-
+ ldoc-design-cinch.ldoc |  12 ++
+ ldoc-serve.ldoc        | 310 +++++++++++++++++++++++++++++++++++++++++
+ ldoc-store.ldoc        |   2 +-
+ src/ldoc/store.cinch   |   2 +-
+ src/main.cinch         | 134 +++++++++++++++++-
+ tests/serve_test.bb    |  99 +++++++++++++
+ 7 files changed, 575 insertions(+), 6 deletions(-)
+ create mode 100755 tests/serve_test.bb
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index b4197ff..e3d3fcf 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -6,10 +6,11 @@
+ .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+ .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+ .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+ .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
++.alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+ .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+ .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ This document holds the parts of ldoc's source that belong to no single feature: the package, the build, the test setup, and the command line. ldoc is written in Cinch.
+ <# ldoc-design-cinch ldoc in Cinch #> says why, and holds the plan that the code follows.
+@@ -91,21 +92,24 @@ The program looks at its first argument, and calls the function for that command
+ .code cinch name=module:main file=src/main.cinch
+ import data/array
+ import data/bytes
+ import data/bytes/build (bytes-concat)
+ import data/hash-map
++import data/json
+ import data/list
+ import data/path
+ import data/machine
+ import data/option
+ import data/result
+ import data/string
+ import effect/file
+ import effect/clock
+ import effect/env
+ import effect/fs
++import effect/net
+ import effect/process
++import effect/watch
+ import ldoc/ascii
+ import ldoc/chunks
+ import ldoc/diagnostic
+ import ldoc/dump
+ import ldoc/event
+@@ -121,15 +125,18 @@ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/references
+ import ldoc/report
++import ldoc/serve
+ import ldoc/source-map
+ import ldoc/store
+ import ldoc/text
+ import ldoc/translate
+ import ldoc/weave
++import text/http
++import text/json (print-json)
+ import text/scan (string-split-on)
+ import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
+ <<f:warn>>
+@@ -222,24 +229,35 @@ import text/string-builder (fd-write-all-span)
+ <<ldoc-weave::f:weave>>
+ <<ldoc-weave::f:weave-project>>
+ <<ldoc-weave::f:make-files>>
+ <<ldoc-weave::f:show-all-errors>>
+ <<ldoc-weave::f:read-linked>>
++<<ldoc-serve::data:Server>>
++<<ldoc-serve::f:serve>>
++<<ldoc-serve::f:serve-on>>
++<<ldoc-serve::f:milliseconds>>
++<<ldoc-serve::f:answer-all>>
++<<ldoc-serve::f:answer>>
++<<ldoc-serve::f:respond>>
++<<ldoc-serve::f:refresh>>
++<<ldoc-serve::f:watched>>
++<<ldoc-serve::f:rebuild>>
+ .end code
+ 
+ .code cinch name=f:main
+ #[diverges]
+-main: [IO r] Int
++main: [Global, IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+     Cons "check" rest -> with-flag "--json" rest check
+     Cons "dump" rest -> dump-all rest
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
++    Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+     Cons "weave" rest -> with-flag "--force" rest weave
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+@@ -250,11 +268,11 @@ What `main` returns is the exit status of the program.
+ We use 2 for a command line that we can't make sense of, as many Unix tools do.
+ That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
+ 
+ .code cinch name=f:usage
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ .end code
+ 
+ .code cinch name=f:say
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+diff --git a/ldoc-design-cinch.ldoc b/ldoc-design-cinch.ldoc
+index 20432b7..4649886 100644
+--- a/ldoc-design-cinch.ldoc
++++ b/ldoc-design-cinch.ldoc
+@@ -793,5 +793,17 @@ These are the points where we do something else than <# 5D15TpYz4q6sGLsioBgCQQ t
+     If no page is open, nothing is built.
+ 
+   - Every change builds the whole site again.
+     For our own documents, this takes about 70 ms.
+     The design wants less than 50 ms for the large synthetic site, but there it takes about 6 seconds.
++
++=== What we found
++.id 3FAKZCqPwrbuUZJiqxveA4
++
++We tried it with Firefox and a small project.
++The browser shows a change about 0.2 seconds after the file is saved.
++Most of this is waiting: the watcher waits 30 ms for the editor to finish, and the page asks only every 250 ms.
++The page stays where the reader has scrolled to.
++An error appears at the bottom of the page, and goes away when it is fixed.
++
++Leaving out the process from <# 3EhhtPAmrx3m4m9fnTxUxt Phase 3.5 #> only hurts for large sites.
++Up to a few hundred documents, a new build is faster than the next question from the page.
+diff --git a/ldoc-serve.ldoc b/ldoc-serve.ldoc
+index 14bd41c..98de451 100644
+--- a/ldoc-serve.ldoc
++++ b/ldoc-serve.ldoc
+@@ -1,8 +1,9 @@
+ = Serving
+ .id 1d8jZNM3e2tg7R3iTMldni
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
++.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+ 
+ `ldoc serve` shows the site in a browser, and keeps it up to date while you write.
+ It weaves the site, listens for browsers, and weaves again when a document changes.
+ A page that is open in a browser then loads itself again.
+ If there is a mistake in a document, the pages show the error on top of the last good version.
+@@ -261,10 +262,189 @@ async function ask() {
+ 
+ `reload` keeps the place on the page to which the reader has scrolled.
+ If the server doesn't answer, we go on asking.
+ So the pages come back to life when you start it again.
+ 
++== The command
++.id 6rRXEFsbmYq6bDokr2YepG
++
++.code cinch name=f:serve
++#[diverges]
++serve: List String -> [Global, IO] Int
++serve args = case args of
++  Nil -> serve-on 8080
++  Cons "--port" (Cons text Nil) -> case read-number text of
++    Some port | port < 65536 -> serve-on port
++    _ -> do
++      _ <- warn (string-concat-all ["ldoc: \"", text, "\" isn't a port\n"])
++      2
++  _ -> do
++    _ <- warn usage
++    2
++.end code
++
++.code cinch name=f:serve-on
++#[diverges]
++serve-on: I64 -> [Global, IO] Int
++serve-on port = case find-project "." of
++  Err e -> do
++    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++    2
++  Ok None -> do
++    _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
++    2
++  Ok (Some project) -> case (net-listen "127.0.0.1" (wrapping-i64-to-u64 port), watch-open project.root default-watch-config) of
++    (Err _, _) -> do
++      _ <- warn (string-concat-all ["ldoc: can't listen on port ", string-from-i64 port
++        , ". If another program is using it, choose another one with --port.\n"])
++      1
++    (_, Err e) -> do
++      _ <- warn (string-concat-all ["ldoc: can't watch the project: ", watch-error-message e, "\n"])
++      1
++    (Ok listener, Ok watcher) -> do
++      now <- clock-wall-ns
++      clock <- case watch-clock watcher of
++            Ok c -> c
++            Err _ -> watch-clock-fresh
++      let status = Status { number = milliseconds now, problem = "", files = hash-map-empty }
++      ready <- rebuild (Server { root = project.root, site = project.settings.site, watcher = watcher
++        , clock = clock, linked = Nil, status = status })
++      address <- net-listener-addr listener
++      _ <- say (string-concat-all ["The site is at http://", from-result "127.0.0.1" address, "/\n"])
++      answer-all listener ready
++.end code
++
++.code cinch name=f:milliseconds
++milliseconds: U64 -> I64
++milliseconds ns = from-option 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
++.end code
++
++Other computers can't reach the address `127.0.0.1`, and there is no option to choose another one.
++With `--port 0`, the system picks a port that is free.
++
++.code cinch name=data:Server
++data Server =
++  { root: String, site: String, watcher: WatchRoot, clock: WatchClock, linked: List String, status: Status }
++.end code
++
++This is everything that the server remembers between two requests.
++Cinch's file watcher counts the changes that it sees, and `clock` is the count at the time of the last build.
++We ask for it before the first build starts.
++So if you save a file while we are building, the next request notices it.
++
++The numbers of the builds start with the current time in milliseconds.
++This way they are larger than all of the numbers from an earlier server, and its pages know that they are old.
++
++.code cinch name=f:answer-all
++#[diverges]
++answer-all: Listener -> Server -> [Global, IO] Int
++answer-all listener server = case net-accept listener of
++  Err _ -> do
++    _ <- warn "ldoc: can't accept any more connections\n"
++    1
++  Ok socket -> do
++    current <- refresh server
++    _ <- ignore (net-set-read-timeout socket 100)
++    _ <- ignore (net-set-write-timeout socket 5000)
++    _ <- answer current socket (bytes-new 0)
++    _ <- ignore (net-close socket)
++    answer-all listener current
++.end code
++
++We only talk to one browser at a time, and close the connection after each answer.
++Some browsers open a connection before they need it, and don't send anything.
++We must not wait for them for long, because nobody else gets an answer in the meantime.
++
++.code cinch name=f:answer
++#[diverges]
++answer: Server -> Socket -> Bytes -> [IO] Unit
++answer server socket before = case net-read socket 16384 of
++  Err _ -> ()
++  Ok more ->
++    let bs = bytes-concat [before, more] in
++    if bytes-len more == 0 then ()
++    else case http-parse-request-limit 65536 65536 bs of
++      Err HttpProtoIncomplete -> answer server socket bs
++      Err _ -> ignore (net-write socket (http-render-response (http-response-error 400 "this isn't a request")))
++      Ok (request, _) -> do
++        response <- respond server (reply-to server.status request)
++        ignore (net-write socket (http-render-response-for (req-method request)
++          (resp-with-header response "Connection" "close")))
++.end code
++
++A request can arrive in several pieces, so we read until it is complete.
++
++.code cinch name=f:respond
++respond: Server -> Reply -> [IO] HttpWireResponse
++respond server reply = case reply of
++  SendFile path -> case read-file (join server.root (join server.site path)) of
++    Ok bs -> send-file server.status path bs
++    Err _ -> send-reply server.status Missing
++  _ -> send-reply server.status reply
++.end code
++
++=== Building when something has changed
++.id 5RrINlgT2N9yEJrp2hghgn
++
++.code cinch name=f:refresh
++#[diverges]
++refresh: Server -> [Global, IO] Server
++refresh server = case watch-wait server.watcher server.clock (watched server) 0 of
++  Ok (Some batch) -> rebuild (Server { ..server, clock = watch-batch-clock batch })
++  _ -> server
++.end code
++
++With a time limit of zero, `watch-wait` returns at once.
++It doesn't tell us about a change until the directory has been quiet for 30 ms.
++Many editors need several steps to save a file, and we don't want to see it when it is only half done.
++
++.code cinch name=f:watched
++watched: Server -> String
++watched server =
++  let strings = \xs -> foldr (\x rest -> JArr (JStr x) rest) JArrEnd xs
++      wanted = append-list ["**/*.ldoc", "ldoc.toml"] server.linked
++      ours = [string-concat server.site "/**", ".ldoc/**"]
++  in print-json (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
++.end code
++
++The site depends on the documents, on the project file, and on the files that the documents link to.
++We don't look at anything else, because a project can have a build directory where files change all the time.
++
++.code cinch name=f:rebuild
++#[diverges]
++rebuild: Server -> [IO] Server
++rebuild server = do
++  opened <- open-world Nil
++  let linked = case opened of
++        Ok w -> linked-files w.index
++        Err _ -> server.linked
++  made <- case opened of
++    Err e -> Err e
++    Ok w -> case w.project of
++      Some project -> make-files project w
++      None -> Err no-project
++  stored <- case made of
++    Err e -> Err e
++    Ok files -> Ok (store-files server.root "site-manifest" False files)
++  let (written, problem) = case stored of
++        Err e -> (Nil, e)
++        Ok s -> (s.written, store-problems "weave" server.root s)
++  entries <- old-manifest server.root "site-manifest"
++  _ <- warn problem
++  _ <- if is-empty written then () else say (string-concat-all
++    ["files written: ", string-from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
++  let inside = \path -> home-in server.site path
++  let status = next-status server.status (map (\e -> inside e.path) entries) (map inside written) problem
++  Server { ..server, linked = linked, status = status }
++.end code
++
++This is the same as `ldoc weave`, except that we keep the errors.
++The list of the files comes from <# ldoc-store the manifest #>.
++So if there is an error when the server starts, it can still show the site from the last time.
++
++If you change the directory of the site in the project file, you have to start the server again.
++
+ == Tests
+ .id 3HrSialMPSWVDAOoVrXdhn
+ 
+ .code cinch name=module:serve_test file=tests/serve_test.cinch
+ import data/bytes
+@@ -331,5 +511,135 @@ t-builds =
+   , expect "a build that fails" (show broken) "8 oh no 5,7,5,5"
+   , expect "a build that fails in the same way" (show (next-status broken files Nil "oh no")) "8 oh no 5,7,5,5"
+   , expect "a build that works again" (show (next-status broken files Nil "")) "9  5,7,5,5"
+   , expect "a page that is gone" (show (next-status ti-status ["index.html"] Nil "")) "7  5,0,0,0" ]
+ .end code
++
++=== The whole command
++.id 4dhzOyf0EaFI1I4BxfgWhF
++
++This test starts a server for a small project, changes the project, and asks what a page would ask.
++
++.code clojure name=t:serve-command file=tests/serve_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.http-client :as http]
++         '[babashka.process :as p]
++         '[cheshire.core :as json]
++         '[clojure.string :as str])
++
++(def program (str (fs/absolutize "build/ldoc")))
++(def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
++(def failures (atom 0))
++
++<<st:helpers>>
++<<st:project>>
++<<st:start>>
++<<st:asking>>
++
++(try
++  <<st:pages>>
++  <<st:changes>>
++  <<st:quiet>>
++  (finally
++    (p/destroy-tree server)
++    (fs/delete-tree workspace)))
++
++(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
++(System/exit (if (zero? @failures) 0 1))
++.end code
++
++.code clojure name=st:helpers
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
++
++(defn write-file [name text]
++  (fs/create-dirs (fs/parent (fs/path workspace name)))
++  (spit (str workspace "/" name) text))
++.end code
++
++.code clojure name=st:project
++(defn start-page [text]
++  (write-file "index.ldoc" (str "= Start\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" text "\n\n.contents\nguide/index.ldoc\n.end contents\n")))
++
++(write-file "ldoc.toml" "name = \"Example\"\n")
++(write-file "data.txt" "<b>")
++(write-file "secret.txt" "secret")
++(write-file "guide/index.ldoc" "= Guide\n.id 1aB2cD3eF4gH5iJ6kL7mN8\n\nSee <# file:../data.txt #>.\n")
++(start-page "First.")
++.end code
++
++.code clojure name=st:start
++(def server (p/process [program "serve" "--port" "0"] {:dir workspace :err :inherit}))
++
++(def address
++  (let [out (java.io.BufferedReader. (java.io.InputStreamReader. (:out server)))]
++    (some #(second (re-find #"The site is at (http://\S+)/" %)) (line-seq out))))
++.end code
++
++.code clojure name=st:asking
++(defn fetch [path & [options]]
++  (http/get (str address path) (merge {:throw false :timeout 10000 :client (http/client {:follow-redirects :never})} options)))
++
++(defn ask [page after]
++  (json/parse-string (:body (fetch "/.ldoc/changes" {:query-params {"page" page "after" (str after)}})) true))
++
++(defn wait-for
++  "Asks like a page, until the server has seen something new."
++  [page after]
++  (loop [left 50]
++    (let [answer (ask page after)]
++      (if (or (< after (:number answer)) (zero? left)) answer
++        (do (Thread/sleep 100) (recur (dec left)))))))
++
++(defn number-in [body] (parse-long (second (re-find #"let seen = (\d+);" body))))
++.end code
++
++.code clojure name=st:pages
++(let [{:keys [status body headers]} (fetch "/")]
++  (check "the start page" [200 "text/html; charset=utf-8" true true]
++    [status (get headers "content-type") (str/includes? body "First.") (some? (number-in body))])
++  (check "the pages on the disk have no script" false
++    (str/includes? (slurp (str workspace "/site/index.html")) "<script")))
++(check "a directory" [302 "/guide/"]
++  (let [r (fetch "/guide")] [(:status r) (get-in r [:headers "location"])]))
++(check "a linked file is plain text" [200 "text/plain; charset=utf-8" "<b>"]
++  (let [r (fetch "/data.txt")] [(:status r) (get-in r [:headers "content-type"]) (:body r)]))
++(check "files outside of the site" [404 404]
++  (map #(:status (fetch %)) ["/secret.txt" "/%2e%2e/secret.txt"]))
++.end code
++
++.code clojure name=st:changes
++(let [n (number-in (:body (fetch "/")))]
++  (check "nothing has changed" {:number n :reload false :problem ""} (ask "/" n))
++
++  (start-page "Second.")
++  (let [answer (wait-for "/" n) m (:number answer)]
++    (check "the page has changed" [true ""] [(:reload answer) (:problem answer)])
++    (check "the new page" true (str/includes? (:body (fetch "/")) "Second."))
++    (check "the other page is the same" false (:reload (ask "/guide/" n)))
++
++    (start-page "<# nowhere #>")
++    (let [answer (wait-for "/" m) k (:number answer)]
++      (check "an error" [false true]
++        [(:reload answer) (str/includes? (:problem answer) "index.ldoc:4:4: error[unknown-alias]")])
++      (check "the last good page is still there" true (str/includes? (:body (fetch "/")) "Second."))
++
++      (start-page "Second.")
++      (check "the error is gone" [false ""] ((juxt :reload :problem) (wait-for "/" k))))))
++
++(let [n (:number (ask "/" 0))]
++  (write-file "data.txt" "new")
++  (wait-for "/" n)
++  (check "a linked file has changed" "new" (:body (fetch "/data.txt"))))
++.end code
++
++.code clojure name=st:quiet
++(let [port (parse-long (last (str/split address #":")))]
++  (with-open [_ (java.net.Socket. "127.0.0.1" (int port))]
++    (check "a browser that says nothing doesn't block the others" 200 (:status (fetch "/"))))
++  (with-open [s (java.net.Socket. "127.0.0.1" (int port))]
++    (.write (.getOutputStream s) (.getBytes "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"))
++    (check "another name for this computer" true (str/starts-with? (slurp (.getInputStream s)) "HTTP/1.1 403"))))
++.end code
+diff --git a/ldoc-store.ldoc b/ldoc-store.ldoc
+index bfb62b7..5fbacf9 100644
+--- a/ldoc-store.ldoc
++++ b/ldoc-store.ldoc
+@@ -119,11 +119,11 @@ import effect/file
+ import effect/file-utils (mkdir-p, rm)
+ import effect/fs
+ import ldoc/manifest
+ import ldoc/project
+ 
+-export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, save-own
++export Wanted (..), wanted, Stored (..), store-files, old-manifest, replace-file, own-file, save-own
+ 
+ <<data:Wanted>>
+ <<data:Action>>
+ <<data:Stored>>
+ <<f:wanted>>
+diff --git a/src/ldoc/store.cinch b/src/ldoc/store.cinch
+index 6e5f5fd..de2fac8 100644
+--- a/src/ldoc/store.cinch
++++ b/src/ldoc/store.cinch
+@@ -10,11 +10,11 @@ import effect/file
+ import effect/file-utils (mkdir-p, rm)
+ import effect/fs
+ import ldoc/manifest
+ import ldoc/project
+ 
+-export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, save-own
++export Wanted (..), wanted, Stored (..), store-files, old-manifest, replace-file, own-file, save-own
+ 
+ data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
+ 
+ data Action
+   | Keep Entry
+diff --git a/src/main.cinch b/src/main.cinch
+index 447780b..583d8fc 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -1,20 +1,23 @@
+ import data/array
+ import data/bytes
+ import data/bytes/build (bytes-concat)
+ import data/hash-map
++import data/json
+ import data/list
+ import data/path
+ import data/machine
+ import data/option
+ import data/result
+ import data/string
+ import effect/file
+ import effect/clock
+ import effect/env
+ import effect/fs
++import effect/net
+ import effect/process
++import effect/watch
+ import ldoc/ascii
+ import ldoc/chunks
+ import ldoc/diagnostic
+ import ldoc/dump
+ import ldoc/event
+@@ -30,15 +33,18 @@ import ldoc/model
+ import ldoc/outline
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/references
+ import ldoc/report
++import ldoc/serve
+ import ldoc/source-map
+ import ldoc/store
+ import ldoc/text
+ import ldoc/translate
+ import ldoc/weave
++import text/http
++import text/json (print-json)
+ import text/scan (string-split-on)
+ import text/string-builder (fd-write-all-span)
+ 
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+@@ -48,29 +54,30 @@ warn: String -> [IO] Unit
+ warn s =
+   let bs = string-to-bytes s
+   in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
+ 
+ #[diverges]
+-main: [IO r] Int
++main: [Global, IO r] Int
+ main = case process-args of
+   Err _ -> 2
+   Ok args -> case args of
+     Cons "check" rest -> with-flag "--json" rest check
+     Cons "dump" rest -> dump-all rest
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
++    Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+     Cons "weave" rest -> with-flag "--force" rest weave
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ 
+ #[diverges]
+ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-flag flag args run =
+   let given = elem flag args
+@@ -792,5 +799,128 @@ read-linked root paths acc = case paths of
+   Cons path rest ->
+     if is-directory (join root path) then read-linked root rest acc
+     else case read-file (join root path) of
+       Ok bs -> read-linked root rest (Cons (path, bs) acc)
+       Err _ -> Err (join root path)
++
++data Server =
++  { root: String, site: String, watcher: WatchRoot, clock: WatchClock, linked: List String, status: Status }
++
++#[diverges]
++serve: List String -> [Global, IO] Int
++serve args = case args of
++  Nil -> serve-on 8080
++  Cons "--port" (Cons text Nil) -> case read-number text of
++    Some port | port < 65536 -> serve-on port
++    _ -> do
++      _ <- warn (string-concat-all ["ldoc: \"", text, "\" isn't a port\n"])
++      2
++  _ -> do
++    _ <- warn usage
++    2
++
++#[diverges]
++serve-on: I64 -> [Global, IO] Int
++serve-on port = case find-project "." of
++  Err e -> do
++    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
++    2
++  Ok None -> do
++    _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
++    2
++  Ok (Some project) -> case (net-listen "127.0.0.1" (wrapping-i64-to-u64 port), watch-open project.root default-watch-config) of
++    (Err _, _) -> do
++      _ <- warn (string-concat-all ["ldoc: can't listen on port ", string-from-i64 port
++        , ". If another program is using it, choose another one with --port.\n"])
++      1
++    (_, Err e) -> do
++      _ <- warn (string-concat-all ["ldoc: can't watch the project: ", watch-error-message e, "\n"])
++      1
++    (Ok listener, Ok watcher) -> do
++      now <- clock-wall-ns
++      clock <- case watch-clock watcher of
++            Ok c -> c
++            Err _ -> watch-clock-fresh
++      let status = Status { number = milliseconds now, problem = "", files = hash-map-empty }
++      ready <- rebuild (Server { root = project.root, site = project.settings.site, watcher = watcher
++        , clock = clock, linked = Nil, status = status })
++      address <- net-listener-addr listener
++      _ <- say (string-concat-all ["The site is at http://", from-result "127.0.0.1" address, "/\n"])
++      answer-all listener ready
++
++milliseconds: U64 -> I64
++milliseconds ns = from-option 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
++
++#[diverges]
++answer-all: Listener -> Server -> [Global, IO] Int
++answer-all listener server = case net-accept listener of
++  Err _ -> do
++    _ <- warn "ldoc: can't accept any more connections\n"
++    1
++  Ok socket -> do
++    current <- refresh server
++    _ <- ignore (net-set-read-timeout socket 100)
++    _ <- ignore (net-set-write-timeout socket 5000)
++    _ <- answer current socket (bytes-new 0)
++    _ <- ignore (net-close socket)
++    answer-all listener current
++
++#[diverges]
++answer: Server -> Socket -> Bytes -> [IO] Unit
++answer server socket before = case net-read socket 16384 of
++  Err _ -> ()
++  Ok more ->
++    let bs = bytes-concat [before, more] in
++    if bytes-len more == 0 then ()
++    else case http-parse-request-limit 65536 65536 bs of
++      Err HttpProtoIncomplete -> answer server socket bs
++      Err _ -> ignore (net-write socket (http-render-response (http-response-error 400 "this isn't a request")))
++      Ok (request, _) -> do
++        response <- respond server (reply-to server.status request)
++        ignore (net-write socket (http-render-response-for (req-method request)
++          (resp-with-header response "Connection" "close")))
++
++respond: Server -> Reply -> [IO] HttpWireResponse
++respond server reply = case reply of
++  SendFile path -> case read-file (join server.root (join server.site path)) of
++    Ok bs -> send-file server.status path bs
++    Err _ -> send-reply server.status Missing
++  _ -> send-reply server.status reply
++
++#[diverges]
++refresh: Server -> [Global, IO] Server
++refresh server = case watch-wait server.watcher server.clock (watched server) 0 of
++  Ok (Some batch) -> rebuild (Server { ..server, clock = watch-batch-clock batch })
++  _ -> server
++
++watched: Server -> String
++watched server =
++  let strings = \xs -> foldr (\x rest -> JArr (JStr x) rest) JArrEnd xs
++      wanted = append-list ["**/*.ldoc", "ldoc.toml"] server.linked
++      ours = [string-concat server.site "/**", ".ldoc/**"]
++  in print-json (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
++
++#[diverges]
++rebuild: Server -> [IO] Server
++rebuild server = do
++  opened <- open-world Nil
++  let linked = case opened of
++        Ok w -> linked-files w.index
++        Err _ -> server.linked
++  made <- case opened of
++    Err e -> Err e
++    Ok w -> case w.project of
++      Some project -> make-files project w
++      None -> Err no-project
++  stored <- case made of
++    Err e -> Err e
++    Ok files -> Ok (store-files server.root "site-manifest" False files)
++  let (written, problem) = case stored of
++        Err e -> (Nil, e)
++        Ok s -> (s.written, store-problems "weave" server.root s)
++  entries <- old-manifest server.root "site-manifest"
++  _ <- warn problem
++  _ <- if is-empty written then () else say (string-concat-all
++    ["files written: ", string-from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
++  let inside = \path -> home-in server.site path
++  let status = next-status server.status (map (\e -> inside e.path) entries) (map inside written) problem
++  Server { ..server, linked = linked, status = status }
+diff --git a/tests/serve_test.bb b/tests/serve_test.bb
+new file mode 100755
+index 0000000..936ba2d
+--- /dev/null
++++ b/tests/serve_test.bb
+@@ -0,0 +1,99 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.http-client :as http]
++         '[babashka.process :as p]
++         '[cheshire.core :as json]
++         '[clojure.string :as str])
++
++(def program (str (fs/absolutize "build/ldoc")))
++(def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
++(def failures (atom 0))
++
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
++
++(defn write-file [name text]
++  (fs/create-dirs (fs/parent (fs/path workspace name)))
++  (spit (str workspace "/" name) text))
++
++(defn start-page [text]
++  (write-file "index.ldoc" (str "= Start\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" text "\n\n.contents\nguide/index.ldoc\n.end contents\n")))
++
++(write-file "ldoc.toml" "name = \"Example\"\n")
++(write-file "data.txt" "<b>")
++(write-file "secret.txt" "secret")
++(write-file "guide/index.ldoc" "= Guide\n.id 1aB2cD3eF4gH5iJ6kL7mN8\n\nSee <# file:../data.txt #>.\n")
++(start-page "First.")
++
++(def server (p/process [program "serve" "--port" "0"] {:dir workspace :err :inherit}))
++
++(def address
++  (let [out (java.io.BufferedReader. (java.io.InputStreamReader. (:out server)))]
++    (some #(second (re-find #"The site is at (http://\S+)/" %)) (line-seq out))))
++
++(defn fetch [path & [options]]
++  (http/get (str address path) (merge {:throw false :timeout 10000 :client (http/client {:follow-redirects :never})} options)))
++
++(defn ask [page after]
++  (json/parse-string (:body (fetch "/.ldoc/changes" {:query-params {"page" page "after" (str after)}})) true))
++
++(defn wait-for
++  "Asks like a page, until the server has seen something new."
++  [page after]
++  (loop [left 50]
++    (let [answer (ask page after)]
++      (if (or (< after (:number answer)) (zero? left)) answer
++        (do (Thread/sleep 100) (recur (dec left)))))))
++
++(defn number-in [body] (parse-long (second (re-find #"let seen = (\d+);" body))))
++
++(try
++  (let [{:keys [status body headers]} (fetch "/")]
++    (check "the start page" [200 "text/html; charset=utf-8" true true]
++      [status (get headers "content-type") (str/includes? body "First.") (some? (number-in body))])
++    (check "the pages on the disk have no script" false
++      (str/includes? (slurp (str workspace "/site/index.html")) "<script")))
++  (check "a directory" [302 "/guide/"]
++    (let [r (fetch "/guide")] [(:status r) (get-in r [:headers "location"])]))
++  (check "a linked file is plain text" [200 "text/plain; charset=utf-8" "<b>"]
++    (let [r (fetch "/data.txt")] [(:status r) (get-in r [:headers "content-type"]) (:body r)]))
++  (check "files outside of the site" [404 404]
++    (map #(:status (fetch %)) ["/secret.txt" "/%2e%2e/secret.txt"]))
++
++  (let [n (number-in (:body (fetch "/")))]
++    (check "nothing has changed" {:number n :reload false :problem ""} (ask "/" n))
++
++    (start-page "Second.")
++    (let [answer (wait-for "/" n) m (:number answer)]
++      (check "the page has changed" [true ""] [(:reload answer) (:problem answer)])
++      (check "the new page" true (str/includes? (:body (fetch "/")) "Second."))
++      (check "the other page is the same" false (:reload (ask "/guide/" n)))
++
++      (start-page "<# nowhere #>")
++      (let [answer (wait-for "/" m) k (:number answer)]
++        (check "an error" [false true]
++          [(:reload answer) (str/includes? (:problem answer) "index.ldoc:4:4: error[unknown-alias]")])
++        (check "the last good page is still there" true (str/includes? (:body (fetch "/")) "Second."))
++
++        (start-page "Second.")
++        (check "the error is gone" [false ""] ((juxt :reload :problem) (wait-for "/" k))))))
++
++  (let [n (:number (ask "/" 0))]
++    (write-file "data.txt" "new")
++    (wait-for "/" n)
++    (check "a linked file has changed" "new" (:body (fetch "/data.txt"))))
++
++  (let [port (parse-long (last (str/split address #":")))]
++    (with-open [_ (java.net.Socket. "127.0.0.1" (int port))]
++      (check "a browser that says nothing doesn't block the others" 200 (:status (fetch "/"))))
++    (with-open [s (java.net.Socket. "127.0.0.1" (int port))]
++      (.write (.getOutputStream s) (.getBytes "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"))
++      (check "another name for this computer" true (str/starts-with? (slurp (.getInputStream s)) "HTTP/1.1 403"))))
++  (finally
++    (p/destroy-tree server)
++    (fs/delete-tree workspace)))
++
++(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
++(System/exit (if (zero? @failures) 0 1))
+-- 
+2.56.1
+

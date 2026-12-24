@@ -1,0 +1,651 @@
+From 8c8475dbe112f78689ab2abf84284824bed08194 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:12 +1100
+Subject: [PATCH] ldoc-serve: decide how to answer a request
+
+As the first step of `ldoc serve`, add a module that takes a request and
+says what to send back. It doesn't use the network, so we can test it
+with made-up requests.
+
+It only knows the files that ldoc wrote, so no path can lead out of the
+site. It also refuses requests that use another name than localhost or
+127.0.0.1. Without this, a website could point its own name at our
+address, and read the pages through the user's browser.
+
+The script that reloads a page is only added while we send the page. The
+files on the disk don't change.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc             |   2 +
+ ldoc-code.ldoc         |   1 +
+ ldoc-serve.ldoc        | 335 +++++++++++++++++++++++++++++++++++++++++
+ ldoc.toml              |   1 +
+ package.toml           |   1 +
+ src/ldoc/serve.cinch   | 131 ++++++++++++++++
+ tests/serve_test.cinch |  58 +++++++
+ 7 files changed, 529 insertions(+)
+ create mode 100644 ldoc-serve.ldoc
+ create mode 100644 src/ldoc/serve.cinch
+ create mode 100644 tests/serve_test.cinch
+
+diff --git a/index.ldoc b/index.ldoc
+index ebd3ea4..063d3ea 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -31,10 +31,11 @@ ldoc-dump.ldoc
+ ldoc-html.ldoc
+ ldoc-page.ldoc
+ ldoc-render.ldoc
+ ldoc-layout.ldoc
+ ldoc-weave.ldoc
++ldoc-serve.ldoc
+ ldoc-speed.ldoc
+ ldoc-random.ldoc
+ .end contents
+ 
+ == The project file
+@@ -68,10 +69,11 @@ sources = [
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
++  "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
+ ]
+ .end code
+ 
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 9effede..b4197ff 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -69,10 +69,11 @@ modules = [
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/render", path = "src/ldoc/render.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
++  { name = "ldoc/serve", path = "src/ldoc/serve.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+diff --git a/ldoc-serve.ldoc b/ldoc-serve.ldoc
+new file mode 100644
+index 0000000..14bd41c
+--- /dev/null
++++ b/ldoc-serve.ldoc
+@@ -0,0 +1,335 @@
++= Serving
++.id 1d8jZNM3e2tg7R3iTMldni
++.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
++
++`ldoc serve` shows the site in a browser, and keeps it up to date while you write.
++It weaves the site, listens for browsers, and weaves again when a document changes.
++A page that is open in a browser then loads itself again.
++If there is a mistake in a document, the pages show the error on top of the last good version.
++
++The design's <# 5D15TpYz4q6sGLsioBgCQQ section about `serve` #> has more plans for it.
++<# ldoc-design-cinch The Cinch design #> says what we left out.
++
++== How a page finds out
++.id 30cGI7DQSgV5vzrldyUGnk
++
++There are two usual ways to tell a browser that something has changed.
++The server can keep a connection open to every page, or the pages can ask again and again.
++
++We let them ask, four times per second.
++This way, the server never has two things to do at the same time.
++It waits for a request, looks whether any file was saved since the last one, builds the site if so, and answers.
++If no page is open, nobody asks, and nothing is built.
++
++Each time when the build changes something, we count one up.
++A page knows the number of the build that it comes from.
++When it asks, it says which page it is and what its number is, and the answer tells it whether there is something newer.
++
++== Answers
++.id 4eXi97thNsr9X88hJlEWI9
++
++This module decides what to answer.
++It doesn't read files or use the network, so the tests can call it with made-up requests.
++
++.code cinch name=module:serve file=src/ldoc/serve.cinch
++import data/bytes
++import data/bytes/build (bytes-concat)
++import data/bytes/utf8 (utf8-valid)
++import data/hash-map
++import data/json
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/text
++import text/http
++import text/json (print-json)
++
++export Status (..), next-status, Reply (..), reply-to, send-file, send-reply
++
++<<data:Status>>
++<<f:next-status>>
++<<f:keep>>
++<<data:Reply>>
++<<f:reply-to>>
++<<f:is-local>>
++<<f:find-file>>
++<<f:changes>>
++<<f:send-reply>>
++<<f:send-page>>
++<<f:send-file>>
++<<f:send>>
++<<f:with-script>>
++<<f:type-of>>
++<<f:script>>
++.end code
++
++.code cinch name=data:Status
++data Status = { number: I64, problem: String, files: HashMap String I64 }
++.end code
++
++`problem` has the errors of the last build, and is empty if there were none.
++`files` has every file of the site, with the number of the build that changed it last.
++
++.code cinch name=f:next-status
++next-status: Status -> List String -> List String -> String -> Status
++next-status old files written problem =
++  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map-empty files }
++  else
++    let number = wrapping-add-i64 old.number 1
++        kept = foldl (keep old) hash-map-empty files
++    in Status { number = number, problem = problem
++        , files = foldl (\m path -> hash-map-insert-str path number m) kept written }
++.end code
++
++.code cinch name=f:keep
++keep: Status -> HashMap String I64 -> String -> HashMap String I64
++keep old m path = hash-map-insert-str path (from-option old.number (hash-map-lookup-str path old.files)) m
++.end code
++
++A build without errors gives us the list of all files, and of those that it has written.
++If it fails, the files are still those of the last good one.
++
++.code cinch name=data:Reply
++data Reply
++  | Changes String
++  | SendFile String
++  | Moved String
++  | Missing
++  | Refused Nat String
++.end code
++
++.code cinch name=f:reply-to
++reply-to: Status -> HttpWireRequest -> Reply
++reply-to status r =
++  if not (is-local (req-host r)) then Refused 403 "this server only answers to localhost"
++  else if not (req-method r == "GET" || req-method r == "HEAD") then Refused 405 "this server only knows GET and HEAD"
++  else if req-path r == "/.ldoc/changes" then Changes (changes status
++    (from-option "" (req-query-param r "page"))
++    (from-option 0 (read-number (from-option "" (req-query-param r "after")))))
++  else find-file status (req-path r)
++.end code
++
++.code cinch name=f:is-local
++is-local: String -> Bool
++is-local host =
++  any (\name -> host == name || string-has-prefix (string-concat name ":") host) ["localhost", "127.0.0.1"]
++.end code
++
++The server only listens on the local machine, but that alone doesn't keep a strange website from reading your drafts.
++Such a website can point its own name at `127.0.0.1`, and then your browser thinks that our pages belong to it.
++In this case, the request still has the name of the website in its `Host` header.
++So we refuse all names other than our own.
++
++.code cinch name=f:find-file
++find-file: Status -> String -> Reply
++find-file status path =
++  let name = string-slice path 1 (string-length path)
++      has = \file -> is-some (hash-map-lookup-str file status.files)
++      page = string-concat name "index.html"
++  in if (name == "" || string-has-suffix "/" name) && has page then SendFile page
++    else if has name then SendFile name
++    else if has (string-concat name "/index.html") then Moved (string-concat path "/")
++    else Missing
++.end code
++
++We only send files that ldoc has made itself.
++So we don't have to think about paths such as `../../secret`, because there is no such file in the list.
++
++A directory without the slash at its end is moved to the address with one.
++Otherwise, the relative links on that page would lead to the wrong place.
++
++.code cinch name=f:changes
++changes: Status -> String -> I64 -> String
++changes status page after =
++  let path = case find-file status page of
++        SendFile file -> file
++        _ -> ""
++      reload = case hash-map-lookup-str path status.files of
++        Some n -> after < n
++        None -> False
++  in print-json (JObj "number" (JNum (int-from-i64 status.number))
++    (JObj "reload" (JBool reload) (JObj "problem" (JStr status.problem) JObjEnd)))
++.end code
++
++A page only loads itself again if its own file has changed.
++If you work on one document, the others stay where they are.
++
++.code cinch name=f:send-reply
++send-reply: Status -> Reply -> HttpWireResponse
++send-reply status reply = case reply of
++  Changes text -> send 200 "application/json" (string-to-bytes text)
++  Moved path -> http-response-redirect 302 path
++  Refused code message -> http-response-error code message
++  _ -> send-page status 404 (string-to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
++.end code
++
++.code cinch name=f:send-page
++send-page: Status -> Nat -> Bytes -> HttpWireResponse
++send-page status code bs = send code "text/html; charset=utf-8" (bytes-concat [bs, string-to-bytes (with-script status)])
++.end code
++
++The page for a wrong address has the script too.
++So if you add the document that was missing, its page appears.
++
++.code cinch name=f:send-file
++send-file: Status -> String -> Bytes -> HttpWireResponse
++send-file status path bs =
++  if string-has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
++.end code
++
++.code cinch name=f:send
++send: Nat -> String -> Bytes -> HttpWireResponse
++send code kind bs = resp-with-header (resp-with-header (http-response-bytes code kind bs)
++  "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
++.end code
++
++The browser must not keep anything, because everything can change at any time.
++
++.code cinch name=f:type-of
++type-of: String -> Bytes -> String
++type-of path bs =
++  let known = find (\p -> case p of (ending, _) -> string-has-suffix ending path)
++        [ (".css", "text/css; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png")
++        , (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")
++        , (".avif", "image/avif"), (".pdf", "application/pdf") ]
++  in case known of
++    Some (_, kind) -> kind
++    None -> if utf8-valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
++.end code
++
++The rest are files that a document links to, such as programs.
++The browser should show them as text, and not try to run them.
++
++=== The script
++.id 7Oogaa3y9KJw10GL9q4yL2
++
++The pages on the disk have no script.
++We add one to each page while we send it.
++
++.code cinch name=f:script
++script: String
++script = <<~'JS'
++<<js:reload>>
++JS
++.end code
++
++.code cinch name=f:with-script
++with-script: Status -> String
++with-script status = string-concat-all
++  ["<script>\nlet seen = ", string-from-i64 status.number, ";\n", script, "</script>\n"]
++.end code
++
++.code js name=js:reload
++<<js:show>>
++<<js:ask>>
++ask();
++.end code
++
++.code js name=js:show
++function show(problem) {
++  let box = document.getElementById("ldoc-problem");
++  if (!box) {
++    box = document.createElement("pre");
++    box.id = "ldoc-problem";
++    box.style.cssText = "position: fixed; inset: auto 0 0 0; z-index: 9; margin: 0; padding: 1rem; " +
++      "max-height: 60vh; overflow: auto; background: #300; color: #fdd; border-top: 3px solid #e44; " +
++      "font: 14px/1.4 monospace; white-space: pre-wrap;";
++    document.body.append(box);
++  }
++  box.textContent = problem;
++  box.hidden = problem === "";
++}
++.end code
++
++`textContent` puts the errors on the page as plain text.
++They quote lines of the documents, which can have HTML in them.
++
++.code js name=js:ask
++async function ask() {
++  try {
++    const page = encodeURIComponent(location.pathname);
++    const answer = await fetch(`/.ldoc/changes?after=${seen}&page=${page}`);
++    const { number, reload, problem } = await answer.json();
++    if (reload) return location.reload();
++    seen = number;
++    show(problem);
++  } catch {}
++  setTimeout(ask, document.hidden ? 2000 : 250);
++}
++.end code
++
++`reload` keeps the place on the page to which the reader has scrolled.
++If the server doesn't answer, we go on asking.
++So the pages come back to life when you start it again.
++
++== Tests
++.id 3HrSialMPSWVDAOoVrXdhn
++
++.code cinch name=module:serve_test file=tests/serve_test.cinch
++import data/bytes
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/serve
++import ldoc/testing
++import text/http
++
++<<t:requests>>
++<<t:builds>>
++
++#[diverges]
++main: [IO r] Int
++main = run-checks (append-list t-requests t-builds)
++.end code
++
++.code cinch name=t:requests
++ti-status: Status
++ti-status = Status { number = 7, problem = "", files = hash-map-from-pairs
++  [("index.html", 5), ("a/index.html", 7), ("b.html", 5), ("x y.bb", 5)] }
++
++ask: String -> String -> String
++ask host uri =
++  let r = req-with-host (http-new-request "GET" uri (bytes-new 0)) host in
++  case reply-to ti-status r of
++    Changes text -> text
++    SendFile path -> string-concat "file " path
++    Moved path -> string-concat "moved " path
++    Missing -> "missing"
++    Refused _ _ -> "refused"
++
++t-requests: List Check
++t-requests =
++  let get = ask "localhost:8080" in
++  [ expect "the start page" (get "/") "file index.html"
++  , expect "a page" (get "/b.html") "file b.html"
++  , expect "a directory" (get "/a/") "file a/index.html"
++  , expect "a directory without its slash" (get "/a") "moved /a/"
++  , expect "a path with a space" (get "/x%20y.bb") "file x y.bb"
++  , expect "a page that isn't there" (get "/c.html") "missing"
++  , expect "a file outside of the site" (get "/../ldoc.toml") "missing"
++  , expect "another name for this computer" (ask "evil.example:8080" "/") "refused"
++  , expect "a name that starts like ours" (ask "localhost.evil.example" "/") "refused"
++  , expect "our address" (ask "127.0.0.1:8080" "/") "file index.html"
++  , expect "a page that is up to date" (get "/.ldoc/changes?after=5&page=%2Fb.html")
++      "{\"number\":7,\"reload\":false,\"problem\":\"\"}"
++  , expect "a page that is old" (get "/.ldoc/changes?after=5&page=%2Fa%2F")
++      "{\"number\":7,\"reload\":true,\"problem\":\"\"}" ]
++.end code
++
++.code cinch name=t:builds
++t-builds: List Check
++t-builds =
++  let files = ["index.html", "a/index.html", "b.html", "x y.bb"]
++      show = \s -> string-concat-all [string-from-i64 s.number, " ", s.problem, " "
++        , string-join (map (\f -> string-from-i64 (from-option 0 (hash-map-lookup-str f s.files))) files) ","]
++      broken = next-status ti-status files Nil "oh no"
++  in
++  [ expect "a build that changes nothing" (show (next-status ti-status files Nil "")) "7  5,7,5,5"
++  , expect "a build that changes a page" (show (next-status ti-status files ["b.html"] "")) "8  5,7,8,5"
++  , expect "a build that fails" (show broken) "8 oh no 5,7,5,5"
++  , expect "a build that fails in the same way" (show (next-status broken files Nil "oh no")) "8 oh no 5,7,5,5"
++  , expect "a build that works again" (show (next-status broken files Nil "")) "9  5,7,5,5"
++  , expect "a page that is gone" (show (next-status ti-status ["index.html"] Nil "")) "7  5,0,0,0" ]
++.end code
+diff --git a/ldoc.toml b/ldoc.toml
+index 1044e30..d81f7b2 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -23,8 +23,9 @@ sources = [
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
++  "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
+ ]
+diff --git a/package.toml b/package.toml
+index 038824b..5a9c04a 100644
+--- a/package.toml
++++ b/package.toml
+@@ -29,10 +29,11 @@ modules = [
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/render", path = "src/ldoc/render.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
++  { name = "ldoc/serve", path = "src/ldoc/serve.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+diff --git a/src/ldoc/serve.cinch b/src/ldoc/serve.cinch
+new file mode 100644
+index 0000000..0f0d0e9
+--- /dev/null
++++ b/src/ldoc/serve.cinch
+@@ -0,0 +1,131 @@
++import data/bytes
++import data/bytes/build (bytes-concat)
++import data/bytes/utf8 (utf8-valid)
++import data/hash-map
++import data/json
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/text
++import text/http
++import text/json (print-json)
++
++export Status (..), next-status, Reply (..), reply-to, send-file, send-reply
++
++data Status = { number: I64, problem: String, files: HashMap String I64 }
++
++next-status: Status -> List String -> List String -> String -> Status
++next-status old files written problem =
++  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map-empty files }
++  else
++    let number = wrapping-add-i64 old.number 1
++        kept = foldl (keep old) hash-map-empty files
++    in Status { number = number, problem = problem
++        , files = foldl (\m path -> hash-map-insert-str path number m) kept written }
++
++keep: Status -> HashMap String I64 -> String -> HashMap String I64
++keep old m path = hash-map-insert-str path (from-option old.number (hash-map-lookup-str path old.files)) m
++
++data Reply
++  | Changes String
++  | SendFile String
++  | Moved String
++  | Missing
++  | Refused Nat String
++
++reply-to: Status -> HttpWireRequest -> Reply
++reply-to status r =
++  if not (is-local (req-host r)) then Refused 403 "this server only answers to localhost"
++  else if not (req-method r == "GET" || req-method r == "HEAD") then Refused 405 "this server only knows GET and HEAD"
++  else if req-path r == "/.ldoc/changes" then Changes (changes status
++    (from-option "" (req-query-param r "page"))
++    (from-option 0 (read-number (from-option "" (req-query-param r "after")))))
++  else find-file status (req-path r)
++
++is-local: String -> Bool
++is-local host =
++  any (\name -> host == name || string-has-prefix (string-concat name ":") host) ["localhost", "127.0.0.1"]
++
++find-file: Status -> String -> Reply
++find-file status path =
++  let name = string-slice path 1 (string-length path)
++      has = \file -> is-some (hash-map-lookup-str file status.files)
++      page = string-concat name "index.html"
++  in if (name == "" || string-has-suffix "/" name) && has page then SendFile page
++    else if has name then SendFile name
++    else if has (string-concat name "/index.html") then Moved (string-concat path "/")
++    else Missing
++
++changes: Status -> String -> I64 -> String
++changes status page after =
++  let path = case find-file status page of
++        SendFile file -> file
++        _ -> ""
++      reload = case hash-map-lookup-str path status.files of
++        Some n -> after < n
++        None -> False
++  in print-json (JObj "number" (JNum (int-from-i64 status.number))
++    (JObj "reload" (JBool reload) (JObj "problem" (JStr status.problem) JObjEnd)))
++
++send-reply: Status -> Reply -> HttpWireResponse
++send-reply status reply = case reply of
++  Changes text -> send 200 "application/json" (string-to-bytes text)
++  Moved path -> http-response-redirect 302 path
++  Refused code message -> http-response-error code message
++  _ -> send-page status 404 (string-to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
++
++send-page: Status -> Nat -> Bytes -> HttpWireResponse
++send-page status code bs = send code "text/html; charset=utf-8" (bytes-concat [bs, string-to-bytes (with-script status)])
++
++send-file: Status -> String -> Bytes -> HttpWireResponse
++send-file status path bs =
++  if string-has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
++
++send: Nat -> String -> Bytes -> HttpWireResponse
++send code kind bs = resp-with-header (resp-with-header (http-response-bytes code kind bs)
++  "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
++
++with-script: Status -> String
++with-script status = string-concat-all
++  ["<script>\nlet seen = ", string-from-i64 status.number, ";\n", script, "</script>\n"]
++
++type-of: String -> Bytes -> String
++type-of path bs =
++  let known = find (\p -> case p of (ending, _) -> string-has-suffix ending path)
++        [ (".css", "text/css; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png")
++        , (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")
++        , (".avif", "image/avif"), (".pdf", "application/pdf") ]
++  in case known of
++    Some (_, kind) -> kind
++    None -> if utf8-valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
++
++script: String
++script = <<~'JS'
++function show(problem) {
++  let box = document.getElementById("ldoc-problem");
++  if (!box) {
++    box = document.createElement("pre");
++    box.id = "ldoc-problem";
++    box.style.cssText = "position: fixed; inset: auto 0 0 0; z-index: 9; margin: 0; padding: 1rem; " +
++      "max-height: 60vh; overflow: auto; background: #300; color: #fdd; border-top: 3px solid #e44; " +
++      "font: 14px/1.4 monospace; white-space: pre-wrap;";
++    document.body.append(box);
++  }
++  box.textContent = problem;
++  box.hidden = problem === "";
++}
++
++async function ask() {
++  try {
++    const page = encodeURIComponent(location.pathname);
++    const answer = await fetch(`/.ldoc/changes?after=${seen}&page=${page}`);
++    const { number, reload, problem } = await answer.json();
++    if (reload) return location.reload();
++    seen = number;
++    show(problem);
++  } catch {}
++  setTimeout(ask, document.hidden ? 2000 : 250);
++}
++ask();
++JS
+diff --git a/tests/serve_test.cinch b/tests/serve_test.cinch
+new file mode 100644
+index 0000000..d186811
+--- /dev/null
++++ b/tests/serve_test.cinch
+@@ -0,0 +1,58 @@
++import data/bytes
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/serve
++import ldoc/testing
++import text/http
++
++ti-status: Status
++ti-status = Status { number = 7, problem = "", files = hash-map-from-pairs
++  [("index.html", 5), ("a/index.html", 7), ("b.html", 5), ("x y.bb", 5)] }
++
++ask: String -> String -> String
++ask host uri =
++  let r = req-with-host (http-new-request "GET" uri (bytes-new 0)) host in
++  case reply-to ti-status r of
++    Changes text -> text
++    SendFile path -> string-concat "file " path
++    Moved path -> string-concat "moved " path
++    Missing -> "missing"
++    Refused _ _ -> "refused"
++
++t-requests: List Check
++t-requests =
++  let get = ask "localhost:8080" in
++  [ expect "the start page" (get "/") "file index.html"
++  , expect "a page" (get "/b.html") "file b.html"
++  , expect "a directory" (get "/a/") "file a/index.html"
++  , expect "a directory without its slash" (get "/a") "moved /a/"
++  , expect "a path with a space" (get "/x%20y.bb") "file x y.bb"
++  , expect "a page that isn't there" (get "/c.html") "missing"
++  , expect "a file outside of the site" (get "/../ldoc.toml") "missing"
++  , expect "another name for this computer" (ask "evil.example:8080" "/") "refused"
++  , expect "a name that starts like ours" (ask "localhost.evil.example" "/") "refused"
++  , expect "our address" (ask "127.0.0.1:8080" "/") "file index.html"
++  , expect "a page that is up to date" (get "/.ldoc/changes?after=5&page=%2Fb.html")
++      "{\"number\":7,\"reload\":false,\"problem\":\"\"}"
++  , expect "a page that is old" (get "/.ldoc/changes?after=5&page=%2Fa%2F")
++      "{\"number\":7,\"reload\":true,\"problem\":\"\"}" ]
++
++t-builds: List Check
++t-builds =
++  let files = ["index.html", "a/index.html", "b.html", "x y.bb"]
++      show = \s -> string-concat-all [string-from-i64 s.number, " ", s.problem, " "
++        , string-join (map (\f -> string-from-i64 (from-option 0 (hash-map-lookup-str f s.files))) files) ","]
++      broken = next-status ti-status files Nil "oh no"
++  in
++  [ expect "a build that changes nothing" (show (next-status ti-status files Nil "")) "7  5,7,5,5"
++  , expect "a build that changes a page" (show (next-status ti-status files ["b.html"] "")) "8  5,7,8,5"
++  , expect "a build that fails" (show broken) "8 oh no 5,7,5,5"
++  , expect "a build that fails in the same way" (show (next-status broken files Nil "oh no")) "8 oh no 5,7,5,5"
++  , expect "a build that works again" (show (next-status broken files Nil "")) "9  5,7,5,5"
++  , expect "a page that is gone" (show (next-status ti-status ["index.html"] Nil "")) "7  5,0,0,0" ]
++
++#[diverges]
++main: [IO r] Int
++main = run-checks (append-list t-requests t-builds)
+-- 
+2.56.1
+
