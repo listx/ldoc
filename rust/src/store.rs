@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sha2::{Digest, Sha256};
+use ring::digest::{SHA256, digest};
 
 use crate::path::{join, normal_path};
 
@@ -17,7 +17,7 @@ pub struct Entry {
 }
 
 pub fn fingerprint(bs: &[u8]) -> String {
-    Sha256::digest(bs).iter().map(|b| format!("{b:02x}")).collect()
+    digest(&SHA256, bs).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 const HEADER: &str = "ldoc-manifest 1\n";

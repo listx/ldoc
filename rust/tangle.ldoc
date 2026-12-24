@@ -521,7 +521,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sha2::{Digest, Sha256};
+use ring::digest::{SHA256, digest};
 
 use crate::path::{join, normal_path};
 
@@ -560,11 +560,13 @@ pub struct Entry {
 
 .code rust name=f:fingerprint
 pub fn fingerprint(bs: &[u8]) -> String {
-    Sha256::digest(bs).iter().map(|b| format!("{b:02x}")).collect()
+    digest(&SHA256, bs).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 .end code
 
-We use SHA-256, like the Cinch version, because the names of the files in `.ldoc` and in the site depend on it.
+We use SHA-256, like the Cinch version, because the manifest and the name of the stylesheet have to be the same.
+Every file that we make goes through this function, so it takes a large part of the time.
+The usual crate, `sha2`, needs almost twice as long as `ring` on a processor without special instructions for SHA-256.
 
 .code rust name=const:store.HEADER
 const HEADER: &str = "ldoc-manifest 1\n";
