@@ -42,6 +42,7 @@ export render
 <<f:heading>>
 <<f:item>>
 <<f:definition>>
+<<f:self-link>>
 <<f:link>>
 <<f:link-parts>>
 <<f:link-text>>
@@ -259,14 +260,22 @@ definition c extra es st =
         _ -> ""
   in case enclosed (drop 1 es) 0 Nil of
     (term, body) ->
-      let name = within "dt" [("id", anchor)] (\x -> case extra of
-            Some f -> write f (all-of c term x)
-            None -> all-of c term x) st
+      let link = from-option (if anchor == "" then \b -> b else self-link anchor) extra
+          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
       in within "dd" [] (all-of c body) name
 .end code
 
 A term can only have an anchor once on a page, and that is where it is defined.
-A glossary that is <# ::f:print printed #> has none.
+A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
+
+.code cinch name=f:self-link
+self-link: String -> Builder -> Builder
+self-link anchor = element "a"
+  [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+.end code
+
+This is for readers who want to send someone a link to a term.
+The headings and chunks have such a link already, because their number or their name is one.
 
 == Links
 .id 0TuDVyQ04FH8PAdC5Iw1kn
@@ -1061,10 +1070,13 @@ Both documents have a footnote `n` here, and each of them gets its own number an
 #[diverges]
 t-glossaries: List Check
 t-glossaries =
+  let self = \name -> string-concat-all
+        ["<a class=\"self\" href=\"#glossary-", name, "\" aria-label=\"Link to this term\">#</a>"]
+  in
   [ expect "a glossary, and the same one printed"
       (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
       (string-concat-all
-        [ "<dl><dt id=\"glossary-b\">b</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A</dt><dd><p>One.</p></dd></dl>"
+        [ "<dl><dt id=\"glossary-b\">b", self "b", "</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A", self "A", "</dt><dd><p>One.</p></dd></dl>"
         , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
         , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
   ]
