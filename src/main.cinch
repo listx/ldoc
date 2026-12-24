@@ -11,6 +11,7 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/format
 import ldoc/id
+import ldoc/index
 import ldoc/input
 import ldoc/model
 import ldoc/outline
@@ -33,7 +34,7 @@ main: [IO r] Int
 main = case process-args of
   Err _ -> 2
   Ok args -> case args of
-    Cons "check" rest -> with-options "--json" rest check-all
+    Cons "check" rest -> with-flag "--json" rest check
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -44,8 +45,8 @@ usage: String
 usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 
 #[diverges]
-with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
-with-options flag args run =
+with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+with-flag flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
       unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
@@ -53,13 +54,20 @@ with-options flag args run =
     Some a -> do
       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
-    None -> case files of
-      Nil -> case project-files of
-        Err e -> do
-          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-          2
-        Ok found -> run given found
-      _ -> run given files
+    None -> run given files
+
+#[diverges]
+with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+with-options flag args run = with-flag flag args (\given files -> case files of
+  Nil -> case project-files of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      2
+    Ok found -> run given found
+  _ -> run given files)
+
+no-project: String
+no-project = "there is no ldoc.toml in this directory or in one above it"
 
 #[diverges]
 project-files: [IO] Result String (List String)
@@ -68,29 +76,12 @@ project-files = case find-project "." of
   Ok None -> Err no-project
   Ok (Some project) -> find-documents project
 
-no-project: String
-no-project = "there is no ldoc.toml in this directory or in one above it"
-
-#[diverges]
-check-all: Bool -> List String -> [IO] Int
-check-all json files = do
-  failed <- each (check-one json) files 0
-  if failed == 0 then 0 else 1
-
 each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
 each f files failed = case files of
   Nil -> failed
   Cons path rest -> do
     ok <- f path
     each f rest (if ok then failed else failed + 1)
-
-#[diverges]
-check-one: Bool -> String -> [IO] Bool
-check-one json path = case fs-read (path-from-string path) of
-  Err _ -> unreadable path
-  Ok bs ->
-    let d = read-document (Source { path = path, home = path }) bs in
-    show-problems say json path bs d.problems
 
 unreadable: String -> [IO] Bool
 unreadable path = do
@@ -104,6 +95,104 @@ show-problems print json path bs ps = case ps of
   _ -> do
     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
     not (any is-error ps)
+
+data Choice = { source: Source, chosen: Bool }
+
+data Workspace = { root: Option String, choices: List Choice }
+
+#[diverges]
+find-workspace: List String -> [IO] Result String Workspace
+find-workspace files = case find-project "." of
+  Err e -> Err e
+  Ok None -> case files of
+    Nil -> Err no-project
+    _ ->
+      let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
+      in Ok (Workspace { root = None, choices = choices })
+  Ok (Some project) -> case find-documents project of
+    Err e -> Err e
+    Ok found -> do
+      given <- with-homes project.root files Nil
+      let homes = map (home-in project.root) found
+      let known = map (choose files given) (zip found homes)
+      let others = filter (\s -> not (elem s.home homes)) given
+      let extra = map (\s -> Choice { source = s, chosen = True }) others
+      Ok (Workspace { root = Some project.root, choices = append-list known extra })
+
+home-in: String -> String -> String
+home-in root path =
+  if root == "." then path
+  else string-slice path (string-length root + 1) (string-length path)
+
+choose: List String -> List Source -> (String, String) -> Choice
+choose files given document = case document of
+  (path, home) -> case find (\s -> s.home == home) given of
+    Some s -> Choice { source = s, chosen = True }
+    None -> Choice { source = Source { path = path, home = home }, chosen = is-empty files }
+
+with-homes: String -> List String -> List Source -> [IO] List Source
+with-homes root files acc = case files of
+  Nil -> reverse acc
+  Cons f rest -> do
+    home <- real-home root f
+    with-homes root rest (Cons (Source { path = f, home = home }) acc)
+
+real-home: String -> String -> [IO] String
+real-home root path =
+  case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
+    (Ok top, Ok file) ->
+      let inside = string-concat (path-to-string top) "/"
+          real = path-to-string file
+      in if string-has-prefix inside real
+        then string-slice real (string-length inside) (string-length real) else path
+    _ -> path
+
+data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
+
+#[diverges]
+read-choices: List Choice -> Reading -> [IO] Reading
+read-choices choices r = case choices of
+  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
+  Cons c rest -> case fs-read (path-from-string c.source.path) of
+    Ok bs ->
+      let d = read-document c.source bs in
+      read-choices rest (Reading { ..r, documents = Cons d r.documents
+          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
+    Err _ -> do
+      _ <- unreadable c.source.path
+      read-choices rest (Reading { ..r, unread = Cons c r.unread })
+
+#[diverges]
+with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
+with-index files run = case find-workspace files of
+  Err e -> do
+    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+    2
+  Ok w -> do
+    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+    let index = make-index (is-some w.root && is-empty r.unread) r.documents
+    ok <- run index r.chosen
+    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+
+#[diverges]
+check: Bool -> List String -> [IO] Int
+check json files = with-index files (\index chosen -> do
+  failed <- check-each json index chosen 0
+  failed == 0)
+
+#[diverges]
+check-each: Bool -> Index -> List Document -> Nat -> [IO] Nat
+check-each json index ds failed = case ds of
+  Nil -> failed
+  Cons d rest -> do
+    ok <- show-problems say json d.path d.original (problems-in index d)
+    check-each json index rest (if ok then failed else failed + 1)
+
+#[diverges]
+problems-in: Index -> Document -> List Diagnostic
+problems-in index d =
+  if not d.usable then d.problems
+  else concat [d.problems, repeated-ids index d, repeated-outputs index d]
 
 #[diverges]
 format-all: Bool -> List String -> [IO] Int

@@ -1,0 +1,115 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import data/unicode
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/model
+import ldoc/project
+import ldoc/text
+
+export Place (..), Output (..), Index (..), make-index, repeated-ids, repeated-outputs
+
+data Place = { document: Document, section: Section }
+
+data Output = { document: Document, path: String, at: Span }
+
+data Index =
+  { documents: List Document, whole: Bool, broken: Bool
+  , ids: HashMap String Place, repeated: HashMap String Bool, lost: HashMap String Bool
+  , homes: HashMap String Document, outputs: HashMap String Output }
+
+#[diverges]
+make-index: Bool -> List Document -> Index
+make-index whole ds =
+  let ids = foldl add-ids hash-map-empty ds in
+  Index
+    { documents = ds, whole = whole, broken = any (\d -> d.broken) ds
+    , ids = ids, repeated = foldl (add-repeated ids) hash-map-empty ds
+    , lost = foldl add-lost hash-map-empty (filter (\d -> d.broken) ds)
+    , homes = foldl (\m d -> hash-map-insert-str d.home d m) hash-map-empty ds
+    , outputs = foldl add-outputs hash-map-empty ds }
+
+insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
+insert-first key v m = case hash-map-lookup-str key m of
+  None -> hash-map-insert-str key v m
+  Some _ -> m
+
+add-ids: HashMap String Place -> Document -> HashMap String Place
+add-ids ids d = foldl (\m s -> case s.id of
+  None -> m
+  Some id -> insert-first id (Place { document = d, section = s }) m) ids (sections-of d)
+
+repeated-ids: Index -> Document -> List Diagnostic
+repeated-ids index d = map (\r -> case r of
+  (s, first) -> problem "duplicate-id" s.at.start s.at.end (string-concat-all
+    ["this heading has the same ID as the one at "
+    , place-text first.document first.section.at.start])) (repeats index.ids d)
+
+repeats: HashMap String Place -> Document -> List (Section, Place)
+repeats ids d = filter-map (\s -> case s.id of
+  None -> None
+  Some id -> case hash-map-lookup-str id ids of
+    Some first | not (is-same d s.at first.document first.section.at) -> Some (s, first)
+    _ -> None) (sections-of d)
+
+is-same: Document -> Span -> Document -> Span -> Bool
+is-same d a e b = eq-i64 a.start b.start && d.home == e.home
+
+add-repeated: HashMap String Place -> HashMap String Bool -> Document -> HashMap String Bool
+add-repeated ids found d = foldl (\m r -> case r of
+  (s, _) -> hash-map-insert-str (from-option "" s.id) True m) found (repeats ids d)
+
+#[diverges]
+add-lost: HashMap String Bool -> Document -> HashMap String Bool
+add-lost ids d = lost-from d.source 0 (bytes-len-i64 d.source) ids
+
+#[diverges]
+lost-from: Bytes -> I64 -> I64 -> HashMap String Bool -> HashMap String Bool
+lost-from bs pos end ids = with (add = WrappingAddI64) in
+  if end <= pos then ids
+  else
+    let eol = line-end bs pos end
+        next = if starts-with bs pos eol (string-to-bytes ".id ")
+          then hash-map-insert-str (slice-string bs (span-of (pos + 4) (trimmed-end bs (pos + 4) eol)))
+              True ids
+          else ids
+    in lost-from bs (eol + 1) end next
+
+outputs-of: Document -> List Output
+outputs-of d = filter-map (\c -> case c.file of
+  None -> None
+  Some (written, at) -> case output-path written of
+    None -> None
+    Some path -> Some (Output { document = d, path = path, at = at })) d.chunks
+
+output-path: String -> Option String
+output-path written = case normal-path written of
+  Some path | not (path == "." || written == "" || string-has-suffix "/" written) -> Some path
+  _ -> None
+
+folded: String -> String
+folded s = pack (map unicode-to-lower (unpack s))
+
+add-outputs: HashMap String Output -> Document -> HashMap String Output
+add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
+
+repeated-outputs: Index -> Document -> List Diagnostic
+repeated-outputs index d = append-list (concat-map bad-output d.chunks)
+  (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
+    Some first | not (is-same d o.at first.document first.at) ->
+      let there = place-text first.document first.at.start in
+      Some (problem "duplicate-file" o.at.start o.at.end (string-concat-all
+        (if o.path == first.path then ["the chunk at ", there, " is tangled to this file too"]
+          else ["the chunk at ", there, " is tangled to \"", first.path
+              , "\", which is the same file on some systems"])))
+    _ -> None) (outputs-of d))
+
+bad-output: Chunk -> List Diagnostic
+bad-output c = case c.file of
+  Some (written, at) | is-none (output-path written) ->
+    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
+  _ -> Nil

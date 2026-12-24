@@ -10,6 +10,7 @@ org_files = \
 	ldoc-format.org \
 	ldoc-project.org \
 	ldoc-model.org \
+	ldoc-index.org \
 	ldoc-random.org
 
 obj_files = $(org_files:%.org=%.lobj)

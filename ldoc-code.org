@@ -54,6 +54,7 @@ modules = [
   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+  { name = "ldoc/index", path = "src/ldoc/index.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
@@ -89,6 +90,7 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/format
 import ldoc/id
+import ldoc/index
 import ldoc/input
 import ldoc/model
 import ldoc/outline
@@ -101,14 +103,26 @@ import text/string-builder (fd-write-all-span)
 <<f:warn>>
 <<f:main>>
 <<f:usage>>
+<<f:with-flag>>
 <<f:with-options>>
-<<f:project-files>>
 <<f:no-project>>
-<<f:check-all>>
+<<f:project-files>>
 <<f:each>>
-<<f:check-one>>
 <<f:unreadable>>
 <<f:show-problems>>
+<<data:Choice>>
+<<data:Workspace>>
+<<f:find-workspace>>
+<<f:home-in>>
+<<f:choose>>
+<<f:with-homes>>
+<<f:real-home>>
+<<data:Reading>>
+<<f:read-choices>>
+<<f:with-index>>
+<<f:check>>
+<<f:check-each>>
+<<f:problems-in>>
 <<f:format-all>>
 <<f:format-one>>
 <<f:read-input>>
@@ -133,7 +147,7 @@ main: [IO r] Int
 main = case process-args of
   Err _ -> 2
   Ok args -> case args of
-    Cons "check" rest -> with-options "--json" rest check-all
+    Cons "check" rest -> with-flag "--json" rest check
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -181,11 +195,11 @@ about a file that is missing.
 :ID:       73ab977f-1116-4604-9555-295bf4e81810
 :END:
 
-#+name: f:with-options
+#+name: f:with-flag
 #+begin_src haskell
 #[diverges]
-with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
-with-options flag args run =
+with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+with-flag flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
       unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
@@ -193,19 +207,26 @@ with-options flag args run =
     Some a -> do
       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
-    None -> case files of
-      Nil -> case project-files of
-        Err e -> do
-          _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-          2
-        Ok found -> run given found
-      _ -> run given files
+    None -> run given files
 #+end_src
 
 Each command has a single option, which is either there or not. So this is all the option
-parsing that we need. An option that we don't know is an error, because a typo in
-~--check~ would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It
-stands for the standard input, as in many Unix tools.
+parsing that we need. An option that we don't know is an error, because a typo in ~--check~
+would otherwise make ~ldoc fmt~ change files. A single ~-~ isn't an option. It stands for
+the standard input, as in many Unix tools.
+
+#+name: f:with-options
+#+begin_src haskell
+#[diverges]
+with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+with-options flag args run = with-flag flag args (\given files -> case files of
+  Nil -> case project-files of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      2
+    Ok found -> run given found
+  _ -> run given files)
+#+end_src
 
 #+name: f:project-files
 #+begin_src haskell
@@ -223,7 +244,10 @@ no-project: String
 no-project = "there is no ldoc.toml in this directory or in one above it"
 #+end_src
 
-Without any file names, a command works on the whole [[id:87312099-4e36-46b4-a875-32a1810c3744][project]].
+Without any file names, ~ldoc fmt~ works on the whole
+[[id:87312099-4e36-46b4-a875-32a1810c3744][project]]. With them, it doesn't need a project
+at all. This is different for ~ldoc check~ (see
+[[id:c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26][Reading the project]]).
 
 #+name: f:each
 #+begin_src haskell
@@ -252,7 +276,8 @@ show-problems print json path bs ps = case ps of
 The result says whether the file is good. A file with nothing but warnings is.
 
 The caller chooses where the errors go. For ~ldoc check~ they are the result, so it passes
-[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes [[f:warn]].
+[[f:say]]. For ~ldoc fmt~ they are the reason why it left a file alone, so it passes
+[[f:warn]].
 
 #+name: f:unreadable
 #+begin_src haskell
@@ -262,32 +287,174 @@ unreadable path = do
   False
 #+end_src
 
+** Reading the project
+:PROPERTIES:
+:ID:       c5c8b2d1-5f6b-46bb-a7e1-67c0f662df26
+:END:
+
+A link can lead to any document of the project. So even if you ask ldoc to check a single
+file, it has to read all of them. It only reports the problems of that one file, though.
+
+#+name: f:with-index
+#+begin_src haskell
+#[diverges]
+with-index: List String -> (Index -> List Document -> [IO] Bool) -> [IO] Int
+with-index files run = case find-workspace files of
+  Err e -> do
+    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+    2
+  Ok w -> do
+    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+    let index = make-index (is-some w.root && is-empty r.unread) r.documents
+    ok <- run index r.chosen
+    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+#+end_src
+
+A command such as ~ldoc check~ passes in the function that does its work. This function gets
+[[id:7a04252e-4870-4428-b12d-86b424643326][the index]] of all the documents, and the list of
+those that were asked for.
+
+#+name: data:Workspace
+#+begin_src haskell
+data Workspace = { root: Option String, choices: List Choice }
+#+end_src
+
+#+name: data:Choice
+#+begin_src haskell
+data Choice = { source: Source, chosen: Bool }
+#+end_src
+
+#+name: f:find-workspace
+#+begin_src haskell
+#[diverges]
+find-workspace: List String -> [IO] Result String Workspace
+find-workspace files = case find-project "." of
+  Err e -> Err e
+  Ok None -> case files of
+    Nil -> Err no-project
+    _ ->
+      let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
+      in Ok (Workspace { root = None, choices = choices })
+  Ok (Some project) -> case find-documents project of
+    Err e -> Err e
+    Ok found -> do
+      given <- with-homes project.root files Nil
+      let homes = map (home-in project.root) found
+      let known = map (choose files given) (zip found homes)
+      let others = filter (\s -> not (elem s.home homes)) given
+      let extra = map (\s -> Choice { source = s, chosen = True }) others
+      Ok (Workspace { root = Some project.root, choices = append-list known extra })
+#+end_src
+
+If there is no project, we take the files that were given, and leave out everything that
+needs the others. If there is a project, but a given file isn't among its documents, we add
+it. This way you can check a draft before you put it in its place.
+
+#+name: f:with-homes
+#+begin_src haskell
+with-homes: String -> List String -> List Source -> [IO] List Source
+with-homes root files acc = case files of
+  Nil -> reverse acc
+  Cons f rest -> do
+    home <- real-home root f
+    with-homes root rest (Cons (Source { path = f, home = home }) acc)
+#+end_src
+
+#+name: f:real-home
+#+begin_src haskell
+real-home: String -> String -> [IO] String
+real-home root path =
+  case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
+    (Ok top, Ok file) ->
+      let inside = string-concat (path-to-string top) "/"
+          real = path-to-string file
+      in if string-has-prefix inside real
+        then string-slice real (string-length inside) (string-length real) else path
+    _ -> path
+#+end_src
+
+#+name: f:home-in
+#+begin_src haskell
+home-in: String -> String -> String
+home-in root path =
+  if root == "." then path
+  else string-slice path (string-length root + 1) (string-length path)
+#+end_src
+
+#+name: f:choose
+#+begin_src haskell
+choose: List String -> List Source -> (String, String) -> Choice
+choose files given document = case document of
+  (path, home) -> case find (\s -> s.home == home) given of
+    Some s -> Choice { source = s, chosen = True }
+    None -> Choice { source = Source { path = path, home = home }, chosen = is-empty files }
+#+end_src
+
+There are many ways to write the path of a file, such as ~a.ldoc~ and ~../doc/a.ldoc~. We
+ask the operating system for the real path of each given file, and take the part inside of
+the project. This is how we recognize it among the documents that we found. In the messages,
+we use the path that was given.
+
+#+name: data:Reading
+#+begin_src haskell
+data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
+#+end_src
+
+#+name: f:read-choices
+#+begin_src haskell
+#[diverges]
+read-choices: List Choice -> Reading -> [IO] Reading
+read-choices choices r = case choices of
+  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
+  Cons c rest -> case fs-read (path-from-string c.source.path) of
+    Ok bs ->
+      let d = read-document c.source bs in
+      read-choices rest (Reading { ..r, documents = Cons d r.documents
+          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
+    Err _ -> do
+      _ <- unreadable c.source.path
+      read-choices rest (Reading { ..r, unread = Cons c r.unread })
+#+end_src
+
+If one of the project's files can't be read, we say so and go on. But then we can't claim
+that an ID doesn't exist, so the index is no longer ~whole~.
+
 ** ~ldoc check~
 :PROPERTIES:
 :ID:       abf0f3fb-713c-4c00-ac5f-c684161bd478
 :END:
 
-#+name: f:check-all
+#+name: f:check
 #+begin_src haskell
 #[diverges]
-check-all: Bool -> List String -> [IO] Int
-check-all json files = do
-  failed <- each (check-one json) files 0
-  if failed == 0 then 0 else 1
+check: Bool -> List String -> [IO] Int
+check json files = with-index files (\index chosen -> do
+  failed <- check-each json index chosen 0
+  failed == 0)
 #+end_src
 
-#+name: f:check-one
+#+name: f:check-each
 #+begin_src haskell
 #[diverges]
-check-one: Bool -> String -> [IO] Bool
-check-one json path = case fs-read (path-from-string path) of
-  Err _ -> unreadable path
-  Ok bs ->
-    let d = read-document (Source { path = path, home = path }) bs in
-    show-problems say json path bs d.problems
+check-each: Bool -> Index -> List Document -> Nat -> [IO] Nat
+check-each json index ds failed = case ds of
+  Nil -> failed
+  Cons d rest -> do
+    ok <- show-problems say json d.path d.original (problems-in index d)
+    check-each json index rest (if ok then failed else failed + 1)
 #+end_src
 
-[[id:16cf492a-1859-4958-a131-a6b2251b5157][The model]] holds the messages of the parser, and those about names.
+#+name: f:problems-in
+#+begin_src haskell
+#[diverges]
+problems-in: Index -> Document -> List Diagnostic
+problems-in index d =
+  if not d.usable then d.problems
+  else concat [d.problems, repeated-ids index d, repeated-outputs index d]
+#+end_src
+
+If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
+report nothing else about it.
 
 ** ~ldoc fmt~
 :PROPERTIES:
@@ -924,7 +1091,10 @@ The three rewritten documents are formatted already, so formatting must not chan
 (fs/create-dirs (str workspace "/doc/part"))
 (fs/create-dirs (str workspace "/other"))
 
-(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+(defn document [digit body]
+  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+
+(def good (document 0 "Text.\n"))
 
 (write-file "doc/part/good.ldoc" good)
 (write-file "other/bad.ldoc" "text\n")
@@ -938,8 +1108,8 @@ The three rewritten documents are formatted already, so formatting must not chan
 (check "check finds the project from a directory inside of it" 0
        (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
 
-(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
-(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
+(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
 (write-file "doc/part/.hidden.ldoc" "text\n")
 (let [{:keys [exit out]} (ldoc "check")]
   (check "check with errors" 1 exit)
@@ -949,15 +1119,28 @@ The three rewritten documents are formatted already, so formatting must not chan
          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
 (check "check --json prints one object for each error" 3
        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+(check "check of a file that isn't there"
+       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+
+(defn codes [dir & args]
+  (map second (re-seq #"(?m)^(\S+: (?:error|warning)\[[^\]]+\])"
+                      (:out (p/sh (into [program "check"] args) {:dir (str workspace "/" dir)})))))
+
+(write-file "doc/copy.ldoc" good)
+(check "a problem with another document is reported in the file that was asked for"
+       ["good.ldoc:1:1: error[duplicate-id]"] (codes "doc/part" "good.ldoc"))
+(check "a file outside of the sources is compared with the project"
+       ["../draft.ldoc:1:1: error[duplicate-id]"]
+       (do (write-file "draft.ldoc" (document 1 "Text.\n")) (codes "doc" "../draft.ldoc")))
+(fs/delete (str workspace "/doc/copy.ldoc"))
+
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")
 (check "a source that is a symbolic link is an error"
        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
        (select-keys (ldoc "check") [:exit :out :err]))
-(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
-(check "check of a file that isn't there"
-       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
-       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
 #+end_src
 
 #+name: cli:summary
