@@ -58,7 +58,7 @@ It isn't an absolute path.
 This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
 
 .code cinch name=data:Settings
-data Settings = { sources: List String, name: String, site: String, commits: String }
+data Settings = { sources: List String, name: String, site: String, commits: String, version: String }
 .end code
 
 These are all the settings that there are:
@@ -68,6 +68,7 @@ sources = ["doc", "README.ldoc"]
 name = "The name of the site"
 site = "public"
 commits = "https://example.org/project/commit/"
+version = "1.2"
 .end code
 
 `sources` lists the directories or files to search for documents, seen from the project's directory.
@@ -75,10 +76,11 @@ Without it, ldoc searches the whole project.
 `name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
 `commits` is the address of a commit on the web, without its hash.
 Links to commits lead there.
+`version` is shown at the bottom of the site's first page.
 
 .code cinch name=f:defaults
 defaults: Settings
-defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
+defaults = Settings { sources = ["."], name = "", site = "site", commits = "", version = "" }
 .end code
 
 .code cinch name=f:settings-file
@@ -108,10 +110,12 @@ settings-in entries settings = case entries of
   Cons ("commits", TString s) rest ->
     if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
     else Err "\"commits\" must start with http:// or https://"
+  Cons ("version", TString s) rest -> settings-in rest (Settings { ..settings, version = s })
   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
   Cons ("name", _) _ -> Err "\"name\" must be a string"
   Cons ("site", _) _ -> Err "\"site\" must be a string"
   Cons ("commits", _) _ -> Err "\"commits\" must be a string"
+  Cons ("version", _) _ -> Err "\"version\" must be a string"
   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
 .end code
 
@@ -372,6 +376,7 @@ t-settings =
   , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
       Ok s -> s.commits == "https://a.org/c/"
       Err _ -> False)
+  , expect "a version that is a number" (settings-of "version = 1.2\n") "error: \"version\" must be a string"
   , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
       "error: \"commits\" must start with http:// or https://"
   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
