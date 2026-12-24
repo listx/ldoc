@@ -77,7 +77,7 @@
 (defn raw-line [l refs?]
   (if-not refs? (str "raw " (q l))
     (loop [s l parts []]
-      (if-let [[m pre r lab] (re-find #"^(.*?)(?:<<([^<>]+)>>|\(ref:([^)]+)\))" s)]
+      (if-let [[m pre r lab] (re-find #"^(.*?)(?:<<((?:(?!<<|>>).)+?)>>|\(ref:([^)]+)\))" s)]
         (recur (subs s (count m)) (cond-> parts (seq pre) (conj (q pre)) r (conj (str "ref " (q r))) lab (conj (str "label " (q lab)))))
         (str "raw " (str/join " " (cond-> parts (or (seq s) (empty? parts)) (conj (q s)))))))))
 (defn row [l ln]

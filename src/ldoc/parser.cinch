@@ -675,17 +675,15 @@ code-end bs pos end =
     else code-end bs (wrapping-add-i64 pos 1) end
   else end
 
+#[diverges]
 reference: Bytes -> I64 -> I64 -> Option I64
-reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let close = skip-while is-name-byte bs start end in
-  if start < close && starts-with bs close end (string-to-bytes ">>")
-    && not (eq-u8 (byte-at bs start) ascii-space)
-        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
-  else None
-
-is-name-byte: U8 -> Bool
-is-name-byte b =
-  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
+reference bs start end = with (sub = WrappingSubI64) in
+  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
+    Some close | start < close
+        && not (eq-u8 (byte-at bs start) ascii-space)
+        && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
+        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
+    _ -> None
 
 label: Bytes -> I64 -> I64 -> Option I64
 label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of

@@ -1409,7 +1409,6 @@ export parse, parse-document, sections
 <<f:code>>
 <<f:code-end>>
 <<f:reference>>
-<<f:is-name-byte>>
 <<f:label>>
 <<f:closes-comment>>
 #+end_src
@@ -2386,16 +2385,19 @@ their own functions see to that.
 
 #+name: f:reference
 #+begin_src haskell
+#[diverges]
 reference: Bytes -> I64 -> I64 -> Option I64
-reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let close = skip-while is-name-byte bs start end in
-  if start < close && starts-with bs close end (string-to-bytes ">>")
-    && not (eq-u8 (byte-at bs start) ascii-space)
-        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
-  else None
+reference bs start end = with (sub = WrappingSubI64) in
+  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
+    Some close | start < close
+        && not (eq-u8 (byte-at bs start) ascii-space)
+        && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
+        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
+    _ -> None
 #+end_src
 
-The name can't start or end with a space. This is what tells ~<<name>>~ from the shift
+The name ends at the first ~>>~ on the line. It can hold a single ~>~, as in ~f:id->name~. But
+it can't start or end with a space. This is what tells ~<<name>>~ from the shift
 operators in ~a << b >> c~.
 
 #+name: f:label
@@ -2405,13 +2407,6 @@ label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol 
   Some close | start < close
       && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
   _ -> None
-#+end_src
-
-#+name: f:is-name-byte
-#+begin_src haskell
-is-name-byte: U8 -> Bool
-is-name-byte b =
-  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
 #+end_src
 
 #+name: f:closes-comment
