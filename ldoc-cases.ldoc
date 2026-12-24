@@ -1,0 +1,219 @@
+= Cases
+.id 3U9YKMF1PAPZkjkBGLWLSC
+
+A <#i case #> is a small project, a few commands, and exactly what they must print.
+The cases don't know anything about the program, apart from its command line.
+So the same cases can test an ldoc that is written in any language, and two programs that pass all of them do the same thing, down to the byte.
+
+This one tests that a value for a parameter isn't missing:
+
+.code txt name=example
+@@ case a missing value
+@@ file a.ldoc
+= T
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+
+.fragment name=f params="a b"
+<#param a #> <#param b #>
+.end fragment
+.use f a=x
+@@ run ldoc check
+| a.ldoc:7:6: error[missing-parameter]: the parameter "b" has no value
+|   |
+| 7 | .use f a=x
+|   |      ^
+|
+= 1
+.end code
+
+A case starts with its name, and with a new directory.
+There is nothing in it but an empty `ldoc.toml`.
+Then the steps of the case follow, and there are two kinds of them:
+
+  - `@@ file` writes a file.
+    The lines after it are the text of the file, up to the next line that starts with `@@ `.
+
+  - `@@ run` runs a command in a shell.
+    The lines after it are what we expect.
+    `|` stands in front of the lines of the standard output, and `!` in front of those of the standard error stream.
+    If the exit status isn't 0, it comes last, after a `=`.
+
+If the output doesn't end with a newline, there is one more line, `|...`.
+Empty lines after a command mean nothing, so they can separate the cases.
+
+The commands are shell commands because of the files that ldoc writes.
+To see one of them, a case runs `cat`.
+
+The cases are in `cases`, with one file for each topic.
+They aren't part of a document, because there are too many of them, and we write only half of each one by hand:
+
+.code sh
+bb tests/cases_test.bb --record links
+.end code
+
+This runs the cases of `cases/links.txt`, and writes what the program did into the file.
+So to add a case, write its files and its commands, record it, and read what was recorded.
+After a change to ldoc, `git diff` shows what the change does to the output.
+
+What a case can't show has a test of its own.
+Those are the things that depend on time or chance, such as a new ID, and everything that `ldoc serve` does.
+The Cinch programs in `tests` look at functions that can't be seen from outside, such as a search in a text.
+
+== The runner
+.id 66OfthjhpwqZHENkCpZySB
+
+.code clojure name=tests/cases_test.bb file=tests/cases_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+<<cases:arguments>>
+<<cases:split-at-marks>>
+<<cases:read-step>>
+<<cases:read-cases>>
+<<cases:text-of>>
+<<cases:marked>>
+<<cases:run-command>>
+<<cases:run-step>>
+<<cases:run-case>>
+<<cases:failure>>
+<<cases:show-case>>
+<<cases:record>>
+<<cases:in-parallel>>
+<<cases:main>>
+.end code
+
+.code clojure name=cases:arguments
+(def recording? (some #{"--record"} *command-line-args*))
+(def wanted (remove #{"--record"} *command-line-args*))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+.end code
+
+Without a name, the program runs all the cases.
+
+.code clojure name=cases:split-at-marks
+(defn split-at-marks [mark lines]
+  (loop [lines lines parts []]
+    (if-let [[line & more] (seq lines)]
+      (if (str/starts-with? line mark)
+        (let [[body others] (split-with #(not (str/starts-with? % mark)) more)]
+          (recur others (conj parts {:title (subs line (count mark)) :body (vec body)})))
+        (recur more parts))
+      parts)))
+.end code
+
+Both levels of a file have the same shape: a line with a mark, and the lines below it.
+So one function can take a file apart into cases, and a case into steps.
+
+.code clojure name=cases:read-step
+(defn read-step [{:keys [title body]}]
+  (let [[kind text] (str/split title #" " 2)]
+    (case kind
+      "file" {:kind :file :text text :body body}
+      "run" {:kind :run :text text :body (vec (remove #{""} body))})))
+.end code
+
+.code clojure name=cases:read-cases
+(defn read-cases [file]
+  (for [{:keys [title body]} (split-at-marks "@@ case " (str/split-lines (slurp file)))]
+    {:name title :file file :steps (mapv read-step (split-at-marks "@@ " body))}))
+.end code
+
+=== Running a case
+.id 6EtlZ4TwqGJIKShqyAcKhk
+
+.code clojure name=cases:run-case
+(defn run-case [{:keys [steps] :as c}]
+  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-case-"}))]
+    (fs/create-dirs (str dir "/bin"))
+    (fs/create-dirs (str dir "/project"))
+    (spit (str dir "/project/ldoc.toml") "")
+    (fs/create-sym-link (str dir "/bin/ldoc") program)
+    (try (assoc c :steps (mapv #(run-step dir %) steps))
+         (finally (fs/delete-tree dir)))))
+.end code
+
+The program gets the name `ldoc` in a directory of its own, and that directory is the first one in the `PATH`.
+This way the commands can be written as a user would type them.
+
+.code clojure name=cases:run-step
+(defn run-step [dir {:keys [kind text body] :as step}]
+  (case kind
+    :file (let [path (str dir "/project/" text)]
+            (fs/create-dirs (fs/parent path))
+            (spit path (apply str (map #(str % "\n") body)))
+            (assoc step :got body))
+    :run (assoc step :got (run-command dir text))))
+.end code
+
+.code clojure name=cases:run-command
+(defn run-command [dir command]
+  (let [path (str dir "/bin:" (System/getenv "PATH"))
+        {:keys [exit out err]} (p/sh {:dir (str dir "/project") :out :bytes :err :bytes
+                                      :extra-env {"PATH" path "LC_ALL" "C"}}
+                                     "timeout" "20" "sh" "-c" command)]
+    (vec (concat (marked "|" (text-of out)) (marked "!" (text-of err))
+                 (when-not (zero? exit) [(str "= " exit)])))))
+.end code
+
+.code clojure name=cases:marked
+(defn marked [mark text]
+  (let [lines (str/split text #"\n" -1)
+        show (fn [line] (if (= line "") mark (str mark " " line)))]
+    (concat (map show (butlast lines))
+            (when (not= "" (last lines)) [(show (last lines)) (str mark "...")]))))
+.end code
+
+An empty line gets a mark without a space after it, so that the files have no blanks at the ends of lines that ldoc didn't print.
+
+.code clojure name=cases:text-of
+(defn text-of [bytes]
+  (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap bytes))))
+.end code
+
+Usually a program that reads bytes as text puts another character in place of a bad byte.
+Then a case could pass although the bytes are different.
+This decoder throws an exception instead.
+
+=== Comparing and recording
+.id 45j3r1wlRZhpqRSSjRTFIW
+
+.code clojure name=cases:failure
+(defn failure [{:keys [name file steps]}]
+  (when-let [{:keys [text body got]} (first (filter #(not= (:body %) (:got %)) steps))]
+    (str "FAILED: " file ", " name "\n$ " text "\nwanted:\n" (str/join "\n" body) "\ngot:\n" (str/join "\n" got) "\n")))
+.end code
+
+Only the first step that went wrong is shown, because the ones after it usually fail for the same reason.
+
+.code clojure name=cases:show-case
+(defn show-case [{:keys [name steps]}]
+  (str/join "\n" (cons (str "@@ case " name)
+                       (mapcat (fn [{:keys [kind text got]}] (cons (str "@@ " (clojure.core/name kind) " " text) got)) steps))))
+.end code
+
+.code clojure name=cases:record
+(defn record [results]
+  (doseq [[file cs] (group-by :file results)]
+    (spit file (str (str/join "\n\n" (map show-case cs)) "\n"))))
+.end code
+
+.code clojure name=cases:in-parallel
+(defn in-parallel [f xs]
+  (let [pool (java.util.concurrent.Executors/newFixedThreadPool (.availableProcessors (Runtime/getRuntime)))
+        futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
+    (.shutdown pool)
+    (mapv deref futures)))
+.end code
+
+.code clojure name=cases:main
+(let [files (filter (fn [f] (or (empty? wanted) (some #(str/includes? f %) wanted))) (sort (map str (fs/glob "cases" "*.txt"))))
+      results (in-parallel run-case (mapcat read-cases files))
+      failures (keep failure results)]
+  (if recording?
+    (record results)
+    (run! println (take 10 failures)))
+  (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
+  (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
+.end code
