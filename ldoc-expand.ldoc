@@ -16,7 +16,7 @@ It is a list of lines, and each line is a list of <#i pieces #>.
 A piece is a part of a document.
 So the result also says where everything comes from, and we get the <# 1xY5d8o6eMRqSZVremukbI source map #> for free.
 
-.code haskell name=module:expand file=src/ldoc/expand.cinch
+.code cinch name=module:expand file=src/ldoc/expand.cinch
 import data/bytes
 import data/bytes/build (bytes-concat)
 import data/hash-map
@@ -128,11 +128,11 @@ There are four more rules:
 <# 44WxRqPbDTgPleqc0hLe2b The model #> keeps the body of a chunk as a list of parts, and a part can have many lines.
 We cut it into lines first, because all of the rules are about lines.
 
-.code haskell name=data:Line
+.code cinch name=data:Line
 data Line = { tokens: List Token, number: I64, padded: Bool }
 .end code
 
-.code haskell name=data:Token
+.code cinch name=data:Token
 data Token
   | Words Span
   | Call String Span (List Span) Bool
@@ -146,7 +146,7 @@ It holds the key of the chunk that it leads to, its place, its prefix, and wheth
 `number` counts the lines from the top of the chunk, starting at 1.
 `padded` says if a blank line follows.
 
-.code haskell name=f:lines-of
+.code cinch name=f:lines-of
 #[diverges]
 lines-of: Index -> Document -> Chunk -> List Line
 lines-of index d c =
@@ -156,11 +156,11 @@ lines-of index d c =
   in pad-lines c.pad whole.lines Nil
 .end code
 
-.code haskell name=data:Cutting
+.code cinch name=data:Cutting
 data Cutting = { lines: List Line, tokens: List Token, number: I64, called: Bool }
 .end code
 
-.code haskell name=f:cut-part
+.code cinch name=f:cut-part
 #[diverges]
 cut-part: Index -> Document -> Cutting -> Part -> Cutting
 cut-part index d c part = case part of
@@ -173,7 +173,7 @@ cut-part index d c part = case part of
     _ -> c
 .end code
 
-.code haskell name=f:words-before
+.code cinch name=f:words-before
 words-before: List Token -> List Span -> List Span
 words-before tokens acc = case tokens of
   Nil -> acc
@@ -181,7 +181,7 @@ words-before tokens acc = case tokens of
   Cons _ rest -> words-before rest acc
 .end code
 
-.code haskell name=f:cut-text
+.code cinch name=f:cut-text
 #[diverges]
 cut-text: Document -> Span -> Cutting -> Cutting
 cut-text d s c = case find-byte d.source s.start s.end ascii-newline of
@@ -190,13 +190,13 @@ cut-text d s c = case find-byte d.source s.start s.end ascii-newline of
     (end-line d (add-words (span-of s.start eol) c))
 .end code
 
-.code haskell name=f:add-words
+.code cinch name=f:add-words
 add-words: Span -> Cutting -> Cutting
 add-words s c =
   if s.end <= s.start then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
 .end code
 
-.code haskell name=f:end-line
+.code cinch name=f:end-line
 #[diverges]
 end-line: Document -> Cutting -> Cutting
 end-line d c =
@@ -214,7 +214,7 @@ Then it's a line, too.
 A reference that leads nowhere is dropped here.
 That is safe, because nothing is tangled if there is an error.
 
-.code haskell name=f:pad-lines
+.code cinch name=f:pad-lines
 pad-lines: Bool -> List Line -> List Line -> List Line
 pad-lines pad lines after = case lines of
   Nil -> after
@@ -225,7 +225,7 @@ pad-lines pad lines after = case lines of
     in pad-lines pad rest (Cons (Line { ..l, padded = pad && next && ends-with-call l }) after)
 .end code
 
-.code haskell name=f:ends-with-call
+.code cinch name=f:ends-with-call
 ends-with-call: Line -> Bool
 ends-with-call l = case reverse l.tokens of
   Cons (Call _ _ _ _) _ -> True
@@ -245,14 +245,14 @@ ldoc doesn't know the languages that it tangles.
 So it can't really know what a comment is.
 But a label always stands in one, and there are only a few ways to start a comment:
 
-.code haskell name=f:comments
+.code cinch name=f:comments
 comments: List (String, String)
 comments =
   [ ("//", ""), ("#", ""), ("--", ""), (";", ""), (";;", ""), ("%", "")
   , ("/*", "*/"), ("<!--", "-->"), ("{-", "-}"), ("(*", "*)") ]
 .end code
 
-.code haskell name=f:without-comment
+.code cinch name=f:without-comment
 #[diverges]
 without-comment: Document -> List Token -> List Token
 without-comment d tokens = case tokens of
@@ -266,7 +266,7 @@ without-comment d tokens = case tokens of
   _ -> tokens
 .end code
 
-.code haskell name=f:comment-in
+.code cinch name=f:comment-in
 #[diverges]
 comment-in: Document -> Span -> Option (I64, String)
 comment-in d s =
@@ -279,7 +279,7 @@ comment-in d s =
         then Some (at, closer) else None) comments
 .end code
 
-.code haskell name=f:is-only
+.code cinch name=f:is-only
 #[diverges]
 is-only: Document -> Span -> String -> Bool
 is-only d s text =
@@ -287,7 +287,7 @@ is-only d s text =
   slice-string d.source (span-of start (trimmed-end d.source start s.end)) == text
 .end code
 
-.code haskell name=f:shorter
+.code cinch name=f:shorter
 #[diverges]
 shorter: Document -> Span -> List Token -> List Token
 shorter d s tokens =
@@ -309,17 +309,17 @@ This is how <# ::f:ends-with-call #> can tell it from a label that stood alone.
 A `Plan` is a chunk that is cut into lines.
 `row` is the line of the document in which the chunk starts.
 
-.code haskell name=data:Plan
+.code cinch name=data:Plan
 data Plan = { document: Document, chunk: Chunk, row: I64, lines: List Line }
 .end code
 
-.code haskell name=data:Plans
+.code cinch name=data:Plans
 data Plans =
   { plans: HashMap String Plan, sizes: HashMap String Size
   , problems: HashMap String (List Diagnostic) }
 .end code
 
-.code haskell name=f:make-plans
+.code cinch name=f:make-plans
 #[diverges]
 make-plans: Index -> Graph -> Plans
 make-plans index graph =
@@ -328,7 +328,7 @@ make-plans index graph =
   in foldl measure start graph.order
 .end code
 
-.code haskell name=f:add-plans
+.code cinch name=f:add-plans
 #[diverges]
 add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan -> HashMap String Plan
 add-plans index d chunks pos row plans = case chunks of
@@ -351,11 +351,11 @@ Take a chunk that uses another one twice, which uses a third one twice, and so o
 After 30 steps, we have a billion copies of the last one, from only 60 lines of input.
 So we don't want to find out about the size of a file by filling the memory with it.
 
-.code haskell name=data:Size
+.code cinch name=data:Size
 data Size = { bytes: I64, breaks: I64 }
 .end code
 
-.code haskell name=f:measure
+.code cinch name=f:measure
 measure: Plans -> String -> Plans
 measure ps key = case hash-map-lookup-str key ps.plans of
   None -> ps
@@ -371,12 +371,12 @@ measure ps key = case hash-map-lookup-str key ps.plans of
       in Plans { ..sized, problems = hash-map-insert-str home (append-list found before) ps.problems }
 .end code
 
-.code haskell name=f:size-of
+.code cinch name=f:size-of
 size-of: Plans -> String -> Size
 size-of ps key = from-option (Size { bytes = 0, breaks = 0 }) (hash-map-lookup-str key ps.sizes)
 .end code
 
-.code haskell name=f:add-line
+.code cinch name=f:add-line
 add-line: Plans -> Size -> Line -> Size
 add-line ps size l =
   let ends = if l.padded then 2 else 1
@@ -385,7 +385,7 @@ add-line ps size l =
   in foldl (add-token ps) begin l.tokens
 .end code
 
-.code haskell name=f:add-token
+.code cinch name=f:add-token
 add-token: Plans -> Size -> Token -> Size
 add-token ps size token = with (add = WrappingAddI64) in case token of
   Words s -> Size { ..size, bytes = capped (size.bytes + span-length s) }
@@ -412,12 +412,12 @@ The number of bytes is an upper bound:
   - It counts one byte more for each reference.
     Without that, a billion copies of an empty chunk would have a size of 0, but we would still have to visit each of them.
 
-.code haskell name=f:size-limit
+.code cinch name=f:size-limit
 size-limit: I64
 size-limit = 268435456
 .end code
 
-.code haskell name=f:capped
+.code cinch name=f:capped
 capped: I64 -> I64
 capped n = if size-limit < n then wrapping-add-i64 size-limit 1 else n
 .end code
@@ -426,7 +426,7 @@ Nobody writes a program of 256 MB, so this is a safe limit.
 The sizes are cut off just above it, because otherwise they could get too large even for a 64-bit number.
 The largest number is now the product of two sizes in <# ::f:add-token #>, which is about 2^56.
 
-.code haskell name=f:misplaced
+.code cinch name=f:misplaced
 misplaced: Plans -> Line -> List Diagnostic
 misplaced ps l = filter-map (\t -> case t of
   Call key at _ False | 0 < (size-of ps key).breaks -> Some (problem "bad-reference" at.start at.end
@@ -434,7 +434,7 @@ misplaced ps l = filter-map (\t -> case t of
   _ -> None) l.tokens
 .end code
 
-.code haskell name=f:too-large
+.code cinch name=f:too-large
 too-large: Plans -> Plan -> Size -> List Diagnostic
 too-large ps plan size = case plan.chunk.file of
   Some (_, at) | size-limit < size.bytes -> [problem "too-large" at.start at.end
@@ -443,7 +443,7 @@ too-large ps plan size = case plan.chunk.file of
   _ -> Nil
 .end code
 
-.code haskell name=f:largest
+.code cinch name=f:largest
 largest: Plans -> Plan -> Nat -> List String
 largest ps plan left =
   let calls = concat-map (\l -> filter-map (\t -> case t of
@@ -460,7 +460,7 @@ largest ps plan left =
     None -> [name]
 .end code
 
-.code haskell name=f:size-problems
+.code cinch name=f:size-problems
 size-problems: Plans -> Document -> List Diagnostic
 size-problems ps d = from-option Nil (hash-map-lookup-str d.home ps.problems)
 .end code
@@ -471,19 +471,19 @@ The names are those of the chunks, starting with the one that is tangled, and we
 == Putting the files together
 .id 3ha0LIv9H9V3vbvsFIXaDw
 
-.code haskell name=data:Tangled
+.code cinch name=data:Tangled
 data Tangled = { path: String, mode: Option String, rows: List FileLine }
 .end code
 
-.code haskell name=data:FileLine
+.code cinch name=data:FileLine
 data FileLine = { use: Use, number: I64, pieces: List Piece }
 .end code
 
-.code haskell name=data:Piece
+.code cinch name=data:Piece
 data Piece = { use: Use, at: Span, number: I64, copied: Bool }
 .end code
 
-.code haskell name=data:Use
+.code cinch name=data:Use
 data Use = { document: Document, chunk: Chunk, row: I64, from: Option (Use, Span) }
 .end code
 
@@ -499,13 +499,13 @@ If a chunk is used in three places, it has three uses.
 A `FileLine` has a use and a number as well, because a line can be empty.
 Then it has no pieces, and we still want to know where it comes from.
 
-.code haskell name=f:expand-all
+.code cinch name=f:expand-all
 #[diverges]
 expand-all: Plans -> Index -> List Tangled
 expand-all ps index = concat-map (\d -> filter-map (expand-root ps d) d.chunks) index.documents
 .end code
 
-.code haskell name=f:expand-root
+.code cinch name=f:expand-root
 #[diverges]
 expand-root: Plans -> Document -> Chunk -> Option Tangled
 expand-root ps d c = case (c.file, hash-map-lookup-str (chunk-key d c) ps.plans) of
@@ -515,7 +515,7 @@ expand-root ps d c = case (c.file, hash-map-lookup-str (chunk-key d c) ps.plans)
   _ -> None
 .end code
 
-.code haskell name=f:expand
+.code cinch name=f:expand
 #[diverges]
 expand: Plans -> Plan -> List FileLine
 expand ps plan = case plan.lines of
@@ -526,16 +526,16 @@ expand ps plan = case plan.lines of
     in reverse (run ps [frame] (Expansion { rows = Nil, pieces = Nil, bare = False }))
 .end code
 
-.code haskell name=data:Frame
+.code cinch name=data:Frame
 data Frame =
   { use: Use, prefix: List Piece, line: Line, tokens: List Token, rest: List Line }
 .end code
 
-.code haskell name=data:Expansion
+.code cinch name=data:Expansion
 data Expansion = { rows: List FileLine, pieces: List Piece, bare: Bool }
 .end code
 
-.code haskell name=f:run
+.code cinch name=f:run
 #[diverges]
 run: Plans -> List Frame -> Expansion -> List FileLine
 run ps frames x = case frames of
@@ -573,7 +573,7 @@ Text that the author wrote makes it false.
 A prefix makes it true, and so does a label that was removed.
 It's also true where a chunk starts, because its first line may be empty.
 
-.code haskell name=f:enter-chunk
+.code cinch name=f:enter-chunk
 enter-chunk: Plans -> Frame -> String -> Span -> List Span -> List Frame -> List Frame
 enter-chunk ps f key at before after = case hash-map-lookup-str key ps.plans of
   Some plan -> case plan.lines of
@@ -587,12 +587,12 @@ enter-chunk ps f key at before after = case hash-map-lookup-str key ps.plans of
   None -> after
 .end code
 
-.code haskell name=f:begin-row
+.code cinch name=f:begin-row
 begin-row: Frame -> Expansion -> Expansion
 begin-row f x = Expansion { ..x, pieces = f.prefix, bare = True }
 .end code
 
-.code haskell name=f:end-row
+.code cinch name=f:end-row
 #[diverges]
 end-row: Frame -> Expansion -> Expansion
 end-row f x =
@@ -601,7 +601,7 @@ end-row f x =
   in Expansion { ..x, rows = Cons row x.rows }
 .end code
 
-.code haskell name=f:trimmed
+.code cinch name=f:trimmed
 #[diverges]
 trimmed: List Piece -> List Piece
 trimmed pieces = case pieces of
@@ -615,7 +615,7 @@ trimmed pieces = case pieces of
 The prefix of the first line is already on the current line, as text of the chunk that has the reference.
 So the prefix in the frame is only for the lines after the first.
 
-.code haskell name=f:file-bytes
+.code cinch name=f:file-bytes
 file-bytes: List FileLine -> Bytes
 file-bytes rows =
   let newline = bytes-from-u8s [ascii-newline] in
@@ -628,7 +628,7 @@ Every line ends with a newline, including the last one.
 == Tests
 .id 0n6YI2lK3CFIlHFuBbAG1K
 
-.code haskell name=module:expand_test file=tests/expand_test.cinch
+.code cinch name=module:expand_test file=tests/expand_test.cinch
 import data/list
 import data/option
 import data/string
@@ -653,13 +653,13 @@ import ldoc/testing
 <<f:doubled-empty>>
 .end code
 
-.code haskell name=t:expand-tests
+.code cinch name=t:expand-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-expansion, t-labels, t-other, t-wrong])
 .end code
 
-.code haskell name=f:files
+.code cinch name=f:files
 #[diverges]
 files: List Document -> List String
 files ds = case plans-of ds of
@@ -667,13 +667,13 @@ files ds = case plans-of ds of
     (expand-all plans index)
 .end code
 
-.code haskell name=f:plans-of
+.code cinch name=f:plans-of
 #[diverges]
 plans-of: List Document -> (Index, Plans)
 plans-of ds = let index = make-index True ds in (index, make-plans index (make-graph index))
 .end code
 
-.code haskell name=f:file-check
+.code cinch name=f:file-check
 #[diverges]
 file-check: (String, String, String) -> Check
 file-check c = case c of
@@ -682,7 +682,7 @@ file-check c = case c of
     expect what (string-join (files [sample "a.ldoc" id-a all]) "|") want
 .end code
 
-.code haskell name=f:chunks refs=off
+.code cinch name=f:chunks refs=off
 chunks: String
 chunks = string-concat-all
   [ ".code c name=one\n1\n.end code\n"
@@ -694,7 +694,7 @@ chunks = string-concat-all
   , ".code c name=deep\n> <<gap>>\n.end code\n" ]
 .end code
 
-.code haskell name=t:expansion refs=off
+.code cinch name=t:expansion refs=off
 #[diverges]
 t-expansion: List Check
 t-expansion = map file-check
@@ -717,7 +717,7 @@ t-expansion = map file-check
   ]
 .end code
 
-.code haskell name=t:labels refs=off
+.code cinch name=t:labels refs=off
 #[diverges]
 t-labels: List Check
 t-labels = map file-check
@@ -736,7 +736,7 @@ t-labels = map file-check
 
 Each check has the body of a root chunk that can use the chunks in <# ::f:chunks #>.
 
-.code haskell name=t:other refs=off
+.code cinch name=t:other refs=off
 #[diverges]
 t-other: List Check
 t-other =
@@ -747,7 +747,7 @@ t-other =
       (string-concat-all (files [one, two])) "  n\n\n  n\n  n\n\n  n\n" ]
 .end code
 
-.code haskell name=t:wrong refs=off
+.code cinch name=t:wrong refs=off
 #[diverges]
 t-wrong: List Check
 t-wrong = append-list (map wrong-check
@@ -767,7 +767,7 @@ t-wrong = append-list (map wrong-check
         "this file would be larger than 256 MB, and most of it comes from the chunks top -> c30 -> c29 -> c28 -> c27 -> c26 -> ..."])
 .end code
 
-.code haskell name=f:wrong-check
+.code cinch name=f:wrong-check
 #[diverges]
 wrong-check: (String, String, String) -> Check
 wrong-check c = case c of
@@ -777,7 +777,7 @@ wrong-check c = case c of
       (_, plans) -> expect what (codes d (size-problems plans d)) want
 .end code
 
-.code haskell name=f:doubled refs=off
+.code cinch name=f:doubled refs=off
 doubled: Nat -> String
 doubled n =
   if n == 0 then ".code c name=c0\nx\n.end code\n"
@@ -787,7 +787,7 @@ doubled n =
       , ">>\n.end code\n", doubled (nat-sub n 1)]
 .end code
 
-.code haskell name=f:doubled-empty refs=off
+.code cinch name=f:doubled-empty refs=off
 doubled-empty: Nat -> String
 doubled-empty n =
   if n == 0 then ".code c name=e0\n.end code\n"

@@ -12,7 +12,7 @@ Tangling walks through it, and three things can go wrong on the way:
   - A chunk is never reached.
     That isn't an error, but often a mistake.
 
-.code haskell name=module:chunks file=src/ldoc/chunks.cinch
+.code cinch name=module:chunks file=src/ldoc/chunks.cinch
 import data/hash-map
 import data/list
 import data/machine
@@ -49,16 +49,16 @@ export Graph (..), make-graph, chunk-problems, chunk-key
 == The graph
 .id 098B4A1p8bObIfWa9A1Nf9
 
-.code haskell name=data:Graph
+.code cinch name=data:Graph
 data Graph = { steps: HashMap String Step, reached: HashMap String Bool
   , cycles: HashMap String (List Diagnostic), order: List String }
 .end code
 
-.code haskell name=data:Step
+.code cinch name=data:Step
 data Step = { document: Document, chunk: Chunk, edges: List (String, Span) }
 .end code
 
-.code haskell name=f:make-graph
+.code cinch name=f:make-graph
 make-graph: Index -> Graph
 make-graph index =
   let all-steps = concat-map (steps-in index) index.documents
@@ -73,7 +73,7 @@ make-graph index =
       , order = reverse done.order }
 .end code
 
-.code haskell name=f:linked-names
+.code cinch name=f:linked-names
 linked-names: Index -> HashMap String Bool
 linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
   LinkTo written _ -> case resolve index d written of
@@ -82,13 +82,13 @@ linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
   _ -> acc) m (all-marks d)) hash-map-empty index.documents
 .end code
 
-.code haskell name=f:steps-in
+.code cinch name=f:steps-in
 steps-in: Index -> Document -> List (String, Step)
 steps-in index d = map (\c ->
   (chunk-key d c, Step { document = d, chunk = c, edges = filter-map (edge index d) (refs-of c) })) d.chunks
 .end code
 
-.code haskell name=f:edge
+.code cinch name=f:edge
 edge: Index -> Document -> (String, Span) -> Option (String, Span)
 edge index d ref = case ref of
   (written, at) -> case resolve-name index d written of
@@ -105,14 +105,14 @@ All that we have seen after this are the chunks that somebody needs.
 This is what `reached` holds.
 Then we go on with all the others, because there can be a cycle among them, too.
 
-.code haskell name=f:chunk-key
+.code cinch name=f:chunk-key
 chunk-key: Document -> Chunk -> String
 chunk-key d c = case c.name of
   Some name | is-first d c name -> name-key d name
   _ -> string-concat-all [d.home, "#", string-from-i64 c.at.start]
 .end code
 
-.code haskell name=f:is-first
+.code cinch name=f:is-first
 is-first: Document -> Chunk -> String -> Bool
 is-first d c name = case find-name name d of
   Some n -> c.at.start < n.at.start && n.at.start < line-end d.source c.at.start 9000000000000000000
@@ -131,12 +131,12 @@ A recursive function would be the usual way to write it.
 But then a long chain of chunks would need a deep stack, and a big enough project could crash ldoc.
 So we keep the stack in a list:
 
-.code haskell name=data:Walk
+.code cinch name=data:Walk
 data Walk = { seen: HashMap String Bool, stack: List (String, Step)
   , cycles: HashMap String (List Diagnostic), order: List String }
 .end code
 
-.code haskell name=f:visit
+.code cinch name=f:visit
 #[diverges]
 visit: HashMap String Step -> (String, Step) -> Walk -> Walk
 visit steps step w = case step of
@@ -145,13 +145,13 @@ visit steps step w = case step of
     None -> walk steps (enter-step step w)
 .end code
 
-.code haskell name=f:enter-step
+.code cinch name=f:enter-step
 enter-step: (String, Step) -> Walk -> Walk
 enter-step step w = case step of
   (key, _) -> Walk { ..w, seen = hash-map-insert-str key False w.seen, stack = Cons step w.stack }
 .end code
 
-.code haskell name=f:walk
+.code cinch name=f:walk
 #[diverges]
 walk: HashMap String Step -> Walk -> Walk
 walk steps w = case w.stack of
@@ -182,7 +182,7 @@ An edge to a chunk that we are still inside of closes a circle.
 Each chunk is entered once, and each edge is followed once.
 So each such edge gives one message, no matter how many files lead to the circle.
 
-.code haskell name=f:add-cycle
+.code cinch name=f:add-cycle
 add-cycle: Document -> String -> Span -> Walk -> Walk
 add-cycle d to at w =
   let names = map (step-name d) (reverse (until-key to w.stack))
@@ -194,14 +194,14 @@ add-cycle d to at w =
   in Walk { ..w, cycles = hash-map-insert-str d.home (Cons p before) w.cycles }
 .end code
 
-.code haskell name=f:until-key
+.code cinch name=f:until-key
 until-key: String -> List (String, Step) -> List Step
 until-key to stack = case stack of
   Nil -> Nil
   Cons (key, s) below -> if key == to then [s] else Cons s (until-key to below)
 .end code
 
-.code haskell name=f:step-name
+.code cinch name=f:step-name
 step-name: Document -> Step -> String
 step-name d s =
   let name = from-option "" s.chunk.name in
@@ -216,7 +216,7 @@ It stands at the reference that closes the circle.
 == Messages
 .id 1sVUN0votmHcNjki1fOyD9
 
-.code haskell name=f:chunk-problems
+.code cinch name=f:chunk-problems
 chunk-problems: Index -> Graph -> Document -> List Diagnostic
 chunk-problems index graph d = concat
   [ concat-map (\c -> filter-map (bad-reference index d) (refs-of c)) d.chunks
@@ -225,7 +225,7 @@ chunk-problems index graph d = concat
   ]
 .end code
 
-.code haskell name=f:bad-reference
+.code cinch name=f:bad-reference
 bad-reference: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-reference index d ref = case ref of
   (written, at) -> case resolve-name index d written of
@@ -235,7 +235,7 @@ bad-reference index d ref = case ref of
     _ -> None
 .end code
 
-.code haskell name=f:unused
+.code cinch name=f:unused
 unused: Graph -> Document -> Chunk -> Option Diagnostic
 unused graph d c = case c.name of
   Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
@@ -255,7 +255,7 @@ This is still only a <# 1phxPGPQt4wROvUrfrsPQ2 warning #>, because it does no ha
 == Tests
 .id 3C73wPo6YciCZgJo8hVh4l
 
-.code haskell name=module:chunks_test file=tests/chunks_test.cinch
+.code cinch name=module:chunks_test file=tests/chunks_test.cinch
 import data/list
 import data/string
 import ldoc/chunks
@@ -272,13 +272,13 @@ import ldoc/testing
 <<t:messages>>
 .end code
 
-.code haskell name=t:chunks-tests
+.code cinch name=t:chunks-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (append-list t-chunks t-messages)
 .end code
 
-.code haskell name=f:problems-of
+.code cinch name=f:problems-of
 #[diverges]
 problems-of: List Document -> List Diagnostic
 problems-of ds =
@@ -287,7 +287,7 @@ problems-of ds =
   in concat-map (chunk-problems index graph) ds
 .end code
 
-.code haskell name=t:chunks refs=off
+.code cinch name=t:chunks refs=off
 #[diverges]
 t-chunks: List Check
 t-chunks = map chunk-check
@@ -313,7 +313,7 @@ t-chunks = map chunk-check
   ]
 .end code
 
-.code haskell name=f:chunk-check
+.code cinch name=f:chunk-check
 #[diverges]
 chunk-check: (String, String, String) -> Check
 chunk-check c = case c of
@@ -322,7 +322,7 @@ chunk-check c = case c of
     expect what (codes d (problems-of [d])) want
 .end code
 
-.code haskell name=t:messages refs=off
+.code cinch name=t:messages refs=off
 #[diverges]
 t-messages: List Check
 t-messages =

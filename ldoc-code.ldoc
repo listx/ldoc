@@ -77,7 +77,7 @@ modules = [
 
 The program looks at its first argument, and calls the function for that command.
 
-.code haskell name=module:main file=src/main.cinch
+.code cinch name=module:main file=src/main.cinch
 import data/bytes
 import data/bytes/build (bytes-concat)
 import data/hash-map
@@ -187,7 +187,7 @@ import text/string-builder (fd-write-all-span)
 <<f:outlines>>
 .end code
 
-.code haskell name=f:main
+.code cinch name=f:main
 #[diverges]
 main: [IO r] Int
 main = case process-args of
@@ -210,12 +210,12 @@ What `main` returns is the exit status of the program.
 We use 2 for a command line that we can't make sense of, as many Unix tools do.
 That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
 
-.code haskell name=f:usage
+.code cinch name=f:usage
 usage: String
 usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 .end code
 
-.code haskell name=f:say
+.code cinch name=f:say
 say: String -> [IO] Unit
 say s = ioWrite (string-to-bytes s)
 .end code
@@ -223,7 +223,7 @@ say s = ioWrite (string-to-bytes s)
 This is for what the user asked for, such as the errors that `ldoc check` finds.
 A message about why ldoc couldn't do its work goes to the standard error stream instead:
 
-.code haskell name=f:warn
+.code cinch name=f:warn
 #[diverges]
 warn: String -> [IO] Unit
 warn s =
@@ -239,7 +239,7 @@ This way a script can read the output of `ldoc check --json` without tripping ov
 === Options and files
 .id 3WGXBZBWz9RrhTWXS0uyLA
 
-.code haskell name=f:with-flag
+.code cinch name=f:with-flag
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-flag flag args run =
@@ -259,7 +259,7 @@ An option that we don't know is an error, because a typo in `--check` would othe
 A single `-` isn't an option.
 It stands for the standard input, as in many Unix tools.
 
-.code haskell name=f:with-options
+.code cinch name=f:with-options
 #[diverges]
 with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-options flag args run = with-flag flag args (\given files -> case files of
@@ -271,7 +271,7 @@ with-options flag args run = with-flag flag args (\given files -> case files of
   _ -> run given files)
 .end code
 
-.code haskell name=f:project-files
+.code cinch name=f:project-files
 #[diverges]
 project-files: [IO] Result String (List String)
 project-files = case find-project "." of
@@ -280,7 +280,7 @@ project-files = case find-project "." of
   Ok (Some project) -> find-documents project
 .end code
 
-.code haskell name=f:no-project
+.code cinch name=f:no-project
 no-project: String
 no-project = "there is no ldoc.toml in this directory or in one above it"
 .end code
@@ -289,7 +289,7 @@ Without any file names, `ldoc fmt` works on the whole <# ldoc-project project #>
 With them, it doesn't need a project at all.
 This is different for `ldoc check` (see <# 61DCt88bM3Fl0XFs6AVfZW Reading the project #>).
 
-.code haskell name=f:each
+.code cinch name=f:each
 each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
 each f files failed = case files of
   Nil -> failed
@@ -301,7 +301,7 @@ each f files failed = case files of
 `each` runs a command on one file after the other.
 It counts the files that had a problem, and doesn't stop at the first one.
 
-.code haskell name=f:show-problems
+.code cinch name=f:show-problems
 #[diverges]
 show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
 show-problems print json path bs ps = case ps of
@@ -318,7 +318,7 @@ The caller chooses where the errors go.
 For `ldoc check` they are the result, so it passes <# ::f:say #>.
 For `ldoc fmt` they are the reason why it left a file alone, so it passes <# ::f:warn #>.
 
-.code haskell name=f:unreadable
+.code cinch name=f:unreadable
 unreadable: String -> [IO] Bool
 unreadable path = do
   _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
@@ -332,7 +332,7 @@ A link can lead to any document of the project.
 So even if you ask ldoc to check a single file, it has to read all of them.
 It only reports the problems of that one file, though.
 
-.code haskell name=f:with-index
+.code cinch name=f:with-index
 #[diverges]
 with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
 with-index files run = case find-workspace files of
@@ -349,15 +349,15 @@ with-index files run = case find-workspace files of
 A command such as `ldoc check` passes in the function that does its work.
 This function gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
 
-.code haskell name=data:Workspace
+.code cinch name=data:Workspace
 data Workspace = { root: Option String, choices: List Choice }
 .end code
 
-.code haskell name=data:Choice
+.code cinch name=data:Choice
 data Choice = { source: Source, chosen: Bool }
 .end code
 
-.code haskell name=f:find-workspace
+.code cinch name=f:find-workspace
 #[diverges]
 find-workspace: List String -> [IO] Result String Workspace
 find-workspace files = case find-project "." of
@@ -382,7 +382,7 @@ If there is no project, we take the files that were given, and leave out everyth
 If there is a project, but a given file isn't among its documents, we add it.
 This way you can check a draft before you put it in its place.
 
-.code haskell name=f:with-homes
+.code cinch name=f:with-homes
 with-homes: String -> List String -> List Source -> [IO] List Source
 with-homes root files acc = case files of
   Nil -> reverse acc
@@ -391,7 +391,7 @@ with-homes root files acc = case files of
     with-homes root rest (Cons (Source { path = f, home = home }) acc)
 .end code
 
-.code haskell name=f:real-home
+.code cinch name=f:real-home
 real-home: String -> String -> [IO] String
 real-home root path =
   case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
@@ -403,14 +403,14 @@ real-home root path =
     _ -> path
 .end code
 
-.code haskell name=f:home-in
+.code cinch name=f:home-in
 home-in: String -> String -> String
 home-in root path =
   if root == "." then path
   else string-slice path (string-length root + 1) (string-length path)
 .end code
 
-.code haskell name=f:choose
+.code cinch name=f:choose
 choose: List String -> List Source -> (String, String) -> Choice
 choose files given document = case document of
   (path, home) -> case find (\s -> s.home == home) given of
@@ -423,11 +423,11 @@ We ask the operating system for the real path of each given file, and take the p
 This is how we recognize it among the documents that we found.
 In the messages, we use the path that was given.
 
-.code haskell name=data:Reading
+.code cinch name=data:Reading
 data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
 .end code
 
-.code haskell name=f:read-choices
+.code cinch name=f:read-choices
 #[diverges]
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
@@ -448,7 +448,7 @@ But then we can't claim that an ID doesn't exist, so the index is no longer `who
 === `ldoc check`
 .id 5ERnpgcJUKaZWApdC2t9LM
 
-.code haskell name=f:check
+.code cinch name=f:check
 #[diverges]
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
@@ -458,7 +458,7 @@ check json files = with-index files (\root index chosen -> do
   failed == 0)
 .end code
 
-.code haskell name=f:check-each
+.code cinch name=f:check-each
 #[diverges]
 check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
     List Document -> Nat -> [IO] Nat
@@ -471,7 +471,7 @@ check-each show root index graph plans ds failed = case ds of
     check-each show root index graph plans rest (if ok then failed else failed + 1)
 .end code
 
-.code haskell name=f:problems-in
+.code cinch name=f:problems-in
 #[diverges]
 problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
 problems-in index graph plans d =
@@ -486,7 +486,7 @@ If a file breaks one of the <# 1wrMwttabd5nWjgH3mIy9K input rules #>, we report 
 ==== Files
 .id 4jCms9vvLZ70jKVnXzyhuK
 
-.code haskell name=f:missing-files
+.code cinch name=f:missing-files
 missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
 missing-files root index uses = case (root, uses) of
   (Some top, Cons u rest) -> do
@@ -497,7 +497,7 @@ missing-files root index uses = case (root, uses) of
   _ -> Nil
 .end code
 
-.code haskell name=f:missing-file
+.code cinch name=f:missing-file
 missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
 missing-file root index u =
   let bad = \code message -> Some (problem code u.at.start u.at.end message)
@@ -524,7 +524,7 @@ Without a project file we don't know where the project ends, so we don't check t
 A link can also lead to a file that is going to be tangled.
 In a fresh copy of a project, that file doesn't exist yet, but the link is still fine.
 
-.code haskell name=f:is-directory
+.code cinch name=f:is-directory
 is-directory: String -> [IO] Bool
 is-directory path = case fs-stat (path-from-string path) of
   Ok stat -> case file-stat-kind stat of
@@ -538,7 +538,7 @@ A link may lead to a directory, but an image can't be one.
 === `ldoc tangle`
 .id 2K7GDQ6DwMPkDyCLWIAEus
 
-.code haskell name=f:tangle
+.code cinch name=f:tangle
 #[diverges]
 tangle: Bool -> List String -> [IO] Int
 tangle force files = case files of
@@ -548,7 +548,7 @@ tangle force files = case files of
     2
 .end code
 
-.code haskell name=f:tangle-project
+.code cinch name=f:tangle-project
 #[diverges]
 tangle-project: Bool -> String -> Index -> [IO] Bool
 tangle-project force root index = do
@@ -563,7 +563,7 @@ tangle-project force root index = do
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 .end code
 
-.code haskell name=f:expand-project
+.code cinch name=f:expand-project
 #[diverges]
 expand-project: Index -> [IO] Option (List Tangled)
 expand-project index = do
@@ -573,13 +573,13 @@ expand-project index = do
   if index.whole && failed == 0 then Some (expand-all plans index) else None
 .end code
 
-.code haskell name=f:show-errors
+.code cinch name=f:show-errors
 #[diverges]
 show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
 show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
 .end code
 
-.code haskell name=f:to-wanted
+.code cinch name=f:to-wanted
 to-wanted: Tangled -> Wanted
 to-wanted t = wanted t.path t.mode (file-bytes t.rows)
 .end code
@@ -595,7 +595,7 @@ Such a file could even be made by a later step of the build.
 There is no way to tangle a single document.
 The files of the others would look as if no chunk produced them any more, and ldoc would delete them.
 
-.code haskell name=f:save-map
+.code cinch name=f:save-map
 #[diverges]
 save-map: String -> List Tangled -> List Wanted -> [IO] Bool
 save-map root files all =
@@ -604,7 +604,7 @@ save-map root files all =
 
 The <# ldoc-map source map #> goes next to the manifest.
 
-.code haskell name=f:report-stored
+.code cinch name=f:report-stored
 report-stored: String -> Stored -> [IO] Bool
 report-stored root s = do
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
@@ -621,7 +621,7 @@ report-stored root s = do
 === `ldoc where`
 .id 2wxSJA6nTlp58CdIhtdld4
 
-.code haskell name=f:where-is
+.code cinch name=f:where-is
 #[diverges]
 where-is: List String -> [IO] Int
 where-is args = case map read-position args of
@@ -631,7 +631,7 @@ where-is args = case map read-position args of
     2
 .end code
 
-.code haskell name=f:where-in
+.code cinch name=f:where-in
 #[diverges]
 where-in: String -> Index -> Position -> [IO] Bool
 where-in root index p = do
@@ -652,7 +652,7 @@ where-in root index p = do
 Like `ldoc tangle`, this needs a project without errors.
 If a reference is broken, nobody can say what the tangled file looks like.
 
-.code haskell name=f:from-document
+.code cinch name=f:from-document
 from-document: String -> Position -> List Position -> [IO] Bool
 from-document root p found = case found of
   Nil -> do
@@ -664,7 +664,7 @@ from-document root p found = case found of
     True
 .end code
 
-.code haskell name=f:from-tangled
+.code cinch name=f:from-tangled
 #[diverges]
 from-tangled: String -> Position -> Position -> Tangled -> [IO] Bool
 from-tangled root p here t = do
@@ -689,7 +689,7 @@ from-tangled root p here t = do
 === `ldoc lint`
 .id 270WuRAzRQ8njs4acBUNOS
 
-.code haskell name=f:lint
+.code cinch name=f:lint
 #[diverges]
 lint: [IO] Int
 lint = with-index Nil (\root index _ -> do
@@ -712,7 +712,7 @@ Git can leave them out of its list:
 git ls-files -- ':!*.png' ':!LICENSE' | ldoc lint
 .end code
 
-.code haskell name=f:lint-list
+.code cinch name=f:lint-list
 #[diverges]
 lint-list: String -> List String
 lint-list text =
@@ -723,7 +723,7 @@ lint-list text =
 Git puts quotes around a path with special characters.
 `git ls-files -z` doesn't, and puts a zero byte after each path, so we also understand that.
 
-.code haskell name=f:is-known
+.code cinch name=f:is-known
 is-known: Base -> Index -> String -> Bool
 is-known base index path = case home-of base path of
   None -> False
@@ -734,7 +734,7 @@ is-known base index path = case home-of base path of
 === `ldoc map`
 .id 0Ha8bclmQMFrOyGPVJ3T7G
 
-.code haskell name=f:map-input
+.code cinch name=f:map-input
 #[diverges]
 map-input: [IO] Int
 map-input = do
@@ -746,13 +746,13 @@ This <# 3WCcvVn4xG7GcKVWJAmep8 translates the output of a compiler #>.
 Whatever goes wrong, we still copy the text.
 Nobody wants to lose the messages of a long build, only because there is no map.
 
-.code haskell name=data:Atlas
+.code cinch name=data:Atlas
 data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: HashMap String Bool }
 .end code
 
 `known` remembers for each file if we can trust its part of the map.
 
-.code haskell name=f:open-atlas
+.code cinch name=f:open-atlas
 #[diverges]
 open-atlas: [IO] Atlas
 open-atlas = do
@@ -776,7 +776,7 @@ open-atlas = do
             , files = read-map (from-option "" (string-from-bytes bs)) }
 .end code
 
-.code haskell name=f:map-chunks
+.code cinch name=f:map-chunks
 #[diverges]
 map-chunks: Atlas -> Bytes -> [IO] Int
 map-chunks atlas pending = case ioRead 65536 of
@@ -790,7 +790,7 @@ map-chunks atlas pending = case ioRead 65536 of
     map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
 .end code
 
-.code haskell name=f:after-last-line
+.code cinch name=f:after-last-line
 after-last-line: Bytes -> I64 -> I64
 after-last-line bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
@@ -799,7 +799,7 @@ after-last-line bs pos =
 
 We print each line as soon as it's complete, so you can watch a long build.
 
-.code haskell name=f:map-lines
+.code cinch name=f:map-lines
 #[diverges]
 map-lines: Atlas -> Bytes -> [IO] Atlas
 map-lines atlas bs = do
@@ -808,7 +808,7 @@ map-lines atlas bs = do
   next
 .end code
 
-.code haskell name=f:map-each
+.code cinch name=f:map-each
 #[diverges]
 map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
 map-each atlas bs pos out =
@@ -823,7 +823,7 @@ map-each atlas bs pos out =
     map-each next bs after done
 .end code
 
-.code haskell name=f:look-up-each
+.code cinch name=f:look-up-each
 #[diverges]
 look-up-each: Atlas -> List Mention -> List (Mention, Option Origin) ->
     [IO] (Atlas, List (Mention, Option Origin))
@@ -834,7 +834,7 @@ look-up-each atlas ms acc = case ms of
     look-up-each next rest (Cons (m, origin) acc)
 .end code
 
-.code haskell name=f:look-up
+.code cinch name=f:look-up
 #[diverges]
 look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
 look-up atlas m = case home-of atlas.base m.path of
@@ -850,7 +850,7 @@ look-up atlas m = case home-of atlas.base m.path of
       (next, map-option (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
 .end code
 
-.code haskell name=f:check-mapped
+.code cinch name=f:check-mapped
 #[diverges]
 check-mapped: Atlas -> Mapped -> [IO] Bool
 check-mapped atlas f = do
@@ -870,11 +870,11 @@ So if the file isn't the one that the map is about, we leave its positions alone
 ==== Paths
 .id 3v9rQ3eixEDVmYD5XqPSrK
 
-.code haskell name=data:Base
+.code cinch name=data:Base
 data Base = { top: String, here: String }
 .end code
 
-.code haskell name=f:base-of
+.code cinch name=f:base-of
 base-of: String -> [IO] Base
 base-of root = do
   here <- real-home root "."
@@ -883,7 +883,7 @@ base-of root = do
     Err _ -> Base { top = root, here = here }
 .end code
 
-.code haskell name=f:home-of
+.code cinch name=f:home-of
 home-of: Base -> String -> Option String
 home-of base path =
   let inside = string-concat base.top "/" in
@@ -900,7 +900,7 @@ The index only knows paths that start at the project's directory.
 === `ldoc dump`
 .id 3NXt2GeYFTR0QlGmI1yYRr
 
-.code haskell name=f:dump-all
+.code cinch name=f:dump-all
 #[diverges]
 dump-all: List String -> [IO] Int
 dump-all files = with-index files (\root index chosen -> do
@@ -913,7 +913,7 @@ This is all that the command needs, because <# ldoc-dump the dump #> does the wo
 === `ldoc fmt`
 .id 6ceqTLSJckRYseniojvdWA
 
-.code haskell name=f:format-all
+.code cinch name=f:format-all
 #[diverges]
 format-all: Bool -> List String -> [IO] Int
 format-all check files = do
@@ -929,7 +929,7 @@ The file name `-` stands for the standard input.
 Then the formatted text goes to the standard output, and no file is involved.
 This is for programs that hold a document in memory, such as an editor, and want to format it before they save it.
 
-.code haskell name=f:format-one
+.code cinch name=f:format-one
 #[diverges]
 format-one: Bool -> String -> [IO] Bool
 format-one check path = case read-input path of
@@ -953,14 +953,14 @@ We only format a file that has no errors.
 The parser has to guess after an error, and we don't want to write a guess into somebody's file.
 There are two exceptions, because the formatter exists to repair these: a heading without an ID, and Windows line endings.
 
-.code haskell name=f:read-input
+.code cinch name=f:read-input
 #[diverges]
 read-input: String -> [IO] Result FsError Bytes
 read-input path =
   if path == "-" then Ok (read-all Nil) else read-file path
 .end code
 
-.code haskell name=f:read-all
+.code cinch name=f:read-all
 #[diverges]
 read-all: List Bytes -> [IO] Bytes
 read-all chunks = case ioRead 65536 of
@@ -970,7 +970,7 @@ read-all chunks = case ioRead 65536 of
 
 We can't know how long the standard input is, so we read it in pieces until it ends.
 
-.code haskell name=f:fresh-ids
+.code cinch name=f:fresh-ids
 fresh-ids: Nat -> List String -> [IO] List String
 fresh-ids n acc =
   if n == 0 then acc
@@ -979,7 +979,7 @@ fresh-ids n acc =
     fresh-ids (nat-sub n 1) (Cons id acc)
 .end code
 
-.code haskell name=f:store
+.code cinch name=f:store
 #[diverges]
 store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
 store check path raw old new =
@@ -994,7 +994,7 @@ They must be the same, apart from the IDs.
 This costs some time, but only for files that change.
 A bug in the formatter then leads to a message, and not to a damaged document.
 
-.code haskell name=f:save
+.code cinch name=f:save
 save: String -> Bytes -> Bytes -> [IO] Bool
 save path raw new =
   if path == "-" then do
@@ -1011,7 +1011,7 @@ Otherwise a program that puts the output in place of its text would end up with 
 If the text has errors, nothing goes to the standard output, and the exit status is 1.
 So such a program must look at the exit status before it uses the output.
 
-.code haskell name=f:outline-without-ids
+.code cinch name=f:outline-without-ids
 #[diverges]
 outline-without-ids: Bytes -> String
 outline-without-ids bs =
@@ -1020,14 +1020,14 @@ outline-without-ids bs =
   in outline bs (Log { events = filter is-not-id log.events, problems = other })
 .end code
 
-.code haskell name=f:is-not-id
+.code cinch name=f:is-not-id
 is-not-id: Event -> Bool
 is-not-id e = case e of
   Id _ -> False
   _ -> True
 .end code
 
-.code haskell name=f:would-damage
+.code cinch name=f:would-damage
 would-damage: String -> [IO] Bool
 would-damage path = do
   _ <- warn (string-concat-all
@@ -1036,14 +1036,14 @@ would-damage path = do
   False
 .end code
 
-.code haskell name=f:not-formatted
+.code cinch name=f:not-formatted
 not-formatted: String -> [IO] Bool
 not-formatted path = do
   _ <- say (string-concat path " is not formatted\n")
   False
 .end code
 
-.code haskell name=f:write-file
+.code cinch name=f:write-file
 write-file: String -> Bytes -> [IO] Bool
 write-file path bs =
   case fs-canonicalize (path-from-string path) of
@@ -1063,7 +1063,7 @@ Two details need care, because the new file is not the old one.
 If the path is a symbolic link, we must replace the file that it points to, and not the link.
 And the new file has to get the permissions of the old one.
 
-.code haskell name=f:unwritable
+.code cinch name=f:unwritable
 unwritable: String -> [IO] Bool
 unwritable path = do
   _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
@@ -1073,7 +1073,7 @@ unwritable path = do
 === `ldoc outline`
 .id 6rcjsraRpHOfpQJR9oAUM1
 
-.code haskell name=f:outlines
+.code cinch name=f:outlines
 #[diverges]
 outlines: List String -> [IO] Int
 outlines files = case files of
@@ -1165,7 +1165,7 @@ We don't use it, because it compiles and runs one file after the other, and comp
 Plain programs can be compiled in parallel by the runner below.
 This small module is all that they need.
 
-.code haskell name=module:testing file=tests/testing.cinch
+.code cinch name=module:testing file=tests/testing.cinch
 import data/list
 import data/string
 
@@ -1178,13 +1178,13 @@ export Check (..), expect, expect-that, run-checks
 <<f:report-failures>>
 .end code
 
-.code haskell name=data:Check
+.code cinch name=data:Check
 data Check = { name: String, failure: Option String }
 .end code
 
 A <#i check #> is one thing that a test looked at, together with what was wrong with it, if anything.
 
-.code haskell name=f:expect
+.code cinch name=f:expect
 expect: String -> String -> String -> Check
 expect name got want =
   if got == want then Check { name = name, failure = None }
@@ -1196,13 +1196,13 @@ Most of our checks compare two strings, even where the values compared are not s
 This way a failure can always show both.
 For everything else there is `expect-that`, which can only say that a condition doesn't hold.
 
-.code haskell name=f:expect-that
+.code cinch name=f:expect-that
 expect-that: String -> Bool -> Check
 expect-that name holds =
   Check { name = name, failure = if holds then None else Some "this doesn't hold" }
 .end code
 
-.code haskell name=f:run-checks
+.code cinch name=f:run-checks
 run-checks: List Check -> [IO] Int
 run-checks checks = do
   failed <- report-failures checks 0
@@ -1214,7 +1214,7 @@ run-checks checks = do
 `run-checks` returns the exit status of the program, so the `main` of a test program is one call of it.
 It runs all the checks, even after one has failed.
 
-.code haskell name=f:report-failures
+.code cinch name=f:report-failures
 report-failures: List Check -> Nat -> [IO] Nat
 report-failures checks failed = case checks of
   Nil -> failed
@@ -1228,7 +1228,7 @@ report-failures checks failed = case checks of
 Here is the test of the checks themselves.
 A failing check can't be tested by running it, because its message would look like a real failure, so we look at the `Check` instead.
 
-.code haskell name=module:testing_test file=tests/testing_test.cinch
+.code cinch name=module:testing_test file=tests/testing_test.cinch
 import data/list
 import data/string
 import ldoc/testing
@@ -1237,7 +1237,7 @@ import ldoc/testing
 <<f:passes>>
 .end code
 
-.code haskell name=t:testing-tests
+.code cinch name=t:testing-tests
 main: [IO] Int
 main = run-checks
   [ expect-that "equal strings pass" (passes (expect "x" "a" "a"))
@@ -1246,7 +1246,7 @@ main = run-checks
   ]
 .end code
 
-.code haskell name=f:passes
+.code cinch name=f:passes
 passes: Check -> Bool
 passes c = case c.failure of
   None -> True
@@ -1583,7 +1583,7 @@ The three rewritten documents are formatted already, so formatting must not chan
 This program measures how fast the parts of ldoc work on one file, on one thread.
 <# 4d8v1w0JwZTdLUXQdKQBsl How fast it is #> has the results for Lilac's documents.
 
-.code haskell name=module:speed file=bench/speed.cinch
+.code cinch name=module:speed file=bench/speed.cinch
 import data/bytes
 import data/bytes/utf8 (utf8-valid)
 import data/list
@@ -1606,7 +1606,7 @@ import ldoc/parser
 <<bench:length-of>>
 .end code
 
-.code haskell name=bench:main
+.code cinch name=bench:main
 #[diverges]
 main: [IO r] Int
 main = case process-args of
@@ -1626,7 +1626,7 @@ main = case process-args of
   _ -> 2
 .end code
 
-.code haskell name=bench:measure
+.code cinch name=bench:measure
 #[diverges]
 measure: String -> Bytes -> (Unit -> I64) -> [IO] Unit
 measure name bs run = do
@@ -1636,7 +1636,7 @@ measure name bs run = do
     [name, ": ", string-from-i64 (from-option 0 (checked-div-i64 ns 1000)), " us, ", string-from-i64 speed, " MB/s\n"]))
 .end code
 
-.code haskell name=bench:fastest
+.code cinch name=bench:fastest
 #[diverges]
 fastest: (Unit -> I64) -> Nat -> I64 -> [IO] I64
 fastest run n low =
@@ -1655,7 +1655,7 @@ So we take the fastest of nine runs, and not their average.
 `result` must be used for something, because the compiler could otherwise drop the call whose time we want to know.
 This is why both branches of the `if` do the same.
 
-.code haskell name=bench:length-of
+.code cinch name=bench:length-of
 length-of: List a -> I64 -> I64
 length-of xs n = case xs of
   Nil -> n

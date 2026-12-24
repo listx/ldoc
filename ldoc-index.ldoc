@@ -6,7 +6,7 @@
 This module puts the models of all documents side by side, and builds the tables that cover the whole project.
 There are only two kinds of names that are <# 1Wv0WWzV92MXGKwWx62Bgc global #>: IDs, and the paths of the files that are tangled.
 
-.code haskell name=module:index file=src/ldoc/index.cinch
+.code cinch name=module:index file=src/ldoc/index.cinch
 import data/bytes
 import data/hash-map
 import data/list
@@ -47,7 +47,7 @@ export Place (..), Output (..), Index (..), make-index, output-path, is-output, 
 <<f:directories>>
 .end code
 
-.code haskell name=data:Index
+.code cinch name=data:Index
 data Index =
   { documents: List Document, whole: Bool, broken: Bool
   , ids: HashMap String Place, repeated: HashMap String Bool, lost: HashMap String Bool
@@ -55,7 +55,7 @@ data Index =
   , folders: HashMap String Bool }
 .end code
 
-.code haskell name=f:make-index
+.code cinch name=f:make-index
 #[diverges]
 make-index: Bool -> List Document -> Index
 make-index whole ds =
@@ -83,18 +83,18 @@ The order of our output always comes from the documents.
 == IDs
 .id 0v4PEacPxJ4HduoKiydZkl
 
-.code haskell name=data:Place
+.code cinch name=data:Place
 data Place = { document: Document, section: Section }
 .end code
 
-.code haskell name=f:add-ids
+.code cinch name=f:add-ids
 add-ids: HashMap String Place -> Document -> HashMap String Place
 add-ids ids d = foldl (\m s -> case s.id of
   None -> m
   Some id -> insert-first id (Place { document = d, section = s }) m) ids (sections-of d)
 .end code
 
-.code haskell name=f:insert-first
+.code cinch name=f:insert-first
 insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
 insert-first key v m = case hash-map-lookup-str key m of
   None -> hash-map-insert-str key v m
@@ -104,7 +104,7 @@ insert-first key v m = case hash-map-lookup-str key m of
 If two headings have the same ID, the table keeps the first.
 "First" means the order of the paths, and then the order in the file, so it's the same on every run.
 
-.code haskell name=f:repeated-ids
+.code cinch name=f:repeated-ids
 repeated-ids: Index -> Document -> List Diagnostic
 repeated-ids index d = map (\r -> case r of
   (s, first) -> problem "duplicate-id" s.at.start s.at.end (string-concat-all
@@ -112,7 +112,7 @@ repeated-ids index d = map (\r -> case r of
     , place-text first.document first.section.at.start])) (repeats index.ids d)
 .end code
 
-.code haskell name=f:repeats
+.code cinch name=f:repeats
 repeats: HashMap String Place -> Document -> List (Section, Place)
 repeats ids d = filter-map (\s -> case s.id of
   None -> None
@@ -121,7 +121,7 @@ repeats ids d = filter-map (\s -> case s.id of
     _ -> None) (sections-of d)
 .end code
 
-.code haskell name=f:is-same
+.code cinch name=f:is-same
 is-same: Document -> Span -> Document -> Span -> Bool
 is-same d a e b = eq-i64 a.start b.start && d.home == e.home
 .end code
@@ -130,7 +130,7 @@ This makes it easy to find the others.
 A heading is a repeat if the table leads to another heading.
 This looks at only one document and the finished table, so several threads could do it at the same time.
 
-.code haskell name=f:add-repeated
+.code cinch name=f:add-repeated
 add-repeated: HashMap String Place -> HashMap String Bool -> Document -> HashMap String Bool
 add-repeated ids found d = foldl (\m r -> case r of
   (s, _) -> hash-map-insert-str (from-option "" s.id) True m) found (repeats ids d)
@@ -144,13 +144,13 @@ So we don't check these links until the ID is unique again.
 === Lost headings
 .id 2d4WYLccTPQIoiuJ2hNl9K
 
-.code haskell name=f:add-lost
+.code cinch name=f:add-lost
 #[diverges]
 add-lost: HashMap String Bool -> Document -> HashMap String Bool
 add-lost ids d = lost-from d.source 0 (bytes-len-i64 d.source) ids
 .end code
 
-.code haskell name=f:lost-from
+.code cinch name=f:lost-from
 #[diverges]
 lost-from: Bytes -> I64 -> I64 -> HashMap String Bool -> HashMap String Bool
 lost-from bs pos end ids = with (add = WrappingAddI64) in
@@ -173,16 +173,16 @@ A link to such an ID isn't reported.
 == Tangled files
 .id 0BuUay6ixoFfLDxPudCieH
 
-.code haskell name=data:Output
+.code cinch name=data:Output
 data Output = { document: Document, path: String, at: Span }
 .end code
 
-.code haskell name=f:add-outputs
+.code cinch name=f:add-outputs
 add-outputs: HashMap String Output -> Document -> HashMap String Output
 add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
 .end code
 
-.code haskell name=f:folded
+.code cinch name=f:folded
 folded: String -> String
 folded s = pack (map unicode-to-lower (unpack s))
 .end code
@@ -190,7 +190,7 @@ folded s = pack (map unicode-to-lower (unpack s))
 Two paths that only differ in letter case are the same file on macOS and on Windows.
 So the table is searched by the path in lowercase letters.
 
-.code haskell name=f:outputs-of
+.code cinch name=f:outputs-of
 outputs-of: Document -> List Output
 outputs-of d = filter-map (\c -> case c.file of
   None -> None
@@ -199,7 +199,7 @@ outputs-of d = filter-map (\c -> case c.file of
     Some path -> Some (Output { document = d, path = path, at = at })) d.chunks
 .end code
 
-.code haskell name=f:output-path
+.code cinch name=f:output-path
 output-path: String -> Option String
 output-path written = case normal-path written of
   Some path | not (path == "." || written == "" || string-has-suffix "/" written) -> Some path
@@ -209,7 +209,7 @@ output-path written = case normal-path written of
 The path of a tangled file is seen from the project's directory.
 It must lead to a file inside of the project, because otherwise building somebody else's project could overwrite your files.
 
-.code haskell name=f:repeated-outputs
+.code cinch name=f:repeated-outputs
 repeated-outputs: Index -> Document -> List Diagnostic
 repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
   (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
@@ -222,7 +222,7 @@ repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
     _ -> None) (outputs-of d))
 .end code
 
-.code haskell name=f:bad-output
+.code cinch name=f:bad-output
 #[diverges]
 bad-output: Index -> Chunk -> List Diagnostic
 bad-output index c = case c.file of
@@ -243,7 +243,7 @@ bad-output index c = case c.file of
           None -> Nil
 .end code
 
-.code haskell name=f:directories
+.code cinch name=f:directories
 #[diverges]
 directories: String -> List String
 directories path =
@@ -259,20 +259,20 @@ None of them may be a file that is tangled, too.
 
 A chunk may be tangled to `ldoc.toml`. ldoc has already read the old one at that point.
 
-.code haskell name=f:is-output
+.code cinch name=f:is-output
 is-output: Index -> String -> Bool
 is-output index path = case hash-map-lookup-str (folded path) index.outputs of
   Some o -> o.path == path
   None -> False
 .end code
 
-.code haskell name=f:is-tangled
+.code cinch name=f:is-tangled
 is-tangled: Index -> String -> Bool
 is-tangled index path =
   is-output index path || is-some (hash-map-lookup-str path index.folders)
 .end code
 
-.code haskell name=f:add-folders
+.code cinch name=f:add-folders
 #[diverges]
 add-folders: HashMap String Bool -> Document -> HashMap String Bool
 add-folders folders d =
@@ -285,7 +285,7 @@ This is true for a tangled file, and also for a directory that will hold one.
 == Tests
 .id 4XYEHTvCYRM80RTn9RJCLZ
 
-.code haskell name=module:index_test file=tests/index_test.cinch
+.code cinch name=module:index_test file=tests/index_test.cinch
 import data/list
 import data/string
 import ldoc/index
@@ -299,13 +299,13 @@ import ldoc/testing
 <<t:outputs>>
 .end code
 
-.code haskell name=t:index-tests
+.code cinch name=t:index-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (append-list t-ids t-outputs)
 .end code
 
-.code haskell name=t:ids
+.code cinch name=t:ids
 #[diverges]
 t-ids: List Check
 t-ids =
@@ -322,7 +322,7 @@ t-ids =
   ]
 .end code
 
-.code haskell name=t:outputs
+.code cinch name=t:outputs
 #[diverges]
 t-outputs: List Check
 t-outputs =
@@ -345,7 +345,7 @@ t-outputs =
   ]
 .end code
 
-.code haskell name=f:tangled
+.code cinch name=f:tangled
 #[diverges]
 tangled: String -> String -> Document
 tangled home path =

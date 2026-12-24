@@ -5,7 +5,7 @@ Sections, figures, tables, equations and footnotes have numbers.
 A page must show the same number at the figure and in the text that refers to it.
 So we give out all the numbers in one pass, before anything is woven.
 
-.code haskell name=module:numbers file=src/ldoc/numbers.cinch
+.code cinch name=module:numbers file=src/ldoc/numbers.cinch
 import data/hash-map
 import data/list
 import data/machine
@@ -45,21 +45,21 @@ export Backlink (..), backlinks, target-key, section-key
 == The result
 .id 3gzDjE1YBVdYjZ6xbqSARg
 
-.code haskell name=data:Numbers
+.code cinch name=data:Numbers
 data Numbers =
   { levels: List I64, sections: List (Section, String), things: List Numbered, notes: List Note
   , links: List NumberedLink }
 .end code
 
-.code haskell name=data:Numbered
+.code cinch name=data:Numbered
 data Numbered = { kind: Kind, number: I64, name: Option String, from: Document, at: Span }
 .end code
 
-.code haskell name=data:Note
+.code cinch name=data:Note
 data Note = { number: I64, name: String, from: Document }
 .end code
 
-.code haskell name=data:NumberedLink
+.code cinch name=data:NumberedLink
 data NumberedLink = { number: I64, written: String, from: Document, at: Span }
 .end code
 
@@ -73,7 +73,7 @@ The number is not for the reader.
 == Counting
 .id 2kkkuTJQVnqdLN2skFbev7
 
-.code haskell name=f:numbers-of
+.code cinch name=f:numbers-of
 #[diverges]
 numbers-of: Index -> Document -> Numbers
 numbers-of index d =
@@ -83,13 +83,13 @@ numbers-of index d =
       , notes = reverse n.notes, links = reverse n.links }
 .end code
 
-.code haskell name=f:count-marks
+.code cinch name=f:count-marks
 #[diverges]
 count-marks: Index -> Context -> List Mark -> Numbers -> Numbers
 count-marks index c marks n = foldl (\m mark -> count-mark index c mark m) n marks
 .end code
 
-.code haskell name=f:count-mark
+.code cinch name=f:count-mark
 #[diverges]
 count-mark: Index -> Context -> Mark -> Numbers -> Numbers
 count-mark index c mark n = case mark of
@@ -117,7 +117,7 @@ We go through the marks in the order of the text.
 At a `use` line, we go on with the marks of the fragment, as if its text stood right there.
 So a figure in a fragment gets a new number each time the fragment is used, and the numbers on a page never have gaps.
 
-.code haskell name=data:Context
+.code cinch name=data:Context
 data Context = { document: Document, reader: Document, given: List (String, Span, List Mark) }
 .end code
 
@@ -129,14 +129,14 @@ When we get to a parameter, we go through the marks of its value, and those belo
 
 This can't run forever, because the grammar doesn't allow `use` in a fragment.
 
-.code haskell name=f:next-number
+.code cinch name=f:next-number
 next-number: (Numbered -> Bool) -> List Numbered -> I64
 next-number wanted things = case find wanted things of
   Some t -> wrapping-add-i64 t.number 1
   None -> 1
 .end code
 
-.code haskell name=f:next-link
+.code cinch name=f:next-link
 next-link: List NumberedLink -> I64
 next-link links = case links of
   Cons l _ -> wrapping-add-i64 l.number 1
@@ -149,7 +149,7 @@ So the first figure that we find is the last one we counted.
 === Sections
 .id 7hhJla7L3oeOhxoTQJ6gFM
 
-.code haskell name=f:count-section
+.code cinch name=f:count-section
 count-section: Section -> Numbers -> Numbers
 count-section s n =
   if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
@@ -159,7 +159,7 @@ count-section s n =
     in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
 .end code
 
-.code haskell name=f:next-levels
+.code cinch name=f:next-levels
 next-levels: I64 -> List I64 -> List I64
 next-levels depth levels =
   let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
@@ -169,12 +169,12 @@ next-levels depth levels =
     Nil -> Nil
 .end code
 
-.code haskell name=f:grown
+.code cinch name=f:grown
 grown: I64 -> List I64 -> List I64
 grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
 .end code
 
-.code haskell name=f:nat-from-i64-or-zero
+.code cinch name=f:nat-from-i64-or-zero
 nat-from-i64-or-zero: I64 -> Nat
 nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
 .end code
@@ -187,7 +187,7 @@ The title has no number.
 === Footnotes
 .id 46GZKNDc1kyAyDbcbqUnUo
 
-.code haskell name=f:count-note
+.code cinch name=f:count-note
 count-note: Document -> String -> Numbers -> Numbers
 count-note d name n =
   if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
@@ -204,18 +204,18 @@ So the numbers go up in the text, in whatever order the footnotes are written.
 == Backlinks
 .id 64nHmkNNkeKeXiHJDSCgUn
 
-.code haskell name=data:Backlink
+.code cinch name=data:Backlink
 data Backlink = { from: Document, number: I64 }
 .end code
 
-.code haskell name=f:backlinks
+.code cinch name=f:backlinks
 #[diverges]
 backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
 backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
     (reverse all)
 .end code
 
-.code haskell name=f:links-from
+.code cinch name=f:links-from
 #[diverges]
 links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
     HashMap String (List Backlink)
@@ -232,7 +232,7 @@ links-from index d links m =
 A backlink leads from a thing to one of the links that lead there.
 The table has a list of them for each thing.
 
-.code haskell name=f:first-uses
+.code cinch name=f:first-uses
 first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
 first-uses links seen = case links of
   Nil -> Nil
@@ -247,7 +247,7 @@ If a document uses a fragment ten times, then the page shows each link in it ten
 A list of ten backlinks to the same page would only be noise.
 So we take the first one of them.
 
-.code haskell name=f:target-key
+.code cinch name=f:target-key
 target-key: Target -> Option String
 target-key target = case target of
   ToSection d s -> Some (section-key d s)
@@ -255,7 +255,7 @@ target-key target = case target of
   _ -> None
 .end code
 
-.code haskell name=f:section-key
+.code cinch name=f:section-key
 section-key: Document -> Section -> String
 section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
 .end code
@@ -263,7 +263,7 @@ section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
 == Tests
 .id 5UnQ42t7RRXhogL5eftBww
 
-.code haskell name=module:numbers_test file=tests/numbers_test.cinch
+.code cinch name=module:numbers_test file=tests/numbers_test.cinch
 import data/hash-map
 import data/list
 import data/option
@@ -285,19 +285,19 @@ import ldoc/testing
 <<t:backlinks>>
 .end code
 
-.code haskell name=t:numbers-tests
+.code cinch name=t:numbers-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-section-numbers, t-things, t-fragments, t-backlinks])
 .end code
 
-.code haskell name=f:numbers
+.code cinch name=f:numbers
 #[diverges]
 numbers: List Document -> Document -> Numbers
 numbers ds d = numbers-of (make-index True ds) d
 .end code
 
-.code haskell name=t:section-numbers
+.code cinch name=t:section-numbers
 #[diverges]
 t-section-numbers: List Check
 t-section-numbers =
@@ -307,7 +307,7 @@ t-section-numbers =
   in [expect "sections" (string-join shown ", ") "T , A 1, B 1.1, C 1.2, D 2, E 2.1"]
 .end code
 
-.code haskell name=t:things
+.code cinch name=t:things
 #[diverges]
 t-things: List Check
 t-things =
@@ -326,13 +326,13 @@ t-things =
   ]
 .end code
 
-.code haskell name=f:show-things
+.code cinch name=f:show-things
 show-things: Numbers -> String
 show-things n = string-join (map (\t -> string-concat-all
   [kind-name t.kind, " ", string-from-i64 t.number]) n.things) ", "
 .end code
 
-.code haskell name=ti:shared
+.code cinch name=ti:shared
 #[diverges]
 ti-shared: Document
 ti-shared = sample "b.ldoc" id-b (string-concat-all
@@ -340,7 +340,7 @@ ti-shared = sample "b.ldoc" id-b (string-concat-all
   , ".table name=t\n.end table\n.footnote x\nText.\n.end footnote\n" ])
 .end code
 
-.code haskell name=ti:reader
+.code cinch name=ti:reader
 #[diverges]
 ti-reader: Document
 ti-reader = sample "a.ldoc" id-a (string-concat-all
@@ -348,7 +348,7 @@ ti-reader = sample "a.ldoc" id-a (string-concat-all
   , "\n<#fn y #>\n\n.footnote y\nText.\n.end footnote\n" ])
 .end code
 
-.code haskell name=t:fragments
+.code cinch name=t:fragments
 #[diverges]
 t-fragments: List Check
 t-fragments =
@@ -366,7 +366,7 @@ t-fragments =
   ]
 .end code
 
-.code haskell name=t:backlinks
+.code cinch name=t:backlinks
 #[diverges]
 t-backlinks: List Check
 t-backlinks =

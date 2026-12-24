@@ -8,7 +8,7 @@ This document covers how we find what such a reference leads to, and what we rep
 == Targets
 .id 2ssSQCqxkIBJvP5hpvEdlR
 
-.code haskell name=module:target file=src/ldoc/target.cinch
+.code cinch name=module:target file=src/ldoc/target.cinch
 import data/hash-map
 import data/list
 import data/option
@@ -32,7 +32,7 @@ export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
 <<f:named-in>>
 .end code
 
-.code haskell name=data:Target
+.code cinch name=data:Target
 data Target
   | Outside
   | ToSection Document Section
@@ -54,7 +54,7 @@ This is what a written target such as `parse::greet` can turn out to be:
   - `Unsure` also leads nowhere, but we can't blame the link for it.
     This happens if a document has syntax errors, if two headings have the same ID, or if we haven't read the whole project.
 
-.code haskell name=f:resolve
+.code cinch name=f:resolve
 resolve: Index -> Document -> String -> Target
 resolve index d target =
   if is-some (file-target target) || is-outside target then Outside
@@ -62,19 +62,19 @@ resolve index d target =
   else find-section index d target
 .end code
 
-.code haskell name=f:file-target
+.code cinch name=f:file-target
 file-target: String -> Option String
 file-target target =
   if has-scheme target "file:"
     then Some (string-slice target 5 (string-length target)) else None
 .end code
 
-.code haskell name=f:is-outside
+.code cinch name=f:is-outside
 is-outside: String -> Bool
 is-outside target = any (has-scheme target) ["http:", "https:", "mailto:", "commit:"]
 .end code
 
-.code haskell name=f:has-scheme
+.code cinch name=f:has-scheme
 has-scheme: String -> String -> Bool
 has-scheme target scheme = string-has-prefix scheme target
   && not (string-has-prefix (string-concat scheme ":") target)
@@ -86,18 +86,18 @@ So this is the place to change if another program wants its own kinds of targets
 A single colon ends a scheme, and two colons stand between a document and a name.
 So `http::x` is the name `x` in the document with the alias `http`.
 
-.code haskell name=f:is-reserved
+.code cinch name=f:is-reserved
 is-reserved: String -> Bool
 is-reserved name =
   is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
 .end code
 
-.code haskell name=f:is-id-text
+.code cinch name=f:is-id-text
 is-id-text: String -> Bool
 is-id-text s = string-length s == 22 && all is-id-char (unpack s)
 .end code
 
-.code haskell name=f:is-id-char
+.code cinch name=f:is-id-char
 is-id-char: Char -> Bool
 is-id-char c = let n = char-code c in
   (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
@@ -106,7 +106,7 @@ is-id-char c = let n = char-code c in
 An alias must not look like any other kind of target.
 Otherwise it would depend on the order of our checks what a link means.
 
-.code haskell name=f:find-section
+.code cinch name=f:find-section
 find-section: Index -> Document -> String -> Target
 find-section index d written =
   if is-id-text written then find-id index written
@@ -118,7 +118,7 @@ find-section index d written =
       else Broken "unknown-alias" (string-concat-all ["this document has no alias \"", written, "\""])
 .end code
 
-.code haskell name=f:find-id
+.code cinch name=f:find-id
 find-id: Index -> String -> Target
 find-id index id = case hash-map-lookup-str id index.ids of
   Some _ | is-some (hash-map-lookup-str id index.repeated) -> Unsure
@@ -132,7 +132,7 @@ find-id index id = case hash-map-lookup-str id index.ids of
 If an alias itself is wrong, all links that use it are `Unsure`.
 We report the alias, and that's enough.
 
-.code haskell name=f:resolve-name
+.code cinch name=f:resolve-name
 resolve-name: Index -> Document -> String -> Target
 resolve-name index d written = case string-substring-index "::" written of
   None -> named-in d d written
@@ -148,7 +148,7 @@ resolve-name index d written = case string-substring-index "::" written of
         other -> other
 .end code
 
-.code haskell name=f:named-in
+.code cinch name=f:named-in
 named-in: Document -> Document -> String -> Target
 named-in from d name = case find-name name d of
   Some n -> ToName d n
@@ -166,7 +166,7 @@ A name belongs to a document, so in front of the two colons there must be the ID
 === Tests
 .id 5HdVQ6lLq7wXstLDJPwOMH
 
-.code haskell name=module:target_test file=tests/target_test.cinch
+.code cinch name=module:target_test file=tests/target_test.cinch
 import data/list
 import data/string
 import ldoc/index
@@ -184,27 +184,27 @@ import ldoc/testing
 <<t:unsure>>
 .end code
 
-.code haskell name=t:target-tests
+.code cinch name=t:target-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (append-list t-targets t-unsure)
 .end code
 
-.code haskell name=ti:here
+.code cinch name=ti:here
 #[diverges]
 ti-here: Document
 ti-here = sample "a.ldoc" id-a (string-concat-all
   [".alias other ", id-b, "\n.alias part ", id-c, "\n\n.table name=\"my table\"\n.end table\n"])
 .end code
 
-.code haskell name=ti:other
+.code cinch name=ti:other
 #[diverges]
 ti-other: Document
 ti-other = sample "b.ldoc" id-b (string-concat-all
   ["\n.code c name=one\n.end code\n\n== Part\n.id ", id-c, "\n"])
 .end code
 
-.code haskell name=t:targets
+.code cinch name=t:targets
 #[diverges]
 t-targets: List Check
 t-targets = map target-check
@@ -226,7 +226,7 @@ t-targets = map target-check
   ]
 .end code
 
-.code haskell name=f:target-check
+.code cinch name=f:target-check
 #[diverges]
 target-check: (String, String) -> Check
 target-check c = case c of
@@ -234,7 +234,7 @@ target-check c = case c of
     expect written (show-target (resolve (make-index True [ti-here, ti-other]) ti-here written)) want
 .end code
 
-.code haskell name=f:show-target
+.code cinch name=f:show-target
 show-target: Target -> String
 show-target target = case target of
   Outside -> "outside"
@@ -244,7 +244,7 @@ show-target target = case target of
   Unsure -> "unsure"
 .end code
 
-.code haskell name=t:unsure
+.code cinch name=t:unsure
 #[diverges]
 t-unsure: List Check
 t-unsure =
@@ -266,7 +266,7 @@ t-unsure =
 == Checking links
 .id 1nqdc2oytBLCBoPBBun9T5
 
-.code haskell name=module:links file=src/ldoc/links.cinch
+.code cinch name=module:links file=src/ldoc/links.cinch
 import data/list
 import data/option
 import data/path
@@ -290,14 +290,14 @@ export link-problems, FileUse (..), files-of, beside
 <<f:beside>>
 .end code
 
-.code haskell name=f:link-problems
+.code cinch name=f:link-problems
 #[diverges]
 link-problems: Index -> Document -> List Diagnostic
 link-problems index d = append-list (alias-problems index d.aliases Nil)
   (filter-map (bad-link index d) (all-marks d))
 .end code
 
-.code haskell name=f:bad-link
+.code cinch name=f:bad-link
 bad-link: Index -> Document -> Mark -> Option Diagnostic
 bad-link index d m = case m of
   LinkTo written at -> case resolve index d written of
@@ -316,7 +316,7 @@ A link in a fragment is checked in the document that holds the fragment, and onl
 === Aliases
 .id 0SiJNZ75dXFvQimsY06uVl
 
-.code haskell name=f:alias-problems
+.code cinch name=f:alias-problems
 alias-problems: Index -> List Alias -> List String -> List Diagnostic
 alias-problems index aliases seen = case aliases of
   Nil -> Nil
@@ -327,7 +327,7 @@ alias-problems index aliases seen = case aliases of
       None -> more
 .end code
 
-.code haskell name=f:bad-alias
+.code cinch name=f:bad-alias
 bad-alias: Index -> Alias -> List String -> Option (String, String)
 bad-alias index a seen =
   if elem a.name seen
@@ -343,11 +343,11 @@ bad-alias index a seen =
 === Files
 .id 1uboMPqaqNUZuJsS75iMDU
 
-.code haskell name=data:FileUse
+.code cinch name=data:FileUse
 data FileUse = { path: Option String, is-image: Bool, at: Span }
 .end code
 
-.code haskell name=f:files-of
+.code cinch name=f:files-of
 files-of: Document -> List FileUse
 files-of d = append-list
   (map (\i -> case i of
@@ -355,7 +355,7 @@ files-of d = append-list
   (filter-map (linked-file d) (all-marks d))
 .end code
 
-.code haskell name=f:linked-file
+.code cinch name=f:linked-file
 linked-file: Document -> Mark -> Option FileUse
 linked-file d m = case m of
   LinkTo written at -> case file-target written of
@@ -367,7 +367,7 @@ linked-file d m = case m of
 This only collects the files that a document mentions.
 This module doesn't touch the disk, so <# 4jCms9vvLZ70jKVnXzyhuK the main program #> looks if they are there.
 
-.code haskell name=f:beside
+.code cinch name=f:beside
 beside: String -> String -> Option String
 beside home written =
   if written == "" || path-is-absolute (path-from-string written) then None
@@ -383,7 +383,7 @@ If the path leads out of the project, the result is `None`.
 === Tests
 .id 2gBq6kFJnuZ4ghPBlq6ofU
 
-.code haskell name=module:links_test file=tests/links_test.cinch
+.code cinch name=module:links_test file=tests/links_test.cinch
 import data/list
 import data/option
 import data/string
@@ -400,13 +400,13 @@ import ldoc/testing
 <<t:files>>
 .end code
 
-.code haskell name=t:links-tests
+.code cinch name=t:links-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-links, t-aliases, t-files])
 .end code
 
-.code haskell name=t:links
+.code cinch name=t:links
 #[diverges]
 t-links: List Check
 t-links = map link-check
@@ -423,7 +423,7 @@ t-links = map link-check
   ]
 .end code
 
-.code haskell name=f:link-check
+.code cinch name=f:link-check
 #[diverges]
 link-check: (String, String, String) -> Check
 link-check c = case c of
@@ -433,7 +433,7 @@ link-check c = case c of
     in expect what (codes d (link-problems (make-index True [d, other]) d)) want
 .end code
 
-.code haskell name=t:aliases
+.code cinch name=t:aliases
 #[diverges]
 t-aliases: List Check
 t-aliases = map link-check
@@ -447,7 +447,7 @@ t-aliases = map link-check
   ]
 .end code
 
-.code haskell name=t:files
+.code cinch name=t:files
 #[diverges]
 t-files: List Check
 t-files =
@@ -461,7 +461,7 @@ t-files =
 == Other references
 .id 4HfumA4AOhe4r4JnOsbqcI
 
-.code haskell name=module:references file=src/ldoc/references.cinch
+.code cinch name=module:references file=src/ldoc/references.cinch
 import data/hash-map
 import data/list
 import data/machine
@@ -494,7 +494,7 @@ export reference-problems
 <<f:bad-print>>
 .end code
 
-.code haskell name=f:reference-problems
+.code cinch name=f:reference-problems
 #[diverges]
 reference-problems: Index -> Document -> List Diagnostic
 reference-problems index d =
@@ -510,7 +510,7 @@ reference-problems index d =
     ]
 .end code
 
-.code haskell name=f:complaint
+.code cinch name=f:complaint
 complaint: String -> Span -> List String -> Diagnostic
 complaint code at parts = problem code at.start at.end (string-concat-all parts)
 .end code
@@ -518,7 +518,7 @@ complaint code at parts = problem code at.start at.end (string-concat-all parts)
 === Footnotes
 .id 4RtrpTrIz1evuNuuGmM7Vi
 
-.code haskell name=f:footnote-problems
+.code cinch name=f:footnote-problems
 footnote-problems: Document -> List Mark -> List Diagnostic
 footnote-problems d marks =
   let references = filter-map (\m -> case m of
@@ -539,7 +539,7 @@ footnote-problems d marks =
           unused)
 .end code
 
-.code haskell name=f:unknown-footnote
+.code cinch name=f:unknown-footnote
 unknown-footnote: (String, Span) -> Diagnostic
 unknown-footnote reference = case reference of
   (name, at) -> complaint "unknown-footnote" at ["there is no footnote \"", name, "\" in this document"]
@@ -552,7 +552,7 @@ The missing half may be in the part that got lost.
 === Fragments
 .id 6YEjjICba5E9Ff6FUYHJKb
 
-.code haskell name=f:use-problems
+.code cinch name=f:use-problems
 use-problems: Index -> Document -> Mark -> List Diagnostic
 use-problems index d m = case m of
   Used written at given -> case resolve-name index d written of
@@ -564,7 +564,7 @@ use-problems index d m = case m of
   _ -> Nil
 .end code
 
-.code haskell name=f:parameter-problems
+.code cinch name=f:parameter-problems
 parameter-problems: Fragment -> Span -> List (String, Span, List Mark) -> List Diagnostic
 parameter-problems f at given =
   let names = map (\g -> case g of (name, _, _) -> name) given
@@ -575,7 +575,7 @@ parameter-problems f at given =
     (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
 .end code
 
-.code haskell name=f:extra-parameter
+.code cinch name=f:extra-parameter
 extra-parameter: (String, Span, List Mark) -> Diagnostic
 extra-parameter given = case given of
   (name, at, _) ->
@@ -585,21 +585,21 @@ extra-parameter given = case given of
 Each parameter of a fragment needs a value.
 There are no default values.
 
-.code haskell name=f:stray-parameter
+.code cinch name=f:stray-parameter
 stray-parameter: Mark -> Option Diagnostic
 stray-parameter m = case m of
   Hole _ at -> Some (complaint "stray-parameter" at ["a parameter can only stand inside a fragment"])
   _ -> None
 .end code
 
-.code haskell name=f:outside-fragment
+.code cinch name=f:outside-fragment
 outside-fragment: Mark -> List Mark
 outside-fragment m = case m of
   Used _ _ given -> concat-map (\g -> case g of (_, _, marks) -> marks) given
   _ -> [m]
 .end code
 
-.code haskell name=f:unknown-parameters
+.code cinch name=f:unknown-parameters
 unknown-parameters: Fragment -> List Diagnostic
 unknown-parameters f = filter-map (\m -> case m of
   Hole name at | not (elem name f.parameters) ->
@@ -613,7 +613,7 @@ A value belongs to the document that the `use` line is in, so it can't hold a pa
 === The site tree
 .id 6BB549IJRUpxsc1UedlC4l
 
-.code haskell name=f:contents-problems
+.code cinch name=f:contents-problems
 contents-problems: Index -> Document -> List Diagnostic
 contents-problems index d =
   let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
@@ -626,7 +626,7 @@ contents-problems index d =
         (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
 .end code
 
-.code haskell name=f:bad-entry
+.code cinch name=f:bad-entry
 bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-entry index d entry = case entry of
   (written, at) ->
@@ -648,7 +648,7 @@ Both are left for the phase that builds the site.
 === Limits
 .id 5fKnG4NK8rULQwvZcXy3Jp
 
-.code haskell name=f:depth-problems
+.code cinch name=f:depth-problems
 depth-problems: Document -> List Diagnostic
 depth-problems d = append-list
   (case lookup "heading-depth" d.limits of
@@ -661,7 +661,7 @@ depth-problems d = append-list
         (filter (\l -> case l of (depth, _) -> most < depth) d.lists))
 .end code
 
-.code haskell name=f:too-deep
+.code cinch name=f:too-deep
 too-deep: String -> I64 -> Span -> Diagnostic
 too-deep what most at =
   complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
@@ -672,7 +672,7 @@ There is no limit unless the document sets one.
 === Printed lists
 .id 4NpQPdwJNByeundhtzPhnk
 
-.code haskell name=f:bad-print
+.code cinch name=f:bad-print
 bad-print: (String, Span) -> Option Diagnostic
 bad-print p = case p of
   ("glossary", _) -> None
@@ -686,7 +686,7 @@ Until then, asking for a bibliography is an error, and not an empty page.
 === Tests
 .id 14ofgtWjaTvpvOCrtT741g
 
-.code haskell name=module:references_test file=tests/references_test.cinch
+.code cinch name=module:references_test file=tests/references_test.cinch
 import data/list
 import data/string
 import ldoc/index
@@ -706,13 +706,13 @@ import ldoc/testing
 <<t:prints>>
 .end code
 
-.code haskell name=t:references-tests
+.code cinch name=t:references-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
 .end code
 
-.code haskell name=f:reference-check
+.code cinch name=f:reference-check
 #[diverges]
 reference-check: (String, String, String) -> Check
 reference-check c = case c of
@@ -720,7 +720,7 @@ reference-check c = case c of
     let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
 .end code
 
-.code haskell name=t:footnotes
+.code cinch name=t:footnotes
 #[diverges]
 t-footnotes: List Check
 t-footnotes = map reference-check
@@ -732,12 +732,12 @@ t-footnotes = map reference-check
   ]
 .end code
 
-.code haskell name=ti:fragment
+.code cinch name=ti:fragment
 ti-fragment: String
 ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
 .end code
 
-.code haskell name=t:uses
+.code cinch name=t:uses
 #[diverges]
 t-uses: List Check
 t-uses = map reference-check
@@ -752,7 +752,7 @@ t-uses = map reference-check
   ]
 .end code
 
-.code haskell name=t:contents
+.code cinch name=t:contents
 #[diverges]
 t-contents: List Check
 t-contents =
@@ -767,7 +767,7 @@ t-contents =
   ]
 .end code
 
-.code haskell name=f:contents
+.code cinch name=f:contents
 #[diverges]
 contents: String -> String -> String
 contents home body =
@@ -776,7 +776,7 @@ contents home body =
   in codes d (reference-problems (make-index True (Cons d others)) d)
 .end code
 
-.code haskell name=t:depths
+.code cinch name=t:depths
 #[diverges]
 t-depths: List Check
 t-depths =
@@ -790,7 +790,7 @@ t-depths =
     ]
 .end code
 
-.code haskell name=t:prints
+.code cinch name=t:prints
 #[diverges]
 t-prints: List Check
 t-prints = map reference-check

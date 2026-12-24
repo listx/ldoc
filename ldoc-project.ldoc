@@ -4,7 +4,7 @@
 A project is a directory with a file `ldoc.toml` in it.
 The file says where the documents are, so that `ldoc check` and `ldoc fmt` can find all of them on their own.
 
-.code haskell name=module:project file=src/ldoc/project.cinch
+.code cinch name=module:project file=src/ldoc/project.cinch
 import data/bytes
 import data/list
 import data/path
@@ -39,7 +39,7 @@ export Project (..), read-settings, find-project, find-documents, normal-path, j
 == The project file
 .id 5WXL4a5dPTZM8TlvnwUBQu
 
-.code haskell name=data:Project
+.code cinch name=data:Project
 data Project = { root: String, sources: List String }
 .end code
 
@@ -56,12 +56,12 @@ sources = ["doc", "README.ldoc"]
 
 Without it, ldoc searches the whole project.
 
-.code haskell name=f:settings-file
+.code cinch name=f:settings-file
 settings-file: String
 settings-file = "ldoc.toml"
 .end code
 
-.code haskell name=f:read-settings
+.code cinch name=f:read-settings
 read-settings: String -> Result String (List String)
 read-settings text = case toml-decode text of
   Err e -> Err (toml-problem e)
@@ -69,7 +69,7 @@ read-settings text = case toml-decode text of
   Ok _ -> Err "the project file is not a table"
 .end code
 
-.code haskell name=f:sources-of
+.code cinch name=f:sources-of
 sources-of: List (String, TomlValue) -> List String -> Result String (List String)
 sources-of entries sources = case entries of
   Nil -> Ok sources
@@ -82,7 +82,7 @@ sources-of entries sources = case entries of
 
 An unknown setting is an error, as the <# 1amY4avNJws6k5vAyat9W7 input rules #> ask.
 
-.code haskell name=f:source-paths
+.code cinch name=f:source-paths
 source-paths: List TomlValue -> Result String (List String)
 source-paths values = case values of
   Nil -> Ok Nil
@@ -94,7 +94,7 @@ source-paths values = case values of
   Cons _ _ -> Err "\"sources\" must hold only strings"
 .end code
 
-.code haskell name=f:normal-path
+.code cinch name=f:normal-path
 normal-path: String -> Option String
 normal-path s =
   let p = path-to-string (path-normalize (path-from-string s)) in
@@ -106,7 +106,7 @@ A source must be inside of the project.
 This function removes every `.` and `..` that it can.
 If there is still a `..` at the front, the path leads outside.
 
-.code haskell name=f:toml-problem
+.code cinch name=f:toml-problem
 toml-problem: TomlError -> String
 toml-problem e = case e of
   TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
@@ -119,7 +119,7 @@ toml-problem e = case e of
 == Finding the project
 .id 2ZcpDiqOEm19AUTNedlvEX
 
-.code haskell name=f:find-project
+.code cinch name=f:find-project
 #[diverges]
 find-project: String -> [IO] Result String (Option Project)
 find-project dir = case read-file (join dir settings-file) of
@@ -135,7 +135,7 @@ find-project dir = case read-file (join dir settings-file) of
   Err _ -> Err (string-concat "can't read " (join dir settings-file))
 .end code
 
-.code haskell name=f:read-file
+.code cinch name=f:read-file
 #[diverges]
 read-file: String -> [IO] Result FsError Bytes
 read-file path =
@@ -158,7 +158,7 @@ If there is no project file at all, the result is `None`, and not an error.
 A command that got the names of some files can do without a project.
 But a project file with a mistake in it is always an error.
 
-.code haskell name=f:join
+.code cinch name=f:join
 join: String -> String -> String
 join dir name =
   if dir == "." then name else if name == "." then dir else string-concat-all [dir, "/", name]
@@ -167,7 +167,7 @@ join dir name =
 == Finding the documents
 .id 1J5PFPHp8ApVkdG64UbxXq
 
-.code haskell name=f:find-documents
+.code cinch name=f:find-documents
 #[diverges]
 find-documents: Project -> [IO] Result String (List String)
 find-documents project = do
@@ -181,11 +181,11 @@ The operating system lists the files of a directory in any order that it likes.
 We sort the paths, so that the messages always come in the same order.
 A file can turn up twice if one source is inside of another, so we remove repeats.
 
-.code haskell name=data:Search
+.code cinch name=data:Search
 data Search = { found: List String, failed: List String }
 .end code
 
-.code haskell name=f:in-sources
+.code cinch name=f:in-sources
 in-sources: Project -> List String -> Search -> [IO] Search
 in-sources project sources search = case sources of
   Nil -> search
@@ -194,7 +194,7 @@ in-sources project sources search = case sources of
     in-sources project rest next
 .end code
 
-.code haskell name=f:visit-source
+.code cinch name=f:visit-source
 #[diverges]
 visit-source: String -> Search -> [IO] Search
 visit-source path search = case fs-lstat (path-from-string path) of
@@ -202,7 +202,7 @@ visit-source path search = case fs-lstat (path-from-string path) of
   _ -> Search { ..search, failed = Cons path search.failed }
 .end code
 
-.code haskell name=f:visit
+.code cinch name=f:visit
 #[diverges]
 visit: String -> Search -> [IO] Search
 visit path search = case fs-lstat (path-from-string path) of
@@ -221,7 +221,7 @@ We don't follow symbolic links, because they could lead out of the project, or i
 Inside of a directory we skip them.
 But if a source itself is a link, that is an error, because otherwise ldoc would report that everything is fine without having read a single file.
 
-.code haskell name=f:visit-all
+.code cinch name=f:visit-all
 #[diverges]
 visit-all: String -> List String -> Search -> [IO] Search
 visit-all dir names search = case names of
@@ -236,12 +236,12 @@ visit-all dir names search = case names of
 Names that start with a dot are skipped, as most tools do.
 This leaves out `.git`, for example.
 
-.code haskell name=f:by-name
+.code cinch name=f:by-name
 by-name: String -> String -> Ordering
 by-name a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
 .end code
 
-.code haskell name=f:without-repeats
+.code cinch name=f:without-repeats
 without-repeats: List String -> List String
 without-repeats xs = case xs of
   Nil -> Nil
@@ -256,7 +256,7 @@ without-repeats xs = case xs of
 These are the tests of the settings.
 The search for files is tested with the whole program, in <# 3LS6aBwno16XqQUPDM69jh Testing the program #>.
 
-.code haskell name=module:project_test file=tests/project_test.cinch
+.code cinch name=module:project_test file=tests/project_test.cinch
 import data/list
 import data/result
 import data/string
@@ -270,19 +270,19 @@ import ldoc/testing
 <<f:path>>
 .end code
 
-.code haskell name=t:project-tests
+.code cinch name=t:project-tests
 main: [IO] Int
 main = run-checks (concat [t-settings, t-paths])
 .end code
 
-.code haskell name=f:settings-of
+.code cinch name=f:settings-of
 settings-of: String -> String
 settings-of text = case read-settings text of
   Err e -> string-concat "error: " e
   Ok sources -> string-join sources " "
 .end code
 
-.code haskell name=t:settings
+.code cinch name=t:settings
 t-settings: List Check
 t-settings =
   [ expect "no settings" (settings-of "") "."
@@ -296,7 +296,7 @@ t-settings =
   ]
 .end code
 
-.code haskell name=t:paths
+.code cinch name=t:paths
 t-paths: List Check
 t-paths =
   [ expect "a plain path" (path "a/./b/../c") "a/c"
@@ -307,7 +307,7 @@ t-paths =
   ]
 .end code
 
-.code haskell name=f:path
+.code cinch name=f:path
 path: String -> String
 path s = from-option "none" (normal-path s)
 .end code

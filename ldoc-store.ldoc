@@ -20,7 +20,7 @@ So we have to be careful:
 ldoc remembers what it wrote in `.ldoc/manifest`.
 See <# 4XlJi05CohuXa2WjGjZpO1 the design #> for the reasons.
 
-.code haskell name=module:manifest file=src/ldoc/manifest.cinch
+.code cinch name=module:manifest file=src/ldoc/manifest.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -42,11 +42,11 @@ export Entry (..), read-manifest, show-manifest, fingerprint
 <<f:read-entry>>
 .end code
 
-.code haskell name=data:Entry
+.code cinch name=data:Entry
 data Entry = { path: String, digest: String, size: I64, changed: I64 }
 .end code
 
-.code haskell name=f:fingerprint
+.code cinch name=f:fingerprint
 fingerprint: Bytes -> String
 fingerprint bs = digest-hex DigestSha256 bs
 .end code
@@ -55,24 +55,24 @@ fingerprint bs = digest-hex DigestSha256 bs
 `changed` is the time of the last change, in nanoseconds.
 If the size and the time are still the same, we don't have to read the file.
 
-.code haskell name=f:show-manifest
+.code cinch name=f:show-manifest
 show-manifest: List Entry -> String
 show-manifest entries = string-concat-all
   (Cons (string-concat manifest-header "\n") (map show-entry entries))
 .end code
 
-.code haskell name=f:manifest-header
+.code cinch name=f:manifest-header
 manifest-header: String
 manifest-header = "ldoc-manifest 1"
 .end code
 
-.code haskell name=f:show-entry
+.code cinch name=f:show-entry
 show-entry: Entry -> String
 show-entry e = string-concat-all
   [e.digest, "\t", string-from-i64 e.size, "\t", string-from-i64 e.changed, "\t", e.path, "\n"]
 .end code
 
-.code haskell name=f:read-manifest
+.code cinch name=f:read-manifest
 #[diverges]
 read-manifest: String -> List Entry
 read-manifest text = case string-split-on "\n" text of
@@ -80,7 +80,7 @@ read-manifest text = case string-split-on "\n" text of
   _ -> Nil
 .end code
 
-.code haskell name=f:read-entry
+.code cinch name=f:read-entry
 #[diverges]
 read-entry: String -> Option Entry
 read-entry line = case string-split-on "\t" line of
@@ -106,7 +106,7 @@ We delete files based on what it says, so a path that leads out of the project i
 == Looking before writing
 .id 2HCkxW3PYCsW1yXTTRdpti
 
-.code haskell name=module:store file=src/ldoc/store.cinch
+.code cinch name=module:store file=src/ldoc/store.cinch
 import data/bytes
 import data/hash-map
 import data/list
@@ -152,7 +152,7 @@ export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, sa
 <<f:save-own>>
 .end code
 
-.code haskell name=f:store-files
+.code cinch name=f:store-files
 #[diverges]
 store-files: String -> Bool -> List Wanted -> [IO] Stored
 store-files root force files = do
@@ -168,23 +168,23 @@ store-files root force files = do
     else Stored { ..nothing, refused = refused }
 .end code
 
-.code haskell name=data:Wanted
+.code cinch name=data:Wanted
 data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
 .end code
 
-.code haskell name=f:wanted
+.code cinch name=f:wanted
 wanted: String -> Option String -> Bytes -> Wanted
 wanted path mode bs = Wanted
   { path = path, mode = map-option mode-number mode, content = bs, digest = fingerprint bs }
 .end code
 
-.code haskell name=f:mode-number
+.code cinch name=f:mode-number
 mode-number: String -> U32
 mode-number text = wrapping-u64-to-u32 (wrapping-i64-to-u64 (foldl (\n c ->
   wrapping-add-i64 (wrapping-mul-i64 n 8) (wrapping-sub-i64 (nat-to-i64 (char-code c)) 48)) 0 (unpack text)))
 .end code
 
-.code haskell name=data:Stored
+.code cinch name=data:Stored
 data Stored = { written: List String, deleted: List String, refused: List (String, String)
   , failed: List String }
 .end code
@@ -194,7 +194,7 @@ We go through all files twice.
 The first time, we only look at what is on the disk, and decide what to do with each file.
 This is an `Action`:
 
-.code haskell name=data:Action
+.code cinch name=data:Action
 data Action
   | Keep Entry
   | Allow Wanted Entry U32
@@ -204,14 +204,14 @@ data Action
   | Refuse String String
 .end code
 
-.code haskell name=f:refusal
+.code cinch name=f:refusal
 refusal: Action -> Option (String, String)
 refusal action = case action of
   Refuse path why -> Some (path, why)
   _ -> None
 .end code
 
-.code haskell name=f:each-action
+.code cinch name=f:each-action
 each-action: forall a. (a -> [IO] Action) -> List a -> List Action -> [IO] List Action
 each-action f xs acc = case xs of
   Nil -> reverse acc
@@ -220,7 +220,7 @@ each-action f xs acc = case xs of
     each-action f rest (Cons action acc)
 .end code
 
-.code haskell name=f:old-manifest
+.code cinch name=f:old-manifest
 #[diverges]
 old-manifest: String -> [IO] List Entry
 old-manifest root = case read-file (own-file root "manifest") of
@@ -228,7 +228,7 @@ old-manifest root = case read-file (own-file root "manifest") of
   Err _ -> Nil
 .end code
 
-.code haskell name=f:own-file
+.code cinch name=f:own-file
 own-file: String -> String -> String
 own-file root name = join root (string-concat ".ldoc/" name)
 .end code
@@ -236,7 +236,7 @@ own-file root name = join root (string-concat ".ldoc/" name)
 If a single one is a `Refuse`, we do nothing at all.
 It would be confusing if half of the files were new and the other half were not.
 
-.code haskell name=f:look-at
+.code cinch name=f:look-at
 #[diverges]
 look-at: String -> Bool -> HashMap String Entry -> Wanted -> [IO] Action
 look-at root force old w =
@@ -256,7 +256,7 @@ look-at root force old w =
       _ -> if force then saving root w None else Refuse w.path "it is a link or a special file"
 .end code
 
-.code haskell name=f:look-inside
+.code cinch name=f:look-inside
 #[diverges]
 look-inside: String -> Bool -> Option Entry -> Wanted -> FileStat -> [IO] Action
 look-inside root force recorded w stat =
@@ -278,24 +278,24 @@ look-inside root force recorded w stat =
           None -> Refuse w.path "it isn't a file that ldoc wrote"
 .end code
 
-.code haskell name=f:permissions
+.code cinch name=f:permissions
 permissions: FileStat -> U32
 permissions stat = rem-u32 (file-stat-mode stat) 512
 .end code
 
-.code haskell name=f:entry-of
+.code cinch name=f:entry-of
 entry-of: Wanted -> FileStat -> Entry
 entry-of w stat = Entry { path = w.path, digest = w.digest
   , size = wrapping-u64-to-i64 (file-stat-size stat), changed = file-stat-mtime-ns stat }
 .end code
 
-.code haskell name=f:is-same-entry
+.code cinch name=f:is-same-entry
 is-same-entry: Entry -> Entry -> Bool
 is-same-entry a b =
   a.digest == b.digest && eq-i64 a.size b.size && eq-i64 a.changed b.changed
 .end code
 
-.code haskell name=f:is-ours
+.code cinch name=f:is-ours
 is-ours: String -> Option Entry -> Bool
 is-ours digest recorded = case recorded of
   Some e -> e.digest == digest
@@ -324,7 +324,7 @@ It is in the way, like any other file that we didn't write.
 With `--force` we replace the link itself, and not the file that it leads to.
 A directory is never replaced.
 
-.code haskell name=f:saving
+.code cinch name=f:saving
 #[diverges]
 saving: String -> Wanted -> Option U32 -> [IO] Action
 saving root w mode =
@@ -336,7 +336,7 @@ saving root w mode =
     if inside then Save w chosen else Refuse w.path "a link leads out of the project"
 .end code
 
-.code haskell name=f:stays-inside
+.code cinch name=f:stays-inside
 #[diverges]
 stays-inside: String -> String -> [IO] Bool
 stays-inside root path = case fs-canonicalize (path-from-string root) of
@@ -344,7 +344,7 @@ stays-inside root path = case fs-canonicalize (path-from-string root) of
   Ok top -> is-inside (path-to-string top) root (path-dirname (path-from-string path))
 .end code
 
-.code haskell name=f:is-inside
+.code cinch name=f:is-inside
 #[diverges]
 is-inside: String -> String -> String -> [IO] Bool
 is-inside top root dir = case fs-canonicalize (path-from-string (join root dir)) of
@@ -360,7 +360,7 @@ But one of the directories on the way could be a link to another place.
 So we ask the system for the real path.
 The directory may not exist yet, and in that case we ask about the one above it.
 
-.code haskell name=f:look-at-stale
+.code cinch name=f:look-at-stale
 #[diverges]
 look-at-stale: String -> Bool -> Entry -> [IO] Action
 look-at-stale root force e = do
@@ -387,7 +387,7 @@ A file outside of the project isn't ours any more, so we only forget about it.
 == Writing
 .id 6W3jFZWoP5cyQOLYW6AEoD
 
-.code haskell name=f:carry-out
+.code cinch name=f:carry-out
 #[diverges]
 carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
 carry-out root table stale fresh nothing = do
@@ -399,7 +399,7 @@ carry-out root table stale fresh nothing = do
     else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
 .end code
 
-.code haskell name=f:act
+.code cinch name=f:act
 #[diverges]
 act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [IO] (List Entry, Stored)
 act root old actions entries done = case actions of
@@ -430,7 +430,7 @@ Files are deleted first, because an old file can be in the place of a new direct
 If something fails, such as when the disk is full, we go on with the rest.
 The new manifest then keeps the old entry of that file.
 
-.code haskell name=f:save-wanted
+.code cinch name=f:save-wanted
 save-wanted: String -> Wanted -> Option U32 -> [IO] Option Entry
 save-wanted root w mode =
   let target = path-from-string (join root w.path) in
@@ -443,7 +443,7 @@ save-wanted root w mode =
         Ok stat -> Some (entry-of w stat)
 .end code
 
-.code haskell name=f:replace-file
+.code cinch name=f:replace-file
 replace-file: Path -> Bytes -> Option U32 -> [IO] Result FsError Unit
 replace-file target bs mode =
   let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
@@ -454,7 +454,7 @@ replace-file target bs mode =
       Ok _ -> fs-rename temporary target
 .end code
 
-.code haskell name=f:set-mode
+.code cinch name=f:set-mode
 set-mode: Path -> Option U32 -> [IO] Result FsError Unit
 set-mode path mode = case mode of
   Some m -> fs-chmod path m
@@ -464,13 +464,13 @@ set-mode path mode = case mode of
 We write the text into a new file next to the old one, and then move it over the old one.
 This way, nobody ever sees half a file, even if ldoc is stopped at the wrong moment.
 
-.code haskell name=f:save-manifest
+.code cinch name=f:save-manifest
 #[diverges]
 save-manifest: String -> String -> [IO] Bool
 save-manifest root text = save-own root "manifest" (string-to-bytes text)
 .end code
 
-.code haskell name=f:save-own
+.code cinch name=f:save-own
 #[diverges]
 save-own: String -> String -> Bytes -> [IO] Bool
 save-own root name bs = do
@@ -494,7 +494,7 @@ The next run finds that they have the right text, and writes a correct manifest.
 == Tests
 .id 22zCH2ZHz7MmxIA6SHsV7J
 
-.code haskell name=module:manifest_test file=tests/manifest_test.cinch
+.code cinch name=module:manifest_test file=tests/manifest_test.cinch
 import data/list
 import data/string
 import ldoc/manifest
@@ -504,13 +504,13 @@ import ldoc/testing
 <<t:manifest>>
 .end code
 
-.code haskell name=t:manifest-tests
+.code cinch name=t:manifest-tests
 #[diverges]
 main: [IO] Int
 main = run-checks t-manifest
 .end code
 
-.code haskell name=t:manifest
+.code cinch name=t:manifest
 #[diverges]
 t-manifest: List Check
 t-manifest =

@@ -48,7 +48,7 @@ The `C` lines come before the run that they belong to.
 <# 1xY5d8o6eMRqSZVremukbI The design #> doesn't have `C` lines.
 We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
 
-.code haskell name=module:source-map file=src/ldoc/source-map.cinch
+.code cinch name=module:source-map file=src/ldoc/source-map.cinch
 import data/bytes
 import data/hash-map
 import data/list
@@ -98,11 +98,11 @@ export Mapped (..), Origin (..), read-map, find-origin
 <<f:find-origin>>
 .end code
 
-.code haskell name=data:Spot
+.code cinch name=data:Spot
 data Spot = { use: Use, number: I64, column: I64, shift: I64 }
 .end code
 
-.code haskell name=f:spots
+.code cinch name=f:spots
 spots: FileLine -> List Spot
 spots row =
   let measured = (foldl measure (Measure { column = 1, spots = Nil }) row.pieces).spots
@@ -115,24 +115,24 @@ spots row =
     else Cons first (if before || not (any (is-same first) others) then others else after)
 .end code
 
-.code haskell name=f:main-spot
+.code cinch name=f:main-spot
 main-spot: FileLine -> List (Piece, Spot) -> Spot
 main-spot row pairs = case find (\pair -> case pair of (p, _) -> not p.copied) pairs of
   Some (_, s) -> s
   None -> Spot { use = row.use, number = row.number, column = 1, shift = 0 }
 .end code
 
-.code haskell name=f:is-same
+.code cinch name=f:is-same
 is-same: Spot -> Spot -> Bool
 is-same a b = same-use a.use b.use && eq-i64 a.number b.number && eq-i64 a.shift b.shift
 .end code
 
-.code haskell name=f:same-use
+.code cinch name=f:same-use
 same-use: Use -> Use -> Bool
 same-use a b = a.document.home == b.document.home && eq-i64 a.row b.row
 .end code
 
-.code haskell name=f:is-blank-piece
+.code cinch name=f:is-blank-piece
 is-blank-piece: Piece -> Bool
 is-blank-piece p = is-blank p.use.document.source p.at.start p.at.end
 .end code
@@ -151,11 +151,11 @@ In `foo(<<args>>`, it is a piece of code that is copied to every line.
 A mistake can be in there, too.
 So the copy gets a spot that leads back to the reference's line.
 
-.code haskell name=data:Measure
+.code cinch name=data:Measure
 data Measure = { column: I64, spots: List Spot }
 .end code
 
-.code haskell name=f:measure
+.code cinch name=f:measure
 measure: Measure -> Piece -> Measure
 measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let bs = p.use.document.source
@@ -164,19 +164,19 @@ measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   in Measure { column = characters bs p.at.start p.at.end m.column, spots = Cons spot m.spots }
 .end code
 
-.code haskell name=f:line-start
+.code cinch name=f:line-start
 line-start: Bytes -> I64 -> I64
 line-start bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
   else line-start bs (wrapping-sub-i64 pos 1)
 .end code
 
-.code haskell name=f:spot-line
+.code cinch name=f:spot-line
 spot-line: Spot -> I64
 spot-line s = wrapping-add-i64 s.use.row s.number
 .end code
 
-.code haskell name=f:spot-at
+.code cinch name=f:spot-at
 spot-at: Option I64 -> List Spot -> Option Spot
 spot-at column all = case (column, all) of
   (_, Nil) -> None
@@ -189,11 +189,11 @@ A column counts characters, as in all other messages of ldoc.
 === Writing it
 .id 0Xjf1MqhSjidu3o5XhLI0C
 
-.code haskell name=data:Run
+.code cinch name=data:Run
 data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
 .end code
 
-.code haskell name=f:map-file
+.code cinch name=f:map-file
 #[diverges]
 map-file: List (Tangled, String) -> String
 map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
@@ -203,16 +203,16 @@ map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat
     in reverse (append-list (show-run done.run) done.out)) files))
 .end code
 
-.code haskell name=f:map-header
+.code cinch name=f:map-header
 map-header: String
 map-header = "ldoc-map 1"
 .end code
 
-.code haskell name=data:Drawing
+.code cinch name=data:Drawing
 data Drawing = { line: I64, run: Option Run, out: List String }
 .end code
 
-.code haskell name=f:draw
+.code cinch name=f:draw
 draw: Drawing -> FileLine -> Drawing
 draw d row = with (add = WrappingAddI64) in
   let here = spots row
@@ -231,7 +231,7 @@ draw d row = with (add = WrappingAddI64) in
         { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
 .end code
 
-.code haskell name=f:continues
+.code cinch name=f:continues
 continues: Run -> Spot -> Bool -> Bool
 continues r s empty = with (add = WrappingAddI64) in
   same-use r.spot.use s.use && eq-i64 (r.spot.number + r.count) s.number
@@ -242,7 +242,7 @@ An empty line has no shift of its own.
 So it can be a part of any run, and an empty line in the middle of an indented chunk doesn't split it.
 If a run starts with an empty line, it takes its shift from the next one.
 
-.code haskell name=f:show-run
+.code cinch name=f:show-run
 show-run: Option Run -> List String
 show-run run = case run of
   None -> Nil
@@ -251,24 +251,24 @@ show-run run = case run of
     , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
 .end code
 
-.code haskell name=f:show-cell
+.code cinch name=f:show-cell
 show-cell: I64 -> Spot -> String
 show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
   , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
   , plain (chunk-title s.use.chunk), string-from-i64 s.number]
 .end code
 
-.code haskell name=f:fields
+.code cinch name=f:fields
 fields: List String -> String
 fields parts = string-concat (string-join parts "\t") "\n"
 .end code
 
-.code haskell name=f:plain
+.code cinch name=f:plain
 plain: String -> String
 plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
 .end code
 
-.code haskell name=f:chunk-title
+.code cinch name=f:chunk-title
 chunk-title: Chunk -> String
 chunk-title c = case (c.name, c.file) of
   (Some name, _) -> name
@@ -283,15 +283,15 @@ Such a file can't be found in the map then, which is fine.
 === Reading it
 .id 6OdrfzqhJNolW96iDh8F3T
 
-.code haskell name=data:Mapped
+.code cinch name=data:Mapped
 data Mapped = { path: String, digest: String, records: List Record }
 .end code
 
-.code haskell name=data:Record
+.code cinch name=data:Record
 data Record = { cell: Bool, first: I64, extent: I64, document: String, line: I64, shift: I64 }
 .end code
 
-.code haskell name=f:read-map
+.code cinch name=f:read-map
 #[diverges]
 read-map: String -> HashMap String Mapped
 read-map text = case string-split-on "\n" text of
@@ -301,18 +301,18 @@ read-map text = case string-split-on "\n" text of
   _ -> hash-map-empty
 .end code
 
-.code haskell name=data:Reading
+.code cinch name=data:Reading
 data Reading = { done: List Mapped, current: Option Mapped }
 .end code
 
-.code haskell name=f:finished
+.code cinch name=f:finished
 finished: Reading -> List Mapped
 finished r = case r.current of
   Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
   None -> r.done
 .end code
 
-.code haskell name=f:read-line
+.code cinch name=f:read-line
 #[diverges]
 read-line: Reading -> String -> Reading
 read-line r line = case (string-split-on "\t" line, r.current) of
@@ -328,7 +328,7 @@ read-line r line = case (string-split-on "\t" line, r.current) of
   _ -> r
 .end code
 
-.code haskell name=f:read-shift
+.code cinch name=f:read-shift
 read-shift: String -> Option I64
 read-shift text =
   if string-has-prefix "-" text
@@ -339,11 +339,11 @@ read-shift text =
 Lines that make no sense are skipped.
 The worst that can happen is that a position isn't found.
 
-.code haskell name=data:Origin
+.code cinch name=data:Origin
 data Origin = { document: String, line: I64, column: Option I64 }
 .end code
 
-.code haskell name=f:find-origin
+.code cinch name=f:find-origin
 find-origin: Mapped -> I64 -> Option I64 -> Option Origin
 find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let best = foldl (\found r ->
@@ -357,7 +357,7 @@ find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingS
     , column = map-option (\c -> if c <= r.shift then 1 else c - r.shift) column }) best
 .end code
 
-.code haskell name=f:is-cell
+.code cinch name=f:is-cell
 is-cell: Option Record -> Bool
 is-cell found = case found of
   Some r -> r.cell
@@ -370,7 +370,7 @@ Otherwise, the last `C` line that starts at the column or before it wins.
 === Tests
 .id 4WjYWz7FHyLqSOtlU4DnRH
 
-.code haskell name=module:map_test file=tests/map_test.cinch
+.code cinch name=module:map_test file=tests/map_test.cinch
 import data/hash-map
 import data/list
 import data/option
@@ -393,13 +393,13 @@ import ldoc/testing
 <<t:damaged>>
 .end code
 
-.code haskell name=t:map-tests
+.code cinch name=t:map-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-map, t-places, t-damaged])
 .end code
 
-.code haskell name=f:example refs=off
+.code cinch name=f:example refs=off
 example: String
 example = string-concat-all
   [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
@@ -408,7 +408,7 @@ example = string-concat-all
   , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
 .end code
 
-.code haskell name=f:shown-map
+.code cinch name=f:shown-map
 #[diverges]
 shown-map: String
 shown-map =
@@ -417,7 +417,7 @@ shown-map =
   in map-file (map (\t -> (t, "abc")) files)
 .end code
 
-.code haskell name=t:map
+.code cinch name=t:map
 #[diverges]
 t-map: List Check
 t-map =
@@ -431,7 +431,7 @@ t-map =
       , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
 .end code
 
-.code haskell name=f:place
+.code cinch name=f:place
 #[diverges]
 place: I64 -> I64 -> String
 place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
@@ -439,7 +439,7 @@ place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
   Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
 .end code
 
-.code haskell name=f:shown
+.code cinch name=f:shown
 shown: Option Origin -> String
 shown p = case p of
   None -> "nothing"
@@ -447,7 +447,7 @@ shown p = case p of
     [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
 .end code
 
-.code haskell name=t:places
+.code cinch name=t:places
 #[diverges]
 t-places: List Check
 t-places =
@@ -462,7 +462,7 @@ t-places =
   , expect "after the end" (place 6 1) "nothing" ]
 .end code
 
-.code haskell name=t:damaged
+.code cinch name=t:damaged
 #[diverges]
 t-damaged: List Check
 t-damaged =
@@ -479,7 +479,7 @@ Given a position in a tangled file, it says where in the documents the text is.
 Given a position in a document, it says where the text went.
 A line like `src/main.cinch:12:5` is what editors and compilers print, so this is also what we read.
 
-.code haskell name=module:locate file=src/ldoc/locate.cinch
+.code cinch name=module:locate file=src/ldoc/locate.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -510,11 +510,11 @@ export Position (..), read-position, show-position, origins-of, tangled-from
 <<f:is-used-from>>
 .end code
 
-.code haskell name=data:Position
+.code cinch name=data:Position
 data Position = { path: String, line: I64, column: Option I64 }
 .end code
 
-.code haskell name=f:read-position
+.code cinch name=f:read-position
 #[diverges]
 read-position: String -> Option Position
 read-position text = case reverse (string-split-on ":" text) of
@@ -525,7 +525,7 @@ read-position text = case reverse (string-split-on ":" text) of
   _ -> None
 .end code
 
-.code haskell name=f:position
+.code cinch name=f:position
 position: List String -> I64 -> Option I64 -> Option Position
 position backwards line column =
   let path = string-join (reverse backwards) ":" in
@@ -533,7 +533,7 @@ position backwards line column =
     else Some (Position { path = path, line = line, column = column })
 .end code
 
-.code haskell name=f:show-position
+.code cinch name=f:show-position
 show-position: Position -> String
 show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
   Some c -> string-concat ":" (string-from-i64 c)
@@ -548,7 +548,7 @@ So it also works before the first `ldoc tangle`, and it knows more than the map 
 === From a tangled file
 .id 2sFFU3qdCKEQQp72Jpuwes
 
-.code haskell name=f:origins-of
+.code cinch name=f:origins-of
 #[diverges]
 origins-of: Position -> Tangled -> List (Position, String, I64)
 origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
@@ -561,12 +561,12 @@ origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i6
       in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
 .end code
 
-.code haskell name=f:source-column
+.code cinch name=f:source-column
 source-column: Spot -> I64 -> I64
 source-column s c = if c <= s.shift then 1 else wrapping-sub-i64 c s.shift
 .end code
 
-.code haskell name=f:users
+.code cinch name=f:users
 #[diverges]
 users: Use -> List (Position, String, I64)
 users use = case use.from of
@@ -585,7 +585,7 @@ The others are the references that lead there, from the innermost to the outermo
 === From a document
 .id 4beLkIv1TZGkG2PYFXePy6
 
-.code haskell name=f:tangled-from
+.code cinch name=f:tangled-from
 #[diverges]
 tangled-from: Position -> Document -> List Tangled -> List Position
 tangled-from p d files =
@@ -594,11 +594,11 @@ tangled-from p d files =
     (Search { line = 1, inside = False, found = Nil }) t.rows).found) files
 .end code
 
-.code haskell name=data:Search
+.code cinch name=data:Search
 data Search = { line: I64, inside: Bool, found: List Position }
 .end code
 
-.code haskell name=f:visit
+.code cinch name=f:visit
 #[diverges]
 visit: Position -> Document -> Span -> String -> Search -> FileLine -> Search
 visit p d whole path s row =
@@ -617,7 +617,7 @@ visit p d whole path s row =
         , found = if called && not s.inside then Cons (at None) s.found else s.found }
 .end code
 
-.code haskell name=f:tangled-column
+.code cinch name=f:tangled-column
 tangled-column: Spot -> I64 -> I64
 tangled-column s c =
   let column = wrapping-add-i64 c s.shift in if column < s.column then s.column else column
@@ -626,20 +626,20 @@ tangled-column s c =
 A chunk can be used many times, so there can be many results.
 We look at every line of every file, but this only takes a moment, even in a large project.
 
-.code haskell name=f:line-span
+.code cinch name=f:line-span
 line-span: Document -> I64 -> Span
 line-span d line =
   let start = nth-line d.source 0 line in span-of start (line-end d.source start (bytes-len-i64 d.source))
 .end code
 
-.code haskell name=f:nth-line
+.code cinch name=f:nth-line
 nth-line: Bytes -> I64 -> I64 -> I64
 nth-line bs pos n =
   let end = bytes-len-i64 bs in
   if n <= 1 || end <= pos then pos else nth-line bs (wrapping-add-i64 (line-end bs pos end) 1) (wrapping-sub-i64 n 1)
 .end code
 
-.code haskell name=f:is-used-from
+.code cinch name=f:is-used-from
 is-used-from: Document -> Span -> Option (Use, Span) -> Bool
 is-used-from d whole from = case from of
   None -> False
@@ -654,7 +654,7 @@ For such a line, we show where the text of the other chunk starts.
 === Tests
 .id 1PbC3MJr644B7VrSjL3i0T
 
-.code haskell name=module:locate_test file=tests/locate_test.cinch
+.code cinch name=module:locate_test file=tests/locate_test.cinch
 import data/list
 import data/option
 import data/string
@@ -677,20 +677,20 @@ import ldoc/testing
 <<t:tangled>>
 .end code
 
-.code haskell name=t:locate-tests
+.code cinch name=t:locate-tests
 #[diverges]
 main: [IO] Int
 main = run-checks (concat [t-read-position, t-origins, t-tangled])
 .end code
 
-.code haskell name=f:map-or-none
+.code cinch name=f:map-or-none
 map-or-none: forall a. (a -> String) -> Option a -> String
 map-or-none f x = case x of
   Some y -> f y
   None -> "none"
 .end code
 
-.code haskell name=t:read-position
+.code cinch name=t:read-position
 #[diverges]
 t-read-position: List Check
 t-read-position = map (\c -> case c of
@@ -699,7 +699,7 @@ t-read-position = map (\c -> case c of
   , ("a.c", "none"), ("a.c:", "none"), (":3", "none"), ("3", "none"), ("a.c:0", "none"), ("a.c:x:3", "a.c:x:3") ]
 .end code
 
-.code haskell name=f:documents refs=off
+.code cinch name=f:documents refs=off
 documents: String
 documents = string-concat-all
   [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
@@ -708,13 +708,13 @@ documents = string-concat-all
   , "\n.code c file=src/y.c\nf(<<args>>);\n.end code\n" ]
 .end code
 
-.code haskell name=f:files
+.code cinch name=f:files
 #[diverges]
 files: Document -> List Tangled
 files d = let index = make-index True [d] in expand-all (make-plans index (make-graph index)) index
 .end code
 
-.code haskell name=f:origins
+.code cinch name=f:origins
 #[diverges]
 origins: String -> String
 origins text =
@@ -726,7 +726,7 @@ origins text =
       (concat-map (origins-of p) (filter (\t -> t.path == p.path) all))) ", "
 .end code
 
-.code haskell name=t:origins
+.code cinch name=t:origins
 #[diverges]
 t-origins: List Check
 t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want)
@@ -737,7 +737,7 @@ t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want
   , ("src/x.c:6", "") ]
 .end code
 
-.code haskell name=f:tangled
+.code cinch name=f:tangled
 #[diverges]
 tangled: String -> String
 tangled text =
@@ -747,7 +747,7 @@ tangled text =
     Some p -> string-join (map show-position (tangled-from p d (files d))) ", "
 .end code
 
-.code haskell name=t:tangled
+.code cinch name=t:tangled
 #[diverges]
 t-tangled: List Check
 t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want)
@@ -778,7 +778,7 @@ These are the forms that we know:
   - `cinch: 12:5: type mismatch (in src/main.cinch)`, with the path at the end of the line.
     Cinch prints it for all other errors.
 
-.code haskell name=module:translate file=src/ldoc/translate.cinch
+.code cinch name=module:translate file=src/ldoc/translate.cinch
 import data/bytes
 import data/list
 import data/machine
@@ -806,18 +806,18 @@ export Mention (..), mentions, translated
 <<f:replaced>>
 .end code
 
-.code haskell name=data:Mention
+.code cinch name=data:Mention
 data Mention = { path: String, at: Span, place: Span, line: I64, column: Option I64, split: Bool }
 .end code
 
-.code haskell name=f:mentions
+.code cinch name=f:mentions
 mentions: Bytes -> List Mention
 mentions bs = case trailing-path bs of
   Some m -> [m]
   None -> next-mention bs 0 (bytes-len-i64 bs) Nil
 .end code
 
-.code haskell name=f:next-mention
+.code cinch name=f:next-mention
 #[diverges]
 next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
 next-mention bs pos end acc = with (add = WrappingAddI64) in
@@ -833,17 +833,17 @@ next-mention bs pos end acc = with (add = WrappingAddI64) in
       None -> next-mention bs stop end acc
 .end code
 
-.code haskell name=f:first-digit
+.code cinch name=f:first-digit
 first-digit: Bytes -> I64 -> I64 -> I64
 first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
 .end code
 
-.code haskell name=f:ends-path
+.code cinch name=f:ends-path
 ends-path: U8 -> Bool
 ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
 .end code
 
-.code haskell name=f:elem-byte
+.code cinch name=f:elem-byte
 elem-byte: U8 -> Bytes -> Bool
 elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
 .end code
@@ -856,11 +856,11 @@ That does no harm, because there is no such file in the map, and then we leave t
 A path with a space in it isn't found.
 There would be no way to tell where it starts.
 
-.code haskell name=data:Numbers
+.code cinch name=data:Numbers
 data Numbers = { line: I64, column: Option I64, end: I64 }
 .end code
 
-.code haskell name=f:numbers-after
+.code cinch name=f:numbers-after
 numbers-after: Bytes -> I64 -> I64 -> Option Numbers
 numbers-after bs pos end = with (add = WrappingAddI64) in
   if not (eq-u8 (byte-at bs pos) ascii-colon) then None
@@ -870,7 +870,7 @@ numbers-after bs pos end = with (add = WrappingAddI64) in
   else numbers bs (pos + 1) end
 .end code
 
-.code haskell name=f:numbers
+.code cinch name=f:numbers
 numbers: Bytes -> I64 -> I64 -> Option Numbers
 numbers bs pos end = with (add = WrappingAddI64) in
   let stop = skip-while is-digit bs pos end in
@@ -886,7 +886,7 @@ numbers bs pos end = with (add = WrappingAddI64) in
 With a space after the path, we want both a line and a column.
 Otherwise, `a.c: 3 errors` would be a position, too.
 
-.code haskell name=f:trailing-path
+.code cinch name=f:trailing-path
 trailing-path: Bytes -> Option Mention
 trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let end = bytes-len-i64 bs
@@ -903,7 +903,7 @@ trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
     _ -> None
 .end code
 
-.code haskell name=f:last-byte
+.code cinch name=f:last-byte
 last-byte: Bytes -> I64 -> U8 -> I64
 last-byte bs pos b =
   if pos <= 0 then 0
@@ -912,7 +912,7 @@ last-byte bs pos b =
     if eq-u8 (byte-at bs before) b then before else last-byte bs before b
 .end code
 
-.code haskell name=f:translated
+.code cinch name=f:translated
 translated: Bytes -> List (Mention, Option Origin) -> List Bytes
 translated bs found =
   let edits = concat-map (\pair -> case pair of
@@ -924,14 +924,14 @@ translated bs found =
   in replaced bs 0 edits
 .end code
 
-.code haskell name=f:shown-numbers
+.code cinch name=f:shown-numbers
 shown-numbers: Origin -> String
 shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
   Some c -> string-concat ":" (string-from-i64 c)
   None -> "")
 .end code
 
-.code haskell name=f:replaced
+.code cinch name=f:replaced
 replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
 replaced bs pos edits = case edits of
   Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
@@ -946,7 +946,7 @@ A compiler could print something that isn't UTF-8.
 === Tests
 .id 4Qs2cpt55pnqpk5CvItAGb
 
-.code haskell name=module:translate_test file=tests/translate_test.cinch
+.code cinch name=module:translate_test file=tests/translate_test.cinch
 import data/bytes/build (bytes-concat)
 import data/hash-map
 import data/list
@@ -962,20 +962,20 @@ import ldoc/translate
 <<t:translation>>
 .end code
 
-.code haskell name=t:translate-tests
+.code cinch name=t:translate-tests
 #[diverges]
 main: [IO] Int
 main = run-checks t-translation
 .end code
 
-.code haskell name=f:small-map
+.code cinch name=f:small-map
 small-map: String
 small-map = string-concat-all
   [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
   , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n" ]
 .end code
 
-.code haskell name=f:translate
+.code cinch name=f:translate
 #[diverges]
 translate: String -> String
 translate line =
@@ -987,7 +987,7 @@ translate line =
   in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated bs (map find-one (mentions bs)))))
 .end code
 
-.code haskell name=t:translation
+.code cinch name=t:translation
 #[diverges]
 t-translation: List Check
 t-translation = map (\c -> case c of (what, line, want) -> expect what (translate line) want)
