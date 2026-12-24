@@ -1,0 +1,136 @@
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/string
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/links
+import ldoc/model
+import ldoc/target
+import ldoc/text
+
+export reference-problems
+
+#[diverges]
+reference-problems: Index -> Document -> List Diagnostic
+reference-problems index d =
+  let marks = all-marks d in
+  concat
+    [ footnote-problems d marks
+    , concat-map (use-problems index d) marks
+    , filter-map stray-parameter (concat-map outside-fragment d.marks)
+    , concat-map unknown-parameters d.fragments
+    , contents-problems index d
+    , depth-problems d
+    , filter-map bad-print d.prints
+    ]
+
+complaint: String -> Span -> List String -> Diagnostic
+complaint code at parts = problem code at.start at.end (string-concat-all parts)
+
+footnote-problems: Document -> List Mark -> List Diagnostic
+footnote-problems d marks =
+  let references = filter-map (\m -> case m of
+        NoteRef name at -> Some (name, at)
+        _ -> None) marks
+      used = foldl (\m r -> case r of (name, _) -> hash-map-insert-str name True m) hash-map-empty
+          references
+      is-footnote = \name -> case find-name name d of
+        Some n -> is-kind FootnoteName n.kind
+        None -> False
+      missing = filter (\r -> case r of (name, _) -> not (is-footnote name)) references
+      unused = filter (\n -> is-kind FootnoteName n.kind
+          && is-none (hash-map-lookup-str n.name used)) d.names
+  in if d.broken then Nil
+    else append-list
+      (map unknown-footnote missing)
+      (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
+          unused)
+
+unknown-footnote: (String, Span) -> Diagnostic
+unknown-footnote reference = case reference of
+  (name, at) -> complaint "unknown-footnote" at ["there is no footnote \"", name, "\" in this document"]
+
+use-problems: Index -> Document -> Mark -> List Diagnostic
+use-problems index d m = case m of
+  Used written at given -> case resolve-name index d written of
+    Broken code message -> [problem code at.start at.end message]
+    ToName e n -> case fragment-named e n of
+      None -> [complaint "wrong-kind" at ["\"", n.name, "\" is a ", kind-name n.kind, ", not a fragment"]]
+      Some f -> parameter-problems f at given
+    _ -> Nil
+  _ -> Nil
+
+parameter-problems: Fragment -> Span -> List (String, Span, List Mark) -> List Diagnostic
+parameter-problems f at given =
+  let names = map (\g -> case g of (name, _, _) -> name) given
+      extra = filter (\g -> case g of (name, _, _) -> not (elem name f.parameters)) given
+      missing = filter (\p -> not (elem p names)) f.parameters
+  in append-list
+    (map extra-parameter extra)
+    (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
+
+extra-parameter: (String, Span, List Mark) -> Diagnostic
+extra-parameter given = case given of
+  (name, at, _) ->
+      complaint "unknown-parameter" at ["this fragment has no parameter \"", name, "\""]
+
+outside-fragment: Mark -> List Mark
+outside-fragment m = case m of
+  Used _ _ given -> concat-map (\g -> case g of (_, _, marks) -> marks) given
+  _ -> [m]
+
+stray-parameter: Mark -> Option Diagnostic
+stray-parameter m = case m of
+  Hole _ at -> Some (complaint "stray-parameter" at ["a parameter can only stand inside a fragment"])
+  _ -> None
+
+unknown-parameters: Fragment -> List Diagnostic
+unknown-parameters f = filter-map (\m -> case m of
+  Hole name at | not (elem name f.parameters) ->
+    Some (complaint "unknown-parameter" at ["\"", name, "\" is not in the \"params\" of this fragment"])
+  _ -> None) f.marks
+
+contents-problems: Index -> Document -> List Diagnostic
+contents-problems index d =
+  let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
+  case d.contents of
+    Nil -> Nil
+    Cons at more ->
+      if not is-index then [complaint "stray-contents" at ["only a file named \"index.ldoc\" can hold \"contents\""]]
+      else append-list
+        (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
+        (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
+
+bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
+bad-entry index d entry = case entry of
+  (written, at) ->
+    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written
+        known = case beside d.home file of
+          Some path -> is-some (hash-map-lookup-str path index.homes)
+          None -> False
+    in if known then None
+      else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
+
+depth-problems: Document -> List Diagnostic
+depth-problems d = append-list
+  (case lookup "heading-depth" d.limits of
+    None -> Nil
+    Some most -> map (\s -> too-deep "headings" most s.at)
+        (filter (\s -> most < s.level) (sections-of d)))
+  (case lookup "list-depth" d.limits of
+    None -> Nil
+    Some most -> map (\l -> case l of (_, at) -> too-deep "lists" most at)
+        (filter (\l -> case l of (depth, _) -> most < depth) d.lists))
+
+too-deep: String -> I64 -> Span -> Diagnostic
+too-deep what most at =
+  complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
+
+bad-print: (String, Span) -> Option Diagnostic
+bad-print p = case p of
+  ("glossary", _) -> None
+  ("bibliography", at) -> Some (complaint "citation" at ["citations are not supported yet"])
+  (what, at) -> Some (complaint "bad-print" at ["ldoc can't print \"", what, "\", only a glossary"])

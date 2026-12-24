@@ -1,0 +1,83 @@
+import data/list
+import data/string
+import ldoc/index
+import ldoc/model
+import ldoc/references
+import ldoc/samples
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
+
+#[diverges]
+reference-check: (String, String, String) -> Check
+reference-check c = case c of
+  (what, body, want) ->
+    let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
+
+#[diverges]
+t-footnotes: List Check
+t-footnotes = map reference-check
+  [ ("a footnote", "\nText.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
+  , ("two references to it", "\nText.<#fn x #> Text.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
+  , ("a reference to nothing", "\nText.<#fn x #>\n", "4 unknown-footnote")
+  , ("a reference to a table", "\nText.<#fn x #>\n\n.table name=x\n.end table\n", "4 unknown-footnote")
+  , ("a footnote that nothing refers to", "\n.footnote x\nMore.\n.end footnote\n", "4 unused-footnote")
+  ]
+
+ti-fragment: String
+ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
+
+#[diverges]
+t-uses: List Check
+t-uses = map reference-check
+  [ ("a use", string-concat ti-fragment ".use f a=x b=y\n", "")
+  , ("a missing value", string-concat ti-fragment ".use f a=x\n", "7 missing-parameter")
+  , ("a value for nothing", string-concat ti-fragment ".use f a=x b=y c=z\n", "7 unknown-parameter")
+  , ("a use of nothing", ".use f\n", "3 unknown-name")
+  , ("a use of a table", "\n.table name=f\n.end table\n.use f\n", "6 wrong-kind")
+  , ("a parameter that isn't declared",
+      "\n.fragment name=f\n<#param a #>\n.end fragment\n", "5 unknown-parameter")
+  , ("a parameter outside of a fragment", "\n<#param a #>\n", "4 stray-parameter")
+  ]
+
+#[diverges]
+contents: String -> String -> String
+contents home body =
+  let d = sample home id-a body
+      others = [sample "doc/b.ldoc" id-b "", sample "doc/part/index.ldoc" id-c ""]
+  in codes d (reference-problems (make-index True (Cons d others)) d)
+
+#[diverges]
+t-contents: List Check
+t-contents =
+  [ expect "good entries" (contents "doc/index.ldoc" "\n.contents\nb.ldoc\npart/\n.end contents\n") ""
+  , expect "an entry that isn't there"
+      (contents "doc/index.ldoc" "\n.contents\nc.ldoc\nb.ldoc/\n.end contents\n")
+      "5 unknown-document, 6 unknown-document"
+  , expect "in another file" (contents "doc/a.ldoc" "\n.contents\nb.ldoc\n.end contents\n")
+      "4 stray-contents"
+  , expect "twice" (contents "doc/index.ldoc"
+      "\n.contents\nb.ldoc\n.end contents\n.contents\npart/\n.end contents\n") "7 stray-contents"
+  ]
+
+#[diverges]
+t-depths: List Check
+t-depths =
+  let heading = string-concat-all ["\n== S\n.id ", id-b, "\n"]
+      nested = "\n  - a\n\n      - b\n"
+  in map reference-check
+    [ ("headings that fit", string-concat ".heading-depth 2\n" heading, "")
+    , ("a heading that is too deep", string-concat ".heading-depth 1\n" heading, "5 too-deep")
+    , ("lists that fit", string-concat ".list-depth 2\n" nested, "")
+    , ("a list that is too deep", string-concat ".list-depth 1\n" nested, "7 too-deep")
+    ]
+
+#[diverges]
+t-prints: List Check
+t-prints = map reference-check
+  [ ("a glossary", "\n.print glossary\n", "")
+  , ("a bibliography", "\n.print bibliography\n", "4 citation")
+  , ("something else", "\n.print money\n", "4 bad-print")
+  ]
