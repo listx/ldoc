@@ -1,0 +1,645 @@
+= Serving
+.id 1d8jZNM3e2tg7R3iTMldni
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+
+`ldoc serve` shows the site in a browser, and keeps it up to date while you write.
+It weaves the site, listens for browsers, and weaves again when a document changes.
+A page that is open in a browser then loads itself again.
+If there is a mistake in a document, the pages show the error on top of the last good version.
+
+The design's <# 5D15TpYz4q6sGLsioBgCQQ section about `serve` #> has more plans for it.
+<# ldoc-design-cinch The Cinch design #> says what we left out.
+
+== How a page finds out
+.id 30cGI7DQSgV5vzrldyUGnk
+
+There are two usual ways to tell a browser that something has changed.
+The server can keep a connection open to every page, or the pages can ask again and again.
+
+We let them ask, four times per second.
+This way, the server never has two things to do at the same time.
+It waits for a request, looks whether any file was saved since the last one, builds the site if so, and answers.
+If no page is open, nobody asks, and nothing is built.
+
+Each time when the build changes something, we count one up.
+A page knows the number of the build that it comes from.
+When it asks, it says which page it is and what its number is, and the answer tells it whether there is something newer.
+
+== Answers
+.id 4eXi97thNsr9X88hJlEWI9
+
+This module decides what to answer.
+It doesn't read files or use the network, so the tests can call it with made-up requests.
+
+.code cinch name=module:serve file=src/ldoc/serve.cinch
+import data/bytes
+import data/bytes/build (bytes-concat)
+import data/bytes/utf8 (utf8-valid)
+import data/hash-map
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/text
+import text/http
+import text/json (print-json)
+
+export Status (..), next-status, Reply (..), reply-to, send-file, send-reply
+
+<<data:Status>>
+<<f:next-status>>
+<<f:keep>>
+<<data:Reply>>
+<<f:reply-to>>
+<<f:is-local>>
+<<f:find-file>>
+<<f:changes>>
+<<f:send-reply>>
+<<f:send-page>>
+<<f:send-file>>
+<<f:send>>
+<<f:with-script>>
+<<f:type-of>>
+<<f:script>>
+.end code
+
+.code cinch name=data:Status
+data Status = { number: I64, problem: String, files: HashMap String I64 }
+.end code
+
+`problem` has the errors of the last build, and is empty if there were none.
+`files` has every file of the site, with the number of the build that changed it last.
+
+.code cinch name=f:next-status
+next-status: Status -> List String -> List String -> String -> Status
+next-status old files written problem =
+  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map-empty files }
+  else
+    let number = wrapping-add-i64 old.number 1
+        kept = foldl (keep old) hash-map-empty files
+    in Status { number = number, problem = problem
+        , files = foldl (\m path -> hash-map-insert-str path number m) kept written }
+.end code
+
+.code cinch name=f:keep
+keep: Status -> HashMap String I64 -> String -> HashMap String I64
+keep old m path = hash-map-insert-str path (from-option old.number (hash-map-lookup-str path old.files)) m
+.end code
+
+A build without errors gives us the list of all files, and of those that it has written.
+If it fails, the files are still those of the last good one.
+
+.code cinch name=data:Reply
+data Reply
+  | Changes String
+  | SendFile String
+  | Moved String
+  | Missing
+  | Refused Nat String
+.end code
+
+.code cinch name=f:reply-to
+reply-to: Status -> HttpWireRequest -> Reply
+reply-to status r =
+  if not (is-local (req-host r)) then Refused 403 "this server only answers to localhost"
+  else if not (req-method r == "GET" || req-method r == "HEAD") then Refused 405 "this server only knows GET and HEAD"
+  else if req-path r == "/.ldoc/changes" then Changes (changes status
+    (from-option "" (req-query-param r "page"))
+    (from-option 0 (read-number (from-option "" (req-query-param r "after")))))
+  else find-file status (req-path r)
+.end code
+
+.code cinch name=f:is-local
+is-local: String -> Bool
+is-local host =
+  any (\name -> host == name || string-has-prefix (string-concat name ":") host) ["localhost", "127.0.0.1"]
+.end code
+
+The server only listens on the local machine, but that alone doesn't keep a strange website from reading your drafts.
+Such a website can point its own name at `127.0.0.1`, and then your browser thinks that our pages belong to it.
+In this case, the request still has the name of the website in its `Host` header.
+So we refuse all names other than our own.
+
+.code cinch name=f:find-file
+find-file: Status -> String -> Reply
+find-file status path =
+  let name = string-slice path 1 (string-length path)
+      has = \file -> is-some (hash-map-lookup-str file status.files)
+      page = string-concat name "index.html"
+  in if (name == "" || string-has-suffix "/" name) && has page then SendFile page
+    else if has name then SendFile name
+    else if has (string-concat name "/index.html") then Moved (string-concat path "/")
+    else Missing
+.end code
+
+We only send files that ldoc has made itself.
+So we don't have to think about paths such as `../../secret`, because there is no such file in the list.
+
+A directory without the slash at its end is moved to the address with one.
+Otherwise, the relative links on that page would lead to the wrong place.
+
+.code cinch name=f:changes
+changes: Status -> String -> I64 -> String
+changes status page after =
+  let path = case find-file status page of
+        SendFile file -> file
+        _ -> ""
+      reload = case hash-map-lookup-str path status.files of
+        Some n -> after < n
+        None -> False
+  in print-json (JObj "number" (JNum (int-from-i64 status.number))
+    (JObj "reload" (JBool reload) (JObj "problem" (JStr status.problem) JObjEnd)))
+.end code
+
+A page only loads itself again if its own file has changed.
+If you work on one document, the others stay where they are.
+
+.code cinch name=f:send-reply
+send-reply: Status -> Reply -> HttpWireResponse
+send-reply status reply = case reply of
+  Changes text -> send 200 "application/json" (string-to-bytes text)
+  Moved path -> http-response-redirect 302 path
+  Refused code message -> http-response-error code message
+  _ -> send-page status 404 (string-to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
+.end code
+
+.code cinch name=f:send-page
+send-page: Status -> Nat -> Bytes -> HttpWireResponse
+send-page status code bs = send code "text/html; charset=utf-8" (bytes-concat [bs, string-to-bytes (with-script status)])
+.end code
+
+The page for a wrong address has the script too.
+So if you add the document that was missing, its page appears.
+
+.code cinch name=f:send-file
+send-file: Status -> String -> Bytes -> HttpWireResponse
+send-file status path bs =
+  if string-has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
+.end code
+
+.code cinch name=f:send
+send: Nat -> String -> Bytes -> HttpWireResponse
+send code kind bs = resp-with-header (resp-with-header (http-response-bytes code kind bs)
+  "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
+.end code
+
+The browser must not keep anything, because everything can change at any time.
+
+.code cinch name=f:type-of
+type-of: String -> Bytes -> String
+type-of path bs =
+  let known = find (\p -> case p of (ending, _) -> string-has-suffix ending path)
+        [ (".css", "text/css; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png")
+        , (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")
+        , (".avif", "image/avif"), (".pdf", "application/pdf") ]
+  in case known of
+    Some (_, kind) -> kind
+    None -> if utf8-valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
+.end code
+
+The rest are files that a document links to, such as programs.
+The browser should show them as text, and not try to run them.
+
+=== The script
+.id 7Oogaa3y9KJw10GL9q4yL2
+
+The pages on the disk have no script.
+We add one to each page while we send it.
+
+.code cinch name=f:script
+script: String
+script = <<~'JS'
+<<js:reload>>
+JS
+.end code
+
+.code cinch name=f:with-script
+with-script: Status -> String
+with-script status = string-concat-all
+  ["<script>\nlet seen = ", string-from-i64 status.number, ";\n", script, "</script>\n"]
+.end code
+
+.code js name=js:reload
+<<js:show>>
+<<js:ask>>
+ask();
+.end code
+
+.code js name=js:show
+function show(problem) {
+  let box = document.getElementById("ldoc-problem");
+  if (!box) {
+    box = document.createElement("pre");
+    box.id = "ldoc-problem";
+    box.style.cssText = "position: fixed; inset: auto 0 0 0; z-index: 9; margin: 0; padding: 1rem; " +
+      "max-height: 60vh; overflow: auto; background: #300; color: #fdd; border-top: 3px solid #e44; " +
+      "font: 14px/1.4 monospace; white-space: pre-wrap;";
+    document.body.append(box);
+  }
+  box.textContent = problem;
+  box.hidden = problem === "";
+}
+.end code
+
+`textContent` puts the errors on the page as plain text.
+They quote lines of the documents, which can have HTML in them.
+
+.code js name=js:ask
+async function ask() {
+  try {
+    const page = encodeURIComponent(location.pathname);
+    const answer = await fetch(`/.ldoc/changes?after=${seen}&page=${page}`);
+    const { number, reload, problem } = await answer.json();
+    if (reload) return location.reload();
+    seen = number;
+    show(problem);
+  } catch {}
+  setTimeout(ask, document.hidden ? 2000 : 250);
+}
+.end code
+
+`reload` keeps the place on the page to which the reader has scrolled.
+If the server doesn't answer, we go on asking.
+So the pages come back to life when you start it again.
+
+== The command
+.id 6rRXEFsbmYq6bDokr2YepG
+
+.code cinch name=f:serve
+#[diverges]
+serve: List String -> [Global, IO] Int
+serve args = case args of
+  Nil -> serve-on 8080
+  Cons "--port" (Cons text Nil) -> case read-number text of
+    Some port | port < 65536 -> serve-on port
+    _ -> do
+      _ <- warn (string-concat-all ["ldoc: \"", text, "\" isn't a port\n"])
+      2
+  _ -> do
+    _ <- warn usage
+    2
+.end code
+
+.code cinch name=f:serve-on
+#[diverges]
+serve-on: I64 -> [Global, IO] Int
+serve-on port = case find-project "." of
+  Err e -> do
+    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+    2
+  Ok None -> do
+    _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+    2
+  Ok (Some project) -> case (net-listen "127.0.0.1" (wrapping-i64-to-u64 port), watch-open project.root default-watch-config) of
+    (Err _, _) -> do
+      _ <- warn (string-concat-all ["ldoc: can't listen on port ", string-from-i64 port
+        , ". If another program is using it, choose another one with --port.\n"])
+      1
+    (_, Err e) -> do
+      _ <- warn (string-concat-all ["ldoc: can't watch the project: ", watch-error-message e, "\n"])
+      1
+    (Ok listener, Ok watcher) -> do
+      now <- clock-wall-ns
+      clock <- case watch-clock watcher of
+            Ok c -> c
+            Err _ -> watch-clock-fresh
+      let status = Status { number = milliseconds now, problem = "", files = hash-map-empty }
+      ready <- rebuild (Server { root = project.root, site = project.settings.site, watcher = watcher
+        , clock = clock, linked = Nil, status = status })
+      address <- net-listener-addr listener
+      _ <- say (string-concat-all ["The site is at http://", from-result "127.0.0.1" address, "/\n"])
+      answer-all listener ready
+.end code
+
+.code cinch name=f:milliseconds
+milliseconds: U64 -> I64
+milliseconds ns = from-option 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
+.end code
+
+Other computers can't reach the address `127.0.0.1`, and there is no option to choose another one.
+With `--port 0`, the system picks a port that is free.
+
+.code cinch name=data:Server
+data Server =
+  { root: String, site: String, watcher: WatchRoot, clock: WatchClock, linked: List String, status: Status }
+.end code
+
+This is everything that the server remembers between two requests.
+Cinch's file watcher counts the changes that it sees, and `clock` is the count at the time of the last build.
+We ask for it before the first build starts.
+So if you save a file while we are building, the next request notices it.
+
+The numbers of the builds start with the current time in milliseconds.
+This way they are larger than all of the numbers from an earlier server, and its pages know that they are old.
+
+.code cinch name=f:answer-all
+#[diverges]
+answer-all: Listener -> Server -> [Global, IO] Int
+answer-all listener server = case net-accept listener of
+  Err _ -> do
+    _ <- warn "ldoc: can't accept any more connections\n"
+    1
+  Ok socket -> do
+    current <- refresh server
+    _ <- ignore (net-set-read-timeout socket 100)
+    _ <- ignore (net-set-write-timeout socket 5000)
+    _ <- answer current socket (bytes-new 0)
+    _ <- ignore (net-close socket)
+    answer-all listener current
+.end code
+
+We only talk to one browser at a time, and close the connection after each answer.
+Some browsers open a connection before they need it, and don't send anything.
+We must not wait for them for long, because nobody else gets an answer in the meantime.
+
+.code cinch name=f:answer
+#[diverges]
+answer: Server -> Socket -> Bytes -> [IO] Unit
+answer server socket before = case net-read socket 16384 of
+  Err _ -> ()
+  Ok more ->
+    let bs = bytes-concat [before, more] in
+    if bytes-len more == 0 then ()
+    else case http-parse-request-limit 65536 65536 bs of
+      Err HttpProtoIncomplete -> answer server socket bs
+      Err _ -> ignore (net-write socket (http-render-response (http-response-error 400 "this isn't a request")))
+      Ok (request, _) -> do
+        response <- respond server (reply-to server.status request)
+        ignore (net-write socket (http-render-response-for (req-method request)
+          (resp-with-header response "Connection" "close")))
+.end code
+
+A request can arrive in several pieces, so we read until it is complete.
+
+.code cinch name=f:respond
+respond: Server -> Reply -> [IO] HttpWireResponse
+respond server reply = case reply of
+  SendFile path -> case read-file (join server.root (join server.site path)) of
+    Ok bs -> send-file server.status path bs
+    Err _ -> send-reply server.status Missing
+  _ -> send-reply server.status reply
+.end code
+
+=== Building when something has changed
+.id 5RrINlgT2N9yEJrp2hghgn
+
+.code cinch name=f:refresh
+#[diverges]
+refresh: Server -> [Global, IO] Server
+refresh server = case watch-wait server.watcher server.clock (watched server) 0 of
+  Ok (Some batch) -> rebuild (Server { ..server, clock = watch-batch-clock batch })
+  _ -> server
+.end code
+
+With a time limit of zero, `watch-wait` returns at once.
+It doesn't tell us about a change until the directory has been quiet for 30 ms.
+Many editors need several steps to save a file, and we don't want to see it when it is only half done.
+
+.code cinch name=f:watched
+watched: Server -> String
+watched server =
+  let strings = \xs -> foldr (\x rest -> JArr (JStr x) rest) JArrEnd xs
+      wanted = append-list ["**/*.ldoc", "ldoc.toml"] server.linked
+      ours = [string-concat server.site "/**", ".ldoc/**"]
+  in print-json (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
+.end code
+
+The site depends on the documents, on the project file, and on the files that the documents link to.
+We don't look at anything else, because a project can have a build directory where files change all the time.
+
+.code cinch name=f:rebuild
+#[diverges]
+rebuild: Server -> [IO] Server
+rebuild server = do
+  opened <- open-world Nil
+  let linked = case opened of
+        Ok w -> linked-files w.index
+        Err _ -> server.linked
+  made <- case opened of
+    Err e -> Err e
+    Ok w -> case w.project of
+      Some project -> make-files project w
+      None -> Err no-project
+  stored <- case made of
+    Err e -> Err e
+    Ok files -> Ok (store-files server.root "site-manifest" False files)
+  let (written, problem) = case stored of
+        Err e -> (Nil, e)
+        Ok s -> (s.written, store-problems "weave" server.root s)
+  entries <- old-manifest server.root "site-manifest"
+  _ <- warn problem
+  _ <- if is-empty written then () else say (string-concat-all
+    ["files written: ", string-from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
+  let inside = \path -> home-in server.site path
+  let status = next-status server.status (map (\e -> inside e.path) entries) (map inside written) problem
+  Server { ..server, linked = linked, status = status }
+.end code
+
+This is the same as `ldoc weave`, except that we keep the errors.
+The list of the files comes from <# ldoc-store the manifest #>.
+So if there is an error when the server starts, it can still show the site from the last time.
+
+If you change the directory of the site in the project file, you have to start the server again.
+
+== Tests
+.id 3HrSialMPSWVDAOoVrXdhn
+
+.code cinch name=module:serve_test file=tests/serve_test.cinch
+import data/bytes
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/serve
+import ldoc/testing
+import text/http
+
+<<t:requests>>
+<<t:builds>>
+
+#[diverges]
+main: [IO r] Int
+main = run-checks (append-list t-requests t-builds)
+.end code
+
+.code cinch name=t:requests
+ti-status: Status
+ti-status = Status { number = 7, problem = "", files = hash-map-from-pairs
+  [("index.html", 5), ("a/index.html", 7), ("b.html", 5), ("x y.bb", 5)] }
+
+ask: String -> String -> String
+ask host uri =
+  let r = req-with-host (http-new-request "GET" uri (bytes-new 0)) host in
+  case reply-to ti-status r of
+    Changes text -> text
+    SendFile path -> string-concat "file " path
+    Moved path -> string-concat "moved " path
+    Missing -> "missing"
+    Refused _ _ -> "refused"
+
+t-requests: List Check
+t-requests =
+  let get = ask "localhost:8080" in
+  [ expect "the start page" (get "/") "file index.html"
+  , expect "a page" (get "/b.html") "file b.html"
+  , expect "a directory" (get "/a/") "file a/index.html"
+  , expect "a directory without its slash" (get "/a") "moved /a/"
+  , expect "a path with a space" (get "/x%20y.bb") "file x y.bb"
+  , expect "a page that isn't there" (get "/c.html") "missing"
+  , expect "a file outside of the site" (get "/../ldoc.toml") "missing"
+  , expect "another name for this computer" (ask "evil.example:8080" "/") "refused"
+  , expect "a name that starts like ours" (ask "localhost.evil.example" "/") "refused"
+  , expect "our address" (ask "127.0.0.1:8080" "/") "file index.html"
+  , expect "a page that is up to date" (get "/.ldoc/changes?after=5&page=%2Fb.html")
+      "{\"number\":7,\"reload\":false,\"problem\":\"\"}"
+  , expect "a page that is old" (get "/.ldoc/changes?after=5&page=%2Fa%2F")
+      "{\"number\":7,\"reload\":true,\"problem\":\"\"}" ]
+.end code
+
+.code cinch name=t:builds
+t-builds: List Check
+t-builds =
+  let files = ["index.html", "a/index.html", "b.html", "x y.bb"]
+      show = \s -> string-concat-all [string-from-i64 s.number, " ", s.problem, " "
+        , string-join (map (\f -> string-from-i64 (from-option 0 (hash-map-lookup-str f s.files))) files) ","]
+      broken = next-status ti-status files Nil "oh no"
+  in
+  [ expect "a build that changes nothing" (show (next-status ti-status files Nil "")) "7  5,7,5,5"
+  , expect "a build that changes a page" (show (next-status ti-status files ["b.html"] "")) "8  5,7,8,5"
+  , expect "a build that fails" (show broken) "8 oh no 5,7,5,5"
+  , expect "a build that fails in the same way" (show (next-status broken files Nil "oh no")) "8 oh no 5,7,5,5"
+  , expect "a build that works again" (show (next-status broken files Nil "")) "9  5,7,5,5"
+  , expect "a page that is gone" (show (next-status ti-status ["index.html"] Nil "")) "7  5,0,0,0" ]
+.end code
+
+=== The whole command
+.id 4dhzOyf0EaFI1I4BxfgWhF
+
+This test starts a server for a small project, changes the project, and asks what a page would ask.
+
+.code clojure name=t:serve-command file=tests/serve_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs]
+         '[babashka.http-client :as http]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize "build/ldoc")))
+(def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+(def failures (atom 0))
+
+<<st:helpers>>
+<<st:project>>
+<<st:start>>
+<<st:asking>>
+
+(try
+  <<st:pages>>
+  <<st:changes>>
+  <<st:quiet>>
+  (finally
+    (p/destroy-tree server)
+    (fs/delete-tree workspace)))
+
+(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+(System/exit (if (zero? @failures) 0 1))
+.end code
+
+.code clojure name=st:helpers
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+
+(defn write-file [name text]
+  (fs/create-dirs (fs/parent (fs/path workspace name)))
+  (spit (str workspace "/" name) text))
+.end code
+
+.code clojure name=st:project
+(defn start-page [text]
+  (write-file "index.ldoc" (str "= Start\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" text "\n\n.contents\nguide/index.ldoc\n.end contents\n")))
+
+(write-file "ldoc.toml" "name = \"Example\"\n")
+(write-file "data.txt" "<b>")
+(write-file "secret.txt" "secret")
+(write-file "guide/index.ldoc" "= Guide\n.id 1aB2cD3eF4gH5iJ6kL7mN8\n\nSee <# file:../data.txt #>.\n")
+(start-page "First.")
+.end code
+
+.code clojure name=st:start
+(def server (p/process [program "serve" "--port" "0"] {:dir workspace :err :inherit}))
+
+(def address
+  (let [out (java.io.BufferedReader. (java.io.InputStreamReader. (:out server)))]
+    (some #(second (re-find #"The site is at (http://\S+)/" %)) (line-seq out))))
+.end code
+
+.code clojure name=st:asking
+(defn fetch [path & [options]]
+  (http/get (str address path) (merge {:throw false :timeout 10000 :client (http/client {:follow-redirects :never})} options)))
+
+(defn ask [page after]
+  (json/parse-string (:body (fetch "/.ldoc/changes" {:query-params {"page" page "after" (str after)}})) true))
+
+(defn wait-for
+  "Asks like a page, until the server has seen something new."
+  [page after]
+  (loop [left 50]
+    (let [answer (ask page after)]
+      (if (or (< after (:number answer)) (zero? left)) answer
+        (do (Thread/sleep 100) (recur (dec left)))))))
+
+(defn number-in [body] (parse-long (second (re-find #"let seen = (\d+);" body))))
+.end code
+
+.code clojure name=st:pages
+(let [{:keys [status body headers]} (fetch "/")]
+  (check "the start page" [200 "text/html; charset=utf-8" true true]
+    [status (get headers "content-type") (str/includes? body "First.") (some? (number-in body))])
+  (check "the pages on the disk have no script" false
+    (str/includes? (slurp (str workspace "/site/index.html")) "<script")))
+(check "a directory" [302 "/guide/"]
+  (let [r (fetch "/guide")] [(:status r) (get-in r [:headers "location"])]))
+(check "a linked file is plain text" [200 "text/plain; charset=utf-8" "<b>"]
+  (let [r (fetch "/data.txt")] [(:status r) (get-in r [:headers "content-type"]) (:body r)]))
+(check "files outside of the site" [404 404]
+  (map #(:status (fetch %)) ["/secret.txt" "/%2e%2e/secret.txt"]))
+.end code
+
+.code clojure name=st:changes
+(let [n (number-in (:body (fetch "/")))]
+  (check "nothing has changed" {:number n :reload false :problem ""} (ask "/" n))
+
+  (start-page "Second.")
+  (let [answer (wait-for "/" n) m (:number answer)]
+    (check "the page has changed" [true ""] [(:reload answer) (:problem answer)])
+    (check "the new page" true (str/includes? (:body (fetch "/")) "Second."))
+    (check "the other page is the same" false (:reload (ask "/guide/" n)))
+
+    (start-page "<# nowhere #>")
+    (let [answer (wait-for "/" m) k (:number answer)]
+      (check "an error" [false true]
+        [(:reload answer) (str/includes? (:problem answer) "index.ldoc:4:4: error[unknown-alias]")])
+      (check "the last good page is still there" true (str/includes? (:body (fetch "/")) "Second."))
+
+      (start-page "Second.")
+      (check "the error is gone" [false ""] ((juxt :reload :problem) (wait-for "/" k))))))
+
+(let [n (:number (ask "/" 0))]
+  (write-file "data.txt" "new")
+  (wait-for "/" n)
+  (check "a linked file has changed" "new" (:body (fetch "/data.txt"))))
+.end code
+
+.code clojure name=st:quiet
+(let [port (parse-long (last (str/split address #":")))]
+  (with-open [_ (java.net.Socket. "127.0.0.1" (int port))]
+    (check "a browser that says nothing doesn't block the others" 200 (:status (fetch "/"))))
+  (with-open [s (java.net.Socket. "127.0.0.1" (int port))]
+    (.write (.getOutputStream s) (.getBytes "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"))
+    (check "another name for this computer" true (str/starts-with? (slurp (.getInputStream s)) "HTTP/1.1 403"))))
+.end code

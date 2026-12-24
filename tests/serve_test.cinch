@@ -1,0 +1,58 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/serve
+import ldoc/testing
+import text/http
+
+ti-status: Status
+ti-status = Status { number = 7, problem = "", files = hash-map-from-pairs
+  [("index.html", 5), ("a/index.html", 7), ("b.html", 5), ("x y.bb", 5)] }
+
+ask: String -> String -> String
+ask host uri =
+  let r = req-with-host (http-new-request "GET" uri (bytes-new 0)) host in
+  case reply-to ti-status r of
+    Changes text -> text
+    SendFile path -> string-concat "file " path
+    Moved path -> string-concat "moved " path
+    Missing -> "missing"
+    Refused _ _ -> "refused"
+
+t-requests: List Check
+t-requests =
+  let get = ask "localhost:8080" in
+  [ expect "the start page" (get "/") "file index.html"
+  , expect "a page" (get "/b.html") "file b.html"
+  , expect "a directory" (get "/a/") "file a/index.html"
+  , expect "a directory without its slash" (get "/a") "moved /a/"
+  , expect "a path with a space" (get "/x%20y.bb") "file x y.bb"
+  , expect "a page that isn't there" (get "/c.html") "missing"
+  , expect "a file outside of the site" (get "/../ldoc.toml") "missing"
+  , expect "another name for this computer" (ask "evil.example:8080" "/") "refused"
+  , expect "a name that starts like ours" (ask "localhost.evil.example" "/") "refused"
+  , expect "our address" (ask "127.0.0.1:8080" "/") "file index.html"
+  , expect "a page that is up to date" (get "/.ldoc/changes?after=5&page=%2Fb.html")
+      "{\"number\":7,\"reload\":false,\"problem\":\"\"}"
+  , expect "a page that is old" (get "/.ldoc/changes?after=5&page=%2Fa%2F")
+      "{\"number\":7,\"reload\":true,\"problem\":\"\"}" ]
+
+t-builds: List Check
+t-builds =
+  let files = ["index.html", "a/index.html", "b.html", "x y.bb"]
+      show = \s -> string-concat-all [string-from-i64 s.number, " ", s.problem, " "
+        , string-join (map (\f -> string-from-i64 (from-option 0 (hash-map-lookup-str f s.files))) files) ","]
+      broken = next-status ti-status files Nil "oh no"
+  in
+  [ expect "a build that changes nothing" (show (next-status ti-status files Nil "")) "7  5,7,5,5"
+  , expect "a build that changes a page" (show (next-status ti-status files ["b.html"] "")) "8  5,7,8,5"
+  , expect "a build that fails" (show broken) "8 oh no 5,7,5,5"
+  , expect "a build that fails in the same way" (show (next-status broken files Nil "oh no")) "8 oh no 5,7,5,5"
+  , expect "a build that works again" (show (next-status broken files Nil "")) "9  5,7,5,5"
+  , expect "a page that is gone" (show (next-status ti-status ["index.html"] Nil "")) "7  5,0,0,0" ]
+
+#[diverges]
+main: [IO r] Int
+main = run-checks (append-list t-requests t-builds)

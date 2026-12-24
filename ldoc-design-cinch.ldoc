@@ -769,3 +769,41 @@ There are three reasons:
     They find and read the files, make the index and the graph of the chunks, and look for mistakes.
     We tried to cut the chunks into lines on several threads, but the pass after it lost as much time as we had won.
     `check` got slower too.
+
+== Phase 6 in Cinch
+.id 5W6ggrcgQSPpZGLGqxTtz8
+
+`ldoc serve` shows the site in a browser, and keeps it up to date.
+We build a simple version, without the process from <# 3EhhtPAmrx3m4m9fnTxUxt Phase 3.5 #> that remembers the parsed documents.
+This is the order of the steps:
+
+  + <#b Errors as text. #> `ldoc weave` prints the errors that it finds, but the server also has to send them to the browser.
+
+  + <#b The answers. #> A function that takes a request and says what to send, without reading files or using the network.
+
+  + <#b The command. #> It watches the project, builds the site, and talks to the browsers.
+
+These are the points where we do something else than <# 5D15TpYz4q6sGLsioBgCQQ the design #>:
+
+  - The pages ask for changes four times per second, instead of keeping a WebSocket open.
+    So the server can do one thing after the other, and needs no threads of its own.
+    In Cinch, a server can't stop waiting for the next connection when something else happens, so a WebSocket would need a second thread.
+
+  - The server looks for changes when a page asks.
+    If no page is open, nothing is built.
+
+  - Every change builds the whole site again.
+    For our own documents, this takes about 70 ms.
+    The design wants less than 50 ms for the large synthetic site, but there it takes about 6 seconds.
+
+=== What we found
+.id 3FAKZCqPwrbuUZJiqxveA4
+
+We tried it with Firefox and a small project.
+The browser shows a change about 0.2 seconds after the file is saved.
+Most of this is waiting: the watcher waits 30 ms for the editor to finish, and the page asks only every 250 ms.
+The page stays where the reader has scrolled to.
+An error appears at the bottom of the page, and goes away when it is fixed.
+
+Leaving out the process from <# 3EhhtPAmrx3m4m9fnTxUxt Phase 3.5 #> only hurts for large sites.
+Up to a few hundred documents, a new build is faster than the next question from the page.
