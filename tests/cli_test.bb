@@ -60,6 +60,25 @@
          [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
 (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
 
+(defn ldoc-on [input & args]
+  (select-keys (p/sh (into ["timeout" "20" program] args) {:dir workspace :in input})
+               [:exit :out :err]))
+
+(let [{:keys [exit out err]} (ldoc-on untidy "fmt" "-")
+      long-text (str out (str/join (repeat 20000 "\nSome more text.\n")))]
+  (check "fmt - prints the formatted text, and nothing else"
+         [0 true ""] [exit (some? (re-matches tidy out)) err])
+  (check "fmt - prints text that is formatted already"
+         {:exit 0 :out out :err ""} (ldoc-on out "fmt" "-"))
+  (check "fmt - reads all of a long text"
+         true (= {:exit 0 :out long-text :err ""} (ldoc-on long-text "fmt" "-")))
+  (check "fmt --check - prints no text"
+         [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
+         [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
+(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+  (check "fmt - prints only errors for a text that has any"
+         [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
+
 (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
   (check "the rewritten documents are formatted"
          {:exit 0 :out ""}

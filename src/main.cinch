@@ -1,4 +1,5 @@
 import data/bytes
+import data/bytes/build (bytes-concat)
 import data/list
 import data/path
 import data/result
@@ -39,14 +40,14 @@ main = case process-args of
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 
 #[diverges]
 with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
 with-options flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
-      unknown = find (\a -> string-has-prefix "-" a) files
+      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
   in case unknown of
     Some a -> do
       _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
@@ -111,7 +112,7 @@ format-all check files = do
 
 #[diverges]
 format-one: Bool -> String -> [IO] Bool
-format-one check path = case fs-read (path-from-string path) of
+format-one check path = case read-input path of
   Err _ -> unreadable path
   Ok raw ->
     let bs = unix-line-endings raw in
@@ -128,11 +129,30 @@ format-one check path = case fs-read (path-from-string path) of
             store check path raw bs (format bs events ids)
 
 #[diverges]
+read-input: String -> [IO] Result FsError Bytes
+read-input path =
+  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+
+#[diverges]
+read-all: List Bytes -> [IO] Bytes
+read-all chunks = case ioRead 65536 of
+  None -> bytes-concat (reverse chunks)
+  Some chunk -> read-all (Cons chunk chunks)
+
+#[diverges]
 store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
 store check path raw old new =
-  if new == raw then True
+  if new == raw then (if check then True else save path raw new)
   else if check then not-formatted path
   else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+  else save path raw new
+
+save: String -> Bytes -> Bytes -> [IO] Bool
+save path raw new =
+  if path == "-" then do
+    _ <- ioWrite new
+    True
+  else if new == raw then True
   else write-file path new
 
 #[diverges]
