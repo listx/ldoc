@@ -38,6 +38,7 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 <<f:add-labels>>
 <<f:labels-in>>
 <<f:add-parents>>
+<<f:title-of>>
 <<f:children-of>>
 <<data:Address>>
 <<f:address-of>>
@@ -90,6 +91,7 @@ data Site =
   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+  , titles: HashMap String String, children: HashMap String (List Document)
   , parents: HashMap String Document, glossary: List Passage }
 .end code
 
@@ -99,6 +101,7 @@ make-site: String -> Index -> HashMap String Bool -> Site
 make-site name index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
   in Site
     { name = name, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
@@ -106,7 +109,9 @@ make-site name index files =
     , labels = foldl add-labels hash-map-empty index.documents
     , links = backlinks index numbered
     , callers = foldl (add-callers index) hash-map-empty index.documents
-    , parents = foldl (add-parents index) hash-map-empty index.documents
+    , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
+    , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+    , parents = foldl add-parents hash-map-empty with-children
     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
 .end code
 
@@ -455,14 +460,20 @@ children-of index d = filter-map (\e -> case e of
 .end code
 
 .code cinch name=f:add-parents
-add-parents: Index -> HashMap String Document -> Document -> HashMap String Document
-add-parents index m d = foldl (\acc child -> case hash-map-lookup-str child.home acc of
-  Some _ -> acc
-  None -> hash-map-insert-str child.home d acc) m (children-of index d)
+add-parents: HashMap String Document -> (Document, List Document) -> HashMap String Document
+add-parents m p = case p of
+  (d, below) -> foldl (\acc child -> case hash-map-lookup-str child.home acc of
+    Some _ -> acc
+    None -> hash-map-insert-str child.home d acc) m below
 .end code
 
 The `contents` of each `index.ldoc` say which documents belong to it.
 Here we turn that around, so that a document can find its way up.
+
+.code cinch name=f:title-of
+title-of: Document -> String
+title-of d = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+.end code
 
 .code cinch name=f:ancestors
 #[diverges]
@@ -481,24 +492,27 @@ tree-of: Site -> String -> List Document -> Option PageLink
 tree-of site path chain = case chain of
   Nil -> None
   Cons d rest ->
-    let below = children-of site.index d
+    let below = from-option Nil (hash-map-lookup-str d.home site.children)
         next = from-option "" (map-option (\x -> x.home) (head rest))
         inside = map (\c ->
-          if c.home == next then from-option (entry-of path c Nil) (tree-of site path rest)
-          else entry-of path c Nil) below
-    in Some (entry-of path d inside)
+          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
+          else entry-of site path c Nil) below
+    in Some (entry-of site path d inside)
 .end code
 
 .code cinch name=f:entry-of
-entry-of: String -> Document -> List PageLink -> PageLink
-entry-of path d inside =
-  let title = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+entry-of: Site -> String -> Document -> List PageLink -> PageLink
+entry-of site path d inside =
+  let title = from-option d.home (hash-map-lookup-str d.home site.titles)
       there = page-path d.home
   in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
 .end code
 
 A page only shows the documents on the way from the top to itself, and what is directly below each of them.
 <# 4MD2yCHhz0Z6clHkvdP1uI Otherwise #> every page would grow with the size of the site.
+
+Still, a directory with 100 documents has 100 pages that each show all 100 of them.
+So the titles and the lists of children are ready in the `Site`, and each entry only has to look them up.
 
 == The bottom of the page
 .id 7N4eI6OFivmk8IIyeh9XNr
@@ -540,7 +554,7 @@ groups-from site path all ds = case all of
           more = groups-from site path others rest
       in case ours of
         Nil -> more
-        _ -> Cons (Below { from = entry-of path e Nil
+        _ -> Cons (Below { from = entry-of site path e Nil
             , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
 .end code
 
@@ -596,14 +610,14 @@ make-page site d =
       passages = concat [ [Passage { document = d, title = "", events = events }]
         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
       chain = ancestors site d Nil
-      entry = entry-of path d Nil
+      entry = entry-of site path d Nil
   in Page
     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
     , chunks = foldl (add-views site path) hash-map-empty passages
     , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
-    , chain = map (\a -> entry-of path a Nil) chain, tree = tree-of site path chain
+    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
     , below = backlink-groups site path d }
 .end code
 
