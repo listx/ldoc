@@ -1,0 +1,457 @@
+= The page around the text
+.id 1E024mAYjowymwvoOnNYMM
+.alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
+
+The <# ldoc-render renderer #> makes HTML out of the text of a document.
+This document adds everything around it, such as the list of pages, and also has the stylesheet.
+
+.code cinch name=module:layout file=src/ldoc/layout.cinch
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/address
+import ldoc/html
+import ldoc/model
+import ldoc/numbers
+import ldoc/page
+import ldoc/render
+import text/builder
+
+export layout
+
+<<f:layout>>
+<<f:head>>
+<<f:crumbs>>
+<<f:site-list>>
+<<f:site-items>>
+<<f:toc>>
+<<f:toc-items>>
+<<f:deeper>>
+<<f:bottom>>
+<<f:backlinks>>
+<<f:one-below>>
+<<f:one-place>>
+<<f:address-link>>
+<<f:files-list>>
+<<f:names-list>>
+.end code
+
+.code cinch name=f:layout
+#[diverges]
+layout: String -> Page -> Bytes
+layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+  element "body" [] (\y ->
+    element "main" [] (\z -> bottom page (builder-add-bytes (render page) z))
+      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+    (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+.end code
+
+`style` is the path of the stylesheet, seen from the root of the site.
+
+.code cinch name=f:head
+head-of: String -> Page -> Builder -> Builder
+head-of style page b = element "head" [] (\x ->
+  let site = page.site
+      title = if page.title == site || site == "" then page.title
+        else string-concat-all [page.title, " - ", site]
+  in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
+    (wrapped "title" [] title
+      (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+        (empty-element "meta" [("charset", "utf-8")] x)))) b
+.end code
+
+== Finding your way
+.id 29Sk2hWFO456VpCOd3w94P
+
+.code cinch name=f:crumbs
+crumbs: Page -> Builder -> Builder
+crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+  if e.here then wrapped "span" [] e.title acc
+  else wrapped "a" [("href", e.href)] e.title acc)
+    (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+.end code
+
+The bar at the top shows the way from the start of the site to this page.
+
+.code cinch name=f:site-list
+#[diverges]
+site-list: Page -> Builder -> Builder
+site-list page b = case page.tree of
+  Some top | not (is-empty top.inside) ->
+    element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+  _ -> b
+.end code
+
+.code cinch name=f:site-items
+#[diverges]
+site-items: List PageLink -> Builder -> Builder
+site-items entries b = foldl (\acc e -> element "li" [] (\x ->
+  let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+        else wrapped "a" [("href", e.href)] e.title x
+  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) acc) b entries
+.end code
+
+.code cinch name=f:toc
+#[diverges]
+toc: Page -> Builder -> Builder
+toc page b =
+  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+  if is-empty sections then b
+  else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
+.end code
+
+.code cinch name=f:toc-items
+#[diverges]
+toc-items: List (Section, String) -> Builder -> Builder
+toc-items sections b = case sections of
+  Nil -> b
+  Cons (s, number) rest ->
+    let (inside, after) = deeper s.level rest Nil
+        name = \x -> element "a" [("href", string-concat "#" (section-anchor s))] (\y ->
+          words s.title (words " " (wrapped "span" [("class", "number")] number y))) x
+        item = \x -> if is-empty inside then name x else element "ul" [] (toc-items inside) (name x)
+    in toc-items after (element "li" [] item b)
+.end code
+
+.code cinch name=f:deeper
+deeper: I64 -> List (Section, String) -> List (Section, String) ->
+    (List (Section, String), List (Section, String))
+deeper level sections acc = case sections of
+  Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
+  _ -> (reverse acc, sections)
+.end code
+
+This splits off the sections that belong to the one before them.
+
+== The bottom of the page
+.id 5W9rc36ydhwXdRwa5ggDfS
+
+.code cinch name=f:bottom
+#[diverges]
+bottom: Page -> Builder -> Builder
+bottom page b = names-list page (files-list page (backlinks-list page b))
+.end code
+
+.code cinch name=f:backlinks
+#[diverges]
+backlinks-list: Page -> Builder -> Builder
+backlinks-list page b =
+  if is-empty page.below then b
+  else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
+.end code
+
+.code cinch name=f:one-below
+one-below: Builder -> Below -> Builder
+one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+  (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+.end code
+
+.code cinch name=f:one-place
+one-place: Builder -> (Address, Address) -> Builder
+one-place b p = case p of
+  (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
+.end code
+
+.code cinch name=f:address-link
+address-link: Address -> Builder -> Builder
+address-link to b = element "a" [("href", to.href)]
+  (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+.end code
+
+Each entry names the thing on this page that the link leads to, and then the section that has the link.
+
+.code cinch name=f:files-list
+files-list: Page -> Builder -> Builder
+files-list page b =
+  let files = filter-map (\v -> case v.chunk.file of
+        Some (file, _) -> Some (file, v.anchor)
+        None -> None) page.views
+  in if is-empty files then b
+  else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+    (wrapped "h2" [] "Files from this page" x)) b
+
+one-name: Builder -> (String, String) -> Builder
+one-name b p = case p of
+  (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+    (wrapped "code" [] name)) b
+.end code
+
+.code cinch name=f:names-list
+names-list: Page -> Builder -> Builder
+names-list page b =
+  let names = filter-map (\v -> case v.chunk.name of
+        Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+        _ -> None) page.views
+  in if is-empty names then b
+  else element "section" [("class", "bottom names")] (\x -> element "ul" [] (\y -> foldl one-name y names)
+    (wrapped "h2" [] "Chunks on this page" x)) b
+.end code
+
+The chunks are listed in the order of the page.
+One with the setting `hidden` is left out.
+
+== The stylesheet
+.id 25sSfkItFtparuVeIrDwp4
+
+.code cinch name=module:theme file=src/ldoc/theme.cinch
+import data/string
+
+export stylesheet
+
+stylesheet: String
+stylesheet = <<~'CSS'
+<<css:page>>
+CSS
+.end code
+
+The stylesheet is part of the program, so there is nothing to install next to it.
+We write it to the site with every build.
+
+.code css name=css:page
+<<css:colors>>
+<<css:text>>
+<<css:places>>
+<<css:sidebar>>
+<<css:headings>>
+<<css:links>>
+<<css:lists>>
+<<css:code>>
+<<css:tables>>
+<<css:boxes>>
+<<css:bottom>>
+<<css:small>>
+<<css:print>>
+.end code
+
+.code css name=css:colors
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#fff, #16181b);
+  --ink: light-dark(#1b1b1b, #dcdcdc);
+  --quiet: light-dark(#666, #9a9a9a);
+  --line: light-dark(#ccc, #3b3f45);
+  --panel: light-dark(#f7f7f7, #1f2226);
+  --link: light-dark(#2161ac, #7fb2ec);
+  --visited: light-dark(#7d3c98, #c39bd9);
+  --mark: light-dark(#fff3bf, #4a4113);
+}
+.end code
+
+A reader who prefers dark pages gets one.
+The browser picks the first color of each pair or the second.
+
+.code css name=css:text
+* { box-sizing: border-box; }
+html { scroll-padding-top: 3.5rem; }
+body {
+  margin: 0;
+  background: var(--back);
+  color: var(--ink);
+  font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
+}
+header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
+  font-family: "Source Sans 3", system-ui, sans-serif;
+}
+code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
+pre code { font-size: 1em; }
+p { margin: 0.8em 0; }
+img { max-width: 100%; height: auto; }
+.end code
+
+We only name fonts and never load any.
+If a reader doesn't have them, the next one in the list is used.
+Lilac gets its fonts from another server, and then its pages look different without a network.
+
+.code css name=css:places
+header {
+  position: fixed;
+  z-index: 1;
+  inset: 0 0 auto 0;
+  height: 2.75rem;
+  padding: 0 1rem;
+  overflow: hidden;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  line-height: 2.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
+main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
+.end code
+
+.code css name=css:sidebar
+nav.side {
+  position: fixed;
+  inset: 2.75rem auto 0 0;
+  width: 17.5rem;
+  padding: 0 1rem 2rem;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
+nav.side ul { margin: 0; padding: 0; list-style: none; }
+nav.side ul ul { padding-left: 0.9rem; }
+nav.side li { margin: 0.2rem 0; }
+nav.side a { color: inherit; }
+nav.side [aria-current] { font-weight: 700; }
+.number { color: var(--quiet); }
+.end code
+
+.code css name=css:headings
+h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
+h1 { margin-top: 0; font-size: 2rem; }
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.25rem; }
+h4, h5, h6 { font-size: 1.0625rem; }
+h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
+.end code
+
+.code css name=css:links
+a { color: var(--link); text-decoration: none; }
+main a:visited { color: var(--visited); }
+main a.number:visited, main a.line-label:visited { color: var(--quiet); }
+a:hover { text-decoration: underline; }
+a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+:target { background: var(--mark); }
+.end code
+
+The `:target` rule highlights what a link led to, so that a reader finds it on the page.
+Links to other sites have a small arrow.
+
+.code css name=css:lists
+main ul, main ol { padding-left: 1.6em; }
+li > p { margin: 0.35em 0; }
+dt { margin-top: 0.8em; font-weight: 700; }
+dd { margin-left: 1.6em; }
+dd > p { margin: 0.35em 0; }
+.end code
+
+.code css name=css:code
+:not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+.chunk { margin: 1.2em 0; border: 1px solid var(--line); border-radius: 4px; }
+.chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+.chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
+.chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
+.chunk .file::before { content: "\2192\20"; }
+.chunk .language { float: right; color: var(--quiet); }
+.chunk > .caption { padding: 0 0.8em; }
+.used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
+.used-by code { background: none; }
+.call { font-style: italic; }
+.line-label {
+  padding: 0 0.4em;
+  border: 1px solid var(--line);
+  border-radius: 1em;
+  color: var(--quiet);
+  font-size: 0.8em;
+}
+.end code
+
+.code css name=css:tables
+.table { margin: 1.2em 0; overflow-x: auto; }
+table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+th { font-weight: 700; border-bottom: 2px solid var(--line); }
+tbody { border-bottom: 1px solid var(--line); }
+.right { text-align: right; }
+.center { text-align: center; }
+.group:not(:first-child) { border-left: 1px solid var(--line); }
+caption, figcaption { text-align: left; }
+.caption { padding: 0.3em 0; font-size: 0.95em; }
+.caption p { display: inline; }
+.caption .label { margin-right: 0.4em; font-weight: 700; }
+figure { margin: 1.2em 0; }
+.end code
+
+.code css name=css:boxes
+.admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
+.warning, .caution { border-color: #c98a00; }
+.tabs { border-color: var(--line); background: none; }
+.admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
+blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
+.equation { display: flex; align-items: center; justify-content: space-between; }
+.footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
+.back { margin-left: 0.4em; }
+.end code
+
+.code css name=css:bottom
+.bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
+.bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
+.names ul { columns: 15rem; padding: 0; list-style: none; }
+.end code
+
+.code css name=css:small
+header .menu { display: none; }
+@media (max-width: 60rem) {
+  body { display: flex; flex-direction: column; }
+  header .menu { display: inline; float: right; }
+  nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
+  main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
+}
+.end code
+
+On a phone there is no room for a second column, so the lists come after the text.
+The bar at the top then has a link that jumps to them.
+
+.code css name=css:print
+@media print {
+  header, nav.side, .bottom { display: none; }
+  main { max-width: none; margin: 0; padding: 0; }
+  .chunk pre { white-space: pre-wrap; }
+}
+.end code
+
+== Tests
+.id 3bZin8D93Hrq6Z37PWP6Zq
+
+What the finished pages look like is hard to test, and most of it changes often.
+Here we only look at the parts with some logic in them.
+
+.code cinch name=module:layout_test file=tests/layout_test.cinch
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/index
+import ldoc/layout
+import ldoc/page
+import ldoc/samples
+import ldoc/testing
+
+<<t:layout-tests>>
+<<t:layout>>
+.end code
+
+.code cinch name=t:layout-tests
+#[diverges]
+main: [IO] Int
+main = run-checks t-layout
+.end code
+
+.code cinch name=t:layout
+#[diverges]
+t-layout: List Check
+t-layout =
+  let section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+      d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+        , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site "N" (make-index True [d]) hash-map-empty) d)))
+      has = \name part -> expect-that name (string-has-substring part page)
+      entry = \id number signs -> string-concat-all
+        ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+  in
+  [ has "the title with the name of the site" "<title>T - N</title>"
+  , has "the stylesheet" "<link rel=\"stylesheet\" href=\"s.css\">"
+  , has "the sections are inside of each other" (string-concat-all
+      [ "<ul>", entry id-b "1" "==", "<ul>", entry id-c "1.1" "===", "</li></ul></li>"
+      , entry "1aB2cD3eF4gH5iJ6kL7mN8" "2" "==", "</li></ul>" ])
+  , has "the tangled files" "Files from this page</h2><ul><li><a href=\"#b-x\"><code>f</code></a></li></ul>"
+  , has "the chunks, without the hidden one"
+      "Chunks on this page</h2><ul><li><a href=\"#b-x\"><code>x</code></a></li></ul>"
+  ]
+.end code
