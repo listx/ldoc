@@ -24,7 +24,7 @@ weave: | $(TANGLER)
 .PHONY: weave
 
 lint: tangle
-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' | $(TANGLER) lint
+	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!rust/Cargo.lock' | $(TANGLER) lint
 .PHONY: lint
 
 clean:
@@ -58,6 +58,12 @@ bench: tangle
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 bench/speed.cinch -o build/speed
 	build/speed $(FILE)
 .PHONY: bench
+
+CARGO ?= cargo
+
+rust: tangle
+	$(CARGO) build --release --manifest-path rust/Cargo.toml --target-dir build/rust
+.PHONY: rust
 
 gitconfig:
 	git config diff.orderfile .git-orderfile

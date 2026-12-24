@@ -121,7 +121,9 @@ The note.
   (check "two files with the same path" [1 true] [exit (str/includes? err "can't have both")]))
 
 (let [here (str (fs/create-temp-dir {:prefix "ldoc-weave"}))]
-  (doseq [f (concat (fs/glob "." "*.ldoc") ["ldoc.toml"])] (fs/copy f here))
+  (doseq [f (concat (fs/glob "." "{*,rust/*}.ldoc") ["ldoc.toml"])]
+    (fs/create-dirs (fs/parent (fs/path here f)))
+    (fs/copy f (fs/path here f)))
   (doseq [{:keys [exit out]} [(p/sh ["git" "ls-files"])]
           f (when (zero? exit) (str/split-lines out))
           :when (and (fs/regular-file? f) (not (fs/exists? (fs/path here f))))]

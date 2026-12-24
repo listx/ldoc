@@ -18,8 +18,10 @@
 
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
       ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
-  (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
-    (when (fs/regular-file? f) (fs/copy f dir)))
+  (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "{*,rust/*}.ldoc")))
+          :when (fs/regular-file? f)]
+    (fs/create-dirs (fs/parent (fs/path dir f)))
+    (fs/copy f (fs/path dir f)))
   (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
         files (tangled-files dir)
         wrong (remove #(same? (str dir "/" %) %) files)]
