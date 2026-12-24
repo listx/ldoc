@@ -11,7 +11,7 @@ import ldoc/input
 import ldoc/parser
 import ldoc/text
 
-export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Chunk (..), Fragment (..)
+export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Part (..), Chunk (..), refs-of, Fragment (..)
 export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
 export all-marks
 
@@ -51,9 +51,19 @@ data Mark
   | Used String Span (List (String, Span, List Mark))
   | Hole String Span
 
+data Part
+  | Written Span
+  | Referred String Span
+  | Labeled Span
+
 data Chunk =
   { name: Option String, at: Span, language: String, file: Option (String, Span)
-  , refs: List (String, Span) }
+  , mode: Option String, pad: Bool, parts: List Part }
+
+refs-of: Chunk -> List (String, Span)
+refs-of c = filter-map (\p -> case p of
+  Referred name at -> Some (name, at)
+  _ -> None) c.parts
 
 data Fragment = { at: Span, parameters: List String, marks: List Mark }
 
@@ -64,7 +74,7 @@ data Source = { path: String, home: String }
 data Document =
   { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
   , names: List Named, table: HashMap String Named, chunks: List Chunk
-  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64)
+  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
   , contents: List Span, entries: List (String, Span), marks: List Mark
   , problems: List Diagnostic }
@@ -81,7 +91,7 @@ data Frame
 
 data Draft =
   { document: Document, frames: List Frame, outer: List (List Mark), words: Option (List String)
-  , given: List (String, Span, List Mark), refs: List (String, Span) }
+  , given: List (String, Span, List Mark), parts: List Part }
 
 #[diverges]
 read-document: Source -> Bytes -> Document
@@ -95,10 +105,10 @@ read-document from bs =
       empty = Document
         { path = from.path, home = from.home, original = bs, source = fixed
         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
-        , fragments = Nil, aliases = Nil, limits = Nil, lists = Nil, images = Nil, prints = Nil
+        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
       draft = fill fixed (reverse log.events)
-        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, refs = Nil })
+        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
       full = in-order draft.document
       (table, repeats) = name-table full
       problems = case wrong of
@@ -141,6 +151,9 @@ is-fragment frame = case frame of
 push: Frame -> Draft -> Draft
 push frame draft = Draft { ..draft, frames = Cons frame draft.frames }
 
+add-part: Part -> Draft -> Draft
+add-part part draft = Draft { ..draft, parts = Cons part draft.parts }
+
 #[diverges]
 fill: Bytes -> List Event -> Draft -> Draft
 fill bs es draft = case es of
@@ -150,8 +163,9 @@ fill bs es draft = case es of
     Open node -> open-node bs node rest draft
     Close -> fill bs rest (close-frame draft)
     Id s -> fill bs rest (give-id (slice-string bs s) draft)
-    Ref s -> fill bs rest (Draft { ..draft, refs = Cons (slice-string bs s, s) draft.refs })
-    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s draft)
+    Raw s -> fill bs rest (add-part (Written s) draft)
+    Ref s -> fill bs rest (add-part (Referred (slice-string bs s) s) draft)
+    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s (add-part (Labeled s) draft))
     FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
     Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
     Entry s -> fill bs rest (update
@@ -188,6 +202,7 @@ metadata bs key value d = case key of
     in Document { ..d, aliases = Cons alias d.aliases }
   "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
   "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+  "pad" -> Document { ..d, pad = False }
   _ -> d
 
 digits: Bytes -> I64 -> I64 -> I64 -> I64
@@ -281,7 +296,8 @@ argument-in given = case given of
 
 open-environment: String -> Span -> List Given -> Draft -> Draft
 open-environment kind at given draft =
-  let argument = argument-in given
+  let doc = draft.document
+      argument = argument-in given
       named = \k d -> case setting-of "name" given of
         Some g -> add-name k g.value g.at d
         None -> d
@@ -290,8 +306,10 @@ open-environment kind at given draft =
     "code" -> push (InChunk (Chunk
           { name = map-option (\g -> g.value) (setting-of "name" given), at = at
           , language = from-option "" (map-option (\g -> g.value) argument)
-          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given), refs = Nil }))
-        (named ChunkName (Draft { ..draft, refs = Nil }))
+          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given)
+          , mode = map-option (\g -> g.value) (setting-of "mode" given)
+          , pad = doc.pad && is-none (setting-of "pad" given), parts = Nil }))
+        (named ChunkName (Draft { ..draft, parts = Nil }))
     "figure" -> push Plain (counted FigureName (named FigureName (case argument of
       Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft
       None -> draft)))
@@ -357,7 +375,7 @@ close-frame draft = case draft.frames of
           (Titled (Section { level = level, at = at, id = None, title = words })) quiet
       InTerm start -> add-name TermEntry words (span-of start (wrapping-add-i64 start 1)) quiet
       InChunk chunk -> update (\d -> Document
-          { ..d, chunks = Cons (Chunk { ..chunk, refs = reverse draft.refs }) d.chunks }) popped
+          { ..d, chunks = Cons (Chunk { ..chunk, parts = reverse draft.parts }) d.chunks }) popped
       InFragment at parameters -> case leave popped of
         (marks, back) -> update (\d -> Document { ..d, fragments =
             Cons (Fragment { at = at, parameters = parameters, marks = marks }) d.fragments }) back

@@ -27,7 +27,7 @@ import ldoc/input
 import ldoc/parser
 import ldoc/text
 
-export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Chunk (..), Fragment (..)
+export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Part (..), Chunk (..), refs-of, Fragment (..)
 export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
 export all-marks
 
@@ -37,7 +37,9 @@ export all-marks
 <<data:Named>>
 <<data:Section>>
 <<data:Mark>>
+<<data:Part>>
 <<data:Chunk>>
+<<f:refs-of>>
 <<data:Fragment>>
 <<data:Alias>>
 <<data:Source>>
@@ -52,6 +54,7 @@ export all-marks
 <<f:add-name>>
 <<f:is-fragment>>
 <<f:push>>
+<<f:add-part>>
 <<f:fill>>
 <<f:word-of>>
 <<f:give-id>>
@@ -100,7 +103,7 @@ data Source = { path: String, home: String }
 data Document =
   { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
   , names: List Named, table: HashMap String Named, chunks: List Chunk
-  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64)
+  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
   , contents: List Span, entries: List (String, Span), marks: List Mark
   , problems: List Diagnostic }
@@ -205,7 +208,27 @@ Whoever wants them has to go through [[data:Fragment][the fragments]].
 #+begin_src haskell
 data Chunk =
   { name: Option String, at: Span, language: String, file: Option (String, Span)
-  , refs: List (String, Span) }
+  , mode: Option String, pad: Bool, parts: List Part }
+#+end_src
+
+#+name: data:Part
+#+begin_src haskell
+data Part
+  | Written Span
+  | Referred String Span
+  | Labeled Span
+#+end_src
+
+The /parts/ of a chunk are its body in order. ~Written~ is text that is tangled as it is, and it
+can span many lines. ~Referred~ is a reference to another chunk. ~Labeled~ is a line label, which
+tangling removes. ~pad~ says if a blank line goes between references that follow each other.
+
+#+name: f:refs-of
+#+begin_src haskell
+refs-of: Chunk -> List (String, Span)
+refs-of c = filter-map (\p -> case p of
+  Referred name at -> Some (name, at)
+  _ -> None) c.parts
 #+end_src
 
 #+name: data:Alias
@@ -232,10 +255,10 @@ read-document from bs =
       empty = Document
         { path = from.path, home = from.home, original = bs, source = fixed
         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
-        , fragments = Nil, aliases = Nil, limits = Nil, lists = Nil, images = Nil, prints = Nil
+        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
       draft = fill fixed (reverse log.events)
-        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, refs = Nil })
+        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
       full = in-order draft.document
       (table, repeats) = name-table full
       problems = case wrong of
@@ -268,7 +291,7 @@ an ID doesn't count, because nothing else gets lost by it.
 #+begin_src haskell
 data Draft =
   { document: Document, frames: List Frame, outer: List (List Mark), words: Option (List String)
-  , given: List (String, Span, List Mark), refs: List (String, Span) }
+  , given: List (String, Span, List Mark), parts: List Part }
 #+end_src
 
 #+name: data:Frame
@@ -290,7 +313,7 @@ fields collect the parts of something that isn't complete yet:
 
   - ~words~ is the text of the heading or the glossary term that we are in.
 
-  - ~refs~ has the references of the chunk that we are in.
+  - ~parts~ has the parts of the chunk that we are in.
 
   - ~given~ has the values of the ~use~ line that we are in.
 
@@ -308,8 +331,9 @@ fill bs es draft = case es of
     Open node -> open-node bs node rest draft
     Close -> fill bs rest (close-frame draft)
     Id s -> fill bs rest (give-id (slice-string bs s) draft)
-    Ref s -> fill bs rest (Draft { ..draft, refs = Cons (slice-string bs s, s) draft.refs })
-    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s draft)
+    Raw s -> fill bs rest (add-part (Written s) draft)
+    Ref s -> fill bs rest (add-part (Referred (slice-string bs s) s) draft)
+    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s (add-part (Labeled s) draft))
     FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
     Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
     Entry s -> fill bs rest (update
@@ -322,6 +346,12 @@ fill bs es draft = case es of
 
 Nearly all events are plain text, and we don't need those. The first case is only there
 because paragraphs are so common.
+
+#+name: f:add-part
+#+begin_src haskell
+add-part: Part -> Draft -> Draft
+add-part part draft = Draft { ..draft, parts = Cons part draft.parts }
+#+end_src
 
 #+name: f:word-of
 #+begin_src haskell
@@ -428,7 +458,8 @@ open-node bs node rest draft = case node of
 #+begin_src haskell
 open-environment: String -> Span -> List Given -> Draft -> Draft
 open-environment kind at given draft =
-  let argument = argument-in given
+  let doc = draft.document
+      argument = argument-in given
       named = \k d -> case setting-of "name" given of
         Some g -> add-name k g.value g.at d
         None -> d
@@ -437,8 +468,10 @@ open-environment kind at given draft =
     "code" -> push (InChunk (Chunk
           { name = map-option (\g -> g.value) (setting-of "name" given), at = at
           , language = from-option "" (map-option (\g -> g.value) argument)
-          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given), refs = Nil }))
-        (named ChunkName (Draft { ..draft, refs = Nil }))
+          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given)
+          , mode = map-option (\g -> g.value) (setting-of "mode" given)
+          , pad = doc.pad && is-none (setting-of "pad" given), parts = Nil }))
+        (named ChunkName (Draft { ..draft, parts = Nil }))
     "figure" -> push Plain (counted FigureName (named FigureName (case argument of
       Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft
       None -> draft)))
@@ -535,7 +568,7 @@ close-frame draft = case draft.frames of
           (Titled (Section { level = level, at = at, id = None, title = words })) quiet
       InTerm start -> add-name TermEntry words (span-of start (wrapping-add-i64 start 1)) quiet
       InChunk chunk -> update (\d -> Document
-          { ..d, chunks = Cons (Chunk { ..chunk, refs = reverse draft.refs }) d.chunks }) popped
+          { ..d, chunks = Cons (Chunk { ..chunk, parts = reverse draft.parts }) d.chunks }) popped
       InFragment at parameters -> case leave popped of
         (marks, back) -> update (\d -> Document { ..d, fragments =
             Cons (Fragment { at = at, parameters = parameters, marks = marks }) d.fragments }) back
@@ -653,6 +686,7 @@ metadata bs key value d = case key of
     in Document { ..d, aliases = Cons alias d.aliases }
   "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
   "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+  "pad" -> Document { ..d, pad = False }
   _ -> d
 #+end_src
 
@@ -832,6 +866,7 @@ import data/string
 import ldoc/model
 import ldoc/samples
 import ldoc/testing
+import ldoc/text
 
 <<t:model-tests>>
 <<f:names>>
@@ -843,13 +878,15 @@ import ldoc/testing
 <<f:name-error-check>>
 <<t:settings>>
 <<t:unusable>>
+<<t:parts>>
+<<f:show-part>>
 #+end_src
 
 #+name: t:model-tests
 #+begin_src haskell
 #[diverges]
 main: [IO] Int
-main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable])
+main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable, t-parts])
 #+end_src
 
 #+name: t:names
@@ -950,4 +987,32 @@ t-unusable =
   [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
   , expect-that "but the names are still known" (is-some (find-name "t" d))
   ]
+#+end_src
+
+#+name: t:parts
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+#[diverges]
+t-parts: List Check
+t-parts =
+  let shown = \body ->
+        let d = sample "a.ldoc" id-a body in
+        string-join (map (\c -> string-concat-all (append-list (map (show-part d) c.parts)
+            [from-option "" c.mode, if c.pad then "" else "no padding"])) d.chunks) "; "
+  in [ expect "the parts of a chunk"
+        (shown "\n.code c mode=755\na\n  <<b>>, c // (ref:d)\n\n.end code\n.code c\n.end code\n")
+        "[a\n  ]<b>[, c // ](d)[\n\n]755; "
+    , expect "no padding for one chunk" (shown "\n.code c pad=off\n.end code\n") "no padding"
+    , expect "no padding for a document" (shown ".pad off\n\n.code c\n.end code\n") "no padding"
+    ]
+#+end_src
+
+#+name: f:show-part
+#+begin_src haskell
+show-part: Document -> Part -> String
+show-part d p = case p of
+  Written s -> string-concat-all ["[", slice-string d.source s, "]"]
+  Referred name _ -> string-concat-all ["<", name, ">"]
+  Labeled s -> string-concat-all ["(", slice-string d.source s, ")"]
 #+end_src
