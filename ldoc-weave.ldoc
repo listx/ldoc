@@ -115,25 +115,48 @@ weave force files = case files of
 #[diverges]
 weave-project: Bool -> Project -> World -> [IO] Bool
 weave-project force project w = do
+  made <- make-files project w
+  case made of
+    Err e -> do
+      _ <- warn e
+      False
+    Ok files -> do
+      stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
+      report-stored "weave" project.root stored
+.end code
+
+.code cinch name=f:make-files
+#[diverges]
+make-files: Project -> World -> [IO] Result String (List Wanted)
+make-files project w = do
   let index = w.index
   p <- planned w
-  failed <- check-each show-errors (Some project.root) w p index.documents
-  if not (index.whole && failed == 0) then False
+  found <- all-problems (Some project.root) w p index.documents
+  let errors = string-concat-all (map show-all-errors found)
+  if not (errors == "") then Err errors
+    else if not index.whole then Err "ldoc: without these files, there is no site\n"
     else do
       linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
       case linked of
-        None -> False
-        Some found -> do
+        Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+        Ok contents -> do
           files <- timed w.passes "pages" (\u ->
-            site-files (is-alone w.passes "pages") project.settings index found)
+            site-files (is-alone w.passes "pages") project.settings index contents)
           case clash-in files of
-            Some (a, b) -> do
-              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
-              False
-            None -> do
-              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
-              report-stored "weave" project.root stored
+            Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+            None -> Ok files
 .end code
+
+.code cinch name=f:show-all-errors
+#[diverges]
+show-all-errors: (Document, List Diagnostic) -> String
+show-all-errors p = case p of
+  (d, found) -> case filter is-error found of
+    Nil -> ""
+    errors -> terminal-report d.path d.original errors
+.end code
+
+The errors come back as text, because `ldoc serve` shows them in the browser.
 
 As with tangling, one error anywhere means that nothing is written.
 Unlike tangling, this includes links to files that don't exist.
@@ -143,16 +166,14 @@ Pages that didn't change keep their time stamps, the page of a deleted document 
 
 .code cinch name=f:read-linked
 #[diverges]
-read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
+read-linked: String -> List String -> List (String, Bytes) -> [IO] Result String (List (String, Bytes))
 read-linked root paths acc = case paths of
-  Nil -> Some (reverse acc)
+  Nil -> Ok (reverse acc)
   Cons path rest ->
     if is-directory (join root path) then read-linked root rest acc
     else case read-file (join root path) of
       Ok bs -> read-linked root rest (Cons (path, bs) acc)
-      Err _ -> do
-        _ <- unreadable (join root path)
-        None
+      Err _ -> Err (join root path)
 .end code
 
 == Tests

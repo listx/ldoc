@@ -153,6 +153,7 @@ import text/string-builder (fd-write-all-span)
 <<f:parse-all>>
 <<f:parse-input>>
 <<f:with-world>>
+<<f:open-world>>
 <<data:World>>
 <<f:root-of>>
 <<data:Passes>>
@@ -164,6 +165,8 @@ import text/string-builder (fd-write-all-span)
 <<f:planned>>
 <<f:check>>
 <<f:check-each>>
+<<f:all-problems>>
+<<f:with-missing>>
 <<f:report-each>>
 <<data:Planned>>
 <<f:problems-in>>
@@ -177,6 +180,7 @@ import text/string-builder (fd-write-all-span)
 <<f:tangle-one>>
 <<f:save-map>>
 <<f:report-stored>>
+<<f:store-problems>>
 <<f:lint>>
 <<f:lint-list>>
 <<f:is-known>>
@@ -216,6 +220,8 @@ import text/string-builder (fd-write-all-span)
 <<f:outlines>>
 <<ldoc-weave::f:weave>>
 <<ldoc-weave::f:weave-project>>
+<<ldoc-weave::f:make-files>>
+<<ldoc-weave::f:show-all-errors>>
 <<ldoc-weave::f:read-linked>>
 .end code
 
@@ -457,28 +463,42 @@ It only reports the problems of that one file, though.
 #[diverges]
 with-world: List String -> (World -> [IO] Bool) -> [IO] Int
 with-world files run = do
+  opened <- open-world files
+  case opened of
+    Err e -> do
+      _ <- warn e
+      2
+    Ok w -> do
+      ok <- run w
+      if ok && w.complete then 0 else 1
+.end code
+
+.code cinch name=f:open-world
+#[diverges]
+open-world: List String -> [IO] Result String World
+open-world files = do
   passes <- read-passes
   case timed passes "find" (\u -> find-workspace files) of
-    Err e -> do
-      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-      2
+    Err e -> Err (string-concat-all ["ldoc: ", e, "\n"])
     Ok w -> do
       r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
       documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
       index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
       let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
-      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
-      if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+      Ok (World { passes = passes, project = w.project, index = index, chosen = chosen
+        , complete = not (any (\c -> c.chosen) r.unread) })
 .end code
 
-A command such as `ldoc check` passes in the function that does its work.
+A command such as `ldoc check` gives <# ::f:with-world #> the function that does its work.
 That function gets everything that we know at this point, in one record:
 
 .code cinch name=data:World
-data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
+data World =
+  { passes: Passes, project: Option Project, index: Index, chosen: List Document, complete: Bool }
 .end code
 
 `index` is <# ldoc-index the index #> of all the documents, and `chosen` is the list of those that were asked for.
+`complete` says whether we could read all of the ones that were asked for.
 
 .code cinch name=f:root-of
 root-of: World -> String
@@ -615,20 +635,38 @@ check json files = with-world files (\w -> do
 check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
     List Document -> [IO] Nat
 check-each show root w p ds = do
+  found <- all-problems root w p ds
+  report-each show found 0
+.end code
+
+.code cinch name=f:all-problems
+#[diverges]
+all-problems: Option String -> World -> Planned -> List Document -> [IO] List (Document, List Diagnostic)
+all-problems root w p ds = do
   found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
-  timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
+  timed w.passes "files" (\u -> with-missing root w.index (zip ds found) Nil)
+.end code
+
+.code cinch name=f:with-missing
+#[diverges]
+with-missing: Option String -> Index -> List (Document, List Diagnostic) -> List (Document, List Diagnostic) ->
+    [IO] List (Document, List Diagnostic)
+with-missing root index ds acc = case ds of
+  Nil -> reverse acc
+  Cons (d, found) rest -> do
+    files <- if d.usable then missing-files root index (files-of d) else Nil
+    with-missing root index rest (Cons (d, append-list files found) acc)
 .end code
 
 .code cinch name=f:report-each
 #[diverges]
-report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index ->
-    List (Document, List Diagnostic) -> Nat -> [IO] Nat
-report-each show root index ds failed = case ds of
+report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> List (Document, List Diagnostic) -> Nat ->
+    [IO] Nat
+report-each show ds failed = case ds of
   Nil -> failed
   Cons (d, found) rest -> do
-    files <- if d.usable then missing-files root index (files-of d) else Nil
-    ok <- show d.path d.original (append-list files found)
-    report-each show root index rest (if ok then failed else failed + 1)
+    ok <- show d.path d.original found
+    report-each show rest (if ok then failed else failed + 1)
 .end code
 
 First we find the mistakes in all the documents, which needs nothing from outside.
@@ -795,15 +833,22 @@ The <# ldoc-map source map #> goes next to the manifest.
 .code cinch name=f:report-stored
 report-stored: String -> String -> Stored -> [IO] Bool
 report-stored command root s = do
+  let problems = store-problems command root s
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
-  _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
-  _ <- warn (if is-empty s.refused then "" else string-concat-all
-    [ "ldoc: nothing was written, because these are in the way:\n"
-    , string-concat-all (map (\r -> case r of
+  _ <- warn problems
+  problems == ""
+.end code
+
+.code cinch name=f:store-problems
+store-problems: String -> String -> Stored -> String
+store-problems command root s =
+  let failed = string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed)
+      refused = string-concat-all (map (\r -> case r of
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
-    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
-  is-empty s.failed && is-empty s.refused
+  in if is-empty s.refused then failed else string-concat-all
+    [ failed, "ldoc: nothing was written, because these are in the way:\n", refused
+    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ]
 .end code
 
 === `ldoc where`

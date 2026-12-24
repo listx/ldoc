@@ -202,20 +202,31 @@ parse-input i = read-document i.source (i.text, i.problems)
 #[diverges]
 with-world: List String -> (World -> [IO] Bool) -> [IO] Int
 with-world files run = do
+  opened <- open-world files
+  case opened of
+    Err e -> do
+      _ <- warn e
+      2
+    Ok w -> do
+      ok <- run w
+      if ok && w.complete then 0 else 1
+
+#[diverges]
+open-world: List String -> [IO] Result String World
+open-world files = do
   passes <- read-passes
   case timed passes "find" (\u -> find-workspace files) of
-    Err e -> do
-      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-      2
+    Err e -> Err (string-concat-all ["ldoc: ", e, "\n"])
     Ok w -> do
       r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
       documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
       index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
       let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
-      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
-      if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+      Ok (World { passes = passes, project = w.project, index = index, chosen = chosen
+        , complete = not (any (\c -> c.chosen) r.unread) })
 
-data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
+data World =
+  { passes: Passes, project: Option Project, index: Index, chosen: List Document, complete: Bool }
 
 root-of: World -> String
 root-of w = from-option "." (map-option (\p -> p.root) w.project)
@@ -268,18 +279,32 @@ check json files = with-world files (\w -> do
 check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
     List Document -> [IO] Nat
 check-each show root w p ds = do
-  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
-  timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
+  found <- all-problems root w p ds
+  report-each show found 0
 
 #[diverges]
-report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index ->
-    List (Document, List Diagnostic) -> Nat -> [IO] Nat
-report-each show root index ds failed = case ds of
-  Nil -> failed
+all-problems: Option String -> World -> Planned -> List Document -> [IO] List (Document, List Diagnostic)
+all-problems root w p ds = do
+  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+  timed w.passes "files" (\u -> with-missing root w.index (zip ds found) Nil)
+
+#[diverges]
+with-missing: Option String -> Index -> List (Document, List Diagnostic) -> List (Document, List Diagnostic) ->
+    [IO] List (Document, List Diagnostic)
+with-missing root index ds acc = case ds of
+  Nil -> reverse acc
   Cons (d, found) rest -> do
     files <- if d.usable then missing-files root index (files-of d) else Nil
-    ok <- show d.path d.original (append-list files found)
-    report-each show root index rest (if ok then failed else failed + 1)
+    with-missing root index rest (Cons (d, append-list files found) acc)
+
+#[diverges]
+report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> List (Document, List Diagnostic) -> Nat ->
+    [IO] Nat
+report-each show ds failed = case ds of
+  Nil -> failed
+  Cons (d, found) rest -> do
+    ok <- show d.path d.original found
+    report-each show rest (if ok then failed else failed + 1)
 
 data Planned = { graph: Graph, plans: Plans }
 
@@ -352,15 +377,20 @@ save-map root files =
 
 report-stored: String -> String -> Stored -> [IO] Bool
 report-stored command root s = do
+  let problems = store-problems command root s
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
-  _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
-  _ <- warn (if is-empty s.refused then "" else string-concat-all
-    [ "ldoc: nothing was written, because these are in the way:\n"
-    , string-concat-all (map (\r -> case r of
+  _ <- warn problems
+  problems == ""
+
+store-problems: String -> String -> Stored -> String
+store-problems command root s =
+  let failed = string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed)
+      refused = string-concat-all (map (\r -> case r of
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
-    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
-  is-empty s.failed && is-empty s.refused
+  in if is-empty s.refused then failed else string-concat-all
+    [ failed, "ldoc: nothing was written, because these are in the way:\n", refused
+    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ]
 
 #[diverges]
 lint: [IO] Int
@@ -719,33 +749,48 @@ weave force files = case files of
 #[diverges]
 weave-project: Bool -> Project -> World -> [IO] Bool
 weave-project force project w = do
+  made <- make-files project w
+  case made of
+    Err e -> do
+      _ <- warn e
+      False
+    Ok files -> do
+      stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
+      report-stored "weave" project.root stored
+
+#[diverges]
+make-files: Project -> World -> [IO] Result String (List Wanted)
+make-files project w = do
   let index = w.index
   p <- planned w
-  failed <- check-each show-errors (Some project.root) w p index.documents
-  if not (index.whole && failed == 0) then False
+  found <- all-problems (Some project.root) w p index.documents
+  let errors = string-concat-all (map show-all-errors found)
+  if not (errors == "") then Err errors
+    else if not index.whole then Err "ldoc: without these files, there is no site\n"
     else do
       linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
       case linked of
-        None -> False
-        Some found -> do
+        Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+        Ok contents -> do
           files <- timed w.passes "pages" (\u ->
-            site-files (is-alone w.passes "pages") project.settings index found)
+            site-files (is-alone w.passes "pages") project.settings index contents)
           case clash-in files of
-            Some (a, b) -> do
-              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
-              False
-            None -> do
-              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
-              report-stored "weave" project.root stored
+            Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+            None -> Ok files
 
 #[diverges]
-read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
+show-all-errors: (Document, List Diagnostic) -> String
+show-all-errors p = case p of
+  (d, found) -> case filter is-error found of
+    Nil -> ""
+    errors -> terminal-report d.path d.original errors
+
+#[diverges]
+read-linked: String -> List String -> List (String, Bytes) -> [IO] Result String (List (String, Bytes))
 read-linked root paths acc = case paths of
-  Nil -> Some (reverse acc)
+  Nil -> Ok (reverse acc)
   Cons path rest ->
     if is-directory (join root path) then read-linked root rest acc
     else case read-file (join root path) of
       Ok bs -> read-linked root rest (Cons (path, bs) acc)
-      Err _ -> do
-        _ <- unreadable (join root path)
-        None
+      Err _ -> Err (join root path)
