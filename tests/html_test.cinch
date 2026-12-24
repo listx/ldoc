@@ -1,0 +1,47 @@
+import data/list
+import data/option
+import data/string
+import ldoc/address
+import ldoc/html
+import ldoc/model
+import ldoc/testing
+import text/builder
+
+main: [IO] Int
+main = run-checks (concat [t-html, t-relative, t-anchors])
+
+shown: (Builder -> Builder) -> String
+shown f = from-option "" (string-from-bytes (html-of f))
+
+t-html: List Check
+t-html =
+  [ expect "text is escaped" (shown (words "a < b & \"c\"")) "a &lt; b &amp; &#34;c&#34;"
+  , expect "an element" (shown (wrapped "p" [("class", "x"), ("id", "")] "<")) "<p class=\"x\">&lt;</p>"
+  , expect "an attribute is escaped" (shown (empty-element "img" [("alt", "\"")]))
+      "<img alt=\"&#34;\">"
+  , expect "elements inside of each other" (shown (element "ul" [] (wrapped "li" [] "a")))
+      "<ul><li>a</li></ul>"
+  ]
+
+t-relative: List Check
+t-relative = map (\c -> case c of
+  (from, to, want) -> expect (string-concat-all [from, " to ", to]) (relative from to) want)
+  [ ("a.html", "b.html", "b.html")
+  , ("a.html", "a.html", "")
+  , ("d/a.html", "b.html", "../b.html")
+  , ("a.html", "d/b.html", "d/b.html")
+  , ("d/a.html", "d/b.html", "b.html")
+  , ("d/e/a.html", "d/f/b.html", "../f/b.html")
+  , ("a.html", "my file#1.txt", "my%20file%231.txt")
+  ]
+
+t-anchors: List Check
+t-anchors =
+  [ expect "the page of a document" (page-path "d/a.ldoc") "d/a.html"
+  , expect "a chunk" (name-anchor ChunkName 0 "f:my_name 2") "b-f:my_5Fname_202"
+  , expect "a figure" (name-anchor FigureName 3 "fig:x") "fig-3-fig:x"
+  , expect "a table without a name" (name-anchor TableName 3 "") "tbl-3"
+  , expect "a line label" (name-anchor LineLabel 0 "end") "ll--end-"
+  , expect "a letter of two bytes" (anchor-part "\u{e9}") "_C3_A9"
+  , expect "a chunk that is used twice" (use-anchor "b-x" "b-y" 2) "lb-b-x~b-y~2"
+  ]

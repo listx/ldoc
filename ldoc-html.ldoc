@@ -1,0 +1,310 @@
+= HTML and addresses
+.id 6ya2k0YDXy00eIBuwgRuQ8
+.alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+
+This document has the two modules that know what HTML looks like.
+The first one writes it, and the second one decides on the addresses in it.
+
+== Writing HTML
+.id 5ciwDFg7WnWtFjyFUWPQCv
+
+.code cinch name=module:html file=src/ldoc/html.cinch
+import data/bytes
+import data/list
+import data/string
+import ldoc/text
+import text/builder
+import text/html
+
+export raw, words, source, element, wrapped, empty-element, html-of
+
+<<f:raw>>
+<<f:words>>
+<<f:source>>
+<<f:attributes>>
+<<f:element>>
+<<f:wrapped>>
+<<f:empty-element>>
+<<f:html-of>>
+.end code
+
+A page is made of thousands of small pieces.
+If we joined two strings each time, we would copy the beginning of the page over and over.
+So all of these functions add something to the end of a `Builder`.
+It keeps a list of the pieces, and copies each of them once, at the very end.
+
+.code cinch name=f:raw
+raw: String -> Builder -> Builder
+raw s b = builder-add-string s b
+.end code
+
+.code cinch name=f:words
+words: String -> Builder -> Builder
+words s b = builder-add-string (html-escape s) b
+.end code
+
+.code cinch name=f:source
+source: Bytes -> Span -> Builder -> Builder
+source bs at b = builder-add-bytes (html-escape-bytes (slice bs at)) b
+.end code
+
+Only <# ::f:raw #> takes something that is HTML already.
+Text from a document always goes through one of the other two, which turn a `<` into `&lt;`, and so on.
+
+.code cinch name=f:element
+element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+element tag given inside b =
+  let open = string-concat-all ["<", tag, attributes given, ">"]
+      close = string-concat-all ["</", tag, ">"]
+  in raw close (inside (raw open b))
+.end code
+
+.code cinch name=f:wrapped
+wrapped: String -> List (String, String) -> String -> Builder -> Builder
+wrapped tag given text b = element tag given (words text) b
+.end code
+
+.code cinch name=f:empty-element
+empty-element: String -> List (String, String) -> Builder -> Builder
+empty-element tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
+.end code
+
+<# ::f:element #> gets a function for what is inside of the element.
+So it is impossible to forget the closing tag.
+
+.code cinch name=f:attributes
+attributes: List (String, String) -> String
+attributes given = string-concat-all (concat-map (\a -> case a of
+  (_, "") -> Nil
+  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
+.end code
+
+An attribute without a value is left out.
+This saves a condition in all the places where an element only sometimes has an `id`.
+
+.code cinch name=f:html-of
+html-of: (Builder -> Builder) -> Bytes
+html-of f = builder-bytes (f builder-new)
+.end code
+
+== Addresses
+.id 2ebyk845FijfLPcYVvbufh
+
+.code cinch name=module:address file=src/ldoc/address.cinch
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/string
+import ldoc/model
+import ldoc/text
+
+export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
+
+<<f:page-path>>
+<<f:relative>>
+<<f:anchor-part>>
+<<f:encoded>>
+<<f:encode>>
+<<f:hex>>
+<<f:section-anchor>>
+<<f:name-anchor>>
+<<f:numbered-anchor>>
+<<f:chunk-anchor>>
+<<f:use-anchor>>
+<<f:link-anchor>>
+.end code
+
+.code cinch name=f:page-path
+page-path: String -> String
+page-path home =
+  let n = string-byte-length home in
+  string-concat (if 5 <= n then string-slice-bytes home 0 (n - 5) else home) ".html"
+.end code
+
+The page of `design/syntax.ldoc` is `design/syntax.html`.
+The 5 is the length of `.ldoc`.
+
+.code cinch name=f:relative
+relative: String -> String -> String
+relative from to =
+  if from == to then ""
+  else
+    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
+    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
+.end code
+
+A link from one page to another says how to get there from the directory of the first page.
+A link to something on the same page needs only the anchor.
+In an address, a space and most other special characters have to be written as `%` and two hexadecimal digits.
+
+=== Anchors
+.id 31WuZmAfBo2MlJT2nEBDn4
+
+An <#i anchor #> is the `id` of an HTML element, and stands behind the `#` in an address.
+Anchors have to stay the same for as long as possible, because other sites link to them.
+
+.code cinch name=f:section-anchor
+section-anchor: Section -> String
+section-anchor s =
+  if s.level <= 1 then "" else string-concat "h-" (from-option "" s.id)
+.end code
+
+The anchor of a heading is made from its ID, so it doesn't change when somebody rewords the heading or moves it.
+The title of the document has no anchor, because a link to it leads to the page itself.
+
+.code cinch name=f:name-anchor
+name-anchor: Kind -> I64 -> String -> String
+name-anchor kind number name = case kind of
+  ChunkName -> string-concat "b-" (anchor-part name)
+  FigureName -> numbered-anchor "fig-" number name
+  TableName -> numbered-anchor "tbl-" number name
+  EquationName -> numbered-anchor "eq-" number name
+  TermEntry -> string-concat "glossary-" (anchor-part name)
+  FootnoteName -> string-concat "footnote-" (anchor-part name)
+  FragmentName -> ""
+  LineLabel -> string-concat-all ["ll--", anchor-part name, "-"]
+.end code
+
+.code cinch name=f:numbered-anchor
+numbered-anchor: String -> I64 -> String -> String
+numbered-anchor prefix number name = string-concat-all
+  [ prefix, string-from-i64 number, if name == "" then "" else string-concat "-" (anchor-part name) ]
+.end code
+
+These are the anchors that Lilac 0.4 makes, so links to the names on an existing site keep working.
+The only exception is a glossary term.
+Lilac puts the number of the cell into its anchor, and that number changes with every paragraph that is added above it.
+
+.code cinch name=f:anchor-part
+anchor-part: String -> String
+anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
+.end code
+
+.code cinch name=f:encoded
+encoded: String -> (U8 -> Bool) -> String -> String
+encoded sign stays s =
+  let bs = string-to-bytes s in
+  string-concat-all (encode sign (\b -> is-base62 b || stays b) bs 0 (bytes-len-i64 bs) Nil)
+.end code
+
+.code cinch name=f:encode
+#[diverges]
+encode: String -> (U8 -> Bool) -> Bytes -> I64 -> I64 -> List String -> List String
+encode sign stays bs pos end acc =
+  if end <= pos then reverse acc
+  else
+    let plain = skip-while stays bs pos end in
+    if pos < plain then encode sign stays bs plain end (Cons (slice-string bs (span-of pos plain)) acc)
+    else encode sign stays bs (wrapping-add-i64 pos 1) end
+      (Cons (string-concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
+.end code
+
+.code cinch name=f:hex
+hex: I64 -> String
+hex n =
+  let digits = "0123456789ABCDEF"
+      high = natural (wrapping-shr-i64 n 4)
+      low = natural (bit-and-i64 n 15)
+  in string-concat (string-slice-bytes digits high (high + 1)) (string-slice-bytes digits low (low + 1))
+.end code
+
+In an anchor, letters, digits, `-`, `.` and `:` stay as they are.
+Every other byte becomes `_` and two hexadecimal digits, so `install script` turns into `install_20script`.
+Two different names can never get the same anchor this way, because `_` itself is encoded as well.
+
+.code cinch name=f:chunk-anchor
+chunk-anchor: Option String -> I64 -> String
+chunk-anchor name number = case name of
+  Some n -> name-anchor ChunkName 0 n
+  None -> string-concat "ba-" (string-from-i64 number)
+.end code
+
+A chunk without a name is numbered.
+Nothing in the documents can link to it, but a reader may want to.
+
+.code cinch name=f:use-anchor
+use-anchor: String -> String -> I64 -> String
+use-anchor chunk used times = string-concat-all
+  [ "lb-", chunk, "~", used, if times <= 1 then "" else string-concat "~" (string-from-i64 times) ]
+.end code
+
+This is the anchor of the place where one chunk uses another one.
+If it does that more than once, the places are numbered.
+
+.code cinch name=f:link-anchor
+link-anchor: I64 -> String
+link-anchor number = string-concat "linkNumber-" (string-from-i64 number)
+.end code
+
+Every link in the prose is numbered as well (see <# ldoc-numbers Numbers #>), so that <# 64nHmkNNkeKeXiHJDSCgUn a backlink #> can lead right to it.
+
+== Tests
+.id 5VXusnRQr8PiUFaeMlnUV9
+
+.code cinch name=module:html_test file=tests/html_test.cinch
+import data/list
+import data/option
+import data/string
+import ldoc/address
+import ldoc/html
+import ldoc/model
+import ldoc/testing
+import text/builder
+
+<<t:html-tests>>
+<<f:shown>>
+<<t:html>>
+<<t:relative>>
+<<t:anchors>>
+.end code
+
+.code cinch name=t:html-tests
+main: [IO] Int
+main = run-checks (concat [t-html, t-relative, t-anchors])
+.end code
+
+.code cinch name=f:shown
+shown: (Builder -> Builder) -> String
+shown f = from-option "" (string-from-bytes (html-of f))
+.end code
+
+.code cinch name=t:html
+t-html: List Check
+t-html =
+  [ expect "text is escaped" (shown (words "a < b & \"c\"")) "a &lt; b &amp; &#34;c&#34;"
+  , expect "an element" (shown (wrapped "p" [("class", "x"), ("id", "")] "<")) "<p class=\"x\">&lt;</p>"
+  , expect "an attribute is escaped" (shown (empty-element "img" [("alt", "\"")]))
+      "<img alt=\"&#34;\">"
+  , expect "elements inside of each other" (shown (element "ul" [] (wrapped "li" [] "a")))
+      "<ul><li>a</li></ul>"
+  ]
+.end code
+
+.code cinch name=t:relative
+t-relative: List Check
+t-relative = map (\c -> case c of
+  (from, to, want) -> expect (string-concat-all [from, " to ", to]) (relative from to) want)
+  [ ("a.html", "b.html", "b.html")
+  , ("a.html", "a.html", "")
+  , ("d/a.html", "b.html", "../b.html")
+  , ("a.html", "d/b.html", "d/b.html")
+  , ("d/a.html", "d/b.html", "b.html")
+  , ("d/e/a.html", "d/f/b.html", "../f/b.html")
+  , ("a.html", "my file#1.txt", "my%20file%231.txt")
+  ]
+.end code
+
+.code cinch name=t:anchors
+t-anchors: List Check
+t-anchors =
+  [ expect "the page of a document" (page-path "d/a.ldoc") "d/a.html"
+  , expect "a chunk" (name-anchor ChunkName 0 "f:my_name 2") "b-f:my_5Fname_202"
+  , expect "a figure" (name-anchor FigureName 3 "fig:x") "fig-3-fig:x"
+  , expect "a table without a name" (name-anchor TableName 3 "") "tbl-3"
+  , expect "a line label" (name-anchor LineLabel 0 "end") "ll--end-"
+  , expect "a letter of two bytes" (anchor-part "\u{e9}") "_C3_A9"
+  , expect "a chunk that is used twice" (use-anchor "b-x" "b-y" 2) "lb-b-x~b-y~2"
+  ]
+.end code
