@@ -1,5 +1,6 @@
 = Cases
 .id 3U9YKMF1PAPZkjkBGLWLSC
+.alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
 
 A <#i case #> is a small project, a few commands, and exactly what they must print.
 The cases don't know anything about the program, apart from its command line.
@@ -216,4 +217,183 @@ Only the first step that went wrong is shown, because the ones after it usually 
     (run! println (take 10 failures)))
   (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
   (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
+.end code
+
+== Comparing two programs
+.id 0Hz8JD80Brz3HTkmYB41jX
+
+The cases only have what we thought of.
+So there is also a script that makes up projects, gives each of them to two programs, and compares everything that they print and write.
+
+.code sh
+LDOC=build/ldoc OTHER=/some/other/ldoc bb tests/compare.bb 7 100
+.end code
+
+The numbers are the seed and the number of rounds, as in the <# ldoc-random random tests #>.
+The projects come from those tests as well.
+Without `OTHER`, the script compares `build/ldoc` with itself.
+That's useful too, because it shows whether ldoc always does the same thing.
+
+.code clojure name=tests/compare.bb file=tests/compare.bb mode=755
+#!/usr/bin/env bb
+<<compare:soup>>
+<<compare:planted>>
+<<compare:tangling>>
+<<compare:programs>>
+<<compare:run>>
+<<compare:files>>
+<<compare:difference>>
+<<compare:projects>>
+<<compare:main>>
+.end code
+
+.code clojure name=compare:soup
+(ns soup
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]))
+
+<<ldoc-random::random:arguments>>
+<<ldoc-random::random:pick>>
+<<ldoc-random::random:chance>>
+<<ldoc-random::random:some-of>>
+<<ldoc-random::random:prose>>
+<<ldoc-random::random:line>>
+<<ldoc-random::random:soup>>
+<<ldoc-random::random:environment>>
+<<ldoc-random::random:proper>>
+<<ldoc-random::random:samples>>
+<<ldoc-random::random:damage>>
+<<ldoc-random::random:document>>
+.end code
+
+.code clojure name=compare:planted
+(ns planted
+  (:require [clojure.string :as str]))
+
+(def random (java.util.Random. soup/seed))
+<<ldoc-random::planted:pick>>
+<<ldoc-random::planted:ids>>
+<<ldoc-random::planted:target>>
+<<ldoc-random::planted:prose>>
+<<ldoc-random::planted:use-line>>
+<<ldoc-random::planted:document>>
+<<ldoc-random::planted:add>>
+<<ldoc-random::planted:mistakes>>
+.end code
+
+.code clojure name=compare:tangling
+(ns tangling)
+<<ldoc-random::tangling:arguments>>
+<<ldoc-random::tangling:expand>>
+<<ldoc-random::tangling:word>>
+<<ldoc-random::tangling:line>>
+<<ldoc-random::tangling:chunks>>
+<<ldoc-random::tangling:change>>
+<<ldoc-random::tangling:document>>
+.end code
+
+The three tests use the same names for different functions, so each of them gets a namespace.
+
+.code clojure name=compare:programs
+(ns compare
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def rounds (parse-long (or (second *command-line-args*) "10")))
+
+(def programs
+  (let [one (or (System/getenv "LDOC") "build/ldoc")]
+    (mapv #(str (fs/absolutize %)) [one (or (System/getenv "OTHER") one)])))
+.end code
+
+=== The projects
+.id 3vD18S90hevrs14llpKBYe
+
+.code clojure name=compare:projects
+(def every-command
+  [["check"] ["check" "--json"] ["dump"] ["fmt" "--check"] ["tangle"] ["tangle"] ["weave"] ["weave"] ["fmt"]])
+
+(defn soup-project []
+  (let [files (into {} (for [i (range 12)] [(str "s" i ".ldoc") (soup/document i)]))]
+    {:name "random text" :steps [files] :commands (cons (into ["outline"] (sort (keys files))) every-command)}))
+
+(defn planted-project [what]
+  (let [docs (mapv planted/document (range planted/size))
+        [plant] (when what ((planted/mistakes what) (.nextInt planted/random planted/size) (.nextInt planted/random planted/size)))
+        files (map-indexed (fn [i text] [(planted/path i) text]) (if plant (plant docs) docs))]
+    {:name (or what "a clean project") :steps [(into {"pic.svg" ""} files)] :commands every-command}))
+
+(defn tangling-project []
+  {:name "random chunks"
+   :steps (for [chunks (take 4 (iterate tangling/change (tangling/make-chunks)))]
+            (into {} (for [d (range 3)] [(str "d" d ".ldoc") (tangling/show-document chunks d)])))
+   :commands every-command})
+
+(defn projects []
+  (concat [(soup-project) (planted-project nil) (tangling-project)]
+          (map planted-project (sort (keys planted/mistakes)))))
+.end code
+
+One round is a project of every kind, and one for each of the <# ldoc-random::planted:mistakes mistakes #>.
+A project can have several steps.
+Each step writes its files over those of the last one, and then runs all the commands again.
+
+=== Running and comparing
+.id 53uh3NE4DoOlIx63ma10lF
+
+.code clojure name=compare:run
+(defn run [program dir command]
+  (let [{:keys [exit out err]} (apply p/sh {:dir dir :out :bytes :err :bytes} "timeout" "60" program command)]
+    {:exit exit :out (vec out) :err (vec err)}))
+.end code
+
+.code clojure name=compare:files
+(defn comparable [file bytes]
+  (let [text #(String. bytes "ISO-8859-1")]
+    (cond (str/ends-with? file "manifest") (map #(let [[digest size _ path] (str/split % #"\t")] [digest size path]) (str/split-lines (text)))
+          (str/ends-with? file ".ldoc") (str/replace (text) #"(?m)^\.id [0-9A-Za-z]{22}$" ".id")
+          :else (text))))
+
+(defn files-in [dir]
+  (into {} (for [f (fs/glob dir "**" {:hidden true}) :when (fs/regular-file? f)
+                 :let [path (str (fs/relativize dir f))]]
+             [path [(fs/posix->str (fs/posix-file-permissions f)) (comparable path (fs/read-all-bytes f))]])))
+.end code
+
+Two things may differ.
+The manifests have the time when each file was written, and `ldoc fmt` makes up a new ID for each heading that has none.
+Since those IDs are different, `ldoc fmt` is the last command.
+In a project with several steps, the documents are written again before the next one.
+
+.code clojure name=compare:difference
+(defn difference [{:keys [name steps commands]}]
+  (let [root (str (fs/create-temp-dir {:prefix "ldoc-compare-"}))
+        dirs (mapv #(str root "/" %) ["one" "two"])
+        found (first
+                (for [_ [(doseq [dir dirs] (fs/create-dirs dir) (spit (str dir "/ldoc.toml") ""))]
+                      files steps
+                      _ [(doseq [dir dirs [path text] files]
+                           (fs/write-bytes (str dir "/" path) (if (string? text) (.getBytes ^String text "UTF-8") text)))]
+                      command commands
+                      :let [[one two] (map #(run %1 %2 command) programs dirs)
+                            [here there] (map files-in dirs)
+                            wrong (first (concat (filter #(not= (one %) (two %)) [:exit :out :err])
+                                                 (filter #(not= (here %) (there %)) (sort (set (concat (keys here) (keys there)))))))]
+                      :when wrong]
+                  (str name ", ldoc " (str/join " " command) ": " wrong " differs, see " root)))]
+    (when-not found (fs/delete-tree root))
+    found))
+.end code
+
+It stops at the first difference in a project, and leaves both directories there to look at.
+
+.code clojure name=compare:main
+(let [all (vec (mapcat (fn [_] (projects)) (range rounds)))
+      pool (java.util.concurrent.Executors/newFixedThreadPool 8)
+      found (vec (keep deref (.invokeAll pool (mapv (fn [project] #(difference project)) all))))]
+  (.shutdown pool)
+  (run! println (take 20 found))
+  (println (count all) "projects," (count found) "with differences")
+  (System/exit (if (empty? found) 0 1)))
 .end code
