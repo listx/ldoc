@@ -1,4 +1,4 @@
-all: check tangle lint
+all: check tangle weave lint
 .PHONY: all
 
 TANGLER ?= build/tangler
@@ -18,6 +18,10 @@ check: | $(TANGLER)
 tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
 	$(TANGLER) tangle
 	touch tangle
+
+weave: | $(TANGLER)
+	$(TANGLER) weave
+.PHONY: weave
 
 lint: tangle
 	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
