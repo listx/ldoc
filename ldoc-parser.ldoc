@@ -145,7 +145,6 @@ This module prints the same notation, so that a test can compare the two.
 You can also see the outline of any file with `ldoc outline FILE`, which is handy when you want to know how ldoc understood something.
 
 .code cinch name=module:outline file=src/ldoc/outline.cinch
-import data/bytes
 import data/list
 import data/machine
 import data/option
@@ -195,7 +194,7 @@ And a caption stands in front of its figure in the file, but belongs to the figu
 
 .code cinch name=f:outline
 #[diverges]
-outline: Bytes -> Log -> String
+outline: String -> Log -> String
 outline bs log = case trees bs (reverse log.events) Nil Nil None of
   (ts, _) ->
     let shown = foldl (\b t -> render 0 t b) builder-new ts
@@ -207,7 +206,7 @@ outline bs log = case trees bs (reverse log.events) Nil Nil None of
 The errors come after the tree, in the order of the file.
 
 .code cinch name=f:error-line
-error-line: Bytes -> Diagnostic -> String
+error-line: String -> Diagnostic -> String
 error-line bs d =
   string-concat-all ["error ", string-from-i64 (line-of bs d.span.start), ": ", d.message]
 .end code
@@ -232,7 +231,7 @@ render depth t b =
 
 .code cinch name=f:trees
 #[diverges]
-trees: Bytes -> List Event -> List String -> List Tree -> Option Tree -> (List Tree, List Event)
+trees: String -> List Event -> List String -> List Tree -> Option Tree -> (List Tree, List Event)
 trees bs es texts acc caption = case es of
   Nil -> (reverse (flush texts acc), Nil)
   Cons e rest ->
@@ -319,7 +318,7 @@ meta-tree key value =
 
 .code cinch name=f:raw-body
 #[diverges]
-raw-body: Bytes -> List Event -> List String -> List Tree -> (List Tree, List Event)
+raw-body: String -> List Event -> List String -> List Tree -> (List Tree, List Event)
 raw-body bs es parts acc = case es of
   Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
     (parts2, acc2) -> raw-body bs rest parts2 acc2
@@ -335,7 +334,7 @@ So we split the text of a `Raw` at its line breaks, and `parts` collects what st
 
 .code cinch name=f:raw-pieces
 #[diverges]
-raw-pieces: Bytes -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
+raw-pieces: String -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
 raw-pieces bs from to parts acc =
   let eol = line-end bs from to
       parts2 = if from < eol then Cons (quoted (slice-string bs (span-of from eol))) parts else parts
@@ -356,7 +355,7 @@ raw-tree parts = simple (string-concat "raw " (case parts of
 
 .code cinch name=f:node-tree
 #[diverges]
-node-tree: Bytes -> Node -> List Tree -> Tree
+node-tree: String -> Node -> List Tree -> Tree
 node-tree bs node kids = case node of
   Paragraph -> simple "paragraph" kids
   Comment -> leaf "comment" (plain-text kids)
@@ -461,8 +460,8 @@ main = run-checks [t-outline]
 .end code
 
 .code cinch name=ti:text
-ti-text: Bytes
-ti-text = string-to-bytes "a \"b\" c"
+ti-text: String
+ti-text = "a \"b\" c"
 .end code
 
 .code cinch name=ti:log
@@ -524,13 +523,13 @@ export inline, find-outside
 
 .code cinch name=f:inline
 #[diverges]
-inline: Bytes -> I64 -> I64 -> Log -> Log
+inline: String -> I64 -> I64 -> Log -> Log
 inline bs pos end log = walk bs "" pos pos end log
 .end code
 
 .code cinch name=f:walk
 #[diverges]
-walk: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+walk: String -> String -> I64 -> I64 -> I64 -> Log -> Log
 walk bs outer from at end log = with (add = WrappingAddI64) in
   let pos = plain-end bs at end in
   if end <= pos then emit-text from end log
@@ -561,17 +560,9 @@ A wrong backslash counts as plain text.
 If a code span or an element isn't closed, we can't know where it was meant to end, so we take the rest of the line as plain text and report nothing else on it.
 
 .code cinch name=f:plain-end
-plain-end: Bytes -> I64 -> I64 -> I64
-plain-end bs pos end =
-  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
-    let b = bytes-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
-    else plain-end bs (wrapping-add-i64 pos 1) end
-  else end
+plain-end: String -> I64 -> I64 -> I64
+plain-end bs pos end = find-any bs pos end ascii-less-than ascii-backslash ascii-backtick
 .end code
-
-This loop looks at every byte of prose in the file.
-That is why it is a function of its own that takes nothing but offsets, as <# 4tRb16jL2TpNBVtPXbMqfJ our coding rules #> say.
 
 .code cinch name=f:emit-text
 emit-text: I64 -> I64 -> Log -> Log
@@ -585,7 +576,7 @@ An element looks like `<#b bold #>`.
 It can have more `#` signs, and then it ends only at a closing sign with as many of them.
 
 .code cinch name=f:starts-element
-starts-element: Bytes -> I64 -> I64 -> Bool
+starts-element: String -> I64 -> I64 -> Bool
 starts-element bs pos end = with (add = WrappingAddI64) in
   pos + 1 < end && eq-u8 (byte-at bs pos) ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-hash
 .end code
@@ -605,7 +596,7 @@ data Frame = { tag: Span, content: Span, after: I64 }
 .end code
 
 .code cinch name=f:shape
-shape: Bytes -> I64 -> I64 -> Shape
+shape: String -> I64 -> I64 -> Shape
 shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let signs-end = skip-byte bs (pos + 1) end ascii-hash
       tag-end = skip-while is-lower bs signs-end end
@@ -623,7 +614,7 @@ shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
 
 .code cinch name=f:find-closer
 #[diverges]
-find-closer: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I64
+find-closer: String -> I64 -> I64 -> I64 -> I64 -> Option I64
 find-closer bs low pos end signs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   case find-byte bs pos end ascii-greater-than of
     None -> None
@@ -641,7 +632,7 @@ In `<#b a ##> b #>`, the `##>` doesn't end the bold text.
 
 .code cinch name=f:element
 #[diverges]
-element: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+element: String -> String -> I64 -> I64 -> I64 -> Log -> Log
 element bs outer from pos end log = case shape bs pos end of
   Unclosed -> emit-text from end
     (report (problem "unclosed-element" pos end (unclosed bs outer pos end)) log)
@@ -659,7 +650,7 @@ element bs outer from pos end log = case shape bs pos end of
 
 .code cinch name=f:tagged
 #[diverges]
-tagged: Bytes -> Frame -> Log -> Option Log
+tagged: String -> Frame -> Log -> Option Log
 tagged bs f log = case slice-string bs f.tag of
   "" -> Some (link bs f.content log)
   "b" -> Some (emit Close
@@ -683,7 +674,7 @@ The content of a link and of bold or italic text is markup again.
 The content of the others is taken as it is.
 
 .code cinch name=f:inline/unclosed
-unclosed: Bytes -> String -> I64 -> I64 -> String
+unclosed: String -> String -> I64 -> I64 -> String
 unclosed bs outer pos end =
   let signs-end = skip-byte bs (wrapping-add-i64 pos 1) end ascii-hash
       tag = slice-string bs (span-of signs-end (skip-while is-lower bs signs-end end))
@@ -707,7 +698,7 @@ The message says what to do about it.
 
 .code cinch name=f:link
 #[diverges]
-link: Bytes -> Span -> Log -> Log
+link: String -> Span -> Log -> Log
 link bs s log = with (add = WrappingAddI64) in
   if eq-u8 (byte-at bs s.start) ascii-open-brace then
     case find-byte bs s.start s.end ascii-close-brace of
@@ -727,7 +718,7 @@ link bs s log = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:unbraced
-unbraced: Bytes -> Span -> Log -> Log
+unbraced: String -> Span -> Log -> Log
 unbraced bs s log =
   emit (Text s)
       (report (problem "bad-target" s.start s.end
@@ -741,7 +732,7 @@ is-not-space b = not (eq-u8 b ascii-space)
 
 .code cinch name=f:link-text
 #[diverges]
-link-text: Bytes -> Span -> I64 -> I64 -> Log -> Log
+link-text: String -> Span -> I64 -> I64 -> Log -> Log
 link-text bs target pos end log = with (add = WrappingAddI64) in
   emit Close (walk bs "the link" (pos + 1) (pos + 1) end (emit (Open (Link target)) log))
 .end code
@@ -751,7 +742,7 @@ link-text bs target pos end log = with (add = WrappingAddI64) in
 
 .code cinch name=f:find-outside
 #[diverges]
-find-outside: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-outside: String -> I64 -> I64 -> String -> Option I64
 find-outside bs pos end needle = with (add = WrappingAddI64) in
   if end <= pos then None
   else
@@ -786,6 +777,7 @@ import ldoc/diagnostic
 import ldoc/event
 import ldoc/inline
 import ldoc/testing
+import ldoc/text
 
 <<t:inline-tests>>
 <<f:inline-codes>>
@@ -802,8 +794,8 @@ main = run-checks (concat [t-inline-errors, t-find-outside])
 .code cinch name=f:inline-codes
 inline-codes: String -> String
 inline-codes text =
-  let bs = string-to-bytes text
-      log = inline bs 0 (bytes-len-i64 bs) empty-log
+  let bs = text
+      log = inline bs 0 (text-length bs) empty-log
   in string-join (map (\d -> d.code) (reverse log.problems)) ", "
 .end code
 
@@ -844,8 +836,8 @@ t-find-outside = map (\c -> case c of (text, want) -> expect text (separator tex
 .code cinch name=f:separator
 separator: String -> String
 separator text =
-  let bs = string-to-bytes text in
-  case find-outside bs 0 (bytes-len-i64 bs) (string-to-bytes " :: ") of
+  let bs = text in
+  case find-outside bs 0 (text-length bs) " :: " of
     None -> "none"
     Some at -> string-from-i64 at
 .end code
@@ -888,7 +880,7 @@ export is-directive, directive-line, setting, spec-of, is-switch, closer-name, c
 .end code
 
 .code cinch name=f:is-directive
-is-directive: Bytes -> I64 -> Bool
+is-directive: String -> I64 -> Bool
 is-directive bs pos = with (add = WrappingAddI64) in
   eq-u8 (byte-at bs pos) ascii-dot && is-lower (byte-at bs (pos + 1))
 .end code
@@ -908,7 +900,7 @@ A word is either a value, such as the language of a chunk, or a setting such as 
 `whole` is all of it, as it stands in the file, and `value` is the part that counts, without the quotes.
 
 .code cinch name=f:directive-line
-directive-line: Bytes -> I64 -> I64 -> Line
+directive-line: String -> I64 -> I64 -> Line
 directive-line bs pos end = with (add = WrappingAddI64) in
   let name-end = skip-while is-name-byte bs (pos + 1) end
       stop = trimmed-end bs name-end end
@@ -918,7 +910,7 @@ directive-line bs pos end = with (add = WrappingAddI64) in
 
 .code cinch name=f:words
 #[diverges]
-words: Bytes -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+words: String -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
 words bs pos end acc = with (add = WrappingAddI64) in
   if end <= pos then (reverse acc, Nil)
   else if not (eq-u8 (byte-at bs pos) ascii-space) then
@@ -940,7 +932,7 @@ words bs pos end acc = with (add = WrappingAddI64) in
 
 .code cinch name=f:value
 #[diverges]
-value: Bytes -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+value: String -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
 value bs start key pos end acc = with (add = WrappingAddI64) in
   if eq-u8 (byte-at bs pos) ascii-double-quote then case quoted-end bs (pos + 1) end of
     None -> (reverse acc,
@@ -960,7 +952,7 @@ value bs start key pos end acc = with (add = WrappingAddI64) in
 
 .code cinch name=f:quoted-end
 #[diverges]
-quoted-end: Bytes -> I64 -> I64 -> Option I64
+quoted-end: String -> I64 -> I64 -> Option I64
 quoted-end bs pos end = with (add = WrappingAddI64) in
   if end <= pos then None
   else
@@ -1058,7 +1050,7 @@ These settings have no value.
 They are on if they are there.
 
 .code cinch name=f:setting
-setting: Bytes -> String -> List Word -> Option Word
+setting: String -> String -> List Word -> Option Word
 setting bs name ws = case ws of
   Nil -> None
   Cons w rest -> case w.key of
@@ -1070,19 +1062,19 @@ setting bs name ws = case ws of
 .id 6x4etTvsuVYzxqW1U6htUm
 
 .code cinch name=f:closer-name
-closer-name: Bytes -> Line -> Span
+closer-name: String -> Line -> Span
 closer-name bs l = case setting bs "end" l.words of
   Some w -> w.value
   None -> l.name
 .end code
 
 .code cinch name=f:closes
-closes: Bytes -> I64 -> I64 -> Span -> Bool
+closes: String -> I64 -> I64 -> Span -> Bool
 closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let n = name.end - name.start
       from = pos + 5
-  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end (string-to-bytes ".end ")
-    && from + n <= end && bytes-match-range bs from bs name.start n
+  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end ".end "
+    && from + n <= end && matches bs from bs name.start n
     && is-blank bs (from + n) end
 .end code
 
@@ -1116,8 +1108,8 @@ main = run-checks (concat [t-directive-lines, t-closing-lines])
 .code cinch name=f:described
 described: String -> String
 described text =
-  let bs = string-to-bytes text
-      l = directive-line bs 0 (bytes-len-i64 bs)
+  let bs = text
+      l = directive-line bs 0 (text-length bs)
       word = \w -> string-concat-all
         [ case w.key of
             Some k -> string-concat (slice-string bs k) "="
@@ -1155,13 +1147,13 @@ t-closing-lines =
 .code cinch name=f:closes-code
 closes-code: String -> Bool
 closes-code text =
-  let bs = string-to-bytes (string-concat text "\ncode") in
-  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (bytes-len-i64 bs))
+  let bs = string-concat text "\ncode" in
+  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (text-length bs))
 .end code
 
 .code cinch name=f:length-of
 length-of: String -> I64
-length-of s = bytes-len-i64 (string-to-bytes s)
+length-of s = text-length s
 .end code
 
 == Blocks
@@ -1171,7 +1163,6 @@ This is the largest module.
 It splits a file into sections, and then goes through each section line by line.
 
 .code cinch name=module:parser file=src/ldoc/parser.cinch
-import data/bytes
 import data/list
 import data/machine
 import data/option
@@ -1268,7 +1259,7 @@ export parse, parse-document, sections
 
 .code cinch name=f:parse
 #[diverges]
-parse: Bytes -> Log
+parse: String -> Log
 parse bs =
   let log = parse-sections bs (sections bs) empty-log in
   check-levels bs (headings log.events Nil) 0 log
@@ -1276,7 +1267,7 @@ parse bs =
 
 .code cinch name=f:parse-document
 #[diverges]
-parse-document: Bytes -> Log
+parse-document: String -> Log
 parse-document bs = check-title bs (parse bs)
 .end code
 
@@ -1294,13 +1285,13 @@ Later, several threads can parse the sections of one large file at the same time
 
 .code cinch name=f:sections
 #[diverges]
-sections: Bytes -> List I64
-sections bs = section-starts bs 0 (bytes-len-i64 bs) False [0]
+sections: String -> List I64
+sections bs = section-starts bs 0 (text-length bs) False [0]
 .end code
 
 .code cinch name=f:section-starts
 #[diverges]
-section-starts: Bytes -> I64 -> I64 -> Bool -> List I64 -> List I64
+section-starts: String -> I64 -> I64 -> Bool -> List I64 -> List I64
 section-starts bs pos end in-cell acc = with (add = WrappingAddI64) in
   if end <= pos then reverse acc
   else
@@ -1321,7 +1312,7 @@ And in the middle of a paragraph, it is part of the paragraph, because the first
 So the scan has to follow verbatim environments, and it has to remember in `in-cell` whether the line above belongs to a cell that is still going on.
 
 .code cinch name=f:is-heading
-is-heading: Bytes -> I64 -> I64 -> Bool
+is-heading: String -> I64 -> I64 -> Bool
 is-heading bs pos eol =
   let signs-end = skip-byte bs pos eol ascii-equals-sign in
   pos < signs-end && signs-end < eol && eq-u8 (byte-at bs signs-end) ascii-space
@@ -1329,10 +1320,10 @@ is-heading bs pos eol =
 
 .code cinch name=f:after-directive
 #[diverges]
-after-directive: Bytes -> I64 -> I64 -> I64 -> I64
+after-directive: String -> I64 -> I64 -> I64 -> I64
 after-directive bs pos eol end = with (add = WrappingAddI64) in
-  if starts-with bs pos eol (string-to-bytes ".code")
-      || starts-with bs pos eol (string-to-bytes ".math") then
+  if starts-with bs pos eol ".code"
+      || starts-with bs pos eol ".math" then
     let line = directive-line bs pos eol
         name = slice-string bs line.name
     in if name == "code" || name == "math"
@@ -1348,7 +1339,7 @@ We look at the first five bytes before we take the line apart, because most dire
 
 .code cinch name=f:find-close
 #[diverges]
-find-close: Bytes -> I64 -> I64 -> Span -> Option I64
+find-close: String -> I64 -> I64 -> Span -> Option I64
 find-close bs pos end name = with (add = WrappingAddI64) in
   if end <= pos then None
   else
@@ -1358,12 +1349,12 @@ find-close bs pos end name = with (add = WrappingAddI64) in
 
 .code cinch name=f:parse-sections
 #[diverges]
-parse-sections: Bytes -> List I64 -> Log -> Log
+parse-sections: String -> List I64 -> Log -> Log
 parse-sections bs starts log = case starts of
   Nil -> log
   Cons start rest ->
     let end = case rest of
-          Nil -> bytes-len-i64 bs
+          Nil -> text-length bs
           Cons next _ -> next
         st = State { log = log, envs = Nil, levels = Nil, after = Anything, caption = None }
         done = finish (cells bs start end st)
@@ -1485,7 +1476,7 @@ finish st = settle-caption (leave-envs (leave-lists (settle-heading st)))
 
 .code cinch name=f:cells
 #[diverges]
-cells: Bytes -> I64 -> I64 -> State -> State
+cells: String -> I64 -> I64 -> State -> State
 cells bs pos end st = with (add = WrappingAddI64) in
   if end <= pos then st
   else
@@ -1523,7 +1514,7 @@ in-paths envs = case envs of
 
 .code cinch name=f:cell-end
 #[diverges]
-cell-end: Bytes -> I64 -> I64 -> I64
+cell-end: String -> I64 -> I64 -> I64
 cell-end bs pos end = with (add = WrappingAddI64) in
   if end <= pos then end
   else
@@ -1533,7 +1524,7 @@ cell-end bs pos end = with (add = WrappingAddI64) in
 
 .code cinch name=f:cell
 #[diverges]
-cell: Bytes -> I64 -> I64 -> I64 -> State -> State
+cell: String -> I64 -> I64 -> I64 -> State -> State
 cell bs pos eol stop st = with (add = WrappingAddI64) in
   let b = byte-at bs pos in
   if eq-u8 b ascii-equals-sign && is-heading bs pos eol
@@ -1566,7 +1557,7 @@ This is only needed for `caption` and `tabs`.
 
 .code cinch name=f:raw-lines
 #[diverges]
-raw-lines: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+raw-lines: String -> I64 -> I64 -> I64 -> Log -> Log
 raw-lines bs pos eol stop log = with (add = WrappingAddI64) in
   let start = skip-while is-blank-byte bs pos eol
       log2 = emit (Text (span-of start (trimmed-end bs start eol))) log
@@ -1579,7 +1570,7 @@ raw-lines bs pos eol stop log = with (add = WrappingAddI64) in
 
 .code cinch name=f:heading
 #[diverges]
-heading: Bytes -> I64 -> I64 -> I64 -> State -> State
+heading: String -> I64 -> I64 -> I64 -> State -> State
 heading bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let signs-end = skip-byte bs pos eol ascii-equals-sign
       level = signs-end - pos
@@ -1604,7 +1595,7 @@ The line below the heading may well be an ID with a mistake in it.
 
 .code cinch name=f:paragraph
 #[diverges]
-paragraph: Bytes -> I64 -> I64 -> I64 -> I64 -> State -> State
+paragraph: String -> I64 -> I64 -> I64 -> I64 -> State -> State
 paragraph bs pos eol stop column st = tell (emit Close)
   (more-lines bs eol stop column
     (tell (\log -> inline bs pos (trimmed-end bs pos eol) (emit (Open Paragraph) log)) st))
@@ -1612,7 +1603,7 @@ paragraph bs pos eol stop column st = tell (emit Close)
 
 .code cinch name=f:more-lines
 #[diverges]
-more-lines: Bytes -> I64 -> I64 -> I64 -> State -> State
+more-lines: String -> I64 -> I64 -> I64 -> State -> State
 more-lines bs eol stop column st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if stop <= eol + 1 then st
   else
@@ -1638,7 +1629,7 @@ What it means depends only on the column in which its text starts, and on the le
 
 .code cinch name=f:indented
 #[diverges]
-indented: Bytes -> I64 -> I64 -> I64 -> State -> State
+indented: String -> I64 -> I64 -> I64 -> State -> State
 indented bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let start = skip-byte bs pos eol ascii-space
       column = start - pos
@@ -1685,7 +1676,7 @@ back-through column levels st = case levels of
 
 .code cinch name=f:lost
 #[diverges]
-lost: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> State -> State
+lost: String -> I64 -> I64 -> I64 -> I64 -> I64 -> State -> State
 lost bs pos start eol stop column st =
   paragraph bs start eol stop column
     (child "paragraph" pos eol
@@ -1698,11 +1689,12 @@ lost bs pos start eol stop column st =
 
 .code cinch name=f:item
 #[diverges]
-item: Bytes -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
+item: String -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
 item bs start eol stop column marker st = with (add = WrappingAddI64) in
   let end = trimmed-end bs start eol
       text = skip-while is-blank-byte bs (start + 2) end
-      split = if eq-u8 marker ascii-dash then find-outside bs text end (string-to-bytes " :: ")
+      split = if eq-u8 marker ascii-dash && is-some (find-byte bs text end ascii-colon)
+        then find-outside bs text end " :: "
           else None
       glossary = is-some split
       placed = enter-item bs start end column marker glossary st
@@ -1729,7 +1721,7 @@ Its term is parsed on its own, and becomes a `TermName` in front of the definiti
 Extra blanks around the marker and the separator are harmless, so we skip them.
 
 .code cinch name=f:enter-item
-enter-item: Bytes -> I64 -> I64 -> I64 -> U8 -> Bool -> State -> State
+enter-item: String -> I64 -> I64 -> I64 -> U8 -> Bool -> State -> State
 enter-item bs start end column marker glossary st =
   let begin = \s -> tell (emit (Open Item)) s in
   case st.levels of
@@ -1786,7 +1778,7 @@ A `Close` right after the `Open` of a link means that nothing is inside.
 
 .code cinch name=f:row
 #[diverges]
-row: Bytes -> I64 -> I64 -> State -> State
+row: String -> I64 -> I64 -> State -> State
 row bs pos end st = with (add = WrappingAddI64) in
   if not (eq-u8 (byte-at bs pos) ascii-bar)
       then complain "bad-row" pos end "a table row starts with a vertical bar" st
@@ -1797,10 +1789,10 @@ row bs pos end st = with (add = WrappingAddI64) in
 
 .code cinch name=f:row-cells
 #[diverges]
-row-cells: Bytes -> I64 -> I64 -> I64 -> State -> (I64, State)
+row-cells: String -> I64 -> I64 -> I64 -> State -> (I64, State)
 row-cells bs pos end n st = with (add = WrappingAddI64) in
   if end <= pos then (n, st)
-  else case find-outside bs pos end (string-to-bytes "|") of
+  else case find-outside bs pos end "|" of
     None -> (n + 1, complain "open-row" pos end "a table row ends with a vertical bar"
         (table-cell bs pos end st))
     Some at -> row-cells bs (at + 1) end (n + 1) (table-cell bs pos at st)
@@ -1808,7 +1800,7 @@ row-cells bs pos end n st = with (add = WrappingAddI64) in
 
 .code cinch name=f:table-cell
 #[diverges]
-table-cell: Bytes -> I64 -> I64 -> State -> State
+table-cell: String -> I64 -> I64 -> State -> State
 table-cell bs pos end st =
   let start = skip-while is-blank-byte bs pos end in
   tell (\log -> emit Close (inline bs start (trimmed-end bs start end) (emit (Open Cell) log))) st
@@ -1832,7 +1824,7 @@ count-cells pos end n st = case st.envs of
 
 .code cinch name=f:directive
 #[diverges]
-directive: Bytes -> I64 -> I64 -> I64 -> State -> State
+directive: String -> I64 -> I64 -> I64 -> State -> State
 directive bs pos eol end st = with (add = WrappingAddI64) in
   let line = directive-line bs pos eol
       name = slice-string bs line.name
@@ -1850,7 +1842,7 @@ Everywhere else it goes to <# ::f:other-directive #>, which reports it.
 .id 5jaJPYBhk6vtSkIPEAgG6C
 
 .code cinch name=f:heading-id
-heading-id: Bytes -> Line -> I64 -> I64 -> I64 -> State -> State
+heading-id: String -> Line -> I64 -> I64 -> I64 -> State -> State
 heading-id bs line pos eol level st =
   let next = if level == 1 then UnderTitle Nil else Anything
       bad = State { ..complain "bad-id" pos eol
@@ -1863,7 +1855,7 @@ heading-id bs line pos eol level st =
 .end code
 
 .code cinch name=f:is-id
-is-id: Bytes -> Span -> Bool
+is-id: String -> Span -> Bool
 is-id bs s =
   let id = slice-string bs s in
   eq-i64 (span-length s) 22 && eq-i64 (skip-while is-base62 bs s.start s.end) s.end
@@ -1883,7 +1875,7 @@ Under the title, we take any unknown name for a metadata key with a typo.
 The message is then about metadata, which is more helpful than one about directives.
 
 .code cinch name=f:metadata
-metadata: Bytes -> Line -> String -> I64 -> I64 -> List String -> State -> State
+metadata: String -> Line -> String -> I64 -> I64 -> List String -> State -> State
 metadata bs line name pos eol seen st = with (add = WrappingAddI64) in
   let end = trimmed-end bs line.name.end eol
       value = span-of (if line.name.end < end then line.name.end + 1 else end) end
@@ -1904,7 +1896,7 @@ metadata-keys = ["date", "tags", "alias", "draft", "heading-depth", "list-depth"
 .end code
 
 .code cinch name=f:metadata-problem
-metadata-problem: Bytes -> String -> Line -> Span -> Option String
+metadata-problem: String -> String -> Line -> Span -> Option String
 metadata-problem bs name line value = case name of
   "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
   "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
@@ -1920,7 +1912,7 @@ metadata-problem bs name line value = case name of
 .end code
 
 .code cinch name=f:is-date
-is-date: Bytes -> Span -> Bool
+is-date: String -> Span -> Bool
 is-date bs s = with (add = WrappingAddI64) in
   let digits = \from n -> eq-i64 (skip-while is-digit bs from (from + n)) (from + n)
       dash = \at -> eq-u8 (byte-at bs at) ascii-dash
@@ -1938,7 +1930,7 @@ elem-string x xs = any (\y -> x == y) xs
 
 .code cinch name=f:other-directive
 #[diverges]
-other-directive: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+other-directive: String -> Line -> String -> I64 -> I64 -> I64 -> State -> State
 other-directive bs line name pos eol end st = with (add = WrappingAddI64) in
   if name == "end" then cells bs (eol + 1) end (close-env bs line pos eol (settle-caption st))
   else case spec-of name of
@@ -1963,7 +1955,7 @@ other-directive bs line name pos eol end st = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:open-line
-open-line: Bytes -> Line -> String -> Spec -> I64 -> I64 -> State -> State
+open-line: String -> Line -> String -> Spec -> I64 -> I64 -> State -> State
 open-line bs line name rules pos eol st =
   let opened = tell (emit (Open (Environment line.name))) st
       reported = foldl (\s d -> tell (report d) s) opened line.problems
@@ -1987,7 +1979,7 @@ argument-of name = case name of
 .end code
 
 .code cinch name=f:settings
-settings: Bytes -> String -> Spec -> List Word -> List String -> State -> State
+settings: String -> String -> Spec -> List Word -> List String -> State -> State
 settings bs name rules ws seen st = case ws of
   Nil -> st
   Cons w rest ->
@@ -2023,7 +2015,7 @@ A `use` is special here.
 Its settings are the parameters of the fragment, so any name is fine, and the values hold markup.
 
 .code cinch name=f:is-mode
-is-mode: Bytes -> Span -> Bool
+is-mode: String -> Span -> Bool
 is-mode bs s = eq-i64 (span-length s) 3
   && eq-i64 (skip-while (\b -> 48 <= b && b <= 55) bs s.start s.end) s.end
 .end code
@@ -2032,7 +2024,7 @@ The mode has the permissions of the tangled file, in the form that `chmod` uses.
 
 .code cinch name=f:argument
 #[diverges]
-argument: Bytes -> Word -> State -> State
+argument: String -> Word -> State -> State
 argument bs w st =
     tell (\log -> emit Close
         (inline bs w.value.start w.value.end
@@ -2069,7 +2061,7 @@ directly-in name envs = case envs of
 .id 1EwhZztrazu1vCodfcuHVD
 
 .code cinch name=f:close-env
-close-env: Bytes -> Line -> I64 -> I64 -> State -> State
+close-env: String -> Line -> I64 -> I64 -> State -> State
 close-env bs line pos eol st = case line.words of
   Cons w Nil | is-none w.key && is-empty line.problems ->
     let name = slice-string bs w.value in
@@ -2110,7 +2102,7 @@ closed e pos eol st =
 
 .code cinch name=f:verbatim
 #[diverges]
-verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+verbatim: String -> Line -> String -> I64 -> I64 -> I64 -> State -> State
 verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
   let refs = name == "code" && is-none (setting bs "refs" line.words)
       body = \from to log -> if refs then code bs from from to log else raw from to log
@@ -2130,7 +2122,7 @@ raw from to log = if from < to then emit (Raw (span-of from to)) log else log
 
 .code cinch name=f:code refs=off
 #[diverges]
-code: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+code: String -> I64 -> I64 -> I64 -> Log -> Log
 code bs from at end log = with (add = WrappingAddI64) in
   let pos = code-end bs at end in
   if end <= pos then raw from end log
@@ -2141,7 +2133,7 @@ code bs from at end log = with (add = WrappingAddI64) in
       Some close -> code bs (close + 2) (close + 2) end
         (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
       None -> code bs from (pos + 1) end log
-    else if eq-u8 b ascii-open-paren && starts-with bs pos end (string-to-bytes "(ref:")
+    else if eq-u8 b ascii-open-paren && starts-with bs pos end "(ref:"
         then case label bs (pos + 5) (line-end bs pos end) of
       Some close -> code bs (close + 1) (line-end bs close end) end
         (emit (Label (span-of (pos + 5) close)) (raw from pos log))
@@ -2150,28 +2142,23 @@ code bs from at end log = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:code-end
-code-end: Bytes -> I64 -> I64 -> I64
-code-end bs pos end =
-  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
-    let b = bytes-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
-    else code-end bs (wrapping-add-i64 pos 1) end
-  else end
+code-end: String -> I64 -> I64 -> I64
+code-end bs pos end = find-any bs pos end ascii-less-than ascii-open-paren ascii-open-paren
 .end code
 
-This is the other loop that looks at every byte, next to <# ::f:plain-end #>.
-It doesn't stop at line breaks.
+There are only two bytes to look for here, so we give one of them twice.
+The search doesn't stop at line breaks.
 A reference and a label must each end on the line that they start on, but their own functions see to that.
 
 .code cinch name=f:reference
 #[diverges]
-reference: Bytes -> I64 -> I64 -> Option I64
+reference: String -> I64 -> I64 -> Option I64
 reference bs start end = with (sub = WrappingSubI64) in
-  case find-text bs start (line-end bs start end) (string-to-bytes ">>") of
+  case find-text bs start (line-end bs start end) ">>" of
     Some close | start < close
         && not (eq-u8 (byte-at bs start) ascii-space)
         && not (eq-u8 (byte-at bs (close - 1)) ascii-space)
-        && is-none (find-text bs start close (string-to-bytes "<<")) -> Some close
+        && is-none (find-text bs start close "<<") -> Some close
     _ -> None
 .end code
 
@@ -2181,7 +2168,7 @@ But it can't start or end with a space.
 This is what tells `<<name>>` from the shift operators in `a << b >> c`.
 
 .code cinch name=f:label
-label: Bytes -> I64 -> I64 -> Option I64
+label: String -> I64 -> I64 -> Option I64
 label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
   Some close | start < close
       && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol
@@ -2216,7 +2203,7 @@ The events are in the log backwards, and this function adds to the front of a li
 So we get the headings in the order of the file, each with its level and its position.
 
 .code cinch name=f:check-levels
-check-levels: Bytes -> List (I64, I64) -> I64 -> Log -> Log
+check-levels: String -> List (I64, I64) -> I64 -> Log -> Log
 check-levels bs hs above log = case hs of
   Nil -> log
   Cons (level, pos) rest ->
@@ -2227,17 +2214,17 @@ check-levels bs hs above log = case hs of
 .end code
 
 .code cinch name=f:skipped-level
-skipped-level: Bytes -> I64 -> I64 -> I64 -> Diagnostic
+skipped-level: String -> I64 -> I64 -> I64 -> Diagnostic
 skipped-level bs level above pos =
-  problem "skipped-level" pos (line-end bs pos (bytes-len-i64 bs)) (string-concat-all
+  problem "skipped-level" pos (line-end bs pos (text-length bs)) (string-concat-all
     ["level ", string-from-i64 level, " can't follow level ", string-from-i64 above])
 .end code
 
 .code cinch name=f:check-title
 #[diverges]
-check-title: Bytes -> Log -> Log
+check-title: String -> Log -> Log
 check-title bs log =
-  let end = bytes-len-i64 bs
+  let end = text-length bs
       at = first-cell bs 0 end
       eol = line-end bs at end
       named = if eq-i64 (skip-byte bs at eol ascii-equals-sign) (wrapping-add-i64 at 1)
@@ -2249,7 +2236,7 @@ check-title bs log =
 
 .code cinch name=f:first-cell
 #[diverges]
-first-cell: Bytes -> I64 -> I64 -> I64
+first-cell: String -> I64 -> I64 -> I64
 first-cell bs pos end = with (add = WrappingAddI64) in
   if end <= pos then end
   else
@@ -2261,12 +2248,12 @@ first-cell bs pos end = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:second-title
-second-title: Bytes -> List (I64, I64) -> Bool -> Log -> Log
+second-title: String -> List (I64, I64) -> Bool -> Log -> Log
 second-title bs hs seen log = case hs of
   Nil -> log
   Cons (level, pos) rest ->
     let checked = if seen && level == 1
-          then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
+          then report (problem "second-title" pos (line-end bs pos (text-length bs))
               "a document has only one level-1 heading, its title") log
           else log
     in second-title bs rest (seen || level == 1) checked
@@ -2311,7 +2298,7 @@ ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
 #[diverges]
 codes: String -> String
 codes text =
-  let log = parse-document (string-to-bytes text) in
+  let log = parse-document text in
   string-join (map (\d -> d.code) (reverse log.problems)) ", "
 .end code
 
@@ -2371,7 +2358,7 @@ t-sections =
 .code cinch name=f:starts
 #[diverges]
 starts: String -> String
-starts text = string-join (map string-from-i64 (sections (string-to-bytes text))) " "
+starts text = string-join (map string-from-i64 (sections text)) " "
 .end code
 
 ==== The grammar's examples
@@ -2494,7 +2481,7 @@ t-snippets =
 #[diverges]
 targets: String -> String
 targets text =
-  let bs = string-to-bytes text
+  let bs = text
       log = parse bs
       target = \e -> case e of
         Open (Link s) -> Some (slice-string bs s)

@@ -13,13 +13,13 @@ data Mention = { path: String, at: Span, place: Span, line: I64, column: Option 
 
 data Numbers = { line: I64, column: Option I64, end: I64 }
 
-mentions: Bytes -> List Mention
+mentions: String -> List Mention
 mentions bs = case trailing-path bs of
   Some m -> [m]
-  None -> next-mention bs 0 (bytes-len-i64 bs) Nil
+  None -> next-mention bs 0 (text-length bs) Nil
 
 #[diverges]
-next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
+next-mention: String -> I64 -> I64 -> List Mention -> List Mention
 next-mention bs pos end acc = with (add = WrappingAddI64) in
   let start = skip-while ends-path bs pos end
       stop = skip-while (\b -> not (ends-path b)) bs start end
@@ -32,16 +32,16 @@ next-mention bs pos end acc = with (add = WrappingAddI64) in
         in next-mention bs n.end end (Cons m acc)
       None -> next-mention bs stop end acc
 
-first-digit: Bytes -> I64 -> I64 -> I64
+first-digit: String -> I64 -> I64 -> I64
 first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
 
 ends-path: U8 -> Bool
-ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
+ends-path b = b <= 32 || elem-byte b ":\"'`()[]{}<>,;|"
 
-elem-byte: U8 -> Bytes -> Bool
-elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
+elem-byte: U8 -> String -> Bool
+elem-byte b set = is-some (find-byte set 0 (text-length set) b)
 
-numbers-after: Bytes -> I64 -> I64 -> Option Numbers
+numbers-after: String -> I64 -> I64 -> Option Numbers
 numbers-after bs pos end = with (add = WrappingAddI64) in
   if not (eq-u8 (byte-at bs pos) ascii-colon) then None
   else if eq-u8 (byte-at bs (pos + 1)) ascii-space then case numbers bs (pos + 2) end of
@@ -49,7 +49,7 @@ numbers-after bs pos end = with (add = WrappingAddI64) in
     _ -> None
   else numbers bs (pos + 1) end
 
-numbers: Bytes -> I64 -> I64 -> Option Numbers
+numbers: String -> I64 -> I64 -> Option Numbers
 numbers bs pos end = with (add = WrappingAddI64) in
   let stop = skip-while is-digit bs pos end in
   case read-number (slice-string bs (span-of pos stop)) of
@@ -60,12 +60,12 @@ numbers bs pos end = with (add = WrappingAddI64) in
             then read-number (slice-string bs (span-of (stop + 1) after)) else None
       in Some (Numbers { line = line, column = column, end = if is-some column then after else stop })
 
-trailing-path: Bytes -> Option Mention
+trailing-path: String -> Option Mention
 trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let end = bytes-len-i64 bs
+  let end = text-length bs
       open = last-byte bs end ascii-open-paren
       colon = find-byte bs 0 end ascii-colon
-  in case (colon, starts-with bs open end (string-to-bytes "(in ")) of
+  in case (colon, starts-with bs open end "(in ") of
     (Some c, True) | eq-u8 (byte-at bs (end - 1)) ascii-close-paren
         && eq-u8 (byte-at bs (c + 1)) ascii-space -> case numbers bs (c + 2) end of
       Some n | is-some n.column ->
@@ -75,7 +75,7 @@ trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
       _ -> None
     _ -> None
 
-last-byte: Bytes -> I64 -> U8 -> I64
+last-byte: String -> I64 -> U8 -> I64
 last-byte bs pos b =
   if pos <= 0 then 0
   else

@@ -5,6 +5,7 @@
 .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
 .alias ldoc-parser 789DCWk68KggJekYaV3fmX
 .alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
+.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
 ldoc is written in Cinch.
@@ -27,7 +28,7 @@ Most of what the Rust design takes from crates is in Cinch's standard library.
 |-
 | Read, write, stat, atomic rename | `effect/fs`, `effect/file` (mtime in ns) |
 | Walk a source tree | `effect/find` |
-| Parallel passes | `effect/concurrent` (`par-map-scope`, OS threads) |
+| Parallel passes | `parMap` for pure functions, `effect/concurrent` for the others |
 | Bump allocation for a pass | `effect/arena` |
 | Hashing for the cache and manifest | `text/xx-hash`, `text/sha256`, `text/fnv` |
 | UTF-8 checks, Unicode tables | `text/utf8`, `data/unicode` (Unicode 17) |
@@ -668,3 +669,103 @@ It makes no difference whether the pages have changed, because we make all of th
 
 The design wants less than 200 ms for a cold build and less than 20 ms for a warm one.
 The next phase is about speed.
+
+== Phase 5 in Cinch
+.id 0hY38olkfLeOGyPrCAd8jL
+
+ldoc should become faster in this phase, on one thread and on several.
+<# 4LWdlJOrUgOroW9fqisDVd The design's Phase 5 #> says how to go about it: measure every pass, fix what takes the most time, and measure again.
+This is the order in which we do it:
+
+  + <#b Text as `String`. #> Threads in Cinch can't share a `Bytes`, so the text of a document has to become a `String`.
+
+  + <#b Faster on one thread. #> We fix whatever the profiler shows at the top.
+
+  + <#b A timer for every pass. #> An environment variable makes ldoc print the times.
+
+  + <#b Threads. #> Every pass with a loop over documents or files can share it among threads, if this makes ldoc faster.
+
+  + <#b Workloads and tests. #> A script makes the synthetic sites of <# 6lAKMAO64PTqcmY1Qq5kNb the budget #>, and a test compares the results of one thread with those of many.
+
+These are the points where we do something else than the design:
+
+  - We use Cinch's `parMap`, and not the tasks of `effect/concurrent`.
+    A task can't call a function that may run forever, and to Cinch, our parser is such a function.
+    `parMap` has no such limit.
+
+  - Threads only share work inside of a pass, and never between two passes.
+    So the passes are still easy to follow, and a timer can tell what each of them costs.
+
+  - There is still no cache, so a warm build does all of the work again, apart from writing files.
+    The design wants 20 ms and 100 ms for warm builds, and we can't get there without a cache or a process that keeps running.
+    We leave both to a later phase.
+
+=== How fast it is after Phase 5
+.id 251C22gCcNkTVrv0TUbJtA
+
+All of these numbers are the median of several runs, on the computer from <# 6R4pXZMJ7jAXTjQyqsOQ8t Phase 0 #>, which has six cores and twelve threads.
+The scripts are in <# ldoc-speed #>.
+A cold build starts without any output, and a warm one finds everything up to date.
+
+.caption
+Tangling and then weaving, in milliseconds, with the most memory that one of the two needs.
+.end caption
+.table name=tbl:phase5-speed
+| Workload | Threads | Cold | Warm | Memory |
+|-
+| Our own documents, 0.8 MB | 1 | 207 | 202 | 14 MB |
+|  | 12 | 125 | 120 | 21 MB |
+| 10000 documents, 47 MB | 1 | 23200 | 22200 | 395 MB |
+|  | 12 | 9350 | 8750 | 397 MB |
+| 10 documents, 49 MB | 1 | 11400 | 11400 | 323 MB |
+|  | 12 | 7200 | 7100 | 553 MB |
+.end table
+
+Before this phase, weaving our own documents took 151 ms, and now it takes 66 ms.
+For the 10 long documents, weaving took more than 31 seconds on one thread until we removed two loops that searched the same lists again and again.
+
+.caption
+The time in milliseconds for our own documents, by the number of threads.
+.end caption
+.table name=tbl:phase5-threads
+| Command | 1 | 2 | 4 | 6 | 8 | 12 |
+|-
+| `ldoc tangle` | 69 | 74 | 57 | 55 | 52 | 50 |
+| `ldoc weave` | 132 | 112 | 82 | 75 | 72 | 66 |
+.end table
+
+With two threads, there is hardly any gain.
+As soon as threads share something, Cinch has to count the references to it with atomic operations, and these are slower.
+But they don't cost anything if there is only one document: such a project takes 2.6 ms with one thread, and 2.7 ms with twelve.
+So we don't choose the number of threads by the size of the input, as the design wanted.
+
+.caption
+How many milliseconds each parallel loop saves on twelve threads.
+We measured this by turning off one loop at a time.
+.end caption
+.table name=tbl:phase5-loops
+| Loop | Our own documents | 10000 documents | 10 documents |
+|-
+| `parse`, in `ldoc tangle` | 8 | 840 | 820 |
+| `tangle` | 23 | 1120 | 920 |
+| `pages` | 75 | 12700 | 3700 |
+.end table
+
+Two of the design's <# 6lAKMAO64PTqcmY1Qq5kNb five budgets #> are met.
+A cold build of our own documents has to take less than 200 ms, and it takes 125 ms.
+The long documents may take 1.5 times as long as the short ones, and they take less.
+
+The other three are out of reach for now: a warm build of our own documents in less than 20 ms, and a build of the large site in less than 1 second, or 100 ms when it's warm.
+There are three reasons:
+
+  - Every build does all of the work.
+    A cache, or a process that remembers the parsed documents, is the only way to a warm build in 20 ms, because parsing alone takes 20 ms on one thread.
+
+  - More than a third of the time goes into making and freeing small objects.
+    They are the events, the lists that they are in, and the strings of a page.
+    We saw the same in <# 4d8v1w0JwZTdLUXQdKQBsl Phase 1 #>, and an answer to it would change how all the passes pass on their data.
+
+  - For the large site, passes that run on one thread take about 1.6 of the 2.8 seconds of `ldoc tangle`.
+    They find and read the files, make the index and the graph of the chunks, and look for mistakes.
+    We tried to cut the chunks into lines on several threads, but the pass after it lost as much time as we had won.
+    `check` got slower too.

@@ -1,13 +1,17 @@
 import data/bytes
 import data/list
+import data/machine
+import data/option
 import data/path
 import data/result
 import data/string
 import effect/file
 import effect/fs
+import ldoc/ascii
+import ldoc/text
 import text/toml
 
-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, join, read-file
+export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
 
 data Project = { root: String, settings: Settings }
 
@@ -52,9 +56,28 @@ source-paths values = case values of
 
 normal-path: String -> Option String
 normal-path s =
-  let p = path-to-string (path-normalize (path-from-string s)) in
-  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
-  else Some p
+  if is-normal s 0 then Some s
+  else
+    let p = path-to-string (path-normalize (path-from-string s)) in
+    if string-has-prefix "/" s || p == ".." || string-has-prefix "../" p then None
+    else Some p
+
+#[diverges]
+is-normal: String -> I64 -> Bool
+is-normal s pos =
+  let n = text-length s
+      stop = from-option n (find-byte s pos n ascii-slash)
+      part = slice-string s (span-of pos stop)
+  in if part == "" || part == "." || part == ".." then False
+    else stop == n || is-normal s (wrapping-add-i64 stop 1)
+
+directory: String -> String
+directory path = slice-string path (span-of 0 (directory-end path (text-length path)))
+
+directory-end: String -> I64 -> I64
+directory-end path pos =
+  if pos <= 0 || eq-u8 (byte-at path (wrapping-sub-i64 pos 1)) ascii-slash then pos
+  else directory-end path (wrapping-sub-i64 pos 1)
 
 toml-problem: TomlError -> String
 toml-problem e = case e of

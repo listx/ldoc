@@ -29,12 +29,12 @@ begin out = if out.gap then put "\n" out else out
 ended: Page -> Page
 ended out = Page { ..out, gap = True }
 
-format: Bytes -> List Event -> List String -> Bytes
+format: String -> List Event -> List String -> String
 format bs es ids = case cells bs "" es (Page { text = builder-new, ids = ids, gap = False }) of
-  (_, out) -> builder-bytes out.text
+  (_, out) -> builder-run out.text
 
 #[diverges]
-cells: Bytes -> String -> List Event -> Page -> (List Event, Page)
+cells: String -> String -> List Event -> Page -> (List Event, Page)
 cells bs indent es out = case es of
   Nil -> (Nil, out)
   Cons Close rest -> (rest, out)
@@ -45,7 +45,7 @@ cells bs indent es out = case es of
   Cons _ rest -> cells bs indent rest out
 
 #[diverges]
-cell: Bytes -> String -> Node -> List Event -> Page -> (List Event, Page)
+cell: String -> String -> Node -> List Event -> Page -> (List Event, Page)
 cell bs indent node es out = case node of
   Paragraph -> paragraph bs indent es (put indent (begin out))
   Comment -> paragraph bs indent es (put "; " (begin out))
@@ -60,12 +60,12 @@ cell bs indent node es out = case node of
   _ -> cells bs indent es out
 
 #[diverges]
-paragraph: Bytes -> String -> List Event -> Page -> (List Event, Page)
+paragraph: String -> String -> List Event -> Page -> (List Event, Page)
 paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil of
   (rest, s) -> (rest, ended (put "\n" (put s out)))
 
 #[diverges]
-heading: Bytes -> I64 -> List Event -> Page -> (List Event, Page)
+heading: String -> I64 -> List Event -> Page -> (List Event, Page)
 heading bs level es out = case inline bs " " es Nil of
   (rest, title) ->
     let signs = string-repeat (if 1 <= level then nat-from-i64 level else 1) "="
@@ -79,7 +79,7 @@ heading bs level es out = case inline bs " " es Nil of
 id-line: String -> String
 id-line id = string-concat-all [".id ", id, "\n"]
 
-metadata: Bytes -> List Event -> Page -> (List Event, Page)
+metadata: String -> List Event -> Page -> (List Event, Page)
 metadata bs es out = case es of
   Cons (Meta key value) rest ->
     let v = slice-string bs value in
@@ -89,7 +89,7 @@ metadata bs es out = case es of
   _ -> (es, ended out)
 
 #[diverges]
-list: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+list: String -> String -> String -> List Event -> Page -> (List Event, Page)
 list bs indent marker es out = case es of
   Cons (Open Item) rest ->
     case item bs indent marker rest (put (string-concat indent marker) (begin out)) of
@@ -98,7 +98,7 @@ list bs indent marker es out = case es of
   Nil -> (Nil, out)
 
 #[diverges]
-item: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+item: String -> String -> String -> List Event -> Page -> (List Event, Page)
 item bs indent marker es out =
   let inner = string-concat indent "    " in
   case es of
@@ -109,7 +109,7 @@ item bs indent marker es out =
     _ -> cells bs inner es out
 
 #[diverges]
-environment: Bytes -> String -> List Event -> Page -> (List Event, Page)
+environment: String -> String -> List Event -> Page -> (List Event, Page)
 environment bs name es out = case opener bs es out Nil of
   (rest, opened, settings) ->
     if name == "figure" || name == "use" || name == "print" then (after-close rest, ended opened)
@@ -127,7 +127,7 @@ after-close es = case es of
   _ -> es
 
 #[diverges]
-opener: Bytes -> List Event -> Page -> List String -> (List Event, Page, List String)
+opener: String -> List Event -> Page -> List String -> (List Event, Page, List String)
 opener bs es out settings = case es of
   Cons (Setting s) rest ->
     let text = slice-string bs s in
@@ -158,7 +158,7 @@ unquoted s =
   let n = string-byte-length s in
   if string-has-prefix "\"" s && 1 <= n then string-slice-bytes s 1 (nat-sub n 1) else s
 
-verbatim: Bytes -> List Event -> Page -> (List Event, Page)
+verbatim: String -> List Event -> Page -> (List Event, Page)
 verbatim bs es out = case es of
   Nil -> (Nil, out)
   Cons Close rest -> (rest, out)
@@ -170,7 +170,7 @@ verbatim bs es out = case es of
   Cons _ rest -> verbatim bs rest out
 
 #[diverges]
-row: Bytes -> List Event -> Page -> (List Event, Page)
+row: String -> List Event -> Page -> (List Event, Page)
 row bs es out = case es of
   Cons (Open Cell) rest -> case inline bs " " rest Nil of
     (rest2, s) ->
@@ -179,7 +179,7 @@ row bs es out = case es of
   Nil -> (Nil, put "\n" out)
 
 #[diverges]
-inline: Bytes -> String -> List Event -> List String -> (List Event, String)
+inline: String -> String -> List Event -> List String -> (List Event, String)
 inline bs line-break es acc = case es of
   Nil -> (Nil, joined acc)
   Cons Close rest -> (rest, joined acc)
@@ -206,7 +206,7 @@ joined: List String -> String
 joined acc = string-concat-all (reverse acc)
 
 #[diverges]
-wrapped: Bytes -> Node -> String -> String
+wrapped: String -> Node -> String -> String
 wrapped bs node content = case node of
   Bold -> element "b" content
   Italic -> element "i" content

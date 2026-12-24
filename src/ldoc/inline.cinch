@@ -13,11 +13,11 @@ emit-text: I64 -> I64 -> Log -> Log
 emit-text from to log = if from < to then emit (Text (span-of from to)) log else log
 
 #[diverges]
-inline: Bytes -> I64 -> I64 -> Log -> Log
+inline: String -> I64 -> I64 -> Log -> Log
 inline bs pos end log = walk bs "" pos pos end log
 
 #[diverges]
-walk: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+walk: String -> String -> I64 -> I64 -> I64 -> Log -> Log
 walk bs outer from at end log = with (add = WrappingAddI64) in
   let pos = plain-end bs at end in
   if end <= pos then emit-text from end log
@@ -38,15 +38,10 @@ walk bs outer from at end log = with (add = WrappingAddI64) in
     else if starts-element bs pos end then element bs outer from pos end log
     else walk bs outer from (pos + 1) end log
 
-plain-end: Bytes -> I64 -> I64 -> I64
-plain-end bs pos end =
-  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
-    let b = bytes-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
-    else plain-end bs (wrapping-add-i64 pos 1) end
-  else end
+plain-end: String -> I64 -> I64 -> I64
+plain-end bs pos end = find-any bs pos end ascii-less-than ascii-backslash ascii-backtick
 
-starts-element: Bytes -> I64 -> I64 -> Bool
+starts-element: String -> I64 -> I64 -> Bool
 starts-element bs pos end = with (add = WrappingAddI64) in
   pos + 1 < end && eq-u8 (byte-at bs pos) ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-hash
 
@@ -57,7 +52,7 @@ data Shape
   | Hollow I64
   | Unclosed
 
-shape: Bytes -> I64 -> I64 -> Shape
+shape: String -> I64 -> I64 -> Shape
 shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let signs-end = skip-byte bs (pos + 1) end ascii-hash
       tag-end = skip-while is-lower bs signs-end end
@@ -73,7 +68,7 @@ shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   else Unclosed
 
 #[diverges]
-find-closer: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I64
+find-closer: String -> I64 -> I64 -> I64 -> I64 -> Option I64
 find-closer bs low pos end signs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   case find-byte bs pos end ascii-greater-than of
     None -> None
@@ -84,7 +79,7 @@ find-closer bs low pos end signs = with (add = WrappingAddI64) in with (sub = Wr
       else find-closer bs low (at + 1) end signs
 
 #[diverges]
-element: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+element: String -> String -> I64 -> I64 -> I64 -> Log -> Log
 element bs outer from pos end log = case shape bs pos end of
   Unclosed -> emit-text from end
     (report (problem "unclosed-element" pos end (unclosed bs outer pos end)) log)
@@ -100,7 +95,7 @@ element bs outer from pos end log = case shape bs pos end of
                 (emit-text from pos log)))
 
 #[diverges]
-tagged: Bytes -> Frame -> Log -> Option Log
+tagged: String -> Frame -> Log -> Option Log
 tagged bs f log = case slice-string bs f.tag of
   "" -> Some (link bs f.content log)
   "b" -> Some (emit Close
@@ -120,7 +115,7 @@ tagged bs f log = case slice-string bs f.tag of
   _ -> None
 
 #[diverges]
-link: Bytes -> Span -> Log -> Log
+link: String -> Span -> Log -> Log
 link bs s log = with (add = WrappingAddI64) in
   if eq-u8 (byte-at bs s.start) ascii-open-brace then
     case find-byte bs s.start s.end ascii-close-brace of
@@ -138,7 +133,7 @@ link bs s log = with (add = WrappingAddI64) in
               "a link's target must follow its opening signs after one space") log)
     else link-text bs (span-of s.start target-end) target-end s.end log
 
-unbraced: Bytes -> Span -> Log -> Log
+unbraced: String -> Span -> Log -> Log
 unbraced bs s log =
   emit (Text s)
       (report (problem "bad-target" s.start s.end
@@ -148,12 +143,12 @@ is-not-space: U8 -> Bool
 is-not-space b = not (eq-u8 b ascii-space)
 
 #[diverges]
-link-text: Bytes -> Span -> I64 -> I64 -> Log -> Log
+link-text: String -> Span -> I64 -> I64 -> Log -> Log
 link-text bs target pos end log = with (add = WrappingAddI64) in
   emit Close (walk bs "the link" (pos + 1) (pos + 1) end (emit (Open (Link target)) log))
 
 #[diverges]
-find-outside: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-outside: String -> I64 -> I64 -> String -> Option I64
 find-outside bs pos end needle = with (add = WrappingAddI64) in
   if end <= pos then None
   else
@@ -169,7 +164,7 @@ find-outside bs pos end needle = with (add = WrappingAddI64) in
     else if starts-with bs pos end needle then Some pos
     else find-outside bs (pos + 1) end needle
 
-unclosed: Bytes -> String -> I64 -> I64 -> String
+unclosed: String -> String -> I64 -> I64 -> String
 unclosed bs outer pos end =
   let signs-end = skip-byte bs (wrapping-add-i64 pos 1) end ascii-hash
       tag = slice-string bs (span-of signs-end (skip-while is-lower bs signs-end end))

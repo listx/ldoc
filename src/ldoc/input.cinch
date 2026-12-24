@@ -7,56 +7,46 @@ import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
 
-export input-problems, unix-line-endings
+export read-text, text-of, input-problems, unix-line-endings
 
-input-problems: Bytes -> List Diagnostic
-input-problems bs =
-  if starts-with bs 0 (bytes-len-i64 bs) byte-order-mark then
+read-text: Bytes -> (String, List Diagnostic)
+read-text bs = case string-from-bytes bs of
+  Some text -> (text, input-problems text)
+  None ->
+    let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+    (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
+
+text-of: Bytes -> String
+text-of bs = case string-from-bytes bs of
+  Some text -> text
+  None -> from-option "" (string-from-bytes (utf8-repair-each bs (string-to-bytes "?")))
+
+input-problems: String -> List Diagnostic
+input-problems text =
+  if starts-with text 0 (text-length text) byte-order-mark then
     [problem "byte-order-mark" 0 3 "the file starts with a byte-order mark, which must be removed"]
-  else if not (utf8-valid bs) then
-    let at = first-invalid bs 0 (bytes-len-i64 bs) in
-    [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"]
   else concat
-    [ forbidden bs 0 "nul-byte" "the file holds a NUL byte"
-    , forbidden bs ascii-carriage-return "carriage-return"
+    [ forbidden text 0 "nul-byte" "the file holds a NUL byte"
+    , forbidden text ascii-carriage-return "carriage-return"
         "the file has Windows line endings (run \"ldoc fmt\" to convert them)"
     ]
 
-byte-order-mark: Bytes
-byte-order-mark = bytes-from-u8s [239, 187, 191]
+byte-order-mark: String
+byte-order-mark = "\u{feff}"
 
-forbidden: Bytes -> U8 -> String -> String -> List Diagnostic
-forbidden bs b code message = case find-byte bs 0 (bytes-len-i64 bs) b of
+forbidden: String -> U8 -> String -> String -> List Diagnostic
+forbidden bs b code message = case find-byte bs 0 (text-length bs) b of
   None -> Nil
   Some at -> [problem code at (wrapping-add-i64 at 1) message]
 
-#[diverges]
-first-invalid: Bytes -> I64 -> I64 -> I64
-first-invalid bs pos end =
-  let eol = line-end bs pos end in
-  if end <= pos then 0
-  else if utf8-valid (slice bs (span-of pos eol)) then first-invalid bs (wrapping-add-i64 eol 1) end
-  else invalid-from bs pos eol (wrapping-add-i64 pos 1)
-
-#[diverges]
-invalid-from: Bytes -> I64 -> I64 -> I64 -> I64
-invalid-from bs pos eol to =
-  if eol < to then pos
-  else if utf8-valid (slice bs (span-of pos to)) then invalid-from bs to eol (wrapping-add-i64 to 1)
-  else if wrapping-add-i64 pos 3 < to then pos
-  else invalid-from bs pos eol (wrapping-add-i64 to 1)
-
-unix-line-endings: Bytes -> Bytes
-unix-line-endings bs = case find-byte bs 0 (bytes-len-i64 bs) ascii-carriage-return of
+unix-line-endings: String -> String
+unix-line-endings bs = case find-byte bs 0 (text-length bs) ascii-carriage-return of
   None -> bs
-  Some _ -> builder-bytes (without-returns bs 0 (bytes-len-i64 bs) builder-new)
+  Some _ -> builder-run (without-returns bs 0 (text-length bs) builder-new)
 
 #[diverges]
-without-returns: Bytes -> I64 -> I64 -> Builder -> Builder
-without-returns bs pos end acc = case find-text bs pos end crlf of
-  None -> builder-add-bytes (slice bs (span-of pos end)) acc
+without-returns: String -> I64 -> I64 -> Builder -> Builder
+without-returns bs pos end acc = case find-text bs pos end "\r\n" of
+  None -> builder-add-string (slice-string bs (span-of pos end)) acc
   Some at -> without-returns bs (wrapping-add-i64 at 1) end
-      (builder-add-bytes (slice bs (span-of pos at)) acc)
-
-crlf: Bytes
-crlf = bytes-from-u8s [13, 10]
+      (builder-add-string (slice-string bs (span-of pos at)) acc)

@@ -1,4 +1,3 @@
-import data/bytes
 import data/hash-map
 import data/list
 import data/machine
@@ -23,6 +22,7 @@ data Site =
   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+  , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
   , parents: HashMap String Document, glossary: List Passage }
 
 data Caller = { document: Document, chunk: Chunk, anchor: String }
@@ -32,6 +32,7 @@ make-site: String -> Index -> HashMap String Bool -> Site
 make-site name index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
   in Site
     { name = name, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
@@ -39,7 +40,10 @@ make-site name index files =
     , labels = foldl add-labels hash-map-empty index.documents
     , links = backlinks index numbered
     , callers = foldl (add-callers index) hash-map-empty index.documents
-    , parents = foldl (add-parents index) hash-map-empty index.documents
+    , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
+    , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
+    , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+    , parents = foldl add-parents hash-map-empty with-children
     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
 
 add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
@@ -61,10 +65,14 @@ labels-in d parts chunk m n = case parts of
     (hash-map-insert-str (name-key d (slice-string d.source s)) (chunk, n) m) (wrapping-add-i64 n 1)
   Cons _ rest -> labels-in d rest chunk m n
 
-add-parents: Index -> HashMap String Document -> Document -> HashMap String Document
-add-parents index m d = foldl (\acc child -> case hash-map-lookup-str child.home acc of
-  Some _ -> acc
-  None -> hash-map-insert-str child.home d acc) m (children-of index d)
+add-parents: HashMap String Document -> (Document, List Document) -> HashMap String Document
+add-parents m p = case p of
+  (d, below) -> foldl (\acc child -> case hash-map-lookup-str child.home acc of
+    Some _ -> acc
+    None -> hash-map-insert-str child.home d acc) m below
+
+title-of: Document -> String
+title-of d = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
 
 children-of: Index -> Document -> List Document
 children-of index d = filter-map (\e -> case e of
@@ -140,15 +148,16 @@ chunk-anchors chunks n = case chunks of
     (chunk-anchors rest (if is-some c.name then n else wrapping-add-i64 n 1))
 
 #[diverges]
-calls-in: Index -> Document -> String -> List (String, Span) -> List String ->
-    List (Document, Named, String)
+calls-in: Index -> Document -> String -> List (String, Span) ->
+    HashMap String I64 -> List (Document, Named, String)
 calls-in index d anchor refs seen = case refs of
   Nil -> Nil
   Cons (written, _) rest -> case resolve-name index d written of
     ToName e n ->
       let used = name-anchor ChunkName 0 n.name
-          times = foldl (\k s -> if s == used then wrapping-add-i64 k 1 else k) 1 seen
-      in Cons (e, n, use-anchor anchor used times) (calls-in index d anchor rest (Cons used seen))
+          times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str used seen)) 1
+      in Cons (e, n, use-anchor anchor used times)
+        (calls-in index d anchor rest (hash-map-insert-str used times seen))
     _ -> calls-in index d anchor rest seen
 
 #[diverges]
@@ -159,7 +168,7 @@ add-callers index m d = foldl (\acc p -> case p of
       let key = name-key e n.name
           before = from-option Nil (hash-map-lookup-str key inner)
       in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
-          acc (calls-in index d anchor (refs-of c) Nil)) m (chunk-anchors d.chunks 1)
+          acc (calls-in index d anchor (refs-of c) hash-map-empty)) m (chunk-anchors d.chunks 1)
 
 #[diverges]
 view-chunk: Site -> String -> Document -> (Chunk, String) -> ChunkView
@@ -171,7 +180,7 @@ view-chunk site path d p = case p of
     in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
         , calls = map (\call -> case call of
             (e, n, place) -> (place, name-address site path d e n))
-                (calls-in site.index d anchor (refs-of c) Nil) }
+                (calls-in site.index d anchor (refs-of c) hash-map-empty) }
 
 caller-address: String -> Caller -> Address
 caller-address path c =
@@ -271,16 +280,16 @@ tree-of: Site -> String -> List Document -> Option PageLink
 tree-of site path chain = case chain of
   Nil -> None
   Cons d rest ->
-    let below = children-of site.index d
+    let below = from-option Nil (hash-map-lookup-str d.home site.children)
         next = from-option "" (map-option (\x -> x.home) (head rest))
         inside = map (\c ->
-          if c.home == next then from-option (entry-of path c Nil) (tree-of site path rest)
-          else entry-of path c Nil) below
-    in Some (entry-of path d inside)
+          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
+          else entry-of site path c Nil) below
+    in Some (entry-of site path d inside)
 
-entry-of: String -> Document -> List PageLink -> PageLink
-entry-of path d inside =
-  let title = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+entry-of: Site -> String -> Document -> List PageLink -> PageLink
+entry-of site path d inside =
+  let title = from-option d.home (hash-map-lookup-str d.home site.titles)
       there = page-path d.home
   in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
 
@@ -297,38 +306,29 @@ backlink-groups site path d =
           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
         (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
-  in groups-from site path all site.index.documents
+      place = \b -> from-option 0 (hash-map-lookup-str b.from.home site.order)
+      before = \x y -> case (x, y) of ((_, a), (_, b)) -> by-number (place a) (place b)
+  in groups-from site path (sort-by before all)
 
 #[diverges]
-groups-from: Site -> String -> List (Address, Backlink) -> List Document -> List Below
-groups-from site path all ds = case all of
+groups-from: Site -> String -> List (Address, Backlink) -> List Below
+groups-from site path all = case all of
   Nil -> Nil
-  _ -> case ds of
-    Nil -> Nil
-    Cons e rest ->
-      let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
-          more = groups-from site path others rest
-      in case ours of
-        Nil -> more
-        _ -> Cons (Below { from = entry-of path e Nil
-            , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
+  Cons (_, first) _ ->
+    let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
+    in Cons (Below { from = entry-of site path first.from Nil
+        , places = map (\p -> case p of (to, b) -> (to, place-in path b)) ours })
+      (groups-from site path others)
+
+by-number: I64 -> I64 -> Ordering
+by-number a b = if a < b then LT else if b < a then GT else EQ
 
 #[diverges]
-place-in: Site -> String -> Backlink -> Address
-place-in site path b =
+place-in: String -> Backlink -> Address
+place-in path b =
   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
-      shown = case hash-map-lookup-str b.from.home site.numbers of
-        None -> ""
-        Some n -> case find (\l -> eq-i64 l.number b.number) n.links of
-          Some l | l.from.home == b.from.home -> section-before n.sections l.at.start ""
-          _ -> ""
-  in Address { shown = if shown == "" then "at the top" else shown, is-code = False, href = there, outside = False }
-
-section-before: List (Section, String) -> I64 -> String -> String
-section-before sections at found = case sections of
-  Cons (s, number) rest | s.at.start <= at -> section-before rest at
-    (if number == "" then "" else string-concat-all [number, " ", s.title])
-  _ -> found
+      shown = if b.section == "" then "at the top" else b.section
+  in Address { shown = shown, is-code = False, href = there, outside = False }
 
 data Page =
   { site: String, document: Document, path: String, title: String, numbers: Numbers
@@ -350,14 +350,16 @@ make-page site d =
       passages = concat [ [Passage { document = d, title = "", events = events }]
         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
       chain = ancestors site d Nil
-      entry = entry-of path d Nil
+      entry = entry-of site path d Nil
+      views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
   in Page
     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
-    , chunks = foldl (add-views site path) hash-map-empty passages
-    , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+    , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+    , views = views
     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
-    , chain = map (\a -> entry-of path a Nil) chain, tree = tree-of site path chain
+    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
     , below = backlink-groups site path d }
 
 #[diverges]

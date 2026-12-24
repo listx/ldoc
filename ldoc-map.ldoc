@@ -49,7 +49,6 @@ The `C` lines come before the run that they belong to.
 We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
 
 .code cinch name=module:source-map file=src/ldoc/source-map.cinch
-import data/bytes
 import data/hash-map
 import data/list
 import data/machine
@@ -61,7 +60,7 @@ import ldoc/model
 import ldoc/text
 import text/scan (string-split-on)
 
-export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
+export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-part, map-file
 export Mapped (..), Origin (..), read-map, find-origin
 
 <<data:Spot>>
@@ -77,6 +76,7 @@ export Mapped (..), Origin (..), read-map, find-origin
 <<f:spot-at>>
 <<data:Run>>
 <<data:Drawing>>
+<<f:map-part>>
 <<f:map-file>>
 <<f:map-header>>
 <<f:draw>>
@@ -165,7 +165,7 @@ measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
 .end code
 
 .code cinch name=f:line-start
-line-start: Bytes -> I64 -> I64
+line-start: String -> I64 -> I64
 line-start bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
   else line-start bs (wrapping-sub-i64 pos 1)
@@ -193,15 +193,21 @@ A column counts characters, as in all other messages of ldoc.
 data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
 .end code
 
-.code cinch name=f:map-file
+.code cinch name=f:map-part
 #[diverges]
-map-file: List (Tangled, String) -> String
-map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
-  (t, digest) ->
-    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
-        done = foldl draw start t.rows
-    in reverse (append-list (show-run done.run) done.out)) files))
+map-part: Tangled -> String -> String
+map-part t digest =
+  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+      done = foldl draw start t.rows
+  in string-concat-all (reverse (append-list (show-run done.run) done.out))
 .end code
+
+.code cinch name=f:map-file
+map-file: List String -> String
+map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
+.end code
+
+The parts of the map don't depend on each other, so each of them can be made together with the file that it describes.
 
 .code cinch name=f:map-header
 map-header: String
@@ -414,7 +420,7 @@ shown-map: String
 shown-map =
   let index = make-index True [sample "a.ldoc" id-a example]
       files = expand-all (make-plans index (make-graph index)) index
-  in map-file (map (\t -> (t, "abc")) files)
+  in map-file (map (\t -> map-part t "abc") files)
 .end code
 
 .code cinch name=t:map
@@ -480,7 +486,6 @@ Given a position in a document, it says where the text went.
 A line like `src/main.cinch:12:5` is what editors and compilers print, so this is also what we read.
 
 .code cinch name=module:locate file=src/ldoc/locate.cinch
-import data/bytes
 import data/list
 import data/machine
 import data/option
@@ -629,13 +634,13 @@ We look at every line of every file, but this only takes a moment, even in a lar
 .code cinch name=f:line-span
 line-span: Document -> I64 -> Span
 line-span d line =
-  let start = nth-line d.source 0 line in span-of start (line-end d.source start (bytes-len-i64 d.source))
+  let start = nth-line d.source 0 line in span-of start (line-end d.source start (text-length d.source))
 .end code
 
 .code cinch name=f:nth-line
-nth-line: Bytes -> I64 -> I64 -> I64
+nth-line: String -> I64 -> I64 -> I64
 nth-line bs pos n =
-  let end = bytes-len-i64 bs in
+  let end = text-length bs in
   if n <= 1 || end <= pos then pos else nth-line bs (wrapping-add-i64 (line-end bs pos end) 1) (wrapping-sub-i64 n 1)
 .end code
 
@@ -811,15 +816,15 @@ data Mention = { path: String, at: Span, place: Span, line: I64, column: Option 
 .end code
 
 .code cinch name=f:mentions
-mentions: Bytes -> List Mention
+mentions: String -> List Mention
 mentions bs = case trailing-path bs of
   Some m -> [m]
-  None -> next-mention bs 0 (bytes-len-i64 bs) Nil
+  None -> next-mention bs 0 (text-length bs) Nil
 .end code
 
 .code cinch name=f:next-mention
 #[diverges]
-next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
+next-mention: String -> I64 -> I64 -> List Mention -> List Mention
 next-mention bs pos end acc = with (add = WrappingAddI64) in
   let start = skip-while ends-path bs pos end
       stop = skip-while (\b -> not (ends-path b)) bs start end
@@ -834,18 +839,18 @@ next-mention bs pos end acc = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:first-digit
-first-digit: Bytes -> I64 -> I64 -> I64
+first-digit: String -> I64 -> I64 -> I64
 first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
 .end code
 
 .code cinch name=f:ends-path
 ends-path: U8 -> Bool
-ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
+ends-path b = b <= 32 || elem-byte b ":\"'`()[]{}<>,;|"
 .end code
 
 .code cinch name=f:elem-byte
-elem-byte: U8 -> Bytes -> Bool
-elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
+elem-byte: U8 -> String -> Bool
+elem-byte b set = is-some (find-byte set 0 (text-length set) b)
 .end code
 
 A `Mention` is something that looks like a position.
@@ -861,7 +866,7 @@ data Numbers = { line: I64, column: Option I64, end: I64 }
 .end code
 
 .code cinch name=f:numbers-after
-numbers-after: Bytes -> I64 -> I64 -> Option Numbers
+numbers-after: String -> I64 -> I64 -> Option Numbers
 numbers-after bs pos end = with (add = WrappingAddI64) in
   if not (eq-u8 (byte-at bs pos) ascii-colon) then None
   else if eq-u8 (byte-at bs (pos + 1)) ascii-space then case numbers bs (pos + 2) end of
@@ -871,7 +876,7 @@ numbers-after bs pos end = with (add = WrappingAddI64) in
 .end code
 
 .code cinch name=f:numbers
-numbers: Bytes -> I64 -> I64 -> Option Numbers
+numbers: String -> I64 -> I64 -> Option Numbers
 numbers bs pos end = with (add = WrappingAddI64) in
   let stop = skip-while is-digit bs pos end in
   case read-number (slice-string bs (span-of pos stop)) of
@@ -887,12 +892,12 @@ With a space after the path, we want both a line and a column.
 Otherwise, `a.c: 3 errors` would be a position, too.
 
 .code cinch name=f:trailing-path
-trailing-path: Bytes -> Option Mention
+trailing-path: String -> Option Mention
 trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let end = bytes-len-i64 bs
+  let end = text-length bs
       open = last-byte bs end ascii-open-paren
       colon = find-byte bs 0 end ascii-colon
-  in case (colon, starts-with bs open end (string-to-bytes "(in ")) of
+  in case (colon, starts-with bs open end "(in ") of
     (Some c, True) | eq-u8 (byte-at bs (end - 1)) ascii-close-paren
         && eq-u8 (byte-at bs (c + 1)) ascii-space -> case numbers bs (c + 2) end of
       Some n | is-some n.column ->
@@ -904,7 +909,7 @@ trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
 .end code
 
 .code cinch name=f:last-byte
-last-byte: Bytes -> I64 -> U8 -> I64
+last-byte: String -> I64 -> U8 -> I64
 last-byte bs pos b =
   if pos <= 0 then 0
   else
@@ -979,12 +984,11 @@ small-map = string-concat-all
 #[diverges]
 translate: String -> String
 translate line =
-  let bs = string-to-bytes line
-      m = read-map small-map
+  let m = read-map small-map
       find-one = \n -> case hash-map-lookup-str n.path m of
         Some f -> (n, find-origin f n.line n.column)
         None -> (n, None)
-  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated bs (map find-one (mentions bs)))))
+  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated (string-to-bytes line) (map find-one (mentions line)))))
 .end code
 
 .code cinch name=t:translation

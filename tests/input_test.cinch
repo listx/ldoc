@@ -10,9 +10,9 @@ main: [IO] Int
 main = run-checks (concat [t-input-rules, [t-conversion]])
 
 found: Bytes -> String
-found bs = string-join
-  (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) (input-problems bs))
-      ", "
+found bs = case read-text bs of
+  (_, wrong) -> string-join
+    (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) wrong) ", "
 
 t-input-rules: List Check
 t-input-rules =
@@ -22,9 +22,10 @@ t-input-rules =
   , expect "a character cut short" (found (bytes-from-u8s [97, 195])) "invalid-utf-8 1"
   , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
       "nul-byte 3, carriage-return 1"
+  , expect "the text around a bad byte" (text-of (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "a\nb?c\n"
   ]
 
 t-conversion: Check
 t-conversion = expect "Windows line endings are converted"
-  (from-option "" (string-from-bytes (unix-line-endings (string-to-bytes "a\r\nb\r\n\r\nc"))))
+  (unix-line-endings "a\r\nb\r\n\r\nc")
   "a\nb\n\nc"

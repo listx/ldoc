@@ -7,14 +7,18 @@ The file says where the documents are, so that `ldoc check` and `ldoc fmt` can f
 .code cinch name=module:project file=src/ldoc/project.cinch
 import data/bytes
 import data/list
+import data/machine
+import data/option
 import data/path
 import data/result
 import data/string
 import effect/file
 import effect/fs
+import ldoc/ascii
+import ldoc/text
 import text/toml
 
-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, join, read-file
+export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
 
 <<data:Project>>
 <<data:Settings>>
@@ -24,6 +28,9 @@ export Project (..), Settings (..), read-settings, find-project, find-documents,
 <<f:settings-in>>
 <<f:source-paths>>
 <<f:normal-path>>
+<<f:is-normal>>
+<<f:directory>>
+<<f:directory-end>>
 <<f:toml-problem>>
 <<f:read-file>>
 <<f:find-project>>
@@ -117,14 +124,47 @@ source-paths values = case values of
 .code cinch name=f:normal-path
 normal-path: String -> Option String
 normal-path s =
-  let p = path-to-string (path-normalize (path-from-string s)) in
-  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
-  else Some p
+  if is-normal s 0 then Some s
+  else
+    let p = path-to-string (path-normalize (path-from-string s)) in
+    if string-has-prefix "/" s || p == ".." || string-has-prefix "../" p then None
+    else Some p
 .end code
 
 The sources and the site must be inside of the project.
 This function removes every `.` and `..` that it can.
 If there is still a `..` at the front, the path leads outside.
+
+.code cinch name=f:is-normal
+#[diverges]
+is-normal: String -> I64 -> Bool
+is-normal s pos =
+  let n = text-length s
+      stop = from-option n (find-byte s pos n ascii-slash)
+      part = slice-string s (span-of pos stop)
+  in if part == "" || part == "." || part == ".." then False
+    else stop == n || is-normal s (wrapping-add-i64 stop 1)
+.end code
+
+Almost every path is written in its shortest form already.
+`is-normal` finds that out from its parts, without making a new path.
+A big site asks for the normal form of hundreds of thousands of paths, and the function from the standard library takes each of them apart into single characters.
+
+.code cinch name=f:directory
+directory: String -> String
+directory path = slice-string path (span-of 0 (directory-end path (text-length path)))
+.end code
+
+.code cinch name=f:directory-end
+directory-end: String -> I64 -> I64
+directory-end path pos =
+  if pos <= 0 || eq-u8 (byte-at path (wrapping-sub-i64 pos 1)) ascii-slash then pos
+  else directory-end path (wrapping-sub-i64 pos 1)
+.end code
+
+`directory` gives the path up to the last slash, with the slash.
+So we can put the name of another file right behind it.
+For a file at the top of the project, it is empty.
 
 .code cinch name=f:toml-problem
 toml-problem: TomlError -> String
@@ -329,6 +369,9 @@ t-settings =
 t-paths: List Check
 t-paths =
   [ expect "a plain path" (path "a/./b/../c") "a/c"
+  , expect "paths that are normal already" (string-join (map path ["a", "a/b.c", "...", ".a/b.."]) " ") "a a/b.c ... .a/b.."
+  , expect "empty parts" (string-join (map path ["a//b", "a/", "", "/a"]) " ") "a/b a . none"
+  , expect "directories" (string-join (map directory ["a/b/c.x", "c.x", "/c"]) " ") "a/b/  /"
   , expect "the project itself" (path ".") "."
   , expect "an absolute path" (path "/etc") "none"
   , expect "the parent directory" (path "..") "none"

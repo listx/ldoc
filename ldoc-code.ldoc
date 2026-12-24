@@ -1,8 +1,10 @@
 = The ldoc program
 .id 1HLyXOH104cNPxSSu45DIt
 .alias index 79kUPZ5zSB8nf5HnvlgGUp
+.alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
 .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
 .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+.alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
 .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
@@ -86,6 +88,7 @@ modules = [
 The program looks at its first argument, and calls the function for that command.
 
 .code cinch name=module:main file=src/main.cinch
+import data/array
 import data/bytes
 import data/bytes/build (bytes-concat)
 import data/hash-map
@@ -96,6 +99,8 @@ import data/option
 import data/result
 import data/string
 import effect/file
+import effect/clock
+import effect/env
 import effect/fs
 import effect/process
 import ldoc/ascii
@@ -145,17 +150,31 @@ import text/string-builder (fd-write-all-span)
 <<f:real-home>>
 <<data:Reading>>
 <<f:read-choices>>
-<<f:with-index>>
-<<f:with-workspace>>
+<<f:parse-all>>
+<<f:parse-input>>
+<<f:with-world>>
+<<data:World>>
+<<f:root-of>>
+<<data:Passes>>
+<<f:read-passes>>
+<<f:is-set>>
+<<f:is-alone>>
+<<f:timed>>
+<<f:microseconds>>
+<<f:planned>>
 <<f:check>>
 <<f:check-each>>
+<<f:report-each>>
+<<data:Planned>>
 <<f:problems-in>>
 <<f:dump-all>>
 <<f:tangle>>
 <<f:tangle-project>>
-<<f:expand-project>>
+<<f:checked-plans>>
 <<f:show-errors>>
-<<f:to-wanted>>
+<<data:TangledFile>>
+<<f:tangle-all>>
+<<f:tangle-one>>
 <<f:save-map>>
 <<f:report-stored>>
 <<f:lint>>
@@ -317,7 +336,7 @@ It counts the files that had a problem, and doesn't stop at the first one.
 
 .code cinch name=f:show-problems
 #[diverges]
-show-problems: (String -> [IO] Unit) -> Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+show-problems: (String -> [IO] Unit) -> Bool -> String -> String -> List Diagnostic -> [IO] Bool
 show-problems print json path bs ps = case ps of
   Nil -> True
   _ -> do
@@ -339,6 +358,94 @@ unreadable path = do
   False
 .end code
 
+=== Passes
+.id 5WgMNRz1BmVyM3NppDN2uu
+
+ldoc does its work in steps that we call <#i passes #>, as the design's <# 2LD31y9Tqx1gZn5Aa5LhOk invariants #> ask for.
+Each pass only starts when the one before it is done.
+
+.code cinch name=data:Passes
+data Passes = { timings: Bool, alone: List String }
+.end code
+
+.code cinch name=f:read-passes
+read-passes: [IO] Passes
+read-passes = Passes
+  { timings = is-set "LDOC_TIMINGS"
+  , alone = case env-lookup "LDOC_ONE_THREAD" of
+      Ok (Some names) -> string-split-on " " names
+      _ -> Nil }
+.end code
+
+.code cinch name=f:is-set
+is-set: String -> [IO] Bool
+is-set name = case env-lookup name of
+  Ok (Some value) -> not (value == "")
+  _ -> False
+.end code
+
+.code cinch name=f:timed
+timed: Passes -> String -> (Unit -> [IO] a) -> [IO] a
+timed passes name work = do
+  before <- clock-monotonic-ns
+  result <- work ()
+  after <- clock-monotonic-ns
+  _ <- if passes.timings
+    then warn (string-concat-all [name, " ", string-from-i64 (microseconds before after), " us\n"]) else ()
+  result
+.end code
+
+.code cinch name=f:microseconds
+microseconds: U64 -> U64 -> I64
+microseconds before after = from-option 0
+  (checked-div-i64 (from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))) 1000)
+.end code
+
+If the variable `LDOC_TIMINGS` is set, ldoc writes the time of each pass to the standard error stream.
+This is for people who work on ldoc, so it isn't an option of the command line.
+
+==== Threads
+.id 2ciL9mhpFY7wU1rOu31hHt
+
+Three passes share their work among several threads: `parse`, `tangle` and `pages`.
+They all have the same shape.
+There is a list of things that don't depend on each other, and we need the result of one pure function for each of them.
+
+Cinch has `parMap` for this.
+It is `map`, except that several threads take their share of the list.
+The results come back in the order of the list, so <# 28PVCVxj82UfCVqKJ1o6so the output can't depend on the threads #>.
+A thread hands out work only when another one has nothing to do.
+
+The environment variable `CINCH_THREADS` sets the number of threads.
+Without it, there are as many as the computer can run at the same time.
+
+.code cinch name=f:is-alone
+is-alone: Passes -> String -> Bool
+is-alone passes name = elem name passes.alone || elem "all" passes.alone
+.end code
+
+A pass that is named in `LDOC_ONE_THREAD` uses a plain `map`.
+This shows what a parallel loop is worth, and if a bug comes from one.
+The names are separated by spaces, and `all` stands for all of them.
+
+Cinch doesn't let us write a function that takes the function for `parMap` as a parameter, because it has to see that threads can share everything the function uses.
+So each of the three passes has an `if` of its own.
+
+.code cinch name=data:Planned
+data Planned = { graph: Graph, plans: Plans }
+.end code
+
+.code cinch name=f:planned
+#[diverges]
+planned: World -> [IO] Planned
+planned w = do
+  graph <- timed w.passes "graph" (\u -> make-graph w.index)
+  plans <- timed w.passes "plans" (\u -> make-plans w.index graph)
+  Planned { graph = graph, plans = plans }
+.end code
+
+Several commands need <# ldoc-chunks the graph of the chunks #> and <# ldoc-expand the plans #> for expanding them.
+
 === Reading the project
 .id 61DCt88bM3Fl0XFs6AVfZW
 
@@ -346,30 +453,37 @@ A link can lead to any document of the project.
 So even if you ask ldoc to check a single file, it has to read all of them.
 It only reports the problems of that one file, though.
 
-.code cinch name=f:with-index
+.code cinch name=f:with-world
 #[diverges]
-with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-index files run = with-workspace files (\project index chosen ->
-  run (map-option (\p -> p.root) project) index chosen)
-.end code
-
-.code cinch name=f:with-workspace
-#[diverges]
-with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-workspace files run = case find-workspace files of
-  Err e -> do
-    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-    2
-  Ok w -> do
-    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
-    let index = make-index (is-some w.project && is-empty r.unread) r.documents
-    ok <- run w.project index r.chosen
-    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+with-world: List String -> (World -> [IO] Bool) -> [IO] Int
+with-world files run = do
+  passes <- read-passes
+  case timed passes "find" (\u -> find-workspace files) of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      2
+    Ok w -> do
+      r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
+      documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
+      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
+      let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
+      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
+      if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 .end code
 
 A command such as `ldoc check` passes in the function that does its work.
-Most of them only need the project's directory, and not its settings.
-The function also gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
+That function gets everything that we know at this point, in one record:
+
+.code cinch name=data:World
+data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
+.end code
+
+`index` is <# ldoc-index the index #> of all the documents, and `chosen` is the list of those that were asked for.
+
+.code cinch name=f:root-of
+root-of: World -> String
+root-of w = from-option "." (map-option (\p -> p.root) w.project)
+.end code
 
 .code cinch name=data:Workspace
 data Workspace = { project: Option Project, choices: List Choice }
@@ -446,19 +560,21 @@ This is how we recognize it among the documents that we found.
 In the messages, we use the path that was given.
 
 .code cinch name=data:Reading
-data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
+data Reading = { inputs: List Input, unread: List Choice }
+
+data Input = { source: Source, chosen: Bool, text: String, problems: List Diagnostic }
 .end code
 
 .code cinch name=f:read-choices
 #[diverges]
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
-  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
+  Nil -> Reading { ..r, inputs = reverse r.inputs }
   Cons c rest -> case read-file c.source.path of
     Ok bs ->
-      let d = read-document c.source bs in
-      read-choices rest (Reading { ..r, documents = Cons d r.documents
-          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
+      let (text, problems) = read-text bs
+          input = Input { source = c.source, chosen = c.chosen, text = text, problems = problems }
+      in read-choices rest (Reading { ..r, inputs = Cons input r.inputs })
     Err _ -> do
       _ <- unreadable c.source.path
       read-choices rest (Reading { ..r, unread = Cons c r.unread })
@@ -467,31 +583,62 @@ read-choices choices r = case choices of
 If one of the project's files can't be read, we say so and go on.
 But then we can't claim that an ID doesn't exist, so the index is no longer `whole`.
 
+.code cinch name=f:parse-all
+#[diverges]
+parse-all: Bool -> List Input -> List Document
+parse-all alone inputs =
+  if alone then map parse-input inputs else parMap (\i -> parse-input i) inputs
+.end code
+
+.code cinch name=f:parse-input
+#[diverges]
+parse-input: Input -> Document
+parse-input i = read-document i.source (i.text, i.problems)
+.end code
+
+What a file parses to <# 2LD31y9Tqx1gZn5Aa5LhOk depends only on its own bytes #>, so the files can be parsed in any order, and on several threads at once.
+
 === `ldoc check`
 .id 5ERnpgcJUKaZWApdC2t9LM
 
 .code cinch name=f:check
 #[diverges]
 check: Bool -> List String -> [IO] Int
-check json files = with-index files (\root index chosen -> do
-  let graph = make-graph index
-  let plans = make-plans index graph
-  failed <- check-each (show-problems say json) root index graph plans chosen 0
+check json files = with-world files (\w -> do
+  plans <- planned w
+  failed <- check-each (show-problems say json) (map-option (\p -> p.root) w.project) w plans w.chosen
   failed == 0)
 .end code
 
 .code cinch name=f:check-each
 #[diverges]
-check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
-    List Document -> Nat -> [IO] Nat
-check-each show root index graph plans ds failed = case ds of
-  Nil -> failed
-  Cons d rest -> do
-    files <- if d.usable then missing-files root index (files-of d) else Nil
-    let found = append-list files (problems-in index graph plans d)
-    ok <- show d.path d.original found
-    check-each show root index graph plans rest (if ok then failed else failed + 1)
+check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
+    List Document -> [IO] Nat
+check-each show root w p ds = do
+  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+  timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
 .end code
+
+.code cinch name=f:report-each
+#[diverges]
+report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index ->
+    List (Document, List Diagnostic) -> Nat -> [IO] Nat
+report-each show root index ds failed = case ds of
+  Nil -> failed
+  Cons (d, found) rest -> do
+    files <- if d.usable then missing-files root index (files-of d) else Nil
+    ok <- show d.path d.original (append-list files found)
+    report-each show root index rest (if ok then failed else failed + 1)
+.end code
+
+First we find the mistakes in all the documents, which needs nothing from outside.
+Then we go through them again, look for the files on the disk, and show everything in order.
+The result is the number of documents that have a problem.
+
+The first step looks like work for several threads, but it isn't.
+Checking a link takes less time than finding out where it leads.
+So all threads would read the same index almost all of the time, and count how many of them use each part of it.
+We tried it, and it was slower than a single thread.
 
 .code cinch name=f:problems-in
 #[diverges]
@@ -564,7 +711,7 @@ A link may lead to a directory, but an image can't be one.
 #[diverges]
 tangle: Bool -> List String -> [IO] Int
 tangle force files = case files of
-  Nil -> with-index Nil (\root index _ -> tangle-project force (from-option "." root) index)
+  Nil -> with-world Nil (tangle-project force)
   _ -> do
     _ <- warn "ldoc: tangling always works on the whole project\n"
     2
@@ -572,39 +719,58 @@ tangle force files = case files of
 
 .code cinch name=f:tangle-project
 #[diverges]
-tangle-project: Bool -> String -> Index -> [IO] Bool
-tangle-project force root index = do
-  expanded <- expand-project index
-  case expanded of
+tangle-project: Bool -> World -> [IO] Bool
+tangle-project force w = do
+  checked <- checked-plans w
+  let root = root-of w
+  case checked of
     None -> False
-    Some files -> do
-      let all = map to-wanted files
-      stored <- store-files root "manifest" force all
-      mapped <- if is-empty stored.refused then save-map root files all else True
+    Some plans -> do
+      files <- timed w.passes "tangle" (\u -> tangle-all (is-alone w.passes "tangle") plans (roots w.index))
+      stored <- timed w.passes "write" (\u ->
+        store-files root "manifest" force (map (\f -> f.wanted) files))
+      mapped <- if is-empty stored.refused then save-map root files else True
       report-stored "tangle" root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 .end code
 
-.code cinch name=f:expand-project
+.code cinch name=f:checked-plans
 #[diverges]
-expand-project: Index -> [IO] Option (List Tangled)
-expand-project index = do
-  let graph = make-graph index
-  let plans = make-plans index graph
-  failed <- check-each show-errors None index graph plans index.documents 0
-  if index.whole && failed == 0 then Some (expand-all plans index) else None
+checked-plans: World -> [IO] Option Plans
+checked-plans w = do
+  p <- planned w
+  failed <- check-each show-errors None w p w.index.documents
+  if w.index.whole && failed == 0 then Some p.plans else None
 .end code
 
 .code cinch name=f:show-errors
 #[diverges]
-show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
+show-errors: String -> String -> List Diagnostic -> [IO] Bool
 show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
 .end code
 
-.code cinch name=f:to-wanted
-to-wanted: Tangled -> Wanted
-to-wanted t = wanted t.path t.mode (file-bytes t.rows)
+.code cinch name=data:TangledFile
+data TangledFile = { wanted: Wanted, map: String }
 .end code
+
+.code cinch name=f:tangle-all
+#[diverges]
+tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
+tangle-all alone plans all = filter-map (\f -> f)
+  (if alone then map (tangle-one plans) all else parMap (\r -> tangle-one plans r) all)
+.end code
+
+.code cinch name=f:tangle-one
+#[diverges]
+tangle-one: Plans -> (Document, Chunk) -> Option TangledFile
+tangle-one plans root = case root of
+  (d, c) -> map-option (\t ->
+    let w = wanted t.path t.mode (file-bytes t.rows)
+    in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
+.end code
+
+For each chunk with a `file`, we expand it, put the lines together, take the <# ldoc-store fingerprint #> of the result, and write the part of <# ldoc-map the map #> that belongs to it.
+All of this only needs the plans, and nothing from the other files.
 
 If there is an error anywhere in the project, we write nothing at all.
 Otherwise a compiler could run on a mixture of old and new files.
@@ -619,9 +785,9 @@ The files of the others would look as if no chunk produced them any more, and ld
 
 .code cinch name=f:save-map
 #[diverges]
-save-map: String -> List Tangled -> List Wanted -> [IO] Bool
-save-map root files all =
-  save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
+save-map: String -> List TangledFile -> [IO] Bool
+save-map root files =
+  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
 .end code
 
 The <# ldoc-map source map #> goes next to the manifest.
@@ -647,7 +813,7 @@ report-stored command root s = do
 #[diverges]
 where-is: List String -> [IO] Int
 where-is args = case map read-position args of
-  Cons (Some p) Nil -> with-index Nil (\root index _ -> where-in (from-option "." root) index p)
+  Cons (Some p) Nil -> with-world Nil (\w -> where-in w p)
   _ -> do
     _ <- warn usage
     2
@@ -655,10 +821,13 @@ where-is args = case map read-position args of
 
 .code cinch name=f:where-in
 #[diverges]
-where-in: String -> Index -> Position -> [IO] Bool
-where-in root index p = do
-  expanded <- expand-project index
+where-in: World -> Position -> [IO] Bool
+where-in w p = do
+  let root = root-of w
+  let index = w.index
+  checked <- checked-plans w
   base <- base-of root
+  let expanded = map-option (\plans -> expand-all plans index) checked
   let home = from-option p.path (home-of base p.path)
   let here = Position { ..p, path = home }
   case (expanded, find (\d -> d.home == home) index.documents) of
@@ -714,13 +883,13 @@ from-tangled root p here t = do
 .code cinch name=f:lint
 #[diverges]
 lint: [IO] Int
-lint = with-index Nil (\root index _ -> do
-  base <- base-of (from-option "." root)
+lint = with-world Nil (\w -> do
+  base <- base-of (root-of w)
   input <- read-all Nil
   let listed = lint-list (from-option "" (string-from-bytes input))
-  let unknown = filter (\f -> not (is-known base index f)) listed
+  let unknown = filter (\f -> not (is-known base w.index f)) listed
   _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
-  index.whole && is-empty unknown)
+  w.index.whole && is-empty unknown)
 .end code
 
 In a literate project, a file that no chunk is tangled to is often a mistake.
@@ -807,13 +976,13 @@ map-chunks atlas pending = case ioRead 65536 of
     0
   Some more -> do
     let bs = bytes-concat [pending, more]
-    let end = after-last-line bs (bytes-len-i64 bs)
+    let end = after-last-line (text-of bs) (bytes-len-i64 bs)
     next <- map-lines atlas (slice bs (span-of 0 end))
     map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
 .end code
 
 .code cinch name=f:after-last-line
-after-last-line: Bytes -> I64 -> I64
+after-last-line: String -> I64 -> I64
 after-last-line bs pos =
   if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
   else after-last-line bs (wrapping-sub-i64 pos 1)
@@ -825,24 +994,24 @@ We print each line as soon as it's complete, so you can watch a long build.
 #[diverges]
 map-lines: Atlas -> Bytes -> [IO] Atlas
 map-lines atlas bs = do
-  (next, out) <- map-each atlas bs 0 Nil
+  (next, out) <- map-each atlas bs (text-of bs) 0 Nil
   _ <- ioWrite (bytes-concat (reverse out))
   next
 .end code
 
 .code cinch name=f:map-each
 #[diverges]
-map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
-map-each atlas bs pos out =
-  let end = bytes-len-i64 bs in
+map-each: Atlas -> Bytes -> String -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
+map-each atlas bs text pos out =
+  let end = text-length text in
   if end <= pos then (atlas, out)
   else do
-    let eol = line-end bs pos end
+    let eol = line-end text pos end
     let line = slice bs (span-of pos eol)
     let after = if eol < end then wrapping-add-i64 eol 1 else end
-    (next, found) <- look-up-each atlas (mentions line) Nil
+    (next, found) <- look-up-each atlas (mentions (slice-string text (span-of pos eol))) Nil
     let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
-    map-each next bs after done
+    map-each next bs text after done
 .end code
 
 .code cinch name=f:look-up-each
@@ -925,8 +1094,8 @@ The index only knows paths that start at the project's directory.
 .code cinch name=f:dump-all
 #[diverges]
 dump-all: List String -> [IO] Int
-dump-all files = with-index files (\root index chosen -> do
-  _ <- say (dump index chosen)
+dump-all files = with-world files (\w -> do
+  _ <- say (dump w.index w.chosen)
   True)
 .end code
 
@@ -956,19 +1125,20 @@ This is for programs that hold a document in memory, such as an editor, and want
 format-one: Bool -> String -> [IO] Bool
 format-one check path = case read-input path of
   Err _ -> unreadable path
-  Ok raw ->
-    let bs = unix-line-endings raw in
-    case input-problems bs of
-      Cons p ps -> show-problems warn False path bs (Cons p ps)
+  Ok bs ->
+    let (raw, wrong) = read-text bs
+        text = unix-line-endings raw
+    in case if any (\d -> d.code == "invalid-utf-8") wrong then wrong else input-problems text of
+      Cons p ps -> show-problems warn False path text (Cons p ps)
       Nil ->
-        let log = parse-document bs
+        let log = parse-document text
             fatal = filter (\d -> not (d.code == "missing-id")) log.problems
         in case fatal of
-          Cons p ps -> show-problems warn False path bs (Cons p ps)
+          Cons p ps -> show-problems warn False path text (Cons p ps)
           Nil -> do
             let events = reverse log.events
             ids <- fresh-ids (missing-ids events) Nil
-            store check path raw bs (format bs events ids)
+            store check path raw text (format text events ids)
 .end code
 
 We only format a file that has no errors.
@@ -1003,7 +1173,7 @@ fresh-ids n acc =
 
 .code cinch name=f:store
 #[diverges]
-store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+store: Bool -> String -> String -> String -> String -> [IO] Bool
 store check path raw old new =
   if new == raw then (if check then True else save path raw new)
   else if check then not-formatted path
@@ -1017,13 +1187,13 @@ This costs some time, but only for files that change.
 A bug in the formatter then leads to a message, and not to a damaged document.
 
 .code cinch name=f:save
-save: String -> Bytes -> Bytes -> [IO] Bool
+save: String -> String -> String -> [IO] Bool
 save path raw new =
   if path == "-" then do
-    _ <- ioWrite new
+    _ <- say new
     True
   else if new == raw then True
-  else write-file path new
+  else write-file path (string-to-bytes new)
 .end code
 
 A file that is formatted already is left alone, so that its modification time stays the same.
@@ -1035,7 +1205,7 @@ So such a program must look at the exit status before it uses the output.
 
 .code cinch name=f:outline-without-ids
 #[diverges]
-outline-without-ids: Bytes -> String
+outline-without-ids: String -> String
 outline-without-ids bs =
   let log = parse bs
       other = filter (\d -> not (d.code == "missing-id")) log.problems
@@ -1105,7 +1275,7 @@ outlines files = case files of
       _ <- unreadable path
       1
     Ok bs -> do
-      _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
+      _ <- say (string-concat-all ["=== ", path, "\n", let text = text-of bs in outline text (parse text)])
       outlines rest
 .end code
 
@@ -1678,14 +1848,15 @@ main = case process-args of
     Err _ -> 1
     Ok bs -> do
       _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
-      _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
-      _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
-      _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
+      let text = text-of bs
+      _ <- measure "input rules" bs (\u -> length-of (input-problems text) 0)
+      _ <- measure "sections" bs (\u -> length-of (sections text) 0)
+      _ <- measure "parser" bs (\u -> let log = parse text in length-of log.events 0)
       let source = Source { path = path, home = path }
-      _ <- measure "model" bs (\u -> let d = read-document source bs in length-of d.names 0)
-      let log = parse bs
+      _ <- measure "model" bs (\u -> let d = read-document source (text, Nil) in length-of d.names 0)
+      let log = parse text
       let events = reverse log.events
-      _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+      _ <- measure "formatter" bs (\u -> string-byte-length-i64 (format text events Nil))
       0
   _ -> 2
 .end code

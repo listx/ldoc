@@ -1,4 +1,3 @@
-import data/bytes
 import data/list
 import data/machine
 import data/option
@@ -10,8 +9,8 @@ import ldoc/text
 main: [IO] Int
 main = run-checks (concat [t-slices, t-numbers, t-searches, t-classes])
 
-ti-line: Bytes
-ti-line = string-to-bytes "a <b> <<c>>"
+ti-line: String
+ti-line = "a <b> <<c>>"
 
 t-slices: List Check
 t-slices =
@@ -36,8 +35,11 @@ t-searches: List Check
 t-searches =
   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
-  , expect "a text" (place (find-text ti-line 0 11 (string-to-bytes "<<"))) "6"
-  , expect "a text cut off by the range" (place (find-text ti-line 0 7 (string-to-bytes "<<")))
+  , expect "the first of three bytes" (many (\n -> find-any (padded n) 0 (text-length (padded n)) 60 40 92)) (many (\n -> n))
+  , expect "none of three bytes" (many (\n -> find-any (padded n) 0 n 60 40 92)) (many (\n -> n))
+  , expect "letters that aren't ASCII" (string-from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
+  , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
+  , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
       "none"
   , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
   ]
@@ -47,11 +49,18 @@ place found = case found of
   None -> "none"
   Some at -> string-from-i64 at
 
+padded: I64 -> String
+padded n = string-concat (string-repeat (natural n) "x") "(<"
+
+#[diverges]
+many: (I64 -> I64) -> String
+many f = string-join (map (\n -> string-from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
+
 t-classes: List Check
 t-classes =
   [ expect-that "a dash belongs to a name" (is-name-byte 45)
   , expect-that "a capital letter doesn't" (not (is-name-byte 65))
   , expect-that "a dot is punctuation" (is-punctuation 46)
   , expect-that "a space isn't" (not (is-punctuation 32))
-  , expect-that "a line of blanks" (is-blank (string-to-bytes " \t ") 0 3)
+  , expect-that "a line of blanks" (is-blank " \t " 0 3)
   ]

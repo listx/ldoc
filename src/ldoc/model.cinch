@@ -1,4 +1,3 @@
-import data/bytes
 import data/hash-map
 import data/list
 import data/machine
@@ -72,7 +71,7 @@ data Alias = { name: String, id: String, at: Span }
 data Source = { path: String, home: String }
 
 data Document =
-  { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
+  { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
   , names: List Named, table: HashMap String Named, chunks: List Chunk
   , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
@@ -94,16 +93,14 @@ data Draft =
   , given: List (String, Span, List Mark), parts: List Part }
 
 #[diverges]
-read-document: Source -> Bytes -> Document
-read-document from bs =
-  let wrong = input-problems bs
-      fixed = case wrong of
-        Nil -> bs
-        _ -> repaired bs
+read-document: Source -> (String, List Diagnostic) -> Document
+read-document from input =
+  let (text, wrong) = input
+      fixed = if is-empty wrong then text else repaired text
       log = parse-document fixed
       other = any (\d -> not (d.code == "missing-id")) log.problems
       empty = Document
-        { path = from.path, home = from.home, original = bs, source = fixed
+        { path = from.path, home = from.home, original = text, source = fixed
         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
@@ -116,11 +113,11 @@ read-document from bs =
         _ -> wrong
   in Document { ..full, table = table, problems = problems }
 
-repaired: Bytes -> Bytes
+repaired: String -> String
 repaired bs =
   let unix = unix-line-endings bs
-      n = bytes-len-i64 unix
-  in if starts-with unix 0 n (bytes-from-u8s [239, 187, 191]) then slice unix (span-of 3 n) else unix
+      n = text-length unix
+  in if starts-with unix 0 n "\u{feff}" then slice-string unix (span-of 3 n) else unix
 
 in-order: Document -> Document
 in-order d = Document
@@ -155,7 +152,7 @@ add-part: Part -> Draft -> Draft
 add-part part draft = Draft { ..draft, parts = Cons part draft.parts }
 
 #[diverges]
-fill: Bytes -> List Event -> Draft -> Draft
+fill: String -> List Event -> Draft -> Draft
 fill bs es draft = case es of
   Nil -> draft
   Cons e rest -> case e of
@@ -175,7 +172,7 @@ fill bs es draft = case es of
       None -> fill bs rest draft
       Some words -> fill bs rest (Draft { ..draft, words = Some (Cons (word-of bs e) words) })
 
-word-of: Bytes -> Event -> String
+word-of: String -> Event -> String
 word-of bs e = case e of
   Text s -> slice-string bs s
   Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
@@ -191,7 +188,7 @@ give-id id draft = update (\d -> case d.marks of
       Document { ..d, marks = Cons (Titled (Section { ..s, id = Some id })) rest }
   _ -> d) draft
 
-metadata: Bytes -> String -> Span -> Document -> Document
+metadata: String -> String -> Span -> Document -> Document
 metadata bs key value d = case key of
   "alias" ->
     let eol = value.end
@@ -205,17 +202,17 @@ metadata bs key value d = case key of
   "pad" -> Document { ..d, pad = False }
   _ -> d
 
-digits: Bytes -> I64 -> I64 -> I64 -> I64
+digits: String -> I64 -> I64 -> I64 -> I64
 digits bs pos end n = with (add = WrappingAddI64) in
   if end <= pos || 1000000 < n then n
   else digits bs (pos + 1) end
     (wrapping-mul-i64 n 10 + (u8-to-i64 (byte-at bs pos) + -48))
 
 #[diverges]
-open-node: Bytes -> Node -> List Event -> Draft -> Draft
+open-node: String -> Node -> List Event -> Draft -> Draft
 open-node bs node rest draft = case node of
   Heading level pos ->
-    let eol = line-end bs pos (bytes-len-i64 bs) in
+    let eol = line-end bs pos (text-length bs) in
     fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
   TermName ->
     fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
@@ -259,12 +256,12 @@ first-place es = case es of
 data Given = { key: String, value: String, at: Span }
 
 #[diverges]
-settings: Bytes -> List Event -> List Given -> (List Given, List Event)
+settings: String -> List Event -> List Given -> (List Given, List Event)
 settings bs es acc = case es of
   Cons (Setting s) rest -> settings bs rest (Cons (given-in bs s) acc)
   _ -> (reverse acc, es)
 
-given-in: Bytes -> Span -> Given
+given-in: String -> Span -> Given
 given-in bs s = with (add = WrappingAddI64) in
   let key-end = skip-while is-name-byte bs s.start s.end
       has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
