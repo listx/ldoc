@@ -118,7 +118,7 @@
     (when-not (#{0 1} exit)
       (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
     (when (= "fmt" (first args))
-      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
+      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" err)))
     out))
 
 (defn without-ids [outline]

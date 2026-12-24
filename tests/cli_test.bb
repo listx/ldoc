@@ -17,9 +17,9 @@
     (swap! failures inc)
     (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 
-(let [{:keys [exit out]} (ldoc)]
+(let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
-  (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+  (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
 
 (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
 
@@ -51,9 +51,13 @@
        (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
 
 (write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
-(check "a file with errors is left alone"
-       [1 "= Title\n\n\n<#b open\n"]
-       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+(let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
+  (check "a file with errors is left alone"
+         [1 "= Title\n\n\n<#b open\n"]
+         [exit (read-file "bad.ldoc")])
+  (check "fmt says why on the standard error stream"
+         ["" true]
+         [out (str/includes? err "bad.ldoc:4:1: error[unclosed-element]")]))
 (check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
 
 (let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
@@ -93,10 +97,12 @@
 (fs/create-sym-link (str workspace "/linked") "doc")
 (write-file "ldoc.toml" "sources = [\"linked\"]\n")
 (check "a source that is a symbolic link is an error"
-       {:exit 2 :out "ldoc: can't read linked\n"}
-       (select-keys (ldoc "check") [:exit :out]))
+       {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+       (select-keys (ldoc "check") [:exit :out :err]))
 (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
-(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
+(check "check of a file that isn't there"
+       {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
+       (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
 
 (fs/delete-tree workspace)
 (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
