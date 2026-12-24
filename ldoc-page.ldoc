@@ -74,7 +74,6 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 <<f:groups-from>>
 <<f:by-number>>
 <<f:place-in>>
-<<f:section-before>>
 <<data:Page>>
 <<f:make-page>>
 <<f:add-targets>>
@@ -266,15 +265,16 @@ chunk-anchors chunks n = case chunks of
 
 .code cinch name=f:calls-in
 #[diverges]
-calls-in: Index -> Document -> String -> List (String, Span) -> List String ->
-    List (Document, Named, String)
+calls-in: Index -> Document -> String -> List (String, Span) ->
+    HashMap String I64 -> List (Document, Named, String)
 calls-in index d anchor refs seen = case refs of
   Nil -> Nil
   Cons (written, _) rest -> case resolve-name index d written of
     ToName e n ->
       let used = name-anchor ChunkName 0 n.name
-          times = foldl (\k s -> if s == used then wrapping-add-i64 k 1 else k) 1 seen
-      in Cons (e, n, use-anchor anchor used times) (calls-in index d anchor rest (Cons used seen))
+          times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str used seen)) 1
+      in Cons (e, n, use-anchor anchor used times)
+        (calls-in index d anchor rest (hash-map-insert-str used times seen))
     _ -> calls-in index d anchor rest seen
 .end code
 
@@ -290,7 +290,7 @@ add-callers index m d = foldl (\acc p -> case p of
       let key = name-key e n.name
           before = from-option Nil (hash-map-lookup-str key inner)
       in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
-          acc (calls-in index d anchor (refs-of c) Nil)) m (chunk-anchors d.chunks 1)
+          acc (calls-in index d anchor (refs-of c) hash-map-empty)) m (chunk-anchors d.chunks 1)
 .end code
 
 .code cinch name=f:view-chunk
@@ -304,7 +304,7 @@ view-chunk site path d p = case p of
     in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
         , calls = map (\call -> case call of
             (e, n, place) -> (place, name-address site path d e n))
-                (calls-in site.index d anchor (refs-of c) Nil) }
+                (calls-in site.index d anchor (refs-of c) hash-map-empty) }
 .end code
 
 .code cinch name=f:caller-address
@@ -554,7 +554,7 @@ groups-from site path all = case all of
   Cons (_, first) _ ->
     let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
     in Cons (Below { from = entry-of site path first.from Nil
-        , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours })
+        , places = map (\p -> case p of (to, b) -> (to, place-in path b)) ours })
       (groups-from site path others)
 .end code
 
@@ -570,27 +570,12 @@ by-number a b = if a < b then LT else if b < a then GT else EQ
 
 .code cinch name=f:place-in
 #[diverges]
-place-in: Site -> String -> Backlink -> Address
-place-in site path b =
+place-in: String -> Backlink -> Address
+place-in path b =
   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
-      shown = case hash-map-lookup-str b.from.home site.numbers of
-        None -> ""
-        Some n -> case find (\l -> eq-i64 l.number b.number) n.links of
-          Some l | l.from.home == b.from.home -> section-before n.sections l.at.start ""
-          _ -> ""
-  in Address { shown = if shown == "" then "at the top" else shown, is-code = False, href = there, outside = False }
+      shown = if b.section == "" then "at the top" else b.section
+  in Address { shown = shown, is-code = False, href = there, outside = False }
 .end code
-
-.code cinch name=f:section-before
-section-before: List (Section, String) -> I64 -> String -> String
-section-before sections at found = case sections of
-  Cons (s, number) rest | s.at.start <= at -> section-before rest at
-    (if number == "" then "" else string-concat-all [number, " ", s.title])
-  _ -> found
-.end code
-
-A backlink says in which section it stands.
-A link in a fragment can't say that, because the fragment is somewhere else.
 
 == The page
 .id 74pj8jGJF2fwJUKnSWWCml

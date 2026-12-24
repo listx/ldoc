@@ -39,6 +39,7 @@ export Backlink (..), backlinks, target-key, section-key
 <<f:backlinks>>
 <<f:links-from>>
 <<f:first-uses>>
+<<f:with-sections>>
 .end code
 
 == The result
@@ -199,32 +200,50 @@ So the numbers go up in the text, in whatever order the footnotes are written.
 .id 64nHmkNNkeKeXiHJDSCgUn
 
 .code cinch name=data:Backlink
-data Backlink = { from: Document, number: I64 }
+data Backlink = { from: Document, number: I64, section: String }
 .end code
 
 .code cinch name=f:backlinks
 #[diverges]
 backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
-backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
+backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n m) hash-map-empty
     (reverse all)
 .end code
 
 .code cinch name=f:links-from
 #[diverges]
-links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
+links-from: Index -> Document -> Numbers -> HashMap String (List Backlink) ->
     HashMap String (List Backlink)
-links-from index d links m =
-  let once = first-uses links hash-map-empty in
-  foldl (\acc l -> case target-key (resolve index l.from l.written) of
-    None -> acc
-    Some key ->
-      let before = from-option Nil (hash-map-lookup-str key acc) in
-      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
+links-from index d n m =
+  let once = with-sections d (first-uses n.links hash-map-empty) n.sections "" in
+  foldl (\acc p -> case p of
+    (l, section) -> case target-key (resolve index l.from l.written) of
+      None -> acc
+      Some key ->
+        let before = from-option Nil (hash-map-lookup-str key acc) in
+        hash-map-insert-str key (Cons (Backlink { from = d, number = l.number, section = section }) before) acc)
           m (reverse once)
 .end code
 
 A backlink leads from a thing to one of the links that lead there.
 The table has a list of them for each thing.
+
+.code cinch name=f:with-sections
+with-sections: Document -> List NumberedLink -> List (Section, String) -> String ->
+    List (NumberedLink, String)
+with-sections d links sections here = case links of
+  Nil -> Nil
+  Cons l rest | not (l.from.home == d.home) -> Cons (l, "") (with-sections d rest sections here)
+  Cons l rest -> case sections of
+    Cons (s, number) more | s.at.start <= l.at.start -> with-sections d links more
+      (if number == "" then "" else string-concat-all [number, " ", s.title])
+    _ -> Cons (l, here) (with-sections d rest sections here)
+.end code
+
+A backlink also says in which section the link stands.
+The links and the sections both come in the order of the text, so we find this in a single pass over the two lists.
+The section is empty for a link before the first numbered section.
+It is also empty for a link in a fragment, because the fragment is written somewhere else.
 
 .code cinch name=f:first-uses
 first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
