@@ -60,6 +60,7 @@ modules = [
   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+  { name = "ldoc/manifest", path = "src/ldoc/manifest.cinch" },
   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
   { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
@@ -68,6 +69,7 @@ modules = [
   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
   { name = "ldoc/samples", path = "tests/samples.cinch" },
+  { name = "ldoc/store", path = "src/ldoc/store.cinch" },
   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
@@ -109,6 +111,7 @@ import ldoc/parser
 import ldoc/project
 import ldoc/references
 import ldoc/report
+import ldoc/store
 import text/string-builder (fd-write-all-span)
 
 <<f:say>>
@@ -136,6 +139,11 @@ import text/string-builder (fd-write-all-span)
 <<f:check-each>>
 <<f:problems-in>>
 <<f:dump-all>>
+<<f:tangle>>
+<<f:tangle-project>>
+<<f:show-errors>>
+<<f:to-wanted>>
+<<f:report-stored>>
 <<f:missing-files>>
 <<f:missing-file>>
 <<f:is-directory>>
@@ -151,7 +159,6 @@ import text/string-builder (fd-write-all-span)
 <<f:not-formatted>>
 <<f:fresh-ids>>
 <<f:write-file>>
-<<f:replace-file>>
 <<f:unwritable>>
 <<f:outlines>>
 #+end_src
@@ -167,6 +174,7 @@ main = case process-args of
     Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
+    Cons "tangle" rest -> with-flag "--force" rest tangle
     _ -> do
       _ <- warn usage
       2
@@ -180,7 +188,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n       ldoc tangle [--force]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 #+end_src
 
 #+name: f:say
@@ -448,21 +456,22 @@ check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
   let plans = make-plans index graph
-  failed <- check-each json root index graph plans chosen 0
+  failed <- check-each (show-problems say json) root index graph plans chosen 0
   failed == 0)
 #+end_src
 
 #+name: f:check-each
 #+begin_src haskell
 #[diverges]
-check-each: Bool -> Option String -> Index -> Graph -> Plans -> List Document -> Nat -> [IO] Nat
-check-each json root index graph plans ds failed = case ds of
+check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
+    List Document -> Nat -> [IO] Nat
+check-each show root index graph plans ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
-    files <- if d.usable then missing-files root (files-of d) else Nil
+    files <- if d.usable then missing-files root index (files-of d) else Nil
     let found = append-list files (problems-in index graph plans d)
-    ok <- show-problems say json d.path d.original found
-    check-each json root index graph plans rest (if ok then failed else failed + 1)
+    ok <- show d.path d.original found
+    check-each show root index graph plans rest (if ok then failed else failed + 1)
 #+end_src
 
 #+name: f:problems-in
@@ -486,11 +495,11 @@ report nothing else about it.
 
 #+name: f:missing-files
 #+begin_src haskell
-missing-files: Option String -> List FileUse -> [IO] List Diagnostic
-missing-files root uses = case (root, uses) of
+missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
+missing-files root index uses = case (root, uses) of
   (Some top, Cons u rest) -> do
-    more <- missing-files root rest
-    case missing-file top u of
+    more <- missing-files root index rest
+    case missing-file top index u of
       Some p -> Cons p more
       None -> more
   _ -> Nil
@@ -498,8 +507,8 @@ missing-files root uses = case (root, uses) of
 
 #+name: f:missing-file
 #+begin_src haskell
-missing-file: String -> FileUse -> [IO] Option Diagnostic
-missing-file root u =
+missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
+missing-file root index u =
   let bad = \code message -> Some (problem code u.at.start u.at.end message)
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
@@ -512,12 +521,16 @@ missing-file root u =
         in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
           else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
           else None
+      _ | is-tangled index path -> None
       _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
 #+end_src
 
 These are the images and ~file:~ links of a document. We ask the system for the real path of
 each. This way, a symbolic link can't lead out of the project unnoticed. Without a project
 file we don't know where the project ends, so we don't check them.
+
+A link can also lead to a file that is going to be tangled. In a fresh copy of a project, that
+file doesn't exist yet, but the link is still fine.
 
 #+name: f:is-directory
 #+begin_src haskell
@@ -530,6 +543,74 @@ is-directory path = case fs-stat (path-from-string path) of
 #+end_src
 
 A link may lead to a directory, but an image can't be one.
+
+** ~ldoc tangle~
+:PROPERTIES:
+:ID:       4c5ff0a4-2ef0-4bb8-a8a7-1f0fbf3f2c0e
+:END:
+
+#+name: f:tangle
+#+begin_src haskell
+#[diverges]
+tangle: Bool -> List String -> [IO] Int
+tangle force files = case files of
+  Nil -> with-index Nil (\root index _ -> tangle-project force (from-option "." root) index)
+  _ -> do
+    _ <- warn "ldoc: tangling always works on the whole project\n"
+    2
+#+end_src
+
+#+name: f:tangle-project
+#+begin_src haskell
+#[diverges]
+tangle-project: Bool -> String -> Index -> [IO] Bool
+tangle-project force root index = do
+  let graph = make-graph index
+  let plans = make-plans index graph
+  failed <- check-each show-errors None index graph plans index.documents 0
+  if index.whole && failed == 0 then do
+      stored <- store-files root force (map to-wanted (expand-all plans index))
+      report-stored root stored
+    else False
+#+end_src
+
+#+name: f:show-errors
+#+begin_src haskell
+#[diverges]
+show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
+show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+#+end_src
+
+#+name: f:to-wanted
+#+begin_src haskell
+to-wanted: Tangled -> Wanted
+to-wanted t = wanted t.path t.mode (file-bytes t.rows)
+#+end_src
+
+If there is an error anywhere in the project, we write nothing at all. Otherwise a compiler
+could run on a mixture of old and new files. The warnings are left to ~ldoc check~, because it would
+be tiresome to see the same ones before every build.
+
+The files that the links lead to don't matter here, so we don't look for them. This is why
+[[f:check-each]] gets no project directory. Such a file could even be made by a later step of the build.
+
+There is no way to tangle a single document. The files of the others would look as if no chunk
+produced them any more, and ldoc would delete them.
+
+#+name: f:report-stored
+#+begin_src haskell
+report-stored: String -> Stored -> [IO] Bool
+report-stored root s = do
+  _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+    (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+  _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
+  _ <- warn (if is-empty s.refused then "" else string-concat-all
+    [ "ldoc: nothing was written, because these are in the way:\n"
+    , string-concat-all (map (\r -> case r of
+        (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
+    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
+  is-empty s.failed && is-empty s.refused
+#+end_src
 
 ** ~ldoc dump~
 :PROPERTIES:
@@ -700,25 +781,14 @@ write-file path bs =
     Ok target -> case fs-stat target of
       Err _ -> unwritable path
       Ok stat ->
-        let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
-        case replace-file temporary target bs (file-stat-mode stat) of
+        case replace-file target bs (Some (file-stat-mode stat)) of
           Err _ -> unwritable path
           Ok _ -> do
             _ <- say (string-concat-all ["formatted ", path, "\n"])
             True
 #+end_src
 
-#+name: f:replace-file
-#+begin_src haskell
-replace-file: Path -> Path -> Bytes -> U32 -> [IO] Result FsError Unit
-replace-file temporary target bs mode = case fs-write temporary bs of
-  Err e -> Err e
-  Ok _ -> case fs-chmod temporary mode of
-    Err e -> Err e
-    Ok _ -> fs-rename temporary target
-#+end_src
-
-As the design asks, we write to a new file and move it over the old one, so that nobody
+As the design asks, we [[id:3d8c9833-98e9-4e8d-a412-f58f684a0a7a::f:replace-file][write to a new file]] and move it over the old one, so that nobody
 ever sees half a file. Two details need care, because the new file is not the old one. If
 the path is a symbolic link, we must replace the file that it points to, and not the link.
 And the new file has to get the permissions of the old one.

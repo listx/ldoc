@@ -1,0 +1,243 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/file
+import effect/file-utils (mkdir-p, rm)
+import effect/fs
+import ldoc/manifest
+import ldoc/project
+
+export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file
+
+data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
+
+data Action
+  | Keep Entry
+  | Allow Wanted Entry U32
+  | Save Wanted (Option U32)
+  | Forget
+  | Delete String
+  | Refuse String String
+
+data Stored = { written: List String, deleted: List String, refused: List (String, String)
+  , failed: List String }
+
+wanted: String -> Option String -> Bytes -> Wanted
+wanted path mode bs = Wanted
+  { path = path, mode = map-option mode-number mode, content = bs, digest = fingerprint bs }
+
+mode-number: String -> U32
+mode-number text = wrapping-u64-to-u32 (wrapping-i64-to-u64 (foldl (\n c ->
+  wrapping-add-i64 (wrapping-mul-i64 n 8) (wrapping-sub-i64 (nat-to-i64 (char-code c)) 48)) 0 (unpack text)))
+
+permissions: FileStat -> U32
+permissions stat = rem-u32 (file-stat-mode stat) 512
+
+own-file: String -> String -> String
+own-file root name = join root (string-concat ".ldoc/" name)
+
+#[diverges]
+store-files: String -> Bool -> List Wanted -> [IO] Stored
+store-files root force files = do
+  old <- old-manifest root
+  let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
+  let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
+  let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
+  stale <- each-action (look-at-stale root force) gone Nil
+  fresh <- each-action (look-at root force table) files Nil
+  let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
+  let refused = filter-map refusal (append-list fresh stale)
+  if is-empty refused then carry-out root table stale fresh nothing
+    else Stored { ..nothing, refused = refused }
+
+#[diverges]
+carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
+carry-out root table stale fresh nothing = do
+  (kept, first) <- act root table stale Nil nothing
+  (entries, done) <- act root table fresh kept first
+  saved <- save-manifest root (show-manifest (reverse entries))
+  let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
+  if saved then result
+    else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
+
+refusal: Action -> Option (String, String)
+refusal action = case action of
+  Refuse path why -> Some (path, why)
+  _ -> None
+
+each-action: forall a. (a -> [IO] Action) -> List a -> List Action -> [IO] List Action
+each-action f xs acc = case xs of
+  Nil -> reverse acc
+  Cons x rest -> do
+    action <- f x
+    each-action f rest (Cons action acc)
+
+#[diverges]
+old-manifest: String -> [IO] List Entry
+old-manifest root = case fs-read (path-from-string (own-file root "manifest")) of
+  Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
+  Err _ -> Nil
+
+#[diverges]
+look-at: String -> Bool -> HashMap String Entry -> Wanted -> [IO] Action
+look-at root force old w =
+  let full = path-from-string (join root w.path) in
+  case fs-lstat full of
+    Err NotFound -> saving root w None
+    Err NotADirectory -> saving root w None
+    Err _ -> Refuse w.path "it can't be read"
+    Ok stat -> case file-stat-kind stat of
+      StatFile -> do
+        action <- look-inside root force (hash-map-lookup-str w.path old) w stat
+        inside <- case action of
+          Allow _ _ _ -> stays-inside root w.path
+          _ -> True
+        if inside then action else Refuse w.path "a link leads out of the project"
+      StatDir -> Refuse w.path "it is a directory"
+      _ -> if force then saving root w None else Refuse w.path "it is a link or a special file"
+
+#[diverges]
+look-inside: String -> Bool -> Option Entry -> Wanted -> FileStat -> [IO] Action
+look-inside root force recorded w stat =
+  let mode = from-option (permissions stat) w.mode
+      entry = entry-of w stat
+      keep = if eq-u32 mode (permissions stat) then Keep entry else Allow w entry mode
+      known = case recorded of
+        Some e -> is-same-entry e entry
+        None -> False
+  in if known then keep
+    else case fs-read (path-from-string (join root w.path)) of
+      Err _ -> Refuse w.path "it can't be read"
+      Ok bs ->
+        let digest = fingerprint bs in
+        if digest == w.digest then keep
+        else if force || is-ours digest recorded then saving root w (Some mode)
+        else case recorded of
+          Some _ -> Refuse w.path "it was changed after ldoc wrote it"
+          None -> Refuse w.path "it isn't a file that ldoc wrote"
+
+entry-of: Wanted -> FileStat -> Entry
+entry-of w stat = Entry { path = w.path, digest = w.digest
+  , size = wrapping-u64-to-i64 (file-stat-size stat), changed = file-stat-mtime-ns stat }
+
+is-same-entry: Entry -> Entry -> Bool
+is-same-entry a b =
+  a.digest == b.digest && eq-i64 a.size b.size && eq-i64 a.changed b.changed
+
+is-ours: String -> Option Entry -> Bool
+is-ours digest recorded = case recorded of
+  Some e -> e.digest == digest
+  None -> False
+
+#[diverges]
+saving: String -> Wanted -> Option U32 -> [IO] Action
+saving root w mode =
+  let chosen = case w.mode of
+        Some m -> Some m
+        None -> mode
+  in do
+    inside <- stays-inside root w.path
+    if inside then Save w chosen else Refuse w.path "a link leads out of the project"
+
+#[diverges]
+stays-inside: String -> String -> [IO] Bool
+stays-inside root path = case fs-canonicalize (path-from-string root) of
+  Err _ -> False
+  Ok top -> is-inside (path-to-string top) root (path-dirname (path-from-string path))
+
+#[diverges]
+is-inside: String -> String -> String -> [IO] Bool
+is-inside top root dir = case fs-canonicalize (path-from-string (join root dir)) of
+  Ok real ->
+    let there = path-to-string real in
+    there == top || string-has-prefix (if top == "/" then top else string-concat top "/") there
+  Err _ -> if dir == "." then False
+    else is-inside top root (path-dirname (path-from-string dir))
+
+#[diverges]
+look-at-stale: String -> Bool -> Entry -> [IO] Action
+look-at-stale root force e = do
+  let full = path-from-string (join root e.path)
+  inside <- stays-inside root e.path
+  case fs-lstat full of
+    Err _ -> Forget
+    Ok stat -> case file-stat-kind stat of
+      StatFile | inside -> case fs-read full of
+        Err _ -> Refuse e.path "it can't be read"
+        Ok bs ->
+          if force || fingerprint bs == e.digest then Delete e.path
+          else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
+      _ -> Forget
+
+#[diverges]
+act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [IO] (List Entry, Stored)
+act root old actions entries done = case actions of
+  Nil -> (entries, done)
+  Cons action rest ->
+    let keep-old = \path -> case hash-map-lookup-str path old of
+          Some e -> Cons e entries
+          None -> entries
+        fail = \path -> Stored { ..done, failed = Cons (join root path) done.failed }
+    in case action of
+      Keep e -> act root old rest (Cons e entries) done
+      Allow w e mode -> case fs-chmod (path-from-string (join root w.path)) mode of
+        Err _ -> act root old rest (keep-old w.path) (fail w.path)
+        Ok _ -> act root old rest (Cons e entries) (Stored { ..done, written = Cons w.path done.written })
+      Save w mode -> do
+        saved <- save-wanted root w mode
+        case saved of
+          Some e -> act root old rest (Cons e entries) (Stored { ..done, written = Cons w.path done.written })
+          None -> act root old rest (keep-old w.path) (fail w.path)
+      Delete path -> case rm (path-from-string (join root path)) of
+        Err _ -> act root old rest (keep-old path) (fail path)
+        Ok _ -> act root old rest entries (Stored { ..done, deleted = Cons path done.deleted })
+      _ -> act root old rest entries done
+
+save-wanted: String -> Wanted -> Option U32 -> [IO] Option Entry
+save-wanted root w mode =
+  let target = path-from-string (join root w.path) in
+  case mkdir-p (path-from-string (path-dirname target)) of
+    Err _ -> None
+    Ok _ -> case replace-file target w.content mode of
+      Err _ -> None
+      Ok _ -> case fs-lstat target of
+        Err _ -> None
+        Ok stat -> Some (entry-of w stat)
+
+replace-file: Path -> Bytes -> Option U32 -> [IO] Result FsError Unit
+replace-file target bs mode =
+  let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
+  case fs-write temporary bs of
+    Err e -> Err e
+    Ok _ -> case set-mode temporary mode of
+      Err e -> Err e
+      Ok _ -> fs-rename temporary target
+
+set-mode: Path -> Option U32 -> [IO] Result FsError Unit
+set-mode path mode = case mode of
+  Some m -> fs-chmod path m
+  None -> Ok ()
+
+#[diverges]
+save-manifest: String -> String -> [IO] Bool
+save-manifest root text = save-own root "manifest" (string-to-bytes text)
+
+#[diverges]
+save-own: String -> String -> Bytes -> [IO] Bool
+save-own root name bs = do
+  let target = path-from-string (own-file root name)
+  old <- fs-read target
+  let current = case old of
+        Ok text -> text == bs
+        Err _ -> False
+  if current then True
+    else case mkdir-p (path-from-string (join root ".ldoc")) of
+      Err _ -> False
+      Ok _ -> case replace-file target bs None of
+        Err _ -> False
+        Ok _ -> True

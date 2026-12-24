@@ -25,7 +25,7 @@ import data/bytes
 import data/machine
 import ldoc/ascii
 
-export Span (..), span-of, span-length, byte-at, slice, slice-string
+export Span (..), span-of, span-length, read-number, byte-at, slice, slice-string
 export starts-with, find-byte, find-text, skip-byte, skip-while
 export line-of, count-lines, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
@@ -54,6 +54,8 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:is-base62>>
 <<f:is-punctuation>>
 <<f:is-blank>>
+<<f:read-number>>
+<<f:add-digits>>
 #+end_src
 
 ** Spans
@@ -359,6 +361,33 @@ ascii-close-brace: U8
 ascii-close-brace = 125
 #+end_src
 
+** Numbers
+
+#+name: f:read-number
+#+begin_src haskell
+read-number: String -> Option I64
+read-number text =
+  let bs = string-to-bytes text
+      n = bytes-len-i64 bs
+      value = add-digits bs 0 n 0
+  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit bs 0 n) n && 0 <= value then Some value
+    else None
+#+end_src
+
+#+name: f:add-digits
+#+begin_src haskell
+add-digits: Bytes -> I64 -> I64 -> I64 -> I64
+add-digits bs pos end n =
+  if end <= pos then n
+  else
+    let digit = wrapping-sub-i64 (u8-to-i64 (byte-at bs pos)) 48 in
+    add-digits bs (wrapping-add-i64 pos 1) end (wrapping-add-i64 (wrapping-mul-i64 n 10) digit)
+#+end_src
+
+This reads the numbers in the files that ldoc writes for itself, and in the messages of
+compilers. A number of 19 digits can be too large for an ~I64~. Then it turns out negative, and
+we reject it.
+
 ** Tests
 :PROPERTIES:
 :ID:       9a4a36a3-8086-4e16-bac1-80434cd0775a
@@ -370,6 +399,7 @@ ascii-close-brace = 125
 import data/bytes
 import data/list
 import data/machine
+import data/option
 import data/string
 import ldoc/testing
 import ldoc/text
@@ -377,6 +407,7 @@ import ldoc/text
 <<t:text-tests>>
 <<ti:line>>
 <<t:slices>>
+<<t:numbers>>
 <<t:searches>>
 <<f:place>>
 <<t:classes>>
@@ -384,8 +415,9 @@ import ldoc/text
 
 #+name: t:text-tests
 #+begin_src haskell
+#[diverges]
 main: [IO] Int
-main = run-checks (concat [t-slices, t-searches, t-classes])
+main = run-checks (concat [t-slices, t-numbers, t-searches, t-classes])
 #+end_src
 
 #+name: ti:line
@@ -404,6 +436,19 @@ t-slices =
   , expect "a slice that ends before it starts" (slice-string ti-line (span-of 5 2)) ""
   , expect-that "a byte before the start" (eq-u8 (byte-at ti-line (-1)) 0)
   , expect-that "a byte past the end" (eq-u8 (byte-at ti-line 11) 0)
+  ]
+#+end_src
+
+#+name: t:numbers
+#+begin_src haskell
+#[diverges]
+t-numbers: List Check
+t-numbers =
+  let shown = \text -> from-option "none" (map-option string-from-i64 (read-number text)) in
+  [ expect "numbers" (string-join (map shown ["0", "007", "1784902713123456789"]) " ")
+      "0 7 1784902713123456789"
+  , expect "other text" (string-join (map shown ["", "-1", "1x", "99999999999999999999"]) " ")
+      "none none none none"
   ]
 #+end_src
 

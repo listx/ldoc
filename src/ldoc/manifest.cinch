@@ -1,0 +1,44 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/project
+import ldoc/text
+import text/digest
+import text/scan (string-split-on)
+
+export Entry (..), read-manifest, show-manifest, fingerprint
+
+data Entry = { path: String, digest: String, size: I64, changed: I64 }
+
+fingerprint: Bytes -> String
+fingerprint bs = digest-hex DigestSha256 bs
+
+manifest-header: String
+manifest-header = "ldoc-manifest 1"
+
+show-manifest: List Entry -> String
+show-manifest entries = string-concat-all
+  (Cons (string-concat manifest-header "\n") (map show-entry entries))
+
+show-entry: Entry -> String
+show-entry e = string-concat-all
+  [e.digest, "\t", string-from-i64 e.size, "\t", string-from-i64 e.changed, "\t", e.path, "\n"]
+
+#[diverges]
+read-manifest: String -> List Entry
+read-manifest text = case string-split-on "\n" text of
+  Cons header rest | header == manifest-header -> filter-map read-entry rest
+  _ -> Nil
+
+#[diverges]
+read-entry: String -> Option Entry
+read-entry line = case string-split-on "\t" line of
+  Cons digest (Cons size (Cons changed rest)) ->
+    let path = string-join rest "\t" in
+    case (normal-path path, read-number size, read-number changed) of
+      (Some p, Some n, Some at) | p == path ->
+        Some (Entry { path = path, digest = digest, size = n, changed = at })
+      _ -> None
+  _ -> None
