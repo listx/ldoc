@@ -57,6 +57,7 @@ modules = [
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+  { name = "ldoc/project", path = "src/ldoc/project.cinch" },
   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
@@ -88,14 +89,19 @@ import ldoc/id
 import ldoc/input
 import ldoc/outline
 import ldoc/parser
+import ldoc/project
 import ldoc/report
 
 <<f:say>>
 <<f:main>>
 <<f:usage>>
 <<f:with-options>>
+<<f:project-files>>
+<<f:check-all>>
 <<f:each>>
+<<f:check-one>>
 <<f:unreadable>>
+<<f:problems-in>>
 <<f:show-problems>>
 <<f:format-all>>
 <<f:format-one>>
@@ -118,6 +124,7 @@ main: [IO r] Int
 main = case process-args of
   Err _ -> 2
   Ok args -> case args of
+    Cons "check" rest -> with-options "--json" rest check-all
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     _ -> do
@@ -133,7 +140,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first two work on every document of the project.\n"
 #+end_src
 
 #+name: f:say
@@ -163,15 +170,28 @@ with-options flag args run =
       _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> case files of
-      Nil -> do
-        _ <- say usage
-        2
+      Nil -> case project-files of
+        Err e -> do
+          _ <- say (string-concat-all ["ldoc: ", e, "\n"])
+          2
+        Ok found -> run given found
       _ -> run given files
 #+end_src
 
 Each command has a single option, which is either there or not. So this is all the option
 parsing that we need. An option that we don't know is an error, because a typo in
 ~--check~ would otherwise make ~ldoc fmt~ change files.
+
+#+name: f:project-files
+#+begin_src haskell
+#[diverges]
+project-files: [IO] Result String (List String)
+project-files = case find-project "." of
+  Err e -> Err e
+  Ok project -> find-documents project
+#+end_src
+
+Without any file names, a command works on the whole [[id:87312099-4e36-46b4-a875-32a1810c3744][project]].
 
 #+name: f:each
 #+begin_src haskell
@@ -204,6 +224,40 @@ unreadable path = do
   _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
   False
 #+end_src
+
+** ~ldoc check~
+:PROPERTIES:
+:ID:       abf0f3fb-713c-4c00-ac5f-c684161bd478
+:END:
+
+#+name: f:check-all
+#+begin_src haskell
+#[diverges]
+check-all: Bool -> List String -> [IO] Int
+check-all json files = do
+  failed <- each (check-one json) files 0
+  if failed == 0 then 0 else 1
+#+end_src
+
+#+name: f:check-one
+#+begin_src haskell
+#[diverges]
+check-one: Bool -> String -> [IO] Bool
+check-one json path = case fs-read (path-from-string path) of
+  Err _ -> unreadable path
+  Ok bs -> show-problems json path bs (problems-in bs)
+#+end_src
+
+#+name: f:problems-in
+#+begin_src haskell
+#[diverges]
+problems-in: Bytes -> List Diagnostic
+problems-in bs = case input-problems bs of
+  Nil -> let log = parse-document bs in log.problems
+  ps -> ps
+#+end_src
+
+A file that breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]] isn't parsed.
 
 ** ~ldoc fmt~
 :PROPERTIES:
@@ -684,6 +738,7 @@ and the output of each command.
 <<t:cli-usage>>
 <<t:cli-fmt>>
 <<t:cli-fmt-documents>>
+<<t:cli-check>>
 <<cli:summary>>
 #+end_src
 
@@ -760,6 +815,46 @@ The three rewritten documents are formatted already, so formatting must not chan
   (check "the rewritten documents are formatted"
          {:exit 0 :out ""}
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+#+end_src
+
+#+name: t:cli-check
+#+begin_src clojure
+(fs/delete-tree workspace)
+(fs/create-dirs (str workspace "/doc/part"))
+(fs/create-dirs (str workspace "/other"))
+
+(def good "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\nText.\n")
+
+(write-file "doc/part/good.ldoc" good)
+(write-file "other/bad.ldoc" "text\n")
+
+(check "check needs a project file, or files" 2 (:exit (ldoc "check")))
+
+(write-file "ldoc.toml" "sources = [\"doc\"]\n")
+(check "check without errors"
+       {:exit 0 :out ""}
+       (select-keys (ldoc "check") [:exit :out]))
+(check "check finds the project from a directory inside of it" 0
+       (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+
+(write-file "doc/z.ldoc" (str good "\n<#b x\n"))
+(write-file "doc/b.ldoc" (str good "\n<#zz x #>\n\n.quote\n"))
+(write-file "doc/part/.hidden.ldoc" "text\n")
+(let [{:keys [exit out]} (ldoc "check")]
+  (check "check with errors" 1 exit)
+  (check "every error is reported, in the order of the files"
+         ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
+          "doc/z.ldoc:6:1: error[unclosed-element]"]
+         (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
+(check "check --json prints one object for each error" 3
+       (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
+(fs/create-sym-link (str workspace "/linked") "doc")
+(write-file "ldoc.toml" "sources = [\"linked\"]\n")
+(check "a source that is a symbolic link is an error"
+       {:exit 2 :out "ldoc: can't read linked\n"}
+       (select-keys (ldoc "check") [:exit :out]))
+(check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
+(check "check of a file that isn't there" 1 (:exit (ldoc "check" "nothing.ldoc")))
 #+end_src
 
 #+name: cli:summary

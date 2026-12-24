@@ -1,0 +1,37 @@
+import data/list
+import data/result
+import data/string
+import ldoc/project
+import ldoc/testing
+
+main: [IO] Int
+main = run-checks (concat [t-settings, t-paths])
+
+settings-of: String -> String
+settings-of text = case read-settings text of
+  Err e -> string-concat "error: " e
+  Ok sources -> string-join sources " "
+
+t-settings: List Check
+t-settings =
+  [ expect "no settings" (settings-of "") "."
+  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes"
+  , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+      "error: unknown setting \"source\""
+  , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+      "error: \"sources\" must be a list of directories"
+  , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+      "error: the source \"a/../../b\" is outside of the project"
+  ]
+
+t-paths: List Check
+t-paths =
+  [ expect "a plain path" (path "a/./b/../c") "a/c"
+  , expect "the project itself" (path ".") "."
+  , expect "an absolute path" (path "/etc") "none"
+  , expect "the parent directory" (path "..") "none"
+  , expect "a name that starts with dots" (path "..a") "..a"
+  ]
+
+path: String -> String
+path s = from-option "none" (normal-path s)
