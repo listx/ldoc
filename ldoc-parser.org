@@ -1,0 +1,2698 @@
+:PROPERTIES:
+:ID:       ea50fb22-fe60-4607-9bd4-65c844663d3d
+:END:
+#+title: The parser
+
+The parser reads the bytes of a document and says what is in it, following
+[[id:9dfb96d3-2683-40e0-a365-1a89685c3898][the ldoc grammar]]. This document doesn't repeat the rules of the grammar. It
+explains how the code follows them.
+
+* Overview
+:PROPERTIES:
+:ID:       52b53808-647e-4dbe-afcc-dfeb76dbcfb7
+:END:
+
+There are four parts, and each is a module:
+
+  - [[id:5502da73-9b6f-4379-a5f1-ec2d9ce30725][Events]] are what the parser produces.
+
+  - [[id:3f94bc95-d3e1-47ee-97a3-e31f8c3818ac][Inline markup]] handles one line of prose.
+
+  - [[id:33af941b-0ad8-4f32-87c9-7d44216d4f5f][Directives]] handles one line that starts with a dot.
+
+  - [[id:cafa5219-e425-4b6c-94c5-00b70b311d14][Blocks]] handles everything larger than a line, and calls the other two.
+
+A fifth module, the [[id:88a58bd4-fef9-4b6e-b32e-d8c45e8df0ef][outline printer]], prints events in the notation that the
+grammar's examples use. This is how we test the parser.
+
+* Events
+:PROPERTIES:
+:ID:       5502da73-9b6f-4379-a5f1-ec2d9ce30725
+:END:
+
+The parser doesn't build a tree. It produces a flat list of /events/, in the order
+in which things stand in the file: a paragraph opens, there is some text, bold text
+opens, there is more text, the bold text closes, and so on. Whoever needs a tree
+can build one from the events, and whoever doesn't need one can go through the
+list once. The formatter is of the second kind.
+
+#+name: module:event
+#+header: :tangle src/ldoc/event.cinch
+#+begin_src haskell
+import data/list
+import data/machine
+import ldoc/text
+import ldoc/diagnostic
+
+export Event (..), Node (..), Log (..), empty-log, emit, report
+
+<<data:Node>>
+<<data:Event>>
+<<data:Log>>
+<<f:empty-log>>
+<<f:emit>>
+<<f:report>>
+#+end_src
+
+#+name: data:Node
+#+begin_src haskell
+data Node
+  | Paragraph
+  | Comment
+  | Heading I64 I64
+  | UnorderedList
+  | OrderedList
+  | Glossary
+  | Item
+  | TermName
+  | Environment Span
+  | Row
+  | Cell
+  | Bold
+  | Italic
+  | Link Span
+  | Argument Span
+#+end_src
+
+A node is something that holds other things. The two numbers in ~Heading~ are its
+level and its position in the file. We need the position for errors about the order
+of the headings, which we can only find after the whole file is parsed. ~TermName~
+holds the markup of a glossary term. ~Argument~ holds the markup in one argument of
+a ~use~, and its span is the name of the parameter.
+
+#+name: data:Event
+#+begin_src haskell
+data Event
+  | Open Node
+  | Close
+  | Text Span
+  | Escaped I64
+  | Break
+  | Code Span
+  | Math Span
+  | Equation Span
+  | FootnoteRef Span
+  | Parameter Span
+  | Id Span
+  | Meta Span Span
+  | Setting Span
+  | Raw Span
+  | Ref Span
+  | Label Span
+  | EndRaw
+  | Separator
+  | Entry Span
+#+end_src
+
+~Close~ ends the last node that was opened. All the other events stand on their own.
+Most of them carry a span, and no text is copied. A few of them need an explanation:
+
+  - ~Escaped~ is a character that had a backslash in front of it. The offset is that
+    of the character, not of the backslash.
+
+  - ~Break~ is the place where a line of a paragraph ends and the next one starts. On
+    the page it is a space. The formatter keeps these line breaks.
+
+  - ~Raw~, ~Ref~ and ~Label~ are the pieces of a line of code: plain text, a
+    reference to a chunk, and a line label. ~EndRaw~ ends the line.
+
+  - ~Setting~ is one word of a directive, with its name if it has one.
+
+  - ~Entry~ is one line of a ~contents~ environment.
+
+#+name: data:Log
+#+begin_src haskell
+data Log = { events: List Event, problems: List Diagnostic }
+#+end_src
+
+Besides the events, the parser collects errors. A /log/ holds both. All the
+functions of the parser take a log and return a longer one. We add at the front,
+because that is the cheap end of a list, so both lists are backwards until someone
+turns them around.
+
+#+name: f:empty-log
+#+begin_src haskell
+empty-log: Log
+empty-log = Log { events = Nil, problems = Nil }
+#+end_src
+
+#+name: f:emit
+#+begin_src haskell
+emit: Event -> Log -> Log
+emit e log = Log { ..log, events = Cons e log.events }
+#+end_src
+
+#+name: f:report
+#+begin_src haskell
+report: Diagnostic -> Log -> Log
+report d log = Log { ..log, problems = Cons d log.problems }
+#+end_src
+
+* Outline
+:PROPERTIES:
+:ID:       88a58bd4-fef9-4b6e-b32e-d8c45e8df0ef
+:END:
+
+The grammar shows what the parser should make of each example as an /outline/. This
+module prints the same notation, so that a test can compare the two. You can also see
+the outline of any file with ~ldoc outline FILE~, which is handy when you want to
+know how ldoc understood something.
+
+#+name: module:outline
+#+header: :tangle src/ldoc/outline.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import text/builder
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/text
+
+export outline, line-of
+
+<<data:Tree>>
+<<f:leaf>>
+<<f:quoted>>
+<<f:escape>>
+<<f:escape-char>>
+<<f:outline>>
+<<f:error-line>>
+<<f:by-place>>
+<<f:line-of>>
+<<f:count-lines>>
+<<f:render>>
+<<f:flush>>
+<<f:trees>>
+<<f:simple>>
+<<f:on-heading>>
+<<f:add-kid>>
+<<f:meta-tree>>
+<<f:raw-line>>
+<<f:raw-tree>>
+<<f:only-text>>
+<<f:plain-text>>
+<<f:plain-of>>
+<<f:node-tree>>
+#+end_src
+
+#+name: data:Tree
+#+begin_src haskell
+data Tree = { label: String, plain: String, kids: List Tree }
+#+end_src
+
+The outline is one of the things that do need a tree, for two reasons. The label of
+a node can depend on what it holds. And a caption stands in front of its figure in
+the file, but belongs to the figure in the outline.
+
+~label~ is the line that we print. ~plain~ is the same text without the quotes and
+the kind, for the places that want only the text.
+
+#+name: f:outline
+#+begin_src haskell
+#[diverges]
+outline: Bytes -> Log -> String
+outline bs log = case trees bs (reverse log.events) Nil Nil None of
+  (ts, _) ->
+    let shown = foldl (\b t -> render 0 t b) builder-new ts
+        errors = sort-by by-place log.problems
+        add = \b d -> builder-add-line (error-line bs d) b
+    in builder-run (foldl add shown errors)
+#+end_src
+
+The errors come after the tree, in the order of the file.
+
+#+name: f:error-line
+#+begin_src haskell
+error-line: Bytes -> Diagnostic -> String
+error-line bs d =
+  string-concat-all ["error ", string-from-i64 (line-of bs d.span.start), ": ", d.message]
+#+end_src
+
+#+name: f:by-place
+#+begin_src haskell
+by-place: Diagnostic -> Diagnostic -> Ordering
+by-place a b =
+  if a.span.start < b.span.start then LT
+  else if b.span.start < a.span.start then GT
+  else EQ
+#+end_src
+
+#+name: f:line-of
+#+begin_src haskell
+line-of: Bytes -> I64 -> I64
+line-of bs at = count-lines bs 0 at 1
+#+end_src
+
+#+name: f:count-lines
+#+begin_src haskell
+#[diverges]
+count-lines: Bytes -> I64 -> I64 -> I64 -> I64
+count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
+  None -> n
+  Some at -> count-lines bs (at + 1) end (n + 1)
+#+end_src
+
+#+name: f:render
+#+begin_src haskell
+render: Nat -> Tree -> Builder -> Builder
+render depth t b =
+  foldl (\acc k -> render (depth + 1) k acc)
+    (builder-add-line (string-concat (string-repeat (2 * depth) " ") t.label) b) t.kids
+#+end_src
+
+** From events to a tree
+:PROPERTIES:
+:ID:       7375b943-5c3a-4116-be3b-9352c90a2f08
+:END:
+
+#+name: f:trees
+#+begin_src haskell
+#[diverges]
+trees: Bytes -> List Event -> List String -> List Tree -> Option Tree -> (List Tree, List Event)
+trees bs es texts acc caption = case es of
+  Nil -> (reverse (flush texts acc), Nil)
+  Cons e rest ->
+    let text = \s -> trees bs rest (Cons s texts) acc caption
+        add = \t -> trees bs rest Nil (Cons t (flush texts acc)) caption
+        source = \s -> slice-string bs s
+    in case e of
+      Close -> (reverse (flush texts acc), rest)
+      Text s -> text (source s)
+      Escaped at -> text (source (span-of at (wrapping-add-i64 at 1)))
+      Break -> text " "
+      Code s -> add (leaf "code" (source s))
+      Math s -> add (leaf "math" (source s))
+      Equation s -> add (leaf "equation" (source s))
+      FootnoteRef s -> add (leaf "footnote-reference" (source s))
+      Parameter s -> add (leaf "param" (source s))
+      Entry s -> add (leaf "path" (source s))
+      Separator -> add (simple "separator" Nil)
+      Id s -> trees bs rest Nil
+          (on-heading (\h -> Tree { ..h, label = string-concat-all [h.label, " id=", source s] })
+              acc) caption
+      Meta k v -> trees bs rest Nil
+          (on-heading (add-kid (meta-tree (source k) (source v))) acc) caption
+      Setting s -> add (Tree { label = "setting", plain = source s, kids = Nil })
+      Open node -> case trees bs rest Nil Nil None of
+        (kids, after) -> case node of
+          Environment name | source name == "caption" ->
+            trees bs after Nil (flush texts acc)
+                (Some (simple "caption" (concat-map (\k -> k.kids) kids)))
+          _ ->
+            let t = node-tree bs node kids
+                takes = case node of
+                  Environment name -> elem (source name) ["code", "figure", "table"]
+                  _ -> False
+                t2 = case caption of
+                  Some c | takes -> Tree { ..t, kids = Cons c t.kids }
+                  _ -> t
+            in trees bs after Nil (Cons t2 (flush texts acc)) None
+      _ -> case raw-line bs es Nil of
+        (t, after) -> trees bs after Nil (Cons t (flush texts acc)) caption
+#+end_src
+
+~trees~ goes through the events until it meets the ~Close~ of the node that it is in,
+and returns the trees that it found and the events that are left. When a node opens,
+it calls itself for what is inside.
+
+It carries two things along. ~texts~ holds the pieces of text that we haven't
+printed yet. An escaped character and a line break are events of their own, but the
+outline shows the whole text as one, so we collect the pieces, and ~flush~ joins
+them as soon as something else comes. ~caption~ is a caption that is waiting for its
+figure.
+
+#+name: f:flush
+#+begin_src haskell
+flush: List String -> List Tree -> List Tree
+flush texts acc = case texts of
+  Nil -> acc
+  _ -> Cons (leaf "text" (string-concat-all (reverse texts))) acc
+#+end_src
+
+#+name: f:on-heading
+#+begin_src haskell
+on-heading: (Tree -> Tree) -> List Tree -> List Tree
+on-heading f acc = case acc of
+  Nil -> Nil
+  Cons h rest -> Cons (f h) rest
+#+end_src
+
+The ID and the metadata come after the ~Close~ of their heading. The heading is then
+the last tree that we made.
+
+#+name: f:add-kid
+#+begin_src haskell
+add-kid: Tree -> Tree -> Tree
+add-kid k t = Tree { ..t, kids = append-list t.kids [k] }
+#+end_src
+
+#+name: f:meta-tree
+#+begin_src haskell
+meta-tree: String -> String -> Tree
+meta-tree key value =
+  let shown = if key == "alias" then case string-scalar-index ' ' value of
+            Some i -> string-concat-all
+                [quoted (string-slice value 0 i), string-slice value i (string-length value)]
+            None -> value
+          else quoted value
+  in simple (string-concat-all
+       (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
+#+end_src
+
+#+name: f:raw-line
+#+begin_src haskell
+raw-line: Bytes -> List Event -> List String -> (Tree, List Event)
+raw-line bs es parts = case es of
+  Cons (Raw s) rest -> raw-line bs rest (Cons (quoted (slice-string bs s)) parts)
+  Cons (Ref s) rest ->
+      raw-line bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts)
+  Cons (Label s) rest ->
+      raw-line bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts)
+  Cons _ rest -> (raw-tree parts, rest)
+  Nil -> (raw-tree parts, Nil)
+#+end_src
+
+#+name: f:raw-tree
+#+begin_src haskell
+raw-tree: List String -> Tree
+raw-tree parts = simple (string-concat "raw " (case parts of
+  Nil -> "\"\""
+  _ -> string-join (reverse parts) " ")) Nil
+#+end_src
+
+** Labels
+:PROPERTIES:
+:ID:       bb9e7292-d85b-4362-88b4-876e03ca06e3
+:END:
+
+#+name: f:node-tree
+#+begin_src haskell
+#[diverges]
+node-tree: Bytes -> Node -> List Tree -> Tree
+node-tree bs node kids = case node of
+  Paragraph -> simple "paragraph" kids
+  Comment -> leaf "comment" (plain-text kids)
+  Heading level _ ->
+    let start = string-concat "heading " (string-from-i64 level) in
+    if only-text kids then simple (string-concat-all [start, " ", quoted (plain-text kids)]) Nil
+        else simple start kids
+  UnorderedList -> simple "list unordered" kids
+  OrderedList -> simple "list ordered" kids
+  Glossary -> simple "glossary" kids
+  Item -> case kids of
+    Cons t rest | t.label == "term-name" ->
+      simple (string-concat "term " (quoted (plain-text t.kids)))
+          (if only-text t.kids then rest else Cons (simple "markup" t.kids) rest)
+    _ -> simple "item" kids
+  TermName -> simple "term-name" kids
+  Row -> simple "row" kids
+  Cell -> simple "cell" kids
+  Bold -> simple "bold" kids
+  Italic -> simple "italic" kids
+  Link s -> simple (string-concat "link " (quoted (slice-string bs s))) kids
+  Argument s -> simple (string-concat "argument " (slice-string bs s)) kids
+  Environment s ->
+    let is-setting = \t -> t.label == "setting"
+        name = slice-string bs s
+        given = map (\t -> t.plain) (filter is-setting kids)
+        shown = if name == "use" then filter (\x -> not (string-has-substring "=" x)) given
+            else given
+    in simple (string-join (Cons name shown) " ") (filter (\t -> not (is-setting t)) kids)
+#+end_src
+
+#+name: f:only-text
+#+begin_src haskell
+only-text: List Tree -> Bool
+only-text kids = case kids of
+  Nil -> True
+  Cons t rest -> string-has-prefix "text " t.label && is-empty rest
+#+end_src
+
+#+name: f:plain-text
+#+begin_src haskell
+#[diverges]
+plain-text: List Tree -> String
+plain-text kids = string-concat-all (map plain-of kids)
+#+end_src
+
+#+name: f:plain-of
+#+begin_src haskell
+#[diverges]
+plain-of: Tree -> String
+plain-of t = string-concat t.plain (plain-text t.kids)
+#+end_src
+
+#+name: f:simple
+#+begin_src haskell
+simple: String -> List Tree -> Tree
+simple label kids = Tree { label = label, plain = "", kids = kids }
+#+end_src
+
+#+name: f:leaf
+#+begin_src haskell
+leaf: String -> String -> Tree
+leaf kind text =
+    Tree { label = string-concat-all [kind, " ", quoted text], plain = text, kids = Nil }
+#+end_src
+
+#+name: f:quoted
+#+begin_src haskell
+quoted: String -> String
+quoted s = string-concat-all ["\"", escape s, "\""]
+#+end_src
+
+#+name: f:escape
+#+begin_src haskell
+escape: String -> String
+escape s = pack (concat-map escape-char (unpack s))
+#+end_src
+
+#+name: f:escape-char
+#+begin_src haskell
+escape-char: Char -> List Char
+escape-char c = if char-code c == 34 || char-code c == 92 then ['\\', c] else [c]
+#+end_src
+
+** Test
+:PROPERTIES:
+:ID:       0796f732-ab49-40f9-8796-2b8d1f78f19c
+:END:
+
+The grammar's examples test this module well, but they need the whole parser. This
+test only needs a list of events that we write by hand.
+
+#+name: module:outline_test
+#+header: :tangle tests/outline_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/outline
+import ldoc/testing
+import ldoc/text
+
+<<t:outline-tests>>
+<<ti:text>>
+<<ti:log>>
+<<t:outline>>
+#+end_src
+
+#+name: t:outline-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks [t-outline]
+#+end_src
+
+#+name: ti:text
+#+begin_src haskell
+ti-text: Bytes
+ti-text = string-to-bytes "a \"b\" c"
+#+end_src
+
+#+name: ti:log
+#+begin_src haskell
+ti-log: Log
+ti-log = report (problem "x" 2 5 "a problem") (emit Close (emit Close (emit (Text (span-of 2 5))
+  (emit (Open Bold) (emit (Text (span-of 0 2)) (emit (Open Paragraph) empty-log))))))
+#+end_src
+
+#+name: t:outline
+#+begin_src haskell
+#[diverges]
+t-outline: Check
+t-outline = expect "a paragraph with bold text" (outline ti-text ti-log)
+  (string-join
+    [ "paragraph"
+    , "  text \"a \""
+    , "  bold"
+    , "    text \"\\\"b\\\"\""
+    , "error 1: a problem"
+    , ""
+    ] "\n")
+#+end_src
+
+* Inline markup
+:PROPERTIES:
+:ID:       3f94bc95-d3e1-47ee-97a3-e31f8c3818ac
+:END:
+
+Everything inline starts and ends on one line. So this module works on the part of
+one line that holds prose, and it doesn't know about blocks at all.
+
+#+name: module:inline
+#+header: :tangle src/ldoc/inline.cinch
+#+begin_src haskell
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/text
+
+export inline, find-outside
+
+<<f:emit-text>>
+<<f:inline>>
+<<f:walk>>
+<<f:plain-end>>
+<<f:starts-element>>
+<<data:Frame>>
+<<data:Shape>>
+<<f:shape>>
+<<f:find-closer>>
+<<f:element>>
+<<f:tagged>>
+<<f:link>>
+<<f:unbraced>>
+<<f:is-not-space>>
+<<f:link-text>>
+<<f:find-outside>>
+<<f:inline/unclosed>>
+#+end_src
+
+#+name: f:inline
+#+begin_src haskell
+#[diverges]
+inline: Bytes -> I64 -> I64 -> Log -> Log
+inline bs pos end log = walk bs "" pos pos end log
+#+end_src
+
+#+name: f:walk
+#+begin_src haskell
+#[diverges]
+walk: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+walk bs outer from at end log = with (add = WrappingAddI64) in
+  let pos = plain-end bs at end in
+  if end <= pos then emit-text from end log
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-backslash then
+      if pos + 1 < end && is-punctuation (byte-at bs (pos + 1)) then
+        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (pos + 1)) (emit-text from pos log))
+      else walk bs outer from (pos + 1) end
+        (report (problem "backslash" pos (pos + 1)
+            "a backslash must stand in front of a punctuation character (write \"\\\\\" for a backslash)") log)
+    else if eq-u8 b ascii-backtick then case find-byte bs (pos + 1) end ascii-backtick of
+      None -> emit-text from end
+        (report (problem "unclosed-code-span" pos end
+            "this code span is not closed on its line") log)
+      Some close -> walk bs outer (close + 1) (close + 1) end
+        (emit (Code (span-of (pos + 1) close)) (emit-text from pos log))
+    else if starts-element bs pos end then element bs outer from pos end log
+    else walk bs outer from (pos + 1) end log
+#+end_src
+
+~walk~ goes from one interesting character to the next. The text between ~from~ and
+the current position is plain, and we haven't written it down yet. So the text only
+turns into an event when something else comes, or at the end of the line.
+
+After an error we carry on. A wrong backslash counts as plain text. If a code span or
+an element isn't closed, we can't know where it was meant to end, so we take the
+rest of the line as plain text and report nothing else on it.
+
+#+name: f:plain-end
+#+begin_src haskell
+plain-end: Bytes -> I64 -> I64 -> I64
+plain-end bs pos end =
+  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
+    let b = bytes-get-u8-at bs pos in
+    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
+    else plain-end bs (wrapping-add-i64 pos 1) end
+  else end
+#+end_src
+
+This loop looks at every byte of prose in the file. That is why it is a function
+of its own that takes nothing but offsets, as
+[[id:a0cf7e4e-df59-4ece-8415-26ded6322a11][our coding rules]] say.
+
+#+name: f:emit-text
+#+begin_src haskell
+emit-text: I64 -> I64 -> Log -> Log
+emit-text from to log = if from < to then emit (Text (span-of from to)) log else log
+#+end_src
+
+** Elements
+:PROPERTIES:
+:ID:       2b5b07a9-f61d-4b2e-8fe4-f8d82bc46ff7
+:END:
+
+An element looks like ~<#b bold #>~. It can have more ~#~ signs, and then it ends only
+at a closing sign with as many of them.
+
+#+name: f:starts-element
+#+begin_src haskell
+starts-element: Bytes -> I64 -> I64 -> Bool
+starts-element bs pos end = with (add = WrappingAddI64) in
+  pos + 1 < end && eq-u8 (byte-at bs pos) ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-hash
+#+end_src
+
+#+name: data:Shape
+#+begin_src haskell
+data Shape
+  | Whole Frame
+  | Hollow I64
+  | Unclosed
+#+end_src
+
+Before we look at what is in an element, we find out where it ends. There are three
+cases: it is whole, it is closed but holds nothing, or it isn't closed on this line.
+
+#+name: data:Frame
+#+begin_src haskell
+data Frame = { tag: Span, content: Span, after: I64 }
+#+end_src
+
+#+name: f:shape
+#+begin_src haskell
+shape: Bytes -> I64 -> I64 -> Shape
+shape bs pos end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let signs-end = skip-byte bs (pos + 1) end ascii-hash
+      tag-end = skip-while is-lower bs signs-end end
+      signs = signs-end - (pos + 1)
+  in if tag-end < end && eq-u8 (byte-at bs tag-end) ascii-space then
+    case find-closer bs tag-end tag-end end signs of
+      None -> Unclosed
+      Some at ->
+        let after = at + signs + 2 in
+        if at <= tag-end then Hollow after
+        else Whole (Frame
+            { tag = span-of signs-end tag-end, content = span-of (tag-end + 1) at, after = after })
+  else Unclosed
+#+end_src
+
+#+name: f:find-closer
+#+begin_src haskell
+#[diverges]
+find-closer: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I64
+find-closer bs low pos end signs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  case find-byte bs pos end ascii-greater-than of
+    None -> None
+    Some at ->
+      let from = at - signs - 1 in
+      if low <= from && eq-u8 (byte-at bs from) ascii-space
+          && eq-i64 (skip-byte bs (from + 1) at ascii-hash) at then Some from
+      else find-closer bs low (at + 1) end signs
+#+end_src
+
+The closing sign is a space, the same number of ~#~ signs, and ~>~. We look for the
+~>~, because it is the rarest of the three, and check what is in front of it. We must
+count the signs exactly. In ~<#b a ##> b #>~, the ~##>~ doesn't end the bold text.
+
+#+name: f:element
+#+begin_src haskell
+#[diverges]
+element: Bytes -> String -> I64 -> I64 -> I64 -> Log -> Log
+element bs outer from pos end log = case shape bs pos end of
+  Unclosed -> emit-text from end
+    (report (problem "unclosed-element" pos end (unclosed bs outer pos end)) log)
+  Hollow after -> walk bs outer after after end
+    (report (problem "empty-element" pos after "this element has no content")
+        (emit-text from pos log))
+  Whole f -> case tagged bs f (emit-text from pos log) of
+    Some done -> walk bs outer f.after f.after end done
+    None -> walk bs outer f.after f.after end
+      (emit (Text (span-of pos f.after))
+        (report (problem "unknown-tag" pos f.after
+            (string-concat-all ["unknown tag \"", slice-string bs f.tag, "\""]))
+                (emit-text from pos log)))
+#+end_src
+
+#+name: f:tagged
+#+begin_src haskell
+#[diverges]
+tagged: Bytes -> Frame -> Log -> Option Log
+tagged bs f log = case slice-string bs f.tag of
+  "" -> Some (link bs f.content log)
+  "b" -> Some (emit Close
+      (walk bs "the bold text" f.content.start f.content.start f.content.end
+          (emit (Open Bold) log)))
+  "i" -> Some (emit Close
+      (walk bs "the italic text" f.content.start f.content.start f.content.end
+          (emit (Open Italic) log)))
+  "code" -> Some (emit (Code f.content) log)
+  "m" -> Some (emit (Math f.content) log)
+  "eq" -> Some (emit (Equation f.content) log)
+  "fn" -> Some (emit (FootnoteRef f.content) log)
+  "param" -> Some (emit (Parameter f.content) log)
+  "cite" -> Some (emit (Text f.content)
+    (report (problem "citation" f.content.start f.content.end "citations are not supported yet")
+        log))
+  _ -> None
+#+end_src
+
+The content of a link and of bold or italic text is markup again. The content of the
+others is taken as it is.
+
+#+name: f:inline/unclosed
+#+begin_src haskell
+unclosed: Bytes -> String -> I64 -> I64 -> String
+unclosed bs outer pos end =
+  let signs-end = skip-byte bs (wrapping-add-i64 pos 1) end ascii-hash
+      tag = slice-string bs (span-of signs-end (skip-while is-lower bs signs-end end))
+      name = case tag of
+        "" -> "link"
+        "b" -> "bold text"
+        "i" -> "italic text"
+        _ -> "element"
+  in if outer == "" then "this element is not closed on its line"
+    else string-concat-all
+        ["this ", name, " is not closed inside ", outer,
+            " (give the outer element more \"#\" signs)"]
+#+end_src
+
+If the element is inside of another one, the likely mistake is that both have the
+same number of signs. The outer element then ended too early, at the closing sign of the
+inner one. The message says what to do about it.
+
+** Links
+:PROPERTIES:
+:ID:       3481862c-719d-4b8e-b366-93fed3b94094
+:END:
+
+#+name: f:link
+#+begin_src haskell
+#[diverges]
+link: Bytes -> Span -> Log -> Log
+link bs s log = with (add = WrappingAddI64) in
+  if eq-u8 (byte-at bs s.start) ascii-open-brace then
+    case find-byte bs s.start s.end ascii-close-brace of
+      None -> unbraced bs s log
+      Some close ->
+        if s.start + 1 < close
+            && (eq-i64 (close + 1) s.end || eq-u8 (byte-at bs (close + 1)) ascii-space)
+        then link-text bs (span-of (s.start + 1) close) (close + 1) s.end log
+        else unbraced bs s log
+  else
+    let target-end = skip-while is-not-space bs s.start s.end in
+    if eq-i64 target-end s.start then
+      emit (Text s)
+          (report (problem "bad-target" s.start s.end
+              "a link's target must follow its opening signs after one space") log)
+    else link-text bs (span-of s.start target-end) target-end s.end log
+#+end_src
+
+#+name: f:unbraced
+#+begin_src haskell
+unbraced: Bytes -> Span -> Log -> Log
+unbraced bs s log =
+  emit (Text s)
+      (report (problem "bad-target" s.start s.end
+          "a target in braces ends with a brace, followed by a space or the end of the link") log)
+#+end_src
+
+#+name: f:is-not-space
+#+begin_src haskell
+is-not-space: U8 -> Bool
+is-not-space b = not (eq-u8 b ascii-space)
+#+end_src
+
+#+name: f:link-text
+#+begin_src haskell
+#[diverges]
+link-text: Bytes -> Span -> I64 -> I64 -> Log -> Log
+link-text bs target pos end log = with (add = WrappingAddI64) in
+  emit Close (walk bs "the link" (pos + 1) (pos + 1) end (emit (Open (Link target)) log))
+#+end_src
+
+** Finding a separator
+:PROPERTIES:
+:ID:       203aa910-b836-4711-8d71-e71c7efdf0c2
+:END:
+
+#+name: f:find-outside
+#+begin_src haskell
+#[diverges]
+find-outside: Bytes -> I64 -> I64 -> Bytes -> Option I64
+find-outside bs pos end needle = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-backslash then find-outside bs (pos + 2) end needle
+    else if eq-u8 b ascii-backtick then case find-byte bs (pos + 1) end ascii-backtick of
+      None -> None
+      Some close -> find-outside bs (close + 1) end needle
+    else if starts-element bs pos end then case shape bs pos end of
+      Unclosed -> None
+      Hollow after -> find-outside bs after end needle
+      Whole f -> find-outside bs f.after end needle
+    else if starts-with bs pos end needle then Some pos
+    else find-outside bs (pos + 1) end needle
+#+end_src
+
+Two parts of the grammar split a line before its inline markup is parsed: a glossary
+item at ~::~, and a table row at ~|~. A separator doesn't count when it is in a code
+span or an element, or when it is escaped. This function finds the first one that
+does count. It goes through the line in the same way as [[f:walk]], but it writes
+nothing down.
+
+If something on the line isn't closed, no separator counts after that point. This fits
+what ~walk~ does with the rest of such a line.
+
+** Tests
+:PROPERTIES:
+:ID:       a2e24d53-90dd-473e-8da7-6b3e9395fafe
+:END:
+
+#+name: module:inline_test
+#+header: :tangle tests/inline_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/inline
+import ldoc/testing
+
+<<t:inline-tests>>
+<<f:inline-codes>>
+<<t:inline-errors>>
+<<t:find-outside>>
+<<f:separator>>
+#+end_src
+
+#+name: t:inline-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks (concat [t-inline-errors, t-find-outside])
+#+end_src
+
+#+name: f:inline-codes
+#+begin_src haskell
+inline-codes: String -> String
+inline-codes text =
+  let bs = string-to-bytes text
+      log = inline bs 0 (bytes-len-i64 bs) empty-log
+  in string-join (map (\d -> d.code) (reverse log.problems)) ", "
+#+end_src
+
+The grammar's examples say which outline to expect. These tests are about the codes of
+the errors, which the outline doesn't show.
+
+#+name: t:inline-errors
+#+begin_src haskell
+t-inline-errors: List Check
+t-inline-errors = map (\c -> case c of (text, want) -> expect text (inline-codes text) want)
+  [ ("a <#b c #> `d` \\. e", "")
+  , ("a < b, a <b> and # c", "")
+  , ("a <#b c", "unclosed-element")
+  , ("a <#b #> c", "empty-element")
+  , ("a <#bold c #>", "unknown-tag")
+  , ("a <#b <#i c #> #>", "unclosed-element")
+  , ("a <##b <#i c #> ##>", "")
+  , ("a `b", "unclosed-code-span")
+  , ("a \\b", "backslash")
+  , ("a \\", "backslash")
+  , ("<# {a b #>", "bad-target")
+  , ("<# {a}b #>", "bad-target")
+  , ("<# {a b} c #>", "")
+  , ("<#cite knuth84 #>", "citation")
+  ]
+#+end_src
+
+#+name: t:find-outside
+#+begin_src haskell
+t-find-outside: List Check
+t-find-outside = map (\c -> case c of (text, want) -> expect text (separator text) want)
+  [ ("a :: b", "1")
+  , ("`a :: b` :: c", "8")
+  , ("<#b a :: b #> :: c", "13")
+  , ("a \\:: b", "none")
+  , ("a:: b", "none")
+  ]
+#+end_src
+
+#+name: f:separator
+#+begin_src haskell
+separator: String -> String
+separator text =
+  let bs = string-to-bytes text in
+  case find-outside bs 0 (bytes-len-i64 bs) (string-to-bytes " :: ") of
+    None -> "none"
+    Some at -> string-from-i64 at
+#+end_src
+
+* Directives
+:PROPERTIES:
+:ID:       33af941b-0ad8-4f32-87c9-7d44216d4f5f
+:END:
+
+A line that starts with a dot and a lowercase letter is a directive. This module takes
+such a line apart, and knows which directives exist.
+
+#+name: module:directive
+#+header: :tangle src/ldoc/directive.cinch
+#+begin_src haskell
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/text
+
+export Word (..), Line (..), Spec (..), Body (..)
+export is-directive, directive-line, setting, spec-of, is-switch, closer-name, closes
+
+<<data:Word>>
+<<data:Line>>
+<<data:Body>>
+<<data:Spec>>
+<<f:is-directive>>
+<<f:directive-line>>
+<<f:words>>
+<<f:is-bare>>
+<<f:value>>
+<<f:quoted-end>>
+<<f:setting>>
+<<f:is-switch>>
+<<f:closer-name>>
+<<f:closes>>
+<<f:environment>>
+<<f:code-settings>>
+<<f:spec-of>>
+#+end_src
+
+#+name: f:is-directive
+#+begin_src haskell
+is-directive: Bytes -> I64 -> Bool
+is-directive bs pos = with (add = WrappingAddI64) in
+  eq-u8 (byte-at bs pos) ascii-dot && is-lower (byte-at bs (pos + 1))
+#+end_src
+
+** The words of a line
+:PROPERTIES:
+:ID:       4ddd4314-6726-48d6-8661-51cafd1b4034
+:END:
+
+#+name: data:Line
+#+begin_src haskell
+data Line = { name: Span, words: List Word, problems: List Diagnostic }
+#+end_src
+
+#+name: data:Word
+#+begin_src haskell
+data Word = { whole: Span, key: Option Span, value: Span, quoted: Bool }
+#+end_src
+
+A word is either a value, such as the language of a chunk, or a setting such as
+~name=main~, which has a ~key~. ~whole~ is all of it, as it stands in the file, and
+~value~ is the part that counts, without the quotes.
+
+#+name: f:directive-line
+#+begin_src haskell
+directive-line: Bytes -> I64 -> I64 -> Line
+directive-line bs pos end = with (add = WrappingAddI64) in
+  let name-end = skip-while is-name-byte bs (pos + 1) end
+      stop = trimmed-end bs name-end end
+  in case words bs name-end stop Nil of
+    (ws, ps) -> Line { name = span-of (pos + 1) name-end, words = ws, problems = ps }
+#+end_src
+
+#+name: f:words
+#+begin_src haskell
+#[diverges]
+words: Bytes -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+words bs pos end acc = with (add = WrappingAddI64) in
+  if end <= pos then (reverse acc, Nil)
+  else if not (eq-u8 (byte-at bs pos) ascii-space) then
+    (reverse acc, [problem "malformed-directive" pos end "expected a space here"])
+  else if is-blank-byte (byte-at bs (pos + 1)) then
+    (reverse acc, [problem "malformed-directive" pos end "words are separated by a single space"])
+  else
+    let start = pos + 1
+        bare-end = skip-while is-bare bs start end
+    in if eq-u8 (byte-at bs bare-end) ascii-equals-sign && start < bare-end && bare-end < end then
+      let key = span-of start bare-end in
+      if eq-i64 (skip-while is-name-byte bs start bare-end) bare-end && is-lower (byte-at bs start)
+        then value bs start (Some key) (bare-end + 1) end acc
+        else (reverse acc,
+            [problem "malformed-directive" start end
+                "a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")"])
+    else value bs start None start end acc
+#+end_src
+
+#+name: f:value
+#+begin_src haskell
+#[diverges]
+value: Bytes -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+value bs start key pos end acc = with (add = WrappingAddI64) in
+  if eq-u8 (byte-at bs pos) ascii-double-quote then case quoted-end bs (pos + 1) end of
+    None -> (reverse acc,
+        [problem "malformed-directive" pos end
+            "this quoted value is not closed, or holds a backslash that isn't \"\\\\\" or \"\\\"\""])
+    Some close -> words bs (close + 1) end
+      (Cons (Word { whole = span-of start (close + 1), key = key
+          , value = span-of (pos + 1) close, quoted = True }) acc)
+  else
+    let stop = skip-while is-bare bs pos end in
+    if eq-i64 stop pos
+        then (reverse acc, [problem "malformed-directive" pos end "expected a value here"])
+    else words bs stop end
+      (Cons (Word { whole = span-of start stop, key = key, value = span-of pos stop
+          , quoted = False }) acc)
+#+end_src
+
+#+name: f:quoted-end
+#+begin_src haskell
+#[diverges]
+quoted-end: Bytes -> I64 -> I64 -> Option I64
+quoted-end bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-double-quote then Some pos
+    else if eq-u8 b ascii-backslash then
+      let c = byte-at bs (pos + 1) in
+      if eq-u8 c ascii-double-quote || eq-u8 c ascii-backslash then quoted-end bs (pos + 2) end
+          else None
+    else quoted-end bs (pos + 1) end
+#+end_src
+
+We don't unescape a quoted value here. Nothing in this phase needs that, and the span
+would no longer match the file.
+
+#+name: f:is-bare
+#+begin_src haskell
+is-bare: U8 -> Bool
+is-bare b = not (eq-u8 b ascii-space || eq-u8 b ascii-double-quote || eq-u8 b ascii-equals-sign)
+#+end_src
+
+If something is wrong, we stop reading the line, but we keep the words in front of the
+mistake. The environment still opens. Otherwise a wrong setting would lead to a second
+error at the ~.end~ line, about a mistake that isn't there.
+
+** What each directive allows
+:PROPERTIES:
+:ID:       133f94b6-8b97-4262-923a-3aa096343324
+:END:
+
+#+name: data:Spec
+#+begin_src haskell
+data Spec = { argument: Bool, settings: List String, body: Body }
+#+end_src
+
+#+name: data:Body
+#+begin_src haskell
+data Body
+  | Verbatim
+  | Cells
+  | Rows
+  | Paths
+  | NoBody
+#+end_src
+
+The ~argument~ is the word that a directive needs right after its name, such as the
+language of ~code~. The ~body~ says what comes after the line:
+
+  - ~Verbatim~ is taken as it is, up to the closing line.
+
+  - ~Cells~ are paragraphs, lists and other environments.
+
+  - ~Rows~ are the rows of a table.
+
+  - ~Paths~ are the lines of a table of contents.
+
+  - ~NoBody~ means that the directive is complete, and has no ~.end~.
+
+#+name: f:spec-of
+#+begin_src haskell
+spec-of: String -> Option Spec
+spec-of name = case name of
+  "code" -> Some (Spec { argument = True, settings = code-settings, body = Verbatim })
+  "math" -> Some (Spec { argument = False, settings = ["name", "end"], body = Verbatim })
+  "table" -> Some (Spec { argument = False, settings = ["name"], body = Rows })
+  "quote" -> Some environment
+  "aside" -> Some environment
+  "note" -> Some environment
+  "tip" -> Some environment
+  "important" -> Some environment
+  "warning" -> Some environment
+  "caution" -> Some environment
+  "tabs" -> Some environment
+  "tab" -> Some (Spec { ..environment, settings = ["label"] })
+  "caption" -> Some environment
+  "fragment" -> Some (Spec { ..environment, settings = ["name", "params"] })
+  "footnote" -> Some (Spec { ..environment, argument = True })
+  "contents" -> Some (Spec { ..environment, body = Paths })
+  "figure" -> Some (Spec { argument = True, settings = ["name", "width", "height"], body = NoBody })
+  "use" -> Some (Spec { argument = True, settings = Nil, body = NoBody })
+  "print" -> Some (Spec { argument = True, settings = ["site"], body = NoBody })
+  _ -> None
+#+end_src
+
+#+name: f:environment
+#+begin_src haskell
+environment: Spec
+environment = Spec { argument = False, settings = Nil, body = Cells }
+#+end_src
+
+#+name: f:code-settings
+#+begin_src haskell
+code-settings: List String
+code-settings = ["name", "file", "mode", "collapsed", "hidden", "refs", "pad", "end"]
+#+end_src
+
+#+name: f:is-switch
+#+begin_src haskell
+is-switch: String -> Bool
+is-switch name = name == "collapsed" || name == "hidden" || name == "site"
+#+end_src
+
+These settings have no value. They are on if they are there.
+
+#+name: f:setting
+#+begin_src haskell
+setting: Bytes -> String -> List Word -> Option Word
+setting bs name ws = case ws of
+  Nil -> None
+  Cons w rest -> case w.key of
+    Some k | slice-string bs k == name -> Some w
+    _ -> setting bs name rest
+#+end_src
+
+** Closing lines
+:PROPERTIES:
+:ID:       e472ae27-e7d9-4183-b3dd-c35857c9d7d8
+:END:
+
+#+name: f:closer-name
+#+begin_src haskell
+closer-name: Bytes -> Line -> Span
+closer-name bs l = case setting bs "end" l.words of
+  Some w -> w.value
+  None -> l.name
+#+end_src
+
+#+name: f:closes
+#+begin_src haskell
+closes: Bytes -> I64 -> I64 -> Span -> Bool
+closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let n = name.end - name.start
+      from = pos + 5
+  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end (string-to-bytes ".end ")
+    && from + n <= end && bytes-match-range bs from bs name.start n
+    && is-blank bs (from + n) end
+#+end_src
+
+In a verbatim body, we ask for every line whether it is the closing line. So ~closes~
+compares bytes, and doesn't take the line apart like the other directives.
+
+** Tests
+:PROPERTIES:
+:ID:       b7b63192-8493-4b11-b280-6586cdfc8e6d
+:END:
+
+#+name: module:directive_test
+#+header: :tangle tests/directive_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/directive
+import ldoc/testing
+import ldoc/text
+
+<<t:directive-tests>>
+<<f:described>>
+<<t:directive-lines>>
+<<t:closing-lines>>
+<<f:closes-code>>
+<<f:length-of>>
+#+end_src
+
+#+name: t:directive-tests
+#+begin_src haskell
+main: [IO] Int
+main = run-checks (concat [t-directive-lines, t-closing-lines])
+#+end_src
+
+#+name: f:described
+#+begin_src haskell
+described: String -> String
+described text =
+  let bs = string-to-bytes text
+      l = directive-line bs 0 (bytes-len-i64 bs)
+      word = \w -> string-concat-all
+        [ case w.key of
+            Some k -> string-concat (slice-string bs k) "="
+            None -> ""
+        , "[", slice-string bs w.value, "]" ]
+  in string-join (concat
+       [[slice-string bs l.name], map word l.words, map (\d -> d.message) l.problems]) " "
+#+end_src
+
+#+name: t:directive-lines
+#+begin_src haskell
+t-directive-lines: List Check
+t-directive-lines = map (\c -> case c of (text, want) -> expect text (described text) want)
+  [ (".end aside  ", "end [aside]")
+  , (".code c name=a::b file=\"x y.c\"", "code [c] name=[a::b] file=[x y.c]")
+  , (".heading-depth 3", "heading-depth [3]")
+  , (".use f a=\"say \\\"hi\\\"\"", "use [f] a=[say \\\"hi\\\"]")
+  , (".code c  name=a", "code [c] words are separated by a single space")
+  , (".code c name=", "code [c] expected a value here")
+  , (".code c Name=a"
+    , "code [c] a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")")
+  ]
+#+end_src
+
+#+name: t:closing-lines
+#+begin_src haskell
+t-closing-lines: List Check
+t-closing-lines =
+  [ expect-that "a closing line" (closes-code ".end code")
+  , expect-that "blanks after it" (closes-code ".end code \t")
+  , expect-that "a longer name" (not (closes-code ".end codes"))
+  , expect-that "a line cut short" (not (closes-code ".end cod"))
+  , expect-that "blanks before it" (not (closes-code " .end code"))
+  ]
+#+end_src
+
+#+name: f:closes-code
+#+begin_src haskell
+closes-code: String -> Bool
+closes-code text =
+  let bs = string-to-bytes (string-concat text "\ncode") in
+  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (bytes-len-i64 bs))
+#+end_src
+
+#+name: f:length-of
+#+begin_src haskell
+length-of: String -> I64
+length-of s = bytes-len-i64 (string-to-bytes s)
+#+end_src
+
+* Blocks
+:PROPERTIES:
+:ID:       cafa5219-e425-4b6c-94c5-00b70b311d14
+:END:
+
+This is the largest module. It splits a file into sections, and then goes through
+each section line by line.
+
+#+name: module:parser
+#+header: :tangle src/ldoc/parser.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/directive
+import ldoc/event
+import ldoc/inline
+import ldoc/text
+
+export parse, parse-document, sections
+
+<<f:sections>>
+<<f:section-starts>>
+<<f:is-heading>>
+<<f:after-directive>>
+<<f:find-close>>
+<<data:Env>>
+<<data:Level>>
+<<data:After>>
+<<data:State>>
+<<f:tell>>
+<<f:complain>>
+<<f:leave-lists>>
+<<f:close-levels>>
+<<f:settle-heading>>
+<<f:settle-caption>>
+<<f:leave-envs>>
+<<f:leave-each>>
+<<f:parser/unclosed>>
+<<f:finish>>
+<<f:inside>>
+<<f:child>>
+<<f:parse>>
+<<f:parse-document>>
+<<f:check-levels>>
+<<f:skipped-level>>
+<<f:check-title>>
+<<f:first-cell>>
+<<f:second-title>>
+<<f:parse-sections>>
+<<f:cells>>
+<<f:in-rows>>
+<<f:in-paths>>
+<<f:cell-end>>
+<<f:cell>>
+<<f:raw-lines>>
+<<f:heading>>
+<<f:paragraph>>
+<<f:more-lines>>
+<<f:indented>>
+<<f:starts-list>>
+<<f:back-to>>
+<<f:back-through>>
+<<f:lost>>
+<<f:item>>
+<<f:bare-link>>
+<<f:enter-item>>
+<<f:matching>>
+<<f:row>>
+<<f:row-cells>>
+<<f:table-cell>>
+<<f:count-cells>>
+<<f:directive>>
+<<f:is-metadata-line>>
+<<f:heading-id>>
+<<f:is-id>>
+<<f:metadata-keys>>
+<<f:metadata>>
+<<f:elem-string>>
+<<f:metadata-problem>>
+<<f:is-date>>
+<<f:other-directive>>
+<<f:placement>>
+<<f:directly-in>>
+<<f:open-line>>
+<<f:argument-of>>
+<<f:settings>>
+<<f:argument>>
+<<f:close-env>>
+<<f:close-to>>
+<<f:closed>>
+<<f:verbatim>>
+<<f:body>>
+<<f:raw>>
+<<f:code-line>>
+<<f:code-end>>
+<<f:reference>>
+<<f:is-not-angle>>
+<<f:label>>
+<<f:closes-comment>>
+#+end_src
+
+#+name: f:parse
+#+begin_src haskell
+#[diverges]
+parse: Bytes -> Log
+parse bs =
+  let log = parse-sections bs (sections bs) empty-log in
+  check-levels bs (reverse log.events) 0 log
+#+end_src
+
+#+name: f:parse-document
+#+begin_src haskell
+#[diverges]
+parse-document: Bytes -> Log
+parse-document bs = check-title bs (parse bs)
+#+end_src
+
+There are two ways in. ~parse~ takes any piece of ldoc, such as an example from the
+grammar. ~parse-document~ also checks what only makes sense for a whole file, namely
+that it has a title.
+
+** Sections
+:PROPERTIES:
+:ID:       2e0763b3-cc50-4f3c-9adb-237dace94faf
+:END:
+
+A heading closes everything that is open above it. So what comes after a heading
+doesn't depend on what came before it, and we can cut the file at the headings and parse
+each piece on its own. We call these pieces /sections/. Later, several threads can
+parse the sections of one large file at the same time.
+
+#+name: f:sections
+#+begin_src haskell
+#[diverges]
+sections: Bytes -> List I64
+sections bs = section-starts bs 0 (bytes-len-i64 bs) False [0]
+#+end_src
+
+#+name: f:section-starts
+#+begin_src haskell
+#[diverges]
+section-starts: Bytes -> I64 -> I64 -> Bool -> List I64 -> List I64
+section-starts bs pos end in-cell acc = with (add = WrappingAddI64) in
+  if end <= pos then reverse acc
+  else
+    let eol = line-end bs pos end
+        b = byte-at bs pos
+    in if eq-u8 b ascii-dot && is-directive bs pos then
+      section-starts bs (after-directive bs pos eol end) end False acc
+    else if in-cell then section-starts bs (eol + 1) end (not (is-blank bs pos eol)) acc
+    else if eq-u8 b ascii-equals-sign && is-heading bs pos eol then
+      section-starts bs (eol + 1) end True (if pos == 0 then acc else Cons pos acc)
+    else section-starts bs (eol + 1) end (not (is-blank bs pos eol)) acc
+#+end_src
+
+The tricky part is that not every line that looks like a heading is one. There are two
+cases. In the body of ~code~ or ~math~, a line such as ~== x~ is part of the code. And
+in the middle of a paragraph, it is part of the paragraph, because the first line of a
+cell decides what the cell is. So the scan has to follow verbatim environments, and it
+has to remember in ~in-cell~ whether the line above belongs to a cell that is still
+going on.
+
+#+name: f:is-heading
+#+begin_src haskell
+is-heading: Bytes -> I64 -> I64 -> Bool
+is-heading bs pos eol =
+  let signs-end = skip-byte bs pos eol ascii-equals-sign in
+  pos < signs-end && signs-end < eol && eq-u8 (byte-at bs signs-end) ascii-space
+#+end_src
+
+#+name: f:after-directive
+#+begin_src haskell
+#[diverges]
+after-directive: Bytes -> I64 -> I64 -> I64 -> I64
+after-directive bs pos eol end = with (add = WrappingAddI64) in
+  if starts-with bs pos eol (string-to-bytes ".code")
+      || starts-with bs pos eol (string-to-bytes ".math") then
+    let line = directive-line bs pos eol
+        name = slice-string bs line.name
+    in if name == "code" || name == "math"
+         then case find-close bs (eol + 1) end (closer-name bs line) of
+        None -> end
+        Some at -> line-end bs at end + 1
+      else eol + 1
+  else eol + 1
+#+end_src
+
+For ~code~ and ~math~, we go straight to the line after the closing line. We look at the
+first five bytes before we take the line apart, because most directives are neither.
+
+#+name: f:find-close
+#+begin_src haskell
+#[diverges]
+find-close: Bytes -> I64 -> I64 -> Span -> Option I64
+find-close bs pos end name = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let eol = line-end bs pos end in
+    if closes bs pos eol name then Some pos else find-close bs (eol + 1) end name
+#+end_src
+
+#+name: f:parse-sections
+#+begin_src haskell
+#[diverges]
+parse-sections: Bytes -> List I64 -> Log -> Log
+parse-sections bs starts log = case starts of
+  Nil -> log
+  Cons start rest ->
+    let end = case rest of
+          Nil -> bytes-len-i64 bs
+          Cons next _ -> next
+        st = State { log = log, envs = Nil, levels = Nil, after = Anything, caption = None }
+        done = finish (cells bs start end st)
+    in parse-sections bs rest done.log
+#+end_src
+
+Every section starts with a fresh state. Only the log goes from one section to the
+next, and nothing in the parser looks at what is already in it.
+
+** State
+:PROPERTIES:
+:ID:       bda9495f-0877-46dc-b1a1-341090ce4073
+:END:
+
+#+name: data:State
+#+begin_src haskell
+data State =
+  { log: Log, envs: List Env, levels: List Level, after: After, caption: Option (I64, I64) }
+#+end_src
+
+This is what we have to remember from one line to the next: the environments that are
+open, the list levels that are open, whether we are right under a heading, and whether a
+caption is waiting for its figure.
+
+#+name: data:Env
+#+begin_src haskell
+data Env = { name: String, at: I64, eol: I64, children: I64, columns: I64 }
+#+end_src
+
+~at~ and ~eol~ are the start and the end of the line that opened the environment. That is
+where we report it if it is never closed. ~children~ counts what is directly inside,
+because a caption must hold exactly one thing, and ~tabs~ at least two. ~columns~ is the
+number of cells in the first row of a table.
+
+#+name: data:Level
+#+begin_src haskell
+data Level = { column: I64, marker: U8, glossary: Bool }
+#+end_src
+
+#+name: data:After
+#+begin_src haskell
+data After
+  | Anything
+  | UnderHeading I64 I64 I64 Bool
+  | UnderTitle (List String)
+#+end_src
+
+An ID must stand right under its heading, and metadata right under the ID of the title.
+~After~ keeps track of this. ~UnderHeading~ has the span of the heading, its level, and
+whether we should complain if there is no ID. ~UnderTitle~ has the keys that we have seen
+already.
+
+#+name: f:tell
+#+begin_src haskell
+tell: (Log -> Log) -> State -> State
+tell f st = State { ..st, log = f st.log }
+#+end_src
+
+#+name: f:complain
+#+begin_src haskell
+complain: String -> I64 -> I64 -> String -> State -> State
+complain code start end message st = tell (report (problem code start end message)) st
+#+end_src
+
+** Ending what is open
+:PROPERTIES:
+:ID:       cc743906-1ed0-4b44-9c4b-23052c8bca92
+:END:
+
+Many lines end something that started above them. Each of these functions ends one
+kind of thing, and does nothing if there is nothing to end.
+
+#+name: f:leave-lists
+#+begin_src haskell
+leave-lists: State -> State
+leave-lists st = State { ..st, log = close-levels st.levels st.log, levels = Nil }
+#+end_src
+
+#+name: f:close-levels
+#+begin_src haskell
+close-levels: List Level -> Log -> Log
+close-levels ls log = case ls of
+  Nil -> log
+  Cons _ rest -> close-levels rest (emit Close (emit Close log))
+#+end_src
+
+There are two events for each level, because both the list and its last item end.
+
+#+name: f:settle-heading
+#+begin_src haskell
+settle-heading: State -> State
+settle-heading st = case st.after of
+  UnderHeading start end _ True ->
+      State { ..complain "missing-id" start end
+          "this heading has no ID (run \"ldoc fmt\" to add one)" st, after = Anything }
+  _ -> State { ..st, after = Anything }
+#+end_src
+
+#+name: f:settle-caption
+#+begin_src haskell
+settle-caption: State -> State
+settle-caption st = case st.caption of
+  None -> st
+  Some (start, end) ->
+      State { ..complain "stray-caption" start end
+          "a caption must stand in front of a code, figure or table directive" st, caption = None }
+#+end_src
+
+#+name: f:leave-envs
+#+begin_src haskell
+leave-envs: State -> State
+leave-envs st = leave-each st.envs st
+#+end_src
+
+#+name: f:leave-each
+#+begin_src haskell
+leave-each: List Env -> State -> State
+leave-each envs st = case envs of
+  Nil -> State { ..st, envs = Nil }
+  Cons e rest -> leave-each rest (unclosed e (State { ..st, envs = rest }))
+#+end_src
+
+#+name: f:parser/unclosed
+#+begin_src haskell
+unclosed: Env -> State -> State
+unclosed e st = tell (emit Close)
+  (complain "unclosed-environment" e.at e.eol
+      (string-concat-all ["\"", e.name, "\" is not closed"]) st)
+#+end_src
+
+#+name: f:finish
+#+begin_src haskell
+finish: State -> State
+finish st = settle-caption (leave-envs (leave-lists (settle-heading st)))
+#+end_src
+
+** Cells
+:PROPERTIES:
+:ID:       2f296930-c6d3-49a0-93b1-7e0880071952
+:END:
+
+#+name: f:cells
+#+begin_src haskell
+#[diverges]
+cells: Bytes -> I64 -> I64 -> State -> State
+cells bs pos end st = with (add = WrappingAddI64) in
+  if end <= pos then st
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol then cells bs (eol + 1) end (case st.after of
+      Anything -> st
+      _ -> settle-heading st)
+    else if is-directive bs pos then directive bs pos eol end st
+    else if in-rows st.envs
+        then cells bs (eol + 1) end (row bs pos (trimmed-end bs pos eol) (settle-caption st))
+    else if in-paths st.envs then cells bs (eol + 1) end
+      (tell (emit (Entry (span-of pos (trimmed-end bs pos eol)))) (settle-caption st))
+    else
+      let stop = cell-end bs (eol + 1) end in
+      cells bs stop end (cell bs pos eol stop (settle-caption (settle-heading st)))
+#+end_src
+
+This is the main loop. Each turn takes one directive, one row of a table, one line of a
+table of contents, or one cell of prose. A cell of prose goes on until a blank line or a
+directive.
+
+#+name: f:in-rows
+#+begin_src haskell
+in-rows: List Env -> Bool
+in-rows envs = case envs of
+  Cons e _ -> e.name == "table"
+  Nil -> False
+#+end_src
+
+#+name: f:in-paths
+#+begin_src haskell
+in-paths: List Env -> Bool
+in-paths envs = case envs of
+  Cons e _ -> e.name == "contents"
+  Nil -> False
+#+end_src
+
+#+name: f:cell-end
+#+begin_src haskell
+#[diverges]
+cell-end: Bytes -> I64 -> I64 -> I64
+cell-end bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then end
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol || is-directive bs pos then pos else cell-end bs (eol + 1) end
+#+end_src
+
+#+name: f:cell
+#+begin_src haskell
+#[diverges]
+cell: Bytes -> I64 -> I64 -> I64 -> State -> State
+cell bs pos eol stop st = with (add = WrappingAddI64) in
+  let b = byte-at bs pos in
+  if eq-u8 b ascii-equals-sign && is-heading bs pos eol
+      then heading bs pos eol stop (leave-lists st)
+  else if eq-u8 b ascii-semicolon then
+    tell (\log -> emit Close (raw-lines bs (pos + 1) eol stop (emit (Open Comment) log)))
+        (leave-lists st)
+  else if eq-u8 b ascii-space then indented bs pos eol stop st
+  else paragraph bs pos eol stop 0 (child "paragraph" pos eol (leave-lists st))
+#+end_src
+
+#+name: f:child
+#+begin_src haskell
+child: String -> I64 -> I64 -> State -> State
+child kind start end st = with (add = WrappingAddI64) in case st.envs of
+  Nil -> st
+  Cons e rest ->
+    let counted = State { ..st, envs = Cons (Env { ..e, children = e.children + 1 }) rest } in
+    if e.name == "caption" && (not (kind == "paragraph") || 0 < e.children) then
+      complain "bad-caption" start end "a caption holds a single paragraph" counted
+    else if e.name == "tabs" && not (kind == "code" || kind == "tab") then
+      complain "bad-tabs" start end "\"tabs\" holds only \"tab\" and \"code\" environments" counted
+    else counted
+#+end_src
+
+Every time something starts directly inside an environment, we count it, and check
+that the environment allows it. This is only needed for ~caption~ and ~tabs~.
+
+*** Comments
+
+#+name: f:raw-lines
+#+begin_src haskell
+#[diverges]
+raw-lines: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+raw-lines bs pos eol stop log = with (add = WrappingAddI64) in
+  let start = skip-while is-blank-byte bs pos eol
+      log2 = emit (Text (span-of start (trimmed-end bs start eol))) log
+  in if stop <= eol + 1 then log2
+    else raw-lines bs (eol + 1) (line-end bs (eol + 1) stop) stop (emit Break log2)
+#+end_src
+
+*** Headings
+
+#+name: f:heading
+#+begin_src haskell
+#[diverges]
+heading: Bytes -> I64 -> I64 -> I64 -> State -> State
+heading bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let signs-end = skip-byte bs pos eol ascii-equals-sign
+      level = signs-end - pos
+      start = signs-end + 1
+      end = trimmed-end bs start eol
+      opened = tell
+          (\log -> emit Close (inline bs start end (emit (Open (Heading level pos)) log))) st
+      titled = if start < end then opened
+          else complain "empty-heading" pos eol "this heading has no title" opened
+      single = stop <= eol + 1
+      after = UnderHeading pos eol level single
+  in if single then State { ..titled, after = after }
+    else State { ..complain "long-heading" (eol + 1) (line-end bs (eol + 1) stop)
+        "a heading takes one line" titled, after = after }
+#+end_src
+
+If a second line follows, we report it, but we don't report a missing ID as well. The
+line below the heading may well be an ID with a mistake in it.
+
+*** Paragraphs
+
+#+name: f:paragraph
+#+begin_src haskell
+#[diverges]
+paragraph: Bytes -> I64 -> I64 -> I64 -> I64 -> State -> State
+paragraph bs pos eol stop column st = tell (emit Close)
+  (more-lines bs eol stop column
+    (tell (\log -> inline bs pos (trimmed-end bs pos eol) (emit (Open Paragraph) log)) st))
+#+end_src
+
+#+name: f:more-lines
+#+begin_src haskell
+#[diverges]
+more-lines: Bytes -> I64 -> I64 -> I64 -> State -> State
+more-lines bs eol stop column st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if stop <= eol + 1 then st
+  else
+    let pos = eol + 1
+        next = line-end bs pos stop
+        start = skip-byte bs pos next ascii-space
+        placed = if eq-i64 (start - pos) column then st
+          else complain "misaligned" pos next
+              (string-concat-all ["this line must start in column ", string-from-i64 (column + 1)])
+                  st
+    in more-lines bs next stop column
+      (tell (\log -> inline bs start (trimmed-end bs start next) (emit Break log)) placed)
+#+end_src
+
+The ~column~ is where each line must start: 0 for a normal paragraph, and further to the
+right in a list. If a line starts somewhere else, that is an error, but the line still
+belongs to the paragraph.
+
+** Lists
+:PROPERTIES:
+:ID:       4fd197dd-8758-44b6-a0bf-ab996744bc91
+:END:
+
+A line that starts with a space must belong to a list. What it means depends only on the
+column in which its text starts, and on the levels that are open.
+
+#+name: f:indented
+#+begin_src haskell
+#[diverges]
+indented: Bytes -> I64 -> I64 -> I64 -> State -> State
+indented bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let start = skip-byte bs pos eol ascii-space
+      column = start - pos
+      b = byte-at bs start
+      marked = (eq-u8 b ascii-dash || eq-u8 b ascii-plus)
+          && (eq-i64 (start + 1) eol || eq-u8 (byte-at bs (start + 1)) ascii-space)
+  in if marked then
+    if starts-list column st.levels then item bs start eol stop column b st
+    else if any (\l -> eq-i64 l.column column) st.levels then
+      item bs start eol stop column b (tell (emit Close) (back-to column st))
+    else lost bs pos start eol stop column st
+  else if any (\l -> eq-i64 (l.column + 2) column) st.levels then
+    paragraph bs start eol stop column (back-to (column - 2) st)
+  else lost bs pos start eol stop column st
+#+end_src
+
+If there is a marker, it either opens a new level or starts the next item of one that is
+open. If there is none, the line starts another paragraph of an open item. Any other
+column is an error.
+
+#+name: f:starts-list
+#+begin_src haskell
+starts-list: I64 -> List Level -> Bool
+starts-list column levels = with (add = WrappingAddI64) in case levels of
+  Nil -> eq-i64 column 2
+  Cons l _ -> eq-i64 column (l.column + 4)
+#+end_src
+
+The marker of a nested list stands two columns to the right of the text above it. That
+text stands two columns to the right of its own marker, so the distance between the two
+markers is four.
+
+#+name: f:back-to
+#+begin_src haskell
+back-to: I64 -> State -> State
+back-to column st = back-through column st.levels st
+#+end_src
+
+#+name: f:back-through
+#+begin_src haskell
+back-through: I64 -> List Level -> State -> State
+back-through column levels st = case levels of
+  Nil -> st
+  Cons l rest ->
+    if eq-i64 l.column column then State { ..st, levels = levels }
+    else back-through column rest (tell (\log -> emit Close (emit Close log)) st)
+#+end_src
+
+#+name: f:lost
+#+begin_src haskell
+#[diverges]
+lost: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> State -> State
+lost bs pos start eol stop column st =
+  paragraph bs start eol stop column
+    (child "paragraph" pos eol
+        (complain "bad-indentation" pos eol "this indentation fits no open list item"
+            (leave-lists st)))
+#+end_src
+
+*** Items
+
+#+name: f:item
+#+begin_src haskell
+#[diverges]
+item: Bytes -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
+item bs start eol stop column marker st = with (add = WrappingAddI64) in
+  let end = trimmed-end bs start eol
+      text = skip-while is-blank-byte bs (start + 2) end
+      split = if eq-u8 marker ascii-dash then find-outside bs text end (string-to-bytes " :: ")
+          else None
+      glossary = is-some split
+      placed = enter-item bs start end column marker glossary st
+  in if end <= text then
+      let bare = complain "empty-item" start eol "this list item is empty" placed in
+      if stop <= eol + 1 then bare
+      else
+        let pos = eol + 1
+            next = line-end bs pos stop
+        in paragraph bs (skip-byte bs pos next ascii-space) next stop (column + 2) bare
+    else case split of
+      None -> paragraph bs text eol stop (column + 2) placed
+      Some at ->
+        let named = tell (\log -> emit Close
+              (inline bs text (trimmed-end bs text at) (emit (Open TermName) log))) placed
+            checked = if bare-link named.log.events
+              then complain "bare-link-in-term" text at
+                  "a link in a glossary term needs text" named else named
+        in paragraph bs (skip-while is-blank-byte bs (at + 4) end) eol stop (column + 2) checked
+#+end_src
+
+The last case is a glossary item. Its term is parsed on its own, and becomes a
+~TermName~ in front of the definition. Extra blanks around the marker and the separator
+are harmless, so we skip them.
+
+#+name: f:enter-item
+#+begin_src haskell
+enter-item: Bytes -> I64 -> I64 -> I64 -> U8 -> Bool -> State -> State
+enter-item bs start end column marker glossary st =
+  let begin = \s -> tell (emit (Open Item)) s in
+  case st.levels of
+    Cons l _ | eq-i64 l.column column -> begin (matching start end marker glossary l st)
+    levels ->
+      let list = if glossary then Glossary else if eq-u8 marker ascii-dash then UnorderedList
+            else OrderedList
+          nested = glossary && any (\l -> l.glossary) levels
+          placed = if is-empty levels then child "list" start end st else st
+          opened = State
+              { ..tell (emit (Open list)) placed, levels =
+                  Cons (Level { column = column, marker = marker, glossary = glossary }) levels }
+      in begin (if nested
+           then complain "nested-term" start end "a term can't be nested under another term" opened
+               else opened)
+#+end_src
+
+#+name: f:matching
+#+begin_src haskell
+matching: I64 -> I64 -> U8 -> Bool -> Level -> State -> State
+matching start end marker glossary l st =
+  if not (eq-u8 marker l.marker)
+      then complain "mixed-markers" start end "all the items of a list have the same marker" st
+  else if l.glossary && not glossary
+      then complain "missing-term" start end
+          "this item needs a term, because the list is a glossary" st
+  else if glossary && not l.glossary
+      then complain "stray-term" start end
+          "this item can't have a term, because the list isn't a glossary (write \"\\::\" for plain text)" st
+  else st
+#+end_src
+
+The first item of a list decides what kind of list it is. The others have to match it.
+
+#+name: f:bare-link
+#+begin_src haskell
+bare-link: List Event -> Bool
+bare-link es = case es of
+  Nil -> False
+  Cons (Open TermName) _ -> False
+  Cons Close rest -> case rest of
+    Cons (Open (Link _)) _ -> True
+    _ -> bare-link rest
+  Cons _ rest -> bare-link rest
+#+end_src
+
+A link without a text shows the title of its target, but the parser doesn't know that
+title. A term needs a name that we know now. So such a link isn't allowed in a term.
+The function looks through the events backwards, as far as the start of the term. A
+~Close~ right after the ~Open~ of a link means that nothing is inside.
+
+** Tables
+:PROPERTIES:
+:ID:       eac33e9a-42d0-4af4-9b1f-65d7d3017053
+:END:
+
+#+name: f:row
+#+begin_src haskell
+#[diverges]
+row: Bytes -> I64 -> I64 -> State -> State
+row bs pos end st = with (add = WrappingAddI64) in
+  if not (eq-u8 (byte-at bs pos) ascii-bar)
+      then complain "bad-row" pos end "a table row starts with a vertical bar" st
+  else if eq-u8 (byte-at bs (pos + 1)) ascii-dash then tell (emit Separator) st
+  else case row-cells bs (pos + 1) end 0 (tell (emit (Open Row)) st) of
+    (n, done) -> count-cells pos end n (tell (emit Close) done)
+#+end_src
+
+#+name: f:row-cells
+#+begin_src haskell
+#[diverges]
+row-cells: Bytes -> I64 -> I64 -> I64 -> State -> (I64, State)
+row-cells bs pos end n st = with (add = WrappingAddI64) in
+  if end <= pos then (n, st)
+  else case find-outside bs pos end (string-to-bytes "|") of
+    None -> (n + 1, complain "open-row" pos end "a table row ends with a vertical bar"
+        (table-cell bs pos end st))
+    Some at -> row-cells bs (at + 1) end (n + 1) (table-cell bs pos at st)
+#+end_src
+
+#+name: f:table-cell
+#+begin_src haskell
+#[diverges]
+table-cell: Bytes -> I64 -> I64 -> State -> State
+table-cell bs pos end st =
+  let start = skip-while is-blank-byte bs pos end in
+  tell (\log -> emit Close (inline bs start (trimmed-end bs start end) (emit (Open Cell) log))) st
+#+end_src
+
+#+name: f:count-cells
+#+begin_src haskell
+count-cells: I64 -> I64 -> I64 -> State -> State
+count-cells pos end n st = case st.envs of
+  Nil -> st
+  Cons e rest ->
+    if e.columns == 0 then State { ..st, envs = Cons (Env { ..e, columns = n }) rest }
+    else if e.columns == n then st
+    else complain "uneven-row" pos end
+        (string-concat-all
+            ["this row has ", string-from-i64 n,
+                " cells, but the first row has ", string-from-i64 e.columns]) st
+#+end_src
+
+** Directive lines
+:PROPERTIES:
+:ID:       1c2f5d9f-952b-4256-b340-749114f3e033
+:END:
+
+#+name: f:directive
+#+begin_src haskell
+#[diverges]
+directive: Bytes -> I64 -> I64 -> I64 -> State -> State
+directive bs pos eol end st = with (add = WrappingAddI64) in
+  let line = directive-line bs pos eol
+      name = slice-string bs line.name
+  in case (name, st.after) of
+    ("id", UnderHeading _ _ level _) -> cells bs (eol + 1) end (heading-id bs line pos eol level st)
+    (_, UnderTitle seen) | is-metadata-line name ->
+        cells bs (eol + 1) end (metadata bs line name pos eol seen st)
+    _ -> other-directive bs line name pos eol end (leave-lists (settle-heading st))
+#+end_src
+
+An ~id~ or a metadata line only has its meaning right under a heading. Everywhere else it
+goes to [[f:other-directive]], which reports it.
+
+*** IDs and metadata
+
+#+name: f:heading-id
+#+begin_src haskell
+heading-id: Bytes -> Line -> I64 -> I64 -> I64 -> State -> State
+heading-id bs line pos eol level st =
+  let next = if level == 1 then UnderTitle Nil else Anything
+      bad = State { ..complain "bad-id" pos eol
+          "an ID is 22 characters from 0-9, A-Z and a-z, and at most 7n42DGM5Tflk9n8mt7Fhc7" st,
+              after = next }
+  in case line.words of
+    Cons w Nil | is-none w.key && not w.quoted && is-id bs w.value && is-empty line.problems ->
+      State { ..tell (emit (Id w.value)) st, after = next }
+    _ -> bad
+#+end_src
+
+#+name: f:is-id
+#+begin_src haskell
+is-id: Bytes -> Span -> Bool
+is-id bs s =
+  let id = slice-string bs s in
+  eq-i64 (span-length s) 22 && eq-i64 (skip-while is-base62 bs s.start s.end) s.end
+    && string-compare id "7n42DGM5Tflk9n8mt7Fhc7" <= 0
+#+end_src
+
+Not every string of 22 characters is an ID, because an ID stands for a number of 128
+bits. The largest such number is the one in this function. All strings have the same
+length, and the characters of base62 are in the order of their ASCII codes, so we can
+compare the strings instead of the numbers.
+
+#+name: f:is-metadata-line
+#+begin_src haskell
+is-metadata-line: String -> Bool
+is-metadata-line name = not (name == "end" || name == "id" || is-some (spec-of name))
+#+end_src
+
+Under the title, we take any unknown name for a metadata key with a typo. The message is
+then about metadata, which is more helpful than one about directives.
+
+#+name: f:metadata
+#+begin_src haskell
+metadata: Bytes -> Line -> String -> I64 -> I64 -> List String -> State -> State
+metadata bs line name pos eol seen st = with (add = WrappingAddI64) in
+  let end = trimmed-end bs line.name.end eol
+      value = span-of (if line.name.end < end then line.name.end + 1 else end) end
+      next = State { ..st, after = UnderTitle (Cons name seen) }
+  in if not (elem-string name metadata-keys) then
+      complain "unknown-metadata" pos eol
+          (string-concat-all ["unknown metadata key \"", name, "\""]) st
+    else if not (name == "alias") && elem-string name seen then
+      complain "repeated-metadata" pos eol (string-concat-all ["\"", name, "\" is given twice"]) st
+    else case metadata-problem bs name line value of
+      Some message -> complain "bad-metadata" pos eol message next
+      None -> tell (emit (Meta line.name value)) next
+#+end_src
+
+#+name: f:metadata-keys
+#+begin_src haskell
+metadata-keys: List String
+metadata-keys = ["date", "tags", "alias", "draft", "heading-depth", "list-depth", "pad"]
+#+end_src
+
+#+name: f:metadata-problem
+#+begin_src haskell
+metadata-problem: Bytes -> String -> Line -> Span -> Option String
+metadata-problem bs name line value = case name of
+  "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
+  "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
+  "pad" -> if slice-string bs value == "off" then None else Some "\"pad\" can only be \"off\""
+  "alias" -> case line.words of
+    Cons a (Cons b Nil) | is-none a.key && is-none b.key && is-id bs b.value
+        && is-empty line.problems -> None
+    _ -> Some "an alias is a name and the ID of a document"
+  "tags" -> if span-length value == 0 then Some "\"tags\" needs a value" else None
+  _ -> if 0 < span-length value && eq-i64 (skip-while is-digit bs value.start value.end) value.end
+      then None
+    else Some (string-concat-all ["\"", name, "\" is a number"])
+#+end_src
+
+#+name: f:is-date
+#+begin_src haskell
+is-date: Bytes -> Span -> Bool
+is-date bs s = with (add = WrappingAddI64) in
+  let digits = \from n -> eq-i64 (skip-while is-digit bs from (from + n)) (from + n)
+      dash = \at -> eq-u8 (byte-at bs at) ascii-dash
+  in eq-i64 (span-length s) 10 && digits s.start 4 && dash (s.start + 4) && digits (s.start + 5) 2
+    && dash (s.start + 7) && digits (s.start + 8) 2
+#+end_src
+
+#+name: f:elem-string
+#+begin_src haskell
+elem-string: String -> List String -> Bool
+elem-string x xs = any (\y -> x == y) xs
+#+end_src
+
+*** Opening an environment
+
+#+name: f:other-directive
+#+begin_src haskell
+#[diverges]
+other-directive: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+other-directive bs line name pos eol end st = with (add = WrappingAddI64) in
+  if name == "end" then cells bs (eol + 1) end (close-env bs line pos eol (settle-caption st))
+  else case spec-of name of
+    None ->
+      let message = if name == "id" then "\".id\" stands directly under a heading"
+            else if elem-string name metadata-keys
+                then "metadata stands directly under the title's ID"
+            else string-concat-all ["unknown directive \"", name, "\""]
+      in cells bs (eol + 1) end (complain "unknown-directive" pos eol message (settle-caption st))
+    Some rules ->
+      let captioned = name == "code" || name == "figure" || name == "table"
+          ready = if captioned then State { ..st, caption = None } else settle-caption st
+          placed = placement name pos eol (child name pos eol ready)
+          opened = open-line bs line name rules pos eol placed
+      in case rules.body of
+        NoBody -> cells bs (eol + 1) end (tell (emit Close) opened)
+        Verbatim -> verbatim bs line name pos eol end opened
+        _ -> cells bs (eol + 1) end
+          (State { ..opened, envs =
+              Cons (Env { name = name, at = pos, eol = eol, children = 0, columns = 0 })
+                  opened.envs })
+#+end_src
+
+#+name: f:open-line
+#+begin_src haskell
+open-line: Bytes -> Line -> String -> Spec -> I64 -> I64 -> State -> State
+open-line bs line name rules pos eol st =
+  let opened = tell (emit (Open (Environment line.name))) st
+      reported = foldl (\s d -> tell (report d) s) opened line.problems
+  in case (rules.argument, line.words) of
+    (False, ws) -> settings bs name rules ws Nil reported
+    (True, Cons w rest) | is-none w.key ->
+      settings bs name rules rest Nil (tell (emit (Setting w.whole)) reported)
+    (True, ws) -> settings bs name rules ws Nil (if is-empty line.problems
+      then complain "missing-argument" pos eol
+          (string-concat-all ["\"", name, "\" needs ", argument-of name]) reported else reported)
+#+end_src
+
+#+name: f:argument-of
+#+begin_src haskell
+argument-of: String -> String
+argument-of name = case name of
+  "code" -> "a language (write \"txt\" for plain text)"
+  "footnote" -> "a name"
+  "figure" -> "the path of an image"
+  "use" -> "the name of a fragment"
+  _ -> "an argument"
+#+end_src
+
+#+name: f:settings
+#+begin_src haskell
+settings: Bytes -> String -> Spec -> List Word -> List String -> State -> State
+settings bs name rules ws seen st = case ws of
+  Nil -> st
+  Cons w rest ->
+    let key = case w.key of
+          Some k -> slice-string bs k
+          None -> slice-string bs w.value
+        known = name == "use" || elem-string key rules.settings
+        quoted-key = string-concat-all ["\"", key, "\""]
+        bad = \code message -> settings bs name rules rest seen
+            (complain code w.whole.start w.whole.end message st)
+    in if not known then bad "unknown-setting"
+         (string-concat-all ["\"", name, "\" has no setting ", quoted-key])
+      else if elem-string key seen
+          then bad "repeated-setting" (string-concat-all [quoted-key, " is given twice"])
+      else if is-switch key && is-some w.key
+          then bad "bad-setting" (string-concat-all [quoted-key, " takes no value"])
+      else if not (is-switch key) && is-none w.key
+          then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
+      else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
+        bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+      else if key == "name" && not (name == "use") && not (name == "fragment")
+          && inside "fragment" st.envs then
+        bad "bad-fragment" "nothing inside a fragment can have a name"
+      else
+        let given = tell (emit (Setting w.whole)) st in
+        settings bs name rules rest (Cons key seen)
+            (if name == "use" then argument bs w given else given)
+#+end_src
+
+A ~use~ is special here. Its settings are the parameters of the fragment, so any name is
+fine, and the values hold markup.
+
+#+name: f:argument
+#+begin_src haskell
+#[diverges]
+argument: Bytes -> Word -> State -> State
+argument bs w st =
+    tell (\log -> emit Close
+        (inline bs w.value.start w.value.end
+            (emit (Open (Argument (from-option w.whole w.key))) log))) st
+#+end_src
+
+#+name: f:placement
+#+begin_src haskell
+placement: String -> I64 -> I64 -> State -> State
+placement name pos eol st =
+  if name == "tabs" && inside "tab" st.envs
+      then complain "bad-tabs" pos eol "a \"tab\" can't hold another \"tabs\"" st
+  else if name == "tab" && not (directly-in "tabs" st.envs)
+      then complain "bad-tabs" pos eol "\"tab\" stands directly inside \"tabs\"" st
+  else if (name == "use" || name == "fragment") && inside "fragment" st.envs then
+    complain "bad-fragment" pos eol (string-concat-all ["a fragment can't hold \"", name, "\""]) st
+  else st
+#+end_src
+
+#+name: f:inside
+#+begin_src haskell
+inside: String -> List Env -> Bool
+inside name envs = case envs of
+  Nil -> False
+  Cons e rest -> e.name == name || inside name rest
+#+end_src
+
+#+name: f:directly-in
+#+begin_src haskell
+directly-in: String -> List Env -> Bool
+directly-in name envs = case envs of
+  Nil -> False
+  Cons e _ -> e.name == name
+#+end_src
+
+*** Closing an environment
+
+#+name: f:close-env
+#+begin_src haskell
+close-env: Bytes -> Line -> I64 -> I64 -> State -> State
+close-env bs line pos eol st = case line.words of
+  Cons w Nil | is-none w.key && is-empty line.problems ->
+    let name = slice-string bs w.value in
+    if inside name st.envs then close-to name pos eol st.envs st
+    else complain "nothing-to-close" pos eol
+        (string-concat-all ["there is no open \"", name, "\""]) st
+  _ -> complain "nothing-to-close" pos eol
+      "\".end\" needs the name of the environment that it closes" st
+#+end_src
+
+#+name: f:close-to
+#+begin_src haskell
+close-to: String -> I64 -> I64 -> List Env -> State -> State
+close-to name pos eol envs st = case envs of
+  Nil -> st
+  Cons e rest ->
+    let popped = State { ..st, envs = rest } in
+    if e.name == name then closed e pos eol (tell (emit Close) popped)
+    else close-to name pos eol rest (unclosed e popped)
+#+end_src
+
+A closing line can name an environment that isn't the innermost one. Then the ones
+inside of it were never closed, and we report each of them where it opened.
+
+#+name: f:closed
+#+begin_src haskell
+closed: Env -> I64 -> I64 -> State -> State
+closed e pos eol st =
+  if e.name == "caption" then
+    let kept = State { ..st, caption = Some (e.at, e.eol) } in
+    if e.children == 0
+        then complain "bad-caption" e.at e.eol "a caption holds a single paragraph" kept else kept
+  else if e.name == "tabs" && e.children < 2 then
+    complain "bad-tabs" e.at e.eol "\"tabs\" holds at least two environments" st
+  else st
+#+end_src
+
+** Verbatim bodies
+:PROPERTIES:
+:ID:       3c2ab002-947c-4302-87c0-e866e0c0217f
+:END:
+
+#+name: f:verbatim
+#+begin_src haskell
+#[diverges]
+verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
+  let refs = name == "code" && is-none (setting bs "refs" line.words)
+      stop = find-close bs (eol + 1) end (closer-name bs line)
+      body-end = from-option end stop
+      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+  in case stop of
+    Some at -> cells bs (line-end bs at end + 1) end filled
+    None -> complain "unclosed-environment" pos eol
+        (string-concat-all ["\"", name, "\" is not closed"]) filled
+#+end_src
+
+#+name: f:body
+#+begin_src haskell
+#[diverges]
+body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
+body bs refs pos end log = with (add = WrappingAddI64) in
+  if end <= pos then log
+  else
+    let eol = line-end bs pos end in
+    body bs refs (eol + 1) end
+        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
+#+end_src
+
+#+name: f:raw
+#+begin_src haskell
+raw: I64 -> I64 -> Log -> Log
+raw from to log = if from < to then emit (Raw (span-of from to)) log else log
+#+end_src
+
+#+name: f:code-line
+#+header: :line-label off
+#+begin_src haskell
+#[diverges]
+code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+code-line bs from at eol log = with (add = WrappingAddI64) in
+  let pos = code-end bs at eol in
+  if eol <= pos then raw from eol log
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
+        then case reference bs (pos + 2) eol of
+      Some close -> code-line bs (close + 2) (close + 2) eol
+        (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
+      None -> code-line bs from (pos + 1) eol log
+    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
+        then case label bs (pos + 5) eol of
+      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+      None -> code-line bs from (pos + 1) eol log
+    else code-line bs from (pos + 1) eol log
+#+end_src
+
+#+name: f:code-end
+#+begin_src haskell
+code-end: Bytes -> I64 -> I64 -> I64
+code-end bs pos end =
+  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
+    let b = bytes-get-u8-at bs pos in
+    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
+    else code-end bs (wrapping-add-i64 pos 1) end
+  else end
+#+end_src
+
+This is the other loop that looks at every byte, next to [[f:plain-end]].
+
+#+name: f:reference
+#+begin_src haskell
+reference: Bytes -> I64 -> I64 -> Option I64
+reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let close = skip-while is-not-angle bs start eol in
+  if start < close && starts-with bs close eol (string-to-bytes ">>")
+    && not (eq-u8 (byte-at bs start) ascii-space)
+        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+  else None
+#+end_src
+
+The name can't start or end with a space. This is what tells ~<<name>>~ from the shift
+operators in ~a << b >> c~.
+
+#+name: f:label
+#+begin_src haskell
+label: Bytes -> I64 -> I64 -> Option I64
+label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
+  Some close | start < close
+      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+  _ -> None
+#+end_src
+
+#+name: f:is-not-angle
+#+begin_src haskell
+is-not-angle: U8 -> Bool
+is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+#+end_src
+
+#+name: f:closes-comment
+#+begin_src haskell
+closes-comment: U8 -> Bool
+closes-comment b = is-blank-byte b || is-punctuation b
+#+end_src
+
+A line label stands in a comment at the end of the line. We don't know what a comment
+looks like in each language, so we only require that nothing but punctuation and blanks
+follow. This allows the end of a C comment, as in ~/* (ref:x) */~.
+
+** Whole documents
+:PROPERTIES:
+:ID:       ea1ab593-4d5c-4916-9404-af8e8b700dea
+:END:
+
+Two rules are about the headings of the whole file, so we check them after all the
+sections are parsed.
+
+#+name: f:check-levels
+#+begin_src haskell
+check-levels: Bytes -> List Event -> I64 -> Log -> Log
+check-levels bs es above log = case es of
+  Nil -> log
+  Cons (Open (Heading level pos)) rest ->
+    let checked = if 0 < above && wrapping-add-i64 above 1 < level
+          then report (skipped-level bs level above pos) log
+          else log
+    in check-levels bs rest level checked
+  Cons _ rest -> check-levels bs rest above log
+#+end_src
+
+#+name: f:skipped-level
+#+begin_src haskell
+skipped-level: Bytes -> I64 -> I64 -> I64 -> Diagnostic
+skipped-level bs level above pos =
+  problem "skipped-level" pos (line-end bs pos (bytes-len-i64 bs)) (string-concat-all
+    ["level ", string-from-i64 level, " can't follow level ", string-from-i64 above])
+#+end_src
+
+#+name: f:check-title
+#+begin_src haskell
+#[diverges]
+check-title: Bytes -> Log -> Log
+check-title bs log =
+  let end = bytes-len-i64 bs
+      at = first-cell bs 0 end
+      eol = line-end bs at end
+      named = if eq-i64 (skip-byte bs at eol ascii-equals-sign) (wrapping-add-i64 at 1)
+          && is-heading bs at eol then log
+        else report (problem "missing-title" at eol
+            "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
+  in second-title bs (reverse log.events) False named
+#+end_src
+
+#+name: f:first-cell
+#+begin_src haskell
+#[diverges]
+first-cell: Bytes -> I64 -> I64 -> I64
+first-cell bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then end
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol then first-cell bs (eol + 1) end
+    else if eq-u8 (byte-at bs pos) ascii-semicolon
+        then first-cell bs (cell-end bs (eol + 1) end) end
+    else pos
+#+end_src
+
+#+name: f:second-title
+#+begin_src haskell
+second-title: Bytes -> List Event -> Bool -> Log -> Log
+second-title bs es seen log = case es of
+  Nil -> log
+  Cons (Open (Heading level pos)) rest ->
+    let checked = if seen && level == 1
+          then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
+              "a document has only one level-1 heading, its title") log
+          else log
+    in second-title bs rest (seen || level == 1) checked
+  Cons _ rest -> second-title bs rest seen log
+#+end_src
+
+** Tests
+:PROPERTIES:
+:ID:       0c64ec85-1fd2-42b1-9962-d4919bcaefc0
+:END:
+
+#+name: module:parser_test
+#+header: :tangle tests/parser_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/parser
+import ldoc/testing
+
+<<t:parser-tests>>
+<<ti:title>>
+<<f:codes>>
+<<t:documents>>
+<<t:errors>>
+<<f:error-check>>
+<<t:sections>>
+<<f:starts>>
+#+end_src
+
+#+name: t:parser-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-documents, t-errors, t-sections])
+#+end_src
+
+#+name: ti:title
+#+begin_src haskell
+ti-title: String
+ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
+#+end_src
+
+#+name: f:codes
+#+begin_src haskell
+#[diverges]
+codes: String -> String
+codes text =
+  let log = parse-document (string-to-bytes text) in
+  string-join (map (\d -> d.code) (reverse log.problems)) ", "
+#+end_src
+
+#+name: t:documents
+#+begin_src haskell
+#[diverges]
+t-documents: List Check
+t-documents =
+  [ expect "a title alone" (codes ti-title) ""
+  , expect "a comment before the title" (codes (string-concat "; Copyright\n\n" ti-title)) ""
+  , expect "an empty file" (codes "") "missing-title"
+  , expect "text before the title" (codes (string-concat "Hello.\n\n" ti-title)) "missing-title"
+  , expect "a level-2 heading first" (codes "== Part\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n") "missing-title"
+  , expect "a second title" (codes (string-concat-all [ti-title, "\n", ti-title])) "second-title"
+  ]
+#+end_src
+
+#+name: t:errors
+#+begin_src haskell
+#[diverges]
+t-errors: List Check
+t-errors = map error-check
+  [ ("a missing argument", ".code\n.end code\n", "missing-argument")
+  , ("two spaces in a directive", ".code  c\n.end code\n", "malformed-directive")
+  , ("an open quote", ".tab label=\"a\n.end tab\n", "bad-tabs, malformed-directive")
+  , ("an unknown setting", ".quote by=me\n.end quote\n", "unknown-setting")
+  , ("a repeated setting", ".table name=a name=b\n.end table\n", "repeated-setting")
+  , ("a switch with a value", ".code c hidden=yes\n.end code\n", "bad-setting")
+  , ("a setting without its value", ".code c name\n.end code\n", "bad-setting")
+  , ("a caption without a figure", ".caption\nWords.\n.end caption\n\nMore.\n", "stray-caption")
+  , ("a table row without bars", ".table\na | b\n.end table\n", "bad-row")
+  , ("an ID in the middle", "Words.\n\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n", "unknown-directive")
+  , ("an ID that is too large", "== Part\n.id 7n42DGM5Tflk9n8mt7Fhc8\n", "bad-id")
+  ]
+#+end_src
+
+#+name: f:error-check
+#+begin_src haskell
+#[diverges]
+error-check: (String, String, String) -> Check
+error-check c = case c of
+  (name, body, want) -> expect name (codes (string-concat-all [ti-title, "\n", body])) want
+#+end_src
+
+#+name: t:sections
+#+begin_src haskell
+#[diverges]
+t-sections: List Check
+t-sections =
+  [ expect "headings split a file" (starts "= A\n\n== B\n\ntext\n\n== C\n") "0 5 17"
+  , expect "a heading inside a paragraph" (starts "= A\n\ntext\n== B\n") "0"
+  , expect "a heading inside code" (starts "= A\n\n.code c\n== B\n.end code\n== C\n") "0 28"
+  , expect "code that ends elsewhere"
+      (starts "= A\n\n.code c end=X\n.end code\n\n== B\n.end X\n\n== C\n") "0 43"
+  ]
+#+end_src
+
+#+name: f:starts
+#+begin_src haskell
+#[diverges]
+starts: String -> String
+starts text = string-join (map string-from-i64 (sections (string-to-bytes text))) " "
+#+end_src
+
+*** The grammar's examples
+
+This is the main test of the parser. It takes every example out of the Org file of the
+grammar, runs ldoc on all of them at once, and compares the outlines. So the examples in
+the grammar are always true.
+
+#+name: t:grammar
+#+header: :tangle tests/grammar_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+<<grammar:examples>>
+<<grammar:comparable>>
+<<grammar:outlines>>
+<<grammar:compare>>
+#+end_src
+
+#+name: grammar:examples
+#+begin_src clojure
+(def example-block
+  #"(?s)#\+name: (ex:\S+)\n(?:#\+header:[^\n]*\n)*#\+begin_src txt\n(.*?)\n#\+end_src")
+
+(defn examples [org]
+  (for [[_ name body] (re-seq example-block org)
+        :let [[input output] (str/split body #"\n--->\n")]]
+    {:name name :input (str input "\n") :want (str/split-lines output)}))
+#+end_src
+
+#+name: grammar:comparable
+#+begin_src clojure
+(defn error-line? [line]
+  (str/starts-with? line "error "))
+
+(defn comparable [lines]
+  (concat (remove error-line? lines)
+          (sort (map #(re-find #"^error \d+" %) (filter error-line? lines)))))
+#+end_src
+
+The grammar says that the wording of the messages is only a suggestion, and doesn't say
+anything about the order of errors and outline. So we compare the lines of the
+errors, and not their texts.
+
+#+name: grammar:outlines
+#+begin_src clojure
+(defn outlines [files]
+  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
+    (when-not (zero? exit)
+      (println "ldoc outline: exit status" exit))
+    (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))
+                   :let [[file & lines] (str/split-lines part)]]
+               [file lines]))))
+#+end_src
+
+#+name: grammar:compare
+#+begin_src clojure
+(let [dir (str (fs/create-temp-dir {:prefix "ldoc-grammar"}))
+      tests (vec (for [{:keys [name input] :as example} (examples (slurp "ldoc-grammar.org"))
+                       :let [file (str dir "/" (subs name 3) ".ldoc")]]
+                   (do (spit file input)
+                       (assoc example :file file))))
+      got (outlines (map :file tests))
+      wrong (filter #(not= (comparable (:want %)) (comparable (got (:file %)))) tests)]
+  (doseq [{:keys [name file want]} wrong]
+    (println (str "FAILED: " name "\nwanted:\n" (str/join "\n" want)
+                  "\ngot:\n" (str/join "\n" (got file)))))
+  (fs/delete-tree dir)
+  (println (count tests) "examples," (count wrong) "failed")
+  (System/exit (if (and (seq tests) (empty? wrong)) 0 1)))
+#+end_src
+
+*** Whole documents
+
+We tried out the grammar on three of Lilac's documents, with a small parser in Babashka
+that we wrote for this purpose. The two parsers share no code, so where they agree, both are
+probably right. This test compares their outlines of those documents.
+
+#+name: t:lilac-documents
+#+header: :tangle tests/documents_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+(require '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(defn command [& args]
+  (:out (p/sh (into ["timeout" "60"] args))))
+
+(defn compare-outlines [file]
+  (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
+        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
+        lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
+        [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
+    (when (or wanted found)
+      (println (str "FAILED: " file "\nwanted: " wanted "\ngot:    " found)))
+    (= want got)))
+
+(let [files (map #(str "experiments/grammar/" % ".ldoc") ["fe" "parse-lists" "parse-math"])
+      same (mapv compare-outlines files)]
+  (println (count files) "documents," (count (remove true? same)) "failed")
+  (System/exit (if (every? true? same) 0 1)))
+#+end_src

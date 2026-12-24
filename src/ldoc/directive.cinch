@@ -1,0 +1,140 @@
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/text
+
+export Word (..), Line (..), Spec (..), Body (..)
+export is-directive, directive-line, setting, spec-of, is-switch, closer-name, closes
+
+data Word = { whole: Span, key: Option Span, value: Span, quoted: Bool }
+
+data Line = { name: Span, words: List Word, problems: List Diagnostic }
+
+data Body
+  | Verbatim
+  | Cells
+  | Rows
+  | Paths
+  | NoBody
+
+data Spec = { argument: Bool, settings: List String, body: Body }
+
+is-directive: Bytes -> I64 -> Bool
+is-directive bs pos = with (add = WrappingAddI64) in
+  eq-u8 (byte-at bs pos) ascii-dot && is-lower (byte-at bs (pos + 1))
+
+directive-line: Bytes -> I64 -> I64 -> Line
+directive-line bs pos end = with (add = WrappingAddI64) in
+  let name-end = skip-while is-name-byte bs (pos + 1) end
+      stop = trimmed-end bs name-end end
+  in case words bs name-end stop Nil of
+    (ws, ps) -> Line { name = span-of (pos + 1) name-end, words = ws, problems = ps }
+
+#[diverges]
+words: Bytes -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+words bs pos end acc = with (add = WrappingAddI64) in
+  if end <= pos then (reverse acc, Nil)
+  else if not (eq-u8 (byte-at bs pos) ascii-space) then
+    (reverse acc, [problem "malformed-directive" pos end "expected a space here"])
+  else if is-blank-byte (byte-at bs (pos + 1)) then
+    (reverse acc, [problem "malformed-directive" pos end "words are separated by a single space"])
+  else
+    let start = pos + 1
+        bare-end = skip-while is-bare bs start end
+    in if eq-u8 (byte-at bs bare-end) ascii-equals-sign && start < bare-end && bare-end < end then
+      let key = span-of start bare-end in
+      if eq-i64 (skip-while is-name-byte bs start bare-end) bare-end && is-lower (byte-at bs start)
+        then value bs start (Some key) (bare-end + 1) end acc
+        else (reverse acc,
+            [problem "malformed-directive" start end
+                "a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")"])
+    else value bs start None start end acc
+
+is-bare: U8 -> Bool
+is-bare b = not (eq-u8 b ascii-space || eq-u8 b ascii-double-quote || eq-u8 b ascii-equals-sign)
+
+#[diverges]
+value: Bytes -> I64 -> Option Span -> I64 -> I64 -> List Word -> (List Word, List Diagnostic)
+value bs start key pos end acc = with (add = WrappingAddI64) in
+  if eq-u8 (byte-at bs pos) ascii-double-quote then case quoted-end bs (pos + 1) end of
+    None -> (reverse acc,
+        [problem "malformed-directive" pos end
+            "this quoted value is not closed, or holds a backslash that isn't \"\\\\\" or \"\\\"\""])
+    Some close -> words bs (close + 1) end
+      (Cons (Word { whole = span-of start (close + 1), key = key
+          , value = span-of (pos + 1) close, quoted = True }) acc)
+  else
+    let stop = skip-while is-bare bs pos end in
+    if eq-i64 stop pos
+        then (reverse acc, [problem "malformed-directive" pos end "expected a value here"])
+    else words bs stop end
+      (Cons (Word { whole = span-of start stop, key = key, value = span-of pos stop
+          , quoted = False }) acc)
+
+#[diverges]
+quoted-end: Bytes -> I64 -> I64 -> Option I64
+quoted-end bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-double-quote then Some pos
+    else if eq-u8 b ascii-backslash then
+      let c = byte-at bs (pos + 1) in
+      if eq-u8 c ascii-double-quote || eq-u8 c ascii-backslash then quoted-end bs (pos + 2) end
+          else None
+    else quoted-end bs (pos + 1) end
+
+setting: Bytes -> String -> List Word -> Option Word
+setting bs name ws = case ws of
+  Nil -> None
+  Cons w rest -> case w.key of
+    Some k | slice-string bs k == name -> Some w
+    _ -> setting bs name rest
+
+is-switch: String -> Bool
+is-switch name = name == "collapsed" || name == "hidden" || name == "site"
+
+closer-name: Bytes -> Line -> Span
+closer-name bs l = case setting bs "end" l.words of
+  Some w -> w.value
+  None -> l.name
+
+closes: Bytes -> I64 -> I64 -> Span -> Bool
+closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let n = name.end - name.start
+      from = pos + 5
+  in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end (string-to-bytes ".end ")
+    && from + n <= end && bytes-match-range bs from bs name.start n
+    && is-blank bs (from + n) end
+
+environment: Spec
+environment = Spec { argument = False, settings = Nil, body = Cells }
+
+code-settings: List String
+code-settings = ["name", "file", "mode", "collapsed", "hidden", "refs", "pad", "end"]
+
+spec-of: String -> Option Spec
+spec-of name = case name of
+  "code" -> Some (Spec { argument = True, settings = code-settings, body = Verbatim })
+  "math" -> Some (Spec { argument = False, settings = ["name", "end"], body = Verbatim })
+  "table" -> Some (Spec { argument = False, settings = ["name"], body = Rows })
+  "quote" -> Some environment
+  "aside" -> Some environment
+  "note" -> Some environment
+  "tip" -> Some environment
+  "important" -> Some environment
+  "warning" -> Some environment
+  "caution" -> Some environment
+  "tabs" -> Some environment
+  "tab" -> Some (Spec { ..environment, settings = ["label"] })
+  "caption" -> Some environment
+  "fragment" -> Some (Spec { ..environment, settings = ["name", "params"] })
+  "footnote" -> Some (Spec { ..environment, argument = True })
+  "contents" -> Some (Spec { ..environment, body = Paths })
+  "figure" -> Some (Spec { argument = True, settings = ["name", "width", "height"], body = NoBody })
+  "use" -> Some (Spec { argument = True, settings = Nil, body = NoBody })
+  "print" -> Some (Spec { argument = True, settings = ["site"], body = NoBody })
+  _ -> None

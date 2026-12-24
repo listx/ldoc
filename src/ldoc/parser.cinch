@@ -1,0 +1,699 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/directive
+import ldoc/event
+import ldoc/inline
+import ldoc/text
+
+export parse, parse-document, sections
+
+#[diverges]
+sections: Bytes -> List I64
+sections bs = section-starts bs 0 (bytes-len-i64 bs) False [0]
+
+#[diverges]
+section-starts: Bytes -> I64 -> I64 -> Bool -> List I64 -> List I64
+section-starts bs pos end in-cell acc = with (add = WrappingAddI64) in
+  if end <= pos then reverse acc
+  else
+    let eol = line-end bs pos end
+        b = byte-at bs pos
+    in if eq-u8 b ascii-dot && is-directive bs pos then
+      section-starts bs (after-directive bs pos eol end) end False acc
+    else if in-cell then section-starts bs (eol + 1) end (not (is-blank bs pos eol)) acc
+    else if eq-u8 b ascii-equals-sign && is-heading bs pos eol then
+      section-starts bs (eol + 1) end True (if pos == 0 then acc else Cons pos acc)
+    else section-starts bs (eol + 1) end (not (is-blank bs pos eol)) acc
+
+is-heading: Bytes -> I64 -> I64 -> Bool
+is-heading bs pos eol =
+  let signs-end = skip-byte bs pos eol ascii-equals-sign in
+  pos < signs-end && signs-end < eol && eq-u8 (byte-at bs signs-end) ascii-space
+
+#[diverges]
+after-directive: Bytes -> I64 -> I64 -> I64 -> I64
+after-directive bs pos eol end = with (add = WrappingAddI64) in
+  if starts-with bs pos eol (string-to-bytes ".code")
+      || starts-with bs pos eol (string-to-bytes ".math") then
+    let line = directive-line bs pos eol
+        name = slice-string bs line.name
+    in if name == "code" || name == "math"
+         then case find-close bs (eol + 1) end (closer-name bs line) of
+        None -> end
+        Some at -> line-end bs at end + 1
+      else eol + 1
+  else eol + 1
+
+#[diverges]
+find-close: Bytes -> I64 -> I64 -> Span -> Option I64
+find-close bs pos end name = with (add = WrappingAddI64) in
+  if end <= pos then None
+  else
+    let eol = line-end bs pos end in
+    if closes bs pos eol name then Some pos else find-close bs (eol + 1) end name
+
+data Env = { name: String, at: I64, eol: I64, children: I64, columns: I64 }
+
+data Level = { column: I64, marker: U8, glossary: Bool }
+
+data After
+  | Anything
+  | UnderHeading I64 I64 I64 Bool
+  | UnderTitle (List String)
+
+data State =
+  { log: Log, envs: List Env, levels: List Level, after: After, caption: Option (I64, I64) }
+
+tell: (Log -> Log) -> State -> State
+tell f st = State { ..st, log = f st.log }
+
+complain: String -> I64 -> I64 -> String -> State -> State
+complain code start end message st = tell (report (problem code start end message)) st
+
+leave-lists: State -> State
+leave-lists st = State { ..st, log = close-levels st.levels st.log, levels = Nil }
+
+close-levels: List Level -> Log -> Log
+close-levels ls log = case ls of
+  Nil -> log
+  Cons _ rest -> close-levels rest (emit Close (emit Close log))
+
+settle-heading: State -> State
+settle-heading st = case st.after of
+  UnderHeading start end _ True ->
+      State { ..complain "missing-id" start end
+          "this heading has no ID (run \"ldoc fmt\" to add one)" st, after = Anything }
+  _ -> State { ..st, after = Anything }
+
+settle-caption: State -> State
+settle-caption st = case st.caption of
+  None -> st
+  Some (start, end) ->
+      State { ..complain "stray-caption" start end
+          "a caption must stand in front of a code, figure or table directive" st, caption = None }
+
+leave-envs: State -> State
+leave-envs st = leave-each st.envs st
+
+leave-each: List Env -> State -> State
+leave-each envs st = case envs of
+  Nil -> State { ..st, envs = Nil }
+  Cons e rest -> leave-each rest (unclosed e (State { ..st, envs = rest }))
+
+unclosed: Env -> State -> State
+unclosed e st = tell (emit Close)
+  (complain "unclosed-environment" e.at e.eol
+      (string-concat-all ["\"", e.name, "\" is not closed"]) st)
+
+finish: State -> State
+finish st = settle-caption (leave-envs (leave-lists (settle-heading st)))
+
+inside: String -> List Env -> Bool
+inside name envs = case envs of
+  Nil -> False
+  Cons e rest -> e.name == name || inside name rest
+
+child: String -> I64 -> I64 -> State -> State
+child kind start end st = with (add = WrappingAddI64) in case st.envs of
+  Nil -> st
+  Cons e rest ->
+    let counted = State { ..st, envs = Cons (Env { ..e, children = e.children + 1 }) rest } in
+    if e.name == "caption" && (not (kind == "paragraph") || 0 < e.children) then
+      complain "bad-caption" start end "a caption holds a single paragraph" counted
+    else if e.name == "tabs" && not (kind == "code" || kind == "tab") then
+      complain "bad-tabs" start end "\"tabs\" holds only \"tab\" and \"code\" environments" counted
+    else counted
+
+#[diverges]
+parse: Bytes -> Log
+parse bs =
+  let log = parse-sections bs (sections bs) empty-log in
+  check-levels bs (reverse log.events) 0 log
+
+#[diverges]
+parse-document: Bytes -> Log
+parse-document bs = check-title bs (parse bs)
+
+check-levels: Bytes -> List Event -> I64 -> Log -> Log
+check-levels bs es above log = case es of
+  Nil -> log
+  Cons (Open (Heading level pos)) rest ->
+    let checked = if 0 < above && wrapping-add-i64 above 1 < level
+          then report (skipped-level bs level above pos) log
+          else log
+    in check-levels bs rest level checked
+  Cons _ rest -> check-levels bs rest above log
+
+skipped-level: Bytes -> I64 -> I64 -> I64 -> Diagnostic
+skipped-level bs level above pos =
+  problem "skipped-level" pos (line-end bs pos (bytes-len-i64 bs)) (string-concat-all
+    ["level ", string-from-i64 level, " can't follow level ", string-from-i64 above])
+
+#[diverges]
+check-title: Bytes -> Log -> Log
+check-title bs log =
+  let end = bytes-len-i64 bs
+      at = first-cell bs 0 end
+      eol = line-end bs at end
+      named = if eq-i64 (skip-byte bs at eol ascii-equals-sign) (wrapping-add-i64 at 1)
+          && is-heading bs at eol then log
+        else report (problem "missing-title" at eol
+            "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
+  in second-title bs (reverse log.events) False named
+
+#[diverges]
+first-cell: Bytes -> I64 -> I64 -> I64
+first-cell bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then end
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol then first-cell bs (eol + 1) end
+    else if eq-u8 (byte-at bs pos) ascii-semicolon
+        then first-cell bs (cell-end bs (eol + 1) end) end
+    else pos
+
+second-title: Bytes -> List Event -> Bool -> Log -> Log
+second-title bs es seen log = case es of
+  Nil -> log
+  Cons (Open (Heading level pos)) rest ->
+    let checked = if seen && level == 1
+          then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
+              "a document has only one level-1 heading, its title") log
+          else log
+    in second-title bs rest (seen || level == 1) checked
+  Cons _ rest -> second-title bs rest seen log
+
+#[diverges]
+parse-sections: Bytes -> List I64 -> Log -> Log
+parse-sections bs starts log = case starts of
+  Nil -> log
+  Cons start rest ->
+    let end = case rest of
+          Nil -> bytes-len-i64 bs
+          Cons next _ -> next
+        st = State { log = log, envs = Nil, levels = Nil, after = Anything, caption = None }
+        done = finish (cells bs start end st)
+    in parse-sections bs rest done.log
+
+#[diverges]
+cells: Bytes -> I64 -> I64 -> State -> State
+cells bs pos end st = with (add = WrappingAddI64) in
+  if end <= pos then st
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol then cells bs (eol + 1) end (case st.after of
+      Anything -> st
+      _ -> settle-heading st)
+    else if is-directive bs pos then directive bs pos eol end st
+    else if in-rows st.envs
+        then cells bs (eol + 1) end (row bs pos (trimmed-end bs pos eol) (settle-caption st))
+    else if in-paths st.envs then cells bs (eol + 1) end
+      (tell (emit (Entry (span-of pos (trimmed-end bs pos eol)))) (settle-caption st))
+    else
+      let stop = cell-end bs (eol + 1) end in
+      cells bs stop end (cell bs pos eol stop (settle-caption (settle-heading st)))
+
+in-rows: List Env -> Bool
+in-rows envs = case envs of
+  Cons e _ -> e.name == "table"
+  Nil -> False
+
+in-paths: List Env -> Bool
+in-paths envs = case envs of
+  Cons e _ -> e.name == "contents"
+  Nil -> False
+
+#[diverges]
+cell-end: Bytes -> I64 -> I64 -> I64
+cell-end bs pos end = with (add = WrappingAddI64) in
+  if end <= pos then end
+  else
+    let eol = line-end bs pos end in
+    if is-blank bs pos eol || is-directive bs pos then pos else cell-end bs (eol + 1) end
+
+#[diverges]
+cell: Bytes -> I64 -> I64 -> I64 -> State -> State
+cell bs pos eol stop st = with (add = WrappingAddI64) in
+  let b = byte-at bs pos in
+  if eq-u8 b ascii-equals-sign && is-heading bs pos eol
+      then heading bs pos eol stop (leave-lists st)
+  else if eq-u8 b ascii-semicolon then
+    tell (\log -> emit Close (raw-lines bs (pos + 1) eol stop (emit (Open Comment) log)))
+        (leave-lists st)
+  else if eq-u8 b ascii-space then indented bs pos eol stop st
+  else paragraph bs pos eol stop 0 (child "paragraph" pos eol (leave-lists st))
+
+#[diverges]
+raw-lines: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+raw-lines bs pos eol stop log = with (add = WrappingAddI64) in
+  let start = skip-while is-blank-byte bs pos eol
+      log2 = emit (Text (span-of start (trimmed-end bs start eol))) log
+  in if stop <= eol + 1 then log2
+    else raw-lines bs (eol + 1) (line-end bs (eol + 1) stop) stop (emit Break log2)
+
+#[diverges]
+heading: Bytes -> I64 -> I64 -> I64 -> State -> State
+heading bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let signs-end = skip-byte bs pos eol ascii-equals-sign
+      level = signs-end - pos
+      start = signs-end + 1
+      end = trimmed-end bs start eol
+      opened = tell
+          (\log -> emit Close (inline bs start end (emit (Open (Heading level pos)) log))) st
+      titled = if start < end then opened
+          else complain "empty-heading" pos eol "this heading has no title" opened
+      single = stop <= eol + 1
+      after = UnderHeading pos eol level single
+  in if single then State { ..titled, after = after }
+    else State { ..complain "long-heading" (eol + 1) (line-end bs (eol + 1) stop)
+        "a heading takes one line" titled, after = after }
+
+#[diverges]
+paragraph: Bytes -> I64 -> I64 -> I64 -> I64 -> State -> State
+paragraph bs pos eol stop column st = tell (emit Close)
+  (more-lines bs eol stop column
+    (tell (\log -> inline bs pos (trimmed-end bs pos eol) (emit (Open Paragraph) log)) st))
+
+#[diverges]
+more-lines: Bytes -> I64 -> I64 -> I64 -> State -> State
+more-lines bs eol stop column st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if stop <= eol + 1 then st
+  else
+    let pos = eol + 1
+        next = line-end bs pos stop
+        start = skip-byte bs pos next ascii-space
+        placed = if eq-i64 (start - pos) column then st
+          else complain "misaligned" pos next
+              (string-concat-all ["this line must start in column ", string-from-i64 (column + 1)])
+                  st
+    in more-lines bs next stop column
+      (tell (\log -> inline bs start (trimmed-end bs start next) (emit Break log)) placed)
+
+#[diverges]
+indented: Bytes -> I64 -> I64 -> I64 -> State -> State
+indented bs pos eol stop st = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let start = skip-byte bs pos eol ascii-space
+      column = start - pos
+      b = byte-at bs start
+      marked = (eq-u8 b ascii-dash || eq-u8 b ascii-plus)
+          && (eq-i64 (start + 1) eol || eq-u8 (byte-at bs (start + 1)) ascii-space)
+  in if marked then
+    if starts-list column st.levels then item bs start eol stop column b st
+    else if any (\l -> eq-i64 l.column column) st.levels then
+      item bs start eol stop column b (tell (emit Close) (back-to column st))
+    else lost bs pos start eol stop column st
+  else if any (\l -> eq-i64 (l.column + 2) column) st.levels then
+    paragraph bs start eol stop column (back-to (column - 2) st)
+  else lost bs pos start eol stop column st
+
+starts-list: I64 -> List Level -> Bool
+starts-list column levels = with (add = WrappingAddI64) in case levels of
+  Nil -> eq-i64 column 2
+  Cons l _ -> eq-i64 column (l.column + 4)
+
+back-to: I64 -> State -> State
+back-to column st = back-through column st.levels st
+
+back-through: I64 -> List Level -> State -> State
+back-through column levels st = case levels of
+  Nil -> st
+  Cons l rest ->
+    if eq-i64 l.column column then State { ..st, levels = levels }
+    else back-through column rest (tell (\log -> emit Close (emit Close log)) st)
+
+#[diverges]
+lost: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> State -> State
+lost bs pos start eol stop column st =
+  paragraph bs start eol stop column
+    (child "paragraph" pos eol
+        (complain "bad-indentation" pos eol "this indentation fits no open list item"
+            (leave-lists st)))
+
+#[diverges]
+item: Bytes -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
+item bs start eol stop column marker st = with (add = WrappingAddI64) in
+  let end = trimmed-end bs start eol
+      text = skip-while is-blank-byte bs (start + 2) end
+      split = if eq-u8 marker ascii-dash then find-outside bs text end (string-to-bytes " :: ")
+          else None
+      glossary = is-some split
+      placed = enter-item bs start end column marker glossary st
+  in if end <= text then
+      let bare = complain "empty-item" start eol "this list item is empty" placed in
+      if stop <= eol + 1 then bare
+      else
+        let pos = eol + 1
+            next = line-end bs pos stop
+        in paragraph bs (skip-byte bs pos next ascii-space) next stop (column + 2) bare
+    else case split of
+      None -> paragraph bs text eol stop (column + 2) placed
+      Some at ->
+        let named = tell (\log -> emit Close
+              (inline bs text (trimmed-end bs text at) (emit (Open TermName) log))) placed
+            checked = if bare-link named.log.events
+              then complain "bare-link-in-term" text at
+                  "a link in a glossary term needs text" named else named
+        in paragraph bs (skip-while is-blank-byte bs (at + 4) end) eol stop (column + 2) checked
+
+bare-link: List Event -> Bool
+bare-link es = case es of
+  Nil -> False
+  Cons (Open TermName) _ -> False
+  Cons Close rest -> case rest of
+    Cons (Open (Link _)) _ -> True
+    _ -> bare-link rest
+  Cons _ rest -> bare-link rest
+
+enter-item: Bytes -> I64 -> I64 -> I64 -> U8 -> Bool -> State -> State
+enter-item bs start end column marker glossary st =
+  let begin = \s -> tell (emit (Open Item)) s in
+  case st.levels of
+    Cons l _ | eq-i64 l.column column -> begin (matching start end marker glossary l st)
+    levels ->
+      let list = if glossary then Glossary else if eq-u8 marker ascii-dash then UnorderedList
+            else OrderedList
+          nested = glossary && any (\l -> l.glossary) levels
+          placed = if is-empty levels then child "list" start end st else st
+          opened = State
+              { ..tell (emit (Open list)) placed, levels =
+                  Cons (Level { column = column, marker = marker, glossary = glossary }) levels }
+      in begin (if nested
+           then complain "nested-term" start end "a term can't be nested under another term" opened
+               else opened)
+
+matching: I64 -> I64 -> U8 -> Bool -> Level -> State -> State
+matching start end marker glossary l st =
+  if not (eq-u8 marker l.marker)
+      then complain "mixed-markers" start end "all the items of a list have the same marker" st
+  else if l.glossary && not glossary
+      then complain "missing-term" start end
+          "this item needs a term, because the list is a glossary" st
+  else if glossary && not l.glossary
+      then complain "stray-term" start end
+          "this item can't have a term, because the list isn't a glossary (write \"\\::\" for plain text)" st
+  else st
+
+#[diverges]
+row: Bytes -> I64 -> I64 -> State -> State
+row bs pos end st = with (add = WrappingAddI64) in
+  if not (eq-u8 (byte-at bs pos) ascii-bar)
+      then complain "bad-row" pos end "a table row starts with a vertical bar" st
+  else if eq-u8 (byte-at bs (pos + 1)) ascii-dash then tell (emit Separator) st
+  else case row-cells bs (pos + 1) end 0 (tell (emit (Open Row)) st) of
+    (n, done) -> count-cells pos end n (tell (emit Close) done)
+
+#[diverges]
+row-cells: Bytes -> I64 -> I64 -> I64 -> State -> (I64, State)
+row-cells bs pos end n st = with (add = WrappingAddI64) in
+  if end <= pos then (n, st)
+  else case find-outside bs pos end (string-to-bytes "|") of
+    None -> (n + 1, complain "open-row" pos end "a table row ends with a vertical bar"
+        (table-cell bs pos end st))
+    Some at -> row-cells bs (at + 1) end (n + 1) (table-cell bs pos at st)
+
+#[diverges]
+table-cell: Bytes -> I64 -> I64 -> State -> State
+table-cell bs pos end st =
+  let start = skip-while is-blank-byte bs pos end in
+  tell (\log -> emit Close (inline bs start (trimmed-end bs start end) (emit (Open Cell) log))) st
+
+count-cells: I64 -> I64 -> I64 -> State -> State
+count-cells pos end n st = case st.envs of
+  Nil -> st
+  Cons e rest ->
+    if e.columns == 0 then State { ..st, envs = Cons (Env { ..e, columns = n }) rest }
+    else if e.columns == n then st
+    else complain "uneven-row" pos end
+        (string-concat-all
+            ["this row has ", string-from-i64 n,
+                " cells, but the first row has ", string-from-i64 e.columns]) st
+
+#[diverges]
+directive: Bytes -> I64 -> I64 -> I64 -> State -> State
+directive bs pos eol end st = with (add = WrappingAddI64) in
+  let line = directive-line bs pos eol
+      name = slice-string bs line.name
+  in case (name, st.after) of
+    ("id", UnderHeading _ _ level _) -> cells bs (eol + 1) end (heading-id bs line pos eol level st)
+    (_, UnderTitle seen) | is-metadata-line name ->
+        cells bs (eol + 1) end (metadata bs line name pos eol seen st)
+    _ -> other-directive bs line name pos eol end (leave-lists (settle-heading st))
+
+is-metadata-line: String -> Bool
+is-metadata-line name = not (name == "end" || name == "id" || is-some (spec-of name))
+
+heading-id: Bytes -> Line -> I64 -> I64 -> I64 -> State -> State
+heading-id bs line pos eol level st =
+  let next = if level == 1 then UnderTitle Nil else Anything
+      bad = State { ..complain "bad-id" pos eol
+          "an ID is 22 characters from 0-9, A-Z and a-z, and at most 7n42DGM5Tflk9n8mt7Fhc7" st,
+              after = next }
+  in case line.words of
+    Cons w Nil | is-none w.key && not w.quoted && is-id bs w.value && is-empty line.problems ->
+      State { ..tell (emit (Id w.value)) st, after = next }
+    _ -> bad
+
+is-id: Bytes -> Span -> Bool
+is-id bs s =
+  let id = slice-string bs s in
+  eq-i64 (span-length s) 22 && eq-i64 (skip-while is-base62 bs s.start s.end) s.end
+    && string-compare id "7n42DGM5Tflk9n8mt7Fhc7" <= 0
+
+metadata-keys: List String
+metadata-keys = ["date", "tags", "alias", "draft", "heading-depth", "list-depth", "pad"]
+
+metadata: Bytes -> Line -> String -> I64 -> I64 -> List String -> State -> State
+metadata bs line name pos eol seen st = with (add = WrappingAddI64) in
+  let end = trimmed-end bs line.name.end eol
+      value = span-of (if line.name.end < end then line.name.end + 1 else end) end
+      next = State { ..st, after = UnderTitle (Cons name seen) }
+  in if not (elem-string name metadata-keys) then
+      complain "unknown-metadata" pos eol
+          (string-concat-all ["unknown metadata key \"", name, "\""]) st
+    else if not (name == "alias") && elem-string name seen then
+      complain "repeated-metadata" pos eol (string-concat-all ["\"", name, "\" is given twice"]) st
+    else case metadata-problem bs name line value of
+      Some message -> complain "bad-metadata" pos eol message next
+      None -> tell (emit (Meta line.name value)) next
+
+elem-string: String -> List String -> Bool
+elem-string x xs = any (\y -> x == y) xs
+
+metadata-problem: Bytes -> String -> Line -> Span -> Option String
+metadata-problem bs name line value = case name of
+  "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
+  "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
+  "pad" -> if slice-string bs value == "off" then None else Some "\"pad\" can only be \"off\""
+  "alias" -> case line.words of
+    Cons a (Cons b Nil) | is-none a.key && is-none b.key && is-id bs b.value
+        && is-empty line.problems -> None
+    _ -> Some "an alias is a name and the ID of a document"
+  "tags" -> if span-length value == 0 then Some "\"tags\" needs a value" else None
+  _ -> if 0 < span-length value && eq-i64 (skip-while is-digit bs value.start value.end) value.end
+      then None
+    else Some (string-concat-all ["\"", name, "\" is a number"])
+
+is-date: Bytes -> Span -> Bool
+is-date bs s = with (add = WrappingAddI64) in
+  let digits = \from n -> eq-i64 (skip-while is-digit bs from (from + n)) (from + n)
+      dash = \at -> eq-u8 (byte-at bs at) ascii-dash
+  in eq-i64 (span-length s) 10 && digits s.start 4 && dash (s.start + 4) && digits (s.start + 5) 2
+    && dash (s.start + 7) && digits (s.start + 8) 2
+
+#[diverges]
+other-directive: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+other-directive bs line name pos eol end st = with (add = WrappingAddI64) in
+  if name == "end" then cells bs (eol + 1) end (close-env bs line pos eol (settle-caption st))
+  else case spec-of name of
+    None ->
+      let message = if name == "id" then "\".id\" stands directly under a heading"
+            else if elem-string name metadata-keys
+                then "metadata stands directly under the title's ID"
+            else string-concat-all ["unknown directive \"", name, "\""]
+      in cells bs (eol + 1) end (complain "unknown-directive" pos eol message (settle-caption st))
+    Some rules ->
+      let captioned = name == "code" || name == "figure" || name == "table"
+          ready = if captioned then State { ..st, caption = None } else settle-caption st
+          placed = placement name pos eol (child name pos eol ready)
+          opened = open-line bs line name rules pos eol placed
+      in case rules.body of
+        NoBody -> cells bs (eol + 1) end (tell (emit Close) opened)
+        Verbatim -> verbatim bs line name pos eol end opened
+        _ -> cells bs (eol + 1) end
+          (State { ..opened, envs =
+              Cons (Env { name = name, at = pos, eol = eol, children = 0, columns = 0 })
+                  opened.envs })
+
+placement: String -> I64 -> I64 -> State -> State
+placement name pos eol st =
+  if name == "tabs" && inside "tab" st.envs
+      then complain "bad-tabs" pos eol "a \"tab\" can't hold another \"tabs\"" st
+  else if name == "tab" && not (directly-in "tabs" st.envs)
+      then complain "bad-tabs" pos eol "\"tab\" stands directly inside \"tabs\"" st
+  else if (name == "use" || name == "fragment") && inside "fragment" st.envs then
+    complain "bad-fragment" pos eol (string-concat-all ["a fragment can't hold \"", name, "\""]) st
+  else st
+
+directly-in: String -> List Env -> Bool
+directly-in name envs = case envs of
+  Nil -> False
+  Cons e _ -> e.name == name
+
+open-line: Bytes -> Line -> String -> Spec -> I64 -> I64 -> State -> State
+open-line bs line name rules pos eol st =
+  let opened = tell (emit (Open (Environment line.name))) st
+      reported = foldl (\s d -> tell (report d) s) opened line.problems
+  in case (rules.argument, line.words) of
+    (False, ws) -> settings bs name rules ws Nil reported
+    (True, Cons w rest) | is-none w.key ->
+      settings bs name rules rest Nil (tell (emit (Setting w.whole)) reported)
+    (True, ws) -> settings bs name rules ws Nil (if is-empty line.problems
+      then complain "missing-argument" pos eol
+          (string-concat-all ["\"", name, "\" needs ", argument-of name]) reported else reported)
+
+argument-of: String -> String
+argument-of name = case name of
+  "code" -> "a language (write \"txt\" for plain text)"
+  "footnote" -> "a name"
+  "figure" -> "the path of an image"
+  "use" -> "the name of a fragment"
+  _ -> "an argument"
+
+settings: Bytes -> String -> Spec -> List Word -> List String -> State -> State
+settings bs name rules ws seen st = case ws of
+  Nil -> st
+  Cons w rest ->
+    let key = case w.key of
+          Some k -> slice-string bs k
+          None -> slice-string bs w.value
+        known = name == "use" || elem-string key rules.settings
+        quoted-key = string-concat-all ["\"", key, "\""]
+        bad = \code message -> settings bs name rules rest seen
+            (complain code w.whole.start w.whole.end message st)
+    in if not known then bad "unknown-setting"
+         (string-concat-all ["\"", name, "\" has no setting ", quoted-key])
+      else if elem-string key seen
+          then bad "repeated-setting" (string-concat-all [quoted-key, " is given twice"])
+      else if is-switch key && is-some w.key
+          then bad "bad-setting" (string-concat-all [quoted-key, " takes no value"])
+      else if not (is-switch key) && is-none w.key
+          then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
+      else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
+        bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+      else if key == "name" && not (name == "use") && not (name == "fragment")
+          && inside "fragment" st.envs then
+        bad "bad-fragment" "nothing inside a fragment can have a name"
+      else
+        let given = tell (emit (Setting w.whole)) st in
+        settings bs name rules rest (Cons key seen)
+            (if name == "use" then argument bs w given else given)
+
+#[diverges]
+argument: Bytes -> Word -> State -> State
+argument bs w st =
+    tell (\log -> emit Close
+        (inline bs w.value.start w.value.end
+            (emit (Open (Argument (from-option w.whole w.key))) log))) st
+
+close-env: Bytes -> Line -> I64 -> I64 -> State -> State
+close-env bs line pos eol st = case line.words of
+  Cons w Nil | is-none w.key && is-empty line.problems ->
+    let name = slice-string bs w.value in
+    if inside name st.envs then close-to name pos eol st.envs st
+    else complain "nothing-to-close" pos eol
+        (string-concat-all ["there is no open \"", name, "\""]) st
+  _ -> complain "nothing-to-close" pos eol
+      "\".end\" needs the name of the environment that it closes" st
+
+close-to: String -> I64 -> I64 -> List Env -> State -> State
+close-to name pos eol envs st = case envs of
+  Nil -> st
+  Cons e rest ->
+    let popped = State { ..st, envs = rest } in
+    if e.name == name then closed e pos eol (tell (emit Close) popped)
+    else close-to name pos eol rest (unclosed e popped)
+
+closed: Env -> I64 -> I64 -> State -> State
+closed e pos eol st =
+  if e.name == "caption" then
+    let kept = State { ..st, caption = Some (e.at, e.eol) } in
+    if e.children == 0
+        then complain "bad-caption" e.at e.eol "a caption holds a single paragraph" kept else kept
+  else if e.name == "tabs" && e.children < 2 then
+    complain "bad-tabs" e.at e.eol "\"tabs\" holds at least two environments" st
+  else st
+
+#[diverges]
+verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
+verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
+  let refs = name == "code" && is-none (setting bs "refs" line.words)
+      stop = find-close bs (eol + 1) end (closer-name bs line)
+      body-end = from-option end stop
+      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+  in case stop of
+    Some at -> cells bs (line-end bs at end + 1) end filled
+    None -> complain "unclosed-environment" pos eol
+        (string-concat-all ["\"", name, "\" is not closed"]) filled
+
+#[diverges]
+body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
+body bs refs pos end log = with (add = WrappingAddI64) in
+  if end <= pos then log
+  else
+    let eol = line-end bs pos end in
+    body bs refs (eol + 1) end
+        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
+
+raw: I64 -> I64 -> Log -> Log
+raw from to log = if from < to then emit (Raw (span-of from to)) log else log
+
+#[diverges]
+code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+code-line bs from at eol log = with (add = WrappingAddI64) in
+  let pos = code-end bs at eol in
+  if eol <= pos then raw from eol log
+  else
+    let b = byte-at bs pos in
+    if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
+        then case reference bs (pos + 2) eol of
+      Some close -> code-line bs (close + 2) (close + 2) eol
+        (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
+      None -> code-line bs from (pos + 1) eol log
+    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
+        then case label bs (pos + 5) eol of
+      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+      None -> code-line bs from (pos + 1) eol log
+    else code-line bs from (pos + 1) eol log
+
+code-end: Bytes -> I64 -> I64 -> I64
+code-end bs pos end =
+  if 0 <= pos && pos < end && pos < bytes-len-i64 bs then
+    let b = bytes-get-u8-at bs pos in
+    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
+    else code-end bs (wrapping-add-i64 pos 1) end
+  else end
+
+reference: Bytes -> I64 -> I64 -> Option I64
+reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let close = skip-while is-not-angle bs start eol in
+  if start < close && starts-with bs close eol (string-to-bytes ">>")
+    && not (eq-u8 (byte-at bs start) ascii-space)
+        && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
+  else None
+
+is-not-angle: U8 -> Bool
+is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+
+label: Bytes -> I64 -> I64 -> Option I64
+label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
+  Some close | start < close
+      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+  _ -> None
+
+closes-comment: U8 -> Bool
+closes-comment b = is-blank-byte b || is-punctuation b

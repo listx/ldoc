@@ -1,0 +1,65 @@
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/parser
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-documents, t-errors, t-sections])
+
+ti-title: String
+ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
+
+#[diverges]
+codes: String -> String
+codes text =
+  let log = parse-document (string-to-bytes text) in
+  string-join (map (\d -> d.code) (reverse log.problems)) ", "
+
+#[diverges]
+t-documents: List Check
+t-documents =
+  [ expect "a title alone" (codes ti-title) ""
+  , expect "a comment before the title" (codes (string-concat "; Copyright\n\n" ti-title)) ""
+  , expect "an empty file" (codes "") "missing-title"
+  , expect "text before the title" (codes (string-concat "Hello.\n\n" ti-title)) "missing-title"
+  , expect "a level-2 heading first" (codes "== Part\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n") "missing-title"
+  , expect "a second title" (codes (string-concat-all [ti-title, "\n", ti-title])) "second-title"
+  ]
+
+#[diverges]
+t-errors: List Check
+t-errors = map error-check
+  [ ("a missing argument", ".code\n.end code\n", "missing-argument")
+  , ("two spaces in a directive", ".code  c\n.end code\n", "malformed-directive")
+  , ("an open quote", ".tab label=\"a\n.end tab\n", "bad-tabs, malformed-directive")
+  , ("an unknown setting", ".quote by=me\n.end quote\n", "unknown-setting")
+  , ("a repeated setting", ".table name=a name=b\n.end table\n", "repeated-setting")
+  , ("a switch with a value", ".code c hidden=yes\n.end code\n", "bad-setting")
+  , ("a setting without its value", ".code c name\n.end code\n", "bad-setting")
+  , ("a caption without a figure", ".caption\nWords.\n.end caption\n\nMore.\n", "stray-caption")
+  , ("a table row without bars", ".table\na | b\n.end table\n", "bad-row")
+  , ("an ID in the middle", "Words.\n\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n", "unknown-directive")
+  , ("an ID that is too large", "== Part\n.id 7n42DGM5Tflk9n8mt7Fhc8\n", "bad-id")
+  ]
+
+#[diverges]
+error-check: (String, String, String) -> Check
+error-check c = case c of
+  (name, body, want) -> expect name (codes (string-concat-all [ti-title, "\n", body])) want
+
+#[diverges]
+t-sections: List Check
+t-sections =
+  [ expect "headings split a file" (starts "= A\n\n== B\n\ntext\n\n== C\n") "0 5 17"
+  , expect "a heading inside a paragraph" (starts "= A\n\ntext\n== B\n") "0"
+  , expect "a heading inside code" (starts "= A\n\n.code c\n== B\n.end code\n== C\n") "0 28"
+  , expect "code that ends elsewhere"
+      (starts "= A\n\n.code c end=X\n.end code\n\n== B\n.end X\n\n== C\n") "0 43"
+  ]
+
+#[diverges]
+starts: String -> String
+starts text = string-join (map string-from-i64 (sections (string-to-bytes text))) " "
