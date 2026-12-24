@@ -1,5 +1,6 @@
 = Chunks
 .id 2quGwRpcmtvwh3wVGEA40O
+.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
 
 A chunk can use other chunks, and those can be in other documents.
 So the chunks of a project form a graph.
@@ -238,7 +239,7 @@ bad-reference index d ref = case ref of
 .code cinch name=f:unused
 unused: Graph -> Document -> Chunk -> Option Diagnostic
 unused graph d c = case c.name of
-  Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+  Some name | not (c.language == "txt") && is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
     Some (warning "unused-chunk" c.at.start c.at.end
       (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
   _ -> None
@@ -249,7 +250,9 @@ So this check needs the whole project, without any syntax errors.
 
 An example in the prose isn't tangled either.
 If it has a name, there is usually a link to it, and so such a chunk is fine.
-All that is left is a chunk with a name that nothing needs.
+Plain text (`txt`) is almost always an example, so we don't warn about it even without a link.
+<# ldoc-grammar The grammar #> has 50 of those, and their names are for the tests.
+All that is left is code with a name that nothing needs.
 This is still only a <# 1phxPGPQt4wROvUrfrsPQ2 warning #>, because it does no harm.
 
 == Tests
@@ -309,6 +312,7 @@ t-chunks = map chunk-check
   , ("an example that a link leads to",
       "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
   , ("a chunk without a name", ".code c\n.end code\n", "")
+  , ("an example in plain text", ".code txt name=a\n.end code\n", "")
   , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
   ]
 .end code
