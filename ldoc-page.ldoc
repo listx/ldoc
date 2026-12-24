@@ -1,6 +1,7 @@
 = The record of a page
 .id 0VnS69chUdqWiZlPTcBSit
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
 
 A page shows more than its own document.
@@ -33,6 +34,7 @@ import ldoc/text
 
 export Site (..), make-site, shown-documents, Page (..), make-page
 export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+export ancestors, tree-of, below-in, entry-of, shares-list
 
 <<data:Site>>
 <<data:Caller>>
@@ -74,6 +76,8 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 <<data:PageLink>>
 <<f:ancestors>>
 <<f:tree-of>>
+<<f:below-in>>
+<<f:shares-list>>
 <<f:entry-of>>
 <<data:Below>>
 <<f:backlink-groups>>
@@ -527,16 +531,23 @@ Nothing stops two documents from listing each other, so we stop when we see one 
 
 .code cinch name=f:tree-of
 #[diverges]
-tree-of: Site -> String -> List Document -> Option PageLink
-tree-of site path chain = case chain of
+tree-of: Site -> String -> List Document -> List PageLink -> Option PageLink
+tree-of site path chain lowest = case chain of
   Nil -> None
+  Cons d Nil -> Some (entry-of site path d lowest)
   Cons d rest ->
-    let below = from-option Nil (hash-map-lookup-str d.home site.children)
-        next = from-option "" (map-option (\x -> x.home) (head rest))
+    let next = from-option "" (map-option (\x -> x.home) (head rest))
         inside = map (\c ->
-          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
-          else entry-of site path c Nil) below
+          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest lowest)
+          else entry-of site path c Nil) (below-in site d)
     in Some (entry-of site path d inside)
+.end code
+
+`lowest` is what goes below the last document of the chain.
+
+.code cinch name=f:below-in
+below-in: Site -> Document -> List Document
+below-in site d = from-option Nil (hash-map-lookup-str d.home site.children)
 .end code
 
 .code cinch name=f:entry-of
@@ -551,7 +562,18 @@ A page only shows the documents on the way from the top to itself, and what is d
 <# 4MD2yCHhz0Z6clHkvdP1uI Otherwise #> every page would grow with the size of the site.
 
 Still, a directory with 100 documents has 100 pages that each show all 100 of them.
-So the titles and the lists of children are ready in the `Site`, and each entry only has to look them up.
+These lists only differ in the entry of the page itself, and so we <# ldoc-layout::f:page-lists make each of them once #>.
+A page that uses such a list has it in `shared`, and no `tree` of its own.
+
+.code cinch name=f:shares-list
+shares-list: Site -> Document -> Option Document
+shares-list site d = case hash-map-lookup-str d.home site.parents of
+  Some up | is-empty (below-in site d) && directory d.home == directory up.home -> Some up
+  _ -> None
+.end code
+
+The addresses in a list start at the directory of the page.
+So a page can only share the list with documents in the same directory, and here we ask for the directory of the parent.
 
 == The bottom of the page
 .id 7N4eI6OFivmk8IIyeh9XNr
@@ -622,7 +644,7 @@ data Page =
   { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
-  , chain: List PageLink, tree: Option PageLink, below: List Below }
+  , chain: List PageLink, tree: Option PageLink, shared: Option String, below: List Below }
 .end code
 
 .code cinch name=f:make-page
@@ -640,6 +662,7 @@ make-page site d =
       passages = concat [ [Passage { document = d, title = "", events = events }]
         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
       chain = ancestors site d Nil
+      shared = map-option (\up -> up.home) (shares-list site d)
       entry = entry-of site path d Nil
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
@@ -649,7 +672,8 @@ make-page site d =
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views
     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
-    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+    , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
+    , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
     , below = backlink-groups site path d }
 .end code
 
