@@ -3,6 +3,7 @@ import data/hash-map
 import data/list
 import data/machine
 import data/option
+import data/path
 import data/string
 import data/unicode
 import ldoc/ascii
@@ -11,7 +12,7 @@ import ldoc/model
 import ldoc/project
 import ldoc/text
 
-export Place (..), Output (..), Index (..), make-index, repeated-ids, repeated-outputs
+export Place (..), Output (..), Index (..), make-index, output-path, is-output, is-tangled, repeated-ids, repeated-outputs
 
 data Place = { document: Document, section: Section }
 
@@ -20,7 +21,8 @@ data Output = { document: Document, path: String, at: Span }
 data Index =
   { documents: List Document, whole: Bool, broken: Bool
   , ids: HashMap String Place, repeated: HashMap String Bool, lost: HashMap String Bool
-  , homes: HashMap String Document, outputs: HashMap String Output }
+  , homes: HashMap String Document, outputs: HashMap String Output
+  , folders: HashMap String Bool }
 
 #[diverges]
 make-index: Bool -> List Document -> Index
@@ -31,7 +33,8 @@ make-index whole ds =
     , ids = ids, repeated = foldl (add-repeated ids) hash-map-empty ds
     , lost = foldl add-lost hash-map-empty (filter (\d -> d.broken) ds)
     , homes = foldl (\m d -> hash-map-insert-str d.home d m) hash-map-empty ds
-    , outputs = foldl add-outputs hash-map-empty ds }
+    , outputs = foldl add-outputs hash-map-empty ds
+    , folders = foldl add-folders hash-map-empty ds }
 
 insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
 insert-first key v m = case hash-map-lookup-str key m of
@@ -97,8 +100,14 @@ folded s = pack (map unicode-to-lower (unpack s))
 add-outputs: HashMap String Output -> Document -> HashMap String Output
 add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
 
+#[diverges]
+add-folders: HashMap String Bool -> Document -> HashMap String Bool
+add-folders folders d =
+  foldl (\m folder -> hash-map-insert-str folder True m) folders
+    (concat-map (\o -> directories o.path) (outputs-of d))
+
 repeated-outputs: Index -> Document -> List Diagnostic
-repeated-outputs index d = append-list (concat-map bad-output d.chunks)
+repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
   (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
     Some first | not (is-same d o.at first.document first.at) ->
       let there = place-text first.document first.at.start in
@@ -108,8 +117,37 @@ repeated-outputs index d = append-list (concat-map bad-output d.chunks)
               , "\", which is the same file on some systems"])))
     _ -> None) (outputs-of d))
 
-bad-output: Chunk -> List Diagnostic
-bad-output c = case c.file of
-  Some (written, at) | is-none (output-path written) ->
-    [problem "bad-path" at.start at.end "a chunk is tangled to a file inside of the project"]
-  _ -> Nil
+is-output: Index -> String -> Bool
+is-output index path = case hash-map-lookup-str (folded path) index.outputs of
+  Some o -> o.path == path
+  None -> False
+
+is-tangled: Index -> String -> Bool
+is-tangled index path =
+  is-output index path || is-some (hash-map-lookup-str path index.folders)
+
+#[diverges]
+bad-output: Index -> Chunk -> List Diagnostic
+bad-output index c = case c.file of
+  None -> Nil
+  Some (written, at) ->
+    let bad = \why -> [problem "bad-path" at.start at.end why] in
+    case output-path written of
+      None -> bad "a chunk is tangled to a file inside of the project"
+      Some path ->
+        let parts = directories path in
+        if any (\p -> elem (folded p) [".git", ".jj", ".ldoc"]) parts
+            then bad "no chunk can be tangled into this directory"
+        else if is-some (hash-map-lookup-str path index.homes)
+            then bad "this file is one of the project's documents"
+        else case find-map (\p -> hash-map-lookup-str (folded p) index.outputs) parts of
+          Some o -> bad (string-concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
+              , place-text o.document o.at.start, " is tangled to it"])
+          None -> Nil
+
+#[diverges]
+directories: String -> List String
+directories path =
+  let parent = path-dirname (path-from-string path) in
+  if parent == "." || parent == "/" || parent == path then Nil
+  else append-list (directories parent) [parent]

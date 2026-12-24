@@ -589,6 +589,8 @@ settings bs name rules ws seen st = case ws of
           then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
       else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
         bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+      else if key == "mode" && not (is-mode bs w.value) then
+        bad "bad-setting" "\"mode\" is three digits from 0 to 7, such as 755"
       else if key == "name" && not (name == "use") && not (name == "fragment")
           && inside "fragment" st.envs then
         bad "bad-fragment" "nothing inside a fragment can have a name"
@@ -596,6 +598,10 @@ settings bs name rules ws seen st = case ws of
         let given = tell (emit (Setting w.whole)) st in
         settings bs name rules rest (Cons key seen)
             (if name == "use" then argument bs w given else given)
+
+is-mode: Bytes -> Span -> Bool
+is-mode bs s = eq-i64 (span-length s) 3
+  && eq-i64 (skip-while (\b -> 48 <= b && b <= 55) bs s.start s.end) s.end
 
 #[diverges]
 argument: Bytes -> Word -> State -> State
@@ -688,7 +694,9 @@ reference bs start end = with (sub = WrappingSubI64) in
 label: Bytes -> I64 -> I64 -> Option I64
 label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
   Some close | start < close
-      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol
+      && eq-i64 (skip-while (\b -> not (eq-u8 b ascii-open-paren || eq-u8 b ascii-double-quote))
+          bs start close) close -> Some close
   _ -> None
 
 closes-comment: U8 -> Bool

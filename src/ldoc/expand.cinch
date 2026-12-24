@@ -1,0 +1,315 @@
+import data/bytes
+import data/bytes/build (bytes-concat)
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/chunks
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/text
+
+export Plans (..), make-plans, size-problems
+export Use (..), Piece (..), FileLine (..), Tangled (..), expand-all, file-bytes
+
+data Token
+  | Words Span
+  | Call String Span (List Span) Bool
+  | Gap
+
+data Line = { tokens: List Token, number: I64, padded: Bool }
+
+data Plan = { document: Document, chunk: Chunk, row: I64, lines: List Line }
+
+data Size = { bytes: I64, breaks: I64 }
+
+data Plans =
+  { plans: HashMap String Plan, sizes: HashMap String Size
+  , problems: HashMap String (List Diagnostic) }
+
+data Use = { document: Document, chunk: Chunk, row: I64, from: Option (Use, Span) }
+
+data Piece = { use: Use, at: Span, number: I64, copied: Bool }
+
+data FileLine = { use: Use, number: I64, pieces: List Piece }
+
+data Tangled = { path: String, mode: Option String, rows: List FileLine }
+
+data Frame =
+  { use: Use, prefix: List Piece, line: Line, tokens: List Token, rest: List Line }
+
+data Expansion = { rows: List FileLine, pieces: List Piece, bare: Bool }
+
+data Cutting = { lines: List Line, tokens: List Token, number: I64, called: Bool }
+
+#[diverges]
+make-plans: Index -> Graph -> Plans
+make-plans index graph =
+  let plans = foldl (\m d -> add-plans index d d.chunks 0 1 m) hash-map-empty index.documents
+      start = Plans { plans = plans, sizes = hash-map-empty, problems = hash-map-empty }
+  in foldl measure start graph.order
+
+#[diverges]
+add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan -> HashMap String Plan
+add-plans index d chunks pos row plans = case chunks of
+  Nil -> plans
+  Cons c rest ->
+    let here = count-lines d.source pos c.at.start row
+        plan = Plan { document = d, chunk = c, row = here, lines = lines-of index d c }
+    in add-plans index d rest c.at.start here (hash-map-insert-str (chunk-key d c) plan plans)
+
+#[diverges]
+lines-of: Index -> Document -> Chunk -> List Line
+lines-of index d c =
+  let begin = Cutting { lines = Nil, tokens = Nil, number = 1, called = False }
+      done = foldl (cut-part index d) begin c.parts
+      whole = if is-empty done.tokens then done else end-line d done
+  in pad-lines c.pad whole.lines Nil
+
+#[diverges]
+cut-part: Index -> Document -> Cutting -> Part -> Cutting
+cut-part index d c part = case part of
+  Written s -> cut-text d s c
+  Labeled _ -> Cutting { ..c, tokens = Cons Gap c.tokens }
+  Referred written at -> case resolve-name index d written of
+    ToName e n ->
+      let call = Call (name-key e n.name) at (words-before c.tokens Nil) (not c.called) in
+      Cutting { ..c, called = True, tokens = Cons call c.tokens }
+    _ -> c
+
+words-before: List Token -> List Span -> List Span
+words-before tokens acc = case tokens of
+  Nil -> acc
+  Cons (Words s) rest -> words-before rest (Cons s acc)
+  Cons _ rest -> words-before rest acc
+
+#[diverges]
+cut-text: Document -> Span -> Cutting -> Cutting
+cut-text d s c = case find-byte d.source s.start s.end ascii-newline of
+  None -> add-words s c
+  Some eol -> cut-text d (span-of (wrapping-add-i64 eol 1) s.end)
+    (end-line d (add-words (span-of s.start eol) c))
+
+add-words: Span -> Cutting -> Cutting
+add-words s c =
+  if s.end <= s.start then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
+
+#[diverges]
+end-line: Document -> Cutting -> Cutting
+end-line d c =
+  let line = Line { tokens = reverse (without-comment d c.tokens), number = c.number, padded = False }
+  in Cutting { lines = Cons line c.lines, tokens = Nil, number = wrapping-add-i64 c.number 1
+      , called = False }
+
+#[diverges]
+without-comment: Document -> List Token -> List Token
+without-comment d tokens = case tokens of
+  Cons Gap (Cons (Words s) rest) -> case comment-in d s of
+    Some (at, "") -> Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+    _ -> tokens
+  Cons (Words after) (Cons Gap (Cons (Words s) rest)) -> case comment-in d s of
+    Some (at, closer) | is-only d after closer ->
+      Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+    _ -> tokens
+  _ -> tokens
+
+#[diverges]
+comment-in: Document -> Span -> Option (I64, String)
+comment-in d s =
+  let end = trimmed-end d.source s.start s.end in
+  find-map (\c -> case c of
+    (opener, closer) ->
+      let at = wrapping-sub-i64 end (bytes-len-i64 (string-to-bytes opener)) in
+      if s.start <= at && starts-with d.source at end (string-to-bytes opener)
+          && (at == s.start || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
+        then Some (at, closer) else None) comments
+
+comments: List (String, String)
+comments =
+  [ ("//", ""), ("#", ""), ("--", ""), (";", ""), (";;", ""), ("%", "")
+  , ("/*", "*/"), ("<!--", "-->"), ("{-", "-}"), ("(*", "*)") ]
+
+#[diverges]
+is-only: Document -> Span -> String -> Bool
+is-only d s text =
+  let start = skip-while is-blank-byte d.source s.start s.end in
+  slice-string d.source (span-of start (trimmed-end d.source start s.end)) == text
+
+#[diverges]
+shorter: Document -> Span -> List Token -> List Token
+shorter d s tokens =
+  let end = trimmed-end d.source s.start s.end in
+  if end <= s.start then tokens else Cons (Words (span-of s.start end)) tokens
+
+pad-lines: Bool -> List Line -> List Line -> List Line
+pad-lines pad lines after = case lines of
+  Nil -> after
+  Cons l rest ->
+    let next = case after of
+          Cons n _ -> ends-with-call n
+          Nil -> False
+    in pad-lines pad rest (Cons (Line { ..l, padded = pad && next && ends-with-call l }) after)
+
+ends-with-call: Line -> Bool
+ends-with-call l = case reverse l.tokens of
+  Cons (Call _ _ _ _) _ -> True
+  Cons Gap (Cons (Call _ _ _ _) _) -> True
+  _ -> False
+
+size-limit: I64
+size-limit = 268435456
+
+capped: I64 -> I64
+capped n = if size-limit < n then wrapping-add-i64 size-limit 1 else n
+
+size-of: Plans -> String -> Size
+size-of ps key = from-option (Size { bytes = 0, breaks = 0 }) (hash-map-lookup-str key ps.sizes)
+
+measure: Plans -> String -> Plans
+measure ps key = case hash-map-lookup-str key ps.plans of
+  None -> ps
+  Some plan ->
+    let size = case plan.lines of
+          Nil -> Size { bytes = 0, breaks = 0 }
+          _ -> foldl (add-line ps) (Size { bytes = 0, breaks = -1 }) plan.lines
+        sized = Plans { ..ps, sizes = hash-map-insert-str key size ps.sizes }
+        found = append-list (too-large sized plan size) (concat-map (misplaced ps) plan.lines)
+    in if is-empty found then sized else
+      let home = plan.document.home
+          before = from-option Nil (hash-map-lookup-str home ps.problems)
+      in Plans { ..sized, problems = hash-map-insert-str home (append-list found before) ps.problems }
+
+add-line: Plans -> Size -> Line -> Size
+add-line ps size l =
+  let ends = if l.padded then 2 else 1
+      begin = Size { bytes = capped (wrapping-add-i64 size.bytes ends)
+          , breaks = capped (wrapping-add-i64 size.breaks ends) }
+  in foldl (add-token ps) begin l.tokens
+
+add-token: Plans -> Size -> Token -> Size
+add-token ps size token = with (add = WrappingAddI64) in case token of
+  Words s -> Size { ..size, bytes = capped (size.bytes + span-length s) }
+  Gap -> size
+  Call key _ before _ ->
+    let inner = size-of ps key
+        width = foldl (\n s -> wrapping-add-i64 n (span-length s)) 0 before
+        prefixes = wrapping-mul-i64 (capped width) inner.breaks
+    in Size { bytes = capped (size.bytes + inner.bytes + prefixes + 1)
+        , breaks = capped (size.breaks + inner.breaks) }
+
+misplaced: Plans -> Line -> List Diagnostic
+misplaced ps l = filter-map (\t -> case t of
+  Call key at _ False | 0 < (size-of ps key).breaks -> Some (problem "bad-reference" at.start at.end
+    "this chunk has more than one line, so it can only be the first reference on a line")
+  _ -> None) l.tokens
+
+too-large: Plans -> Plan -> Size -> List Diagnostic
+too-large ps plan size = case plan.chunk.file of
+  Some (_, at) | size-limit < size.bytes -> [problem "too-large" at.start at.end
+    (string-concat "this file would be larger than 256 MB, and most of it comes from the chunks "
+      (string-join (largest ps plan 5) " -> "))]
+  _ -> Nil
+
+largest: Plans -> Plan -> Nat -> List String
+largest ps plan left =
+  let calls = concat-map (\l -> filter-map (\t -> case t of
+        Call key _ _ _ -> Some (key, (size-of ps key).bytes)
+        _ -> None) l.tokens) plan.lines
+      most = foldl (\best c -> case (best, c) of
+        (Some (_, a), (_, b)) | b <= a -> best
+        _ -> Some c) None calls
+      name = from-option "(no name)" plan.chunk.name
+  in case most of
+    Some (key, _) -> case hash-map-lookup-str key ps.plans of
+      Some next | 0 < left -> Cons name (largest ps next (nat-sub left 1))
+      _ -> [name, "..."]
+    None -> [name]
+
+size-problems: Plans -> Document -> List Diagnostic
+size-problems ps d = from-option Nil (hash-map-lookup-str d.home ps.problems)
+
+#[diverges]
+expand-all: Plans -> Index -> List Tangled
+expand-all ps index = concat-map (\d -> filter-map (expand-root ps d) d.chunks) index.documents
+
+#[diverges]
+expand-root: Plans -> Document -> Chunk -> Option Tangled
+expand-root ps d c = case (c.file, hash-map-lookup-str (chunk-key d c) ps.plans) of
+  (Some (written, _), Some plan) -> case output-path written of
+    Some path -> Some (Tangled { path = path, mode = c.mode, rows = expand ps plan })
+    None -> None
+  _ -> None
+
+#[diverges]
+expand: Plans -> Plan -> List FileLine
+expand ps plan = case plan.lines of
+  Nil -> Nil
+  Cons l rest ->
+    let use = Use { document = plan.document, chunk = plan.chunk, row = plan.row, from = None }
+        frame = Frame { use = use, prefix = Nil, line = l, tokens = l.tokens, rest = rest }
+    in reverse (run ps [frame] (Expansion { rows = Nil, pieces = Nil, bare = False }))
+
+#[diverges]
+run: Plans -> List Frame -> Expansion -> List FileLine
+run ps frames x = case frames of
+  Nil -> x.rows
+  Cons f below -> case f.tokens of
+    Cons token more ->
+      let after = Cons (Frame { ..f, tokens = more }) below in
+      case token of
+        Words s ->
+          let piece = Piece { use = f.use, at = s, number = f.line.number, copied = False } in
+          run ps after (Expansion { ..x, pieces = Cons piece x.pieces, bare = False })
+        Gap -> run ps after (Expansion { ..x, bare = True })
+        Call key at before _ ->
+          run ps (enter-chunk ps f key at before after) (Expansion { ..x, bare = True })
+    Nil -> case f.rest of
+      Cons next rest ->
+        let ended = end-row f x
+            begun = if f.line.padded then end-row f (begin-row f ended) else ended
+        in run ps (Cons (Frame { ..f, line = next, tokens = next.tokens, rest = rest }) below)
+            (begin-row f begun)
+      Nil -> case below of
+        Nil -> let ended = end-row f x in ended.rows
+        _ -> run ps below x
+
+enter-chunk: Plans -> Frame -> String -> Span -> List Span -> List Frame -> List Frame
+enter-chunk ps f key at before after = case hash-map-lookup-str key ps.plans of
+  Some plan -> case plan.lines of
+    Cons l rest ->
+      let use = Use { document = plan.document, chunk = plan.chunk, row = plan.row
+            , from = Some (f.use, at) }
+          copy = \s -> Piece { use = f.use, at = s, number = f.line.number, copied = True }
+          prefix = foldl (\acc s -> Cons (copy s) acc) f.prefix before
+      in Cons (Frame { use = use, prefix = prefix, line = l, tokens = l.tokens, rest = rest }) after
+    Nil -> after
+  None -> after
+
+begin-row: Frame -> Expansion -> Expansion
+begin-row f x = Expansion { ..x, pieces = f.prefix, bare = True }
+
+#[diverges]
+end-row: Frame -> Expansion -> Expansion
+end-row f x =
+  let pieces = reverse (if x.bare then trimmed x.pieces else x.pieces)
+      row = FileLine { use = f.use, number = f.line.number, pieces = pieces }
+  in Expansion { ..x, rows = Cons row x.rows }
+
+#[diverges]
+trimmed: List Piece -> List Piece
+trimmed pieces = case pieces of
+  Nil -> Nil
+  Cons p rest ->
+    let end = trimmed-end p.use.document.source p.at.start p.at.end in
+    if end <= p.at.start then trimmed rest
+    else Cons (Piece { ..p, at = span-of p.at.start end }) rest
+
+file-bytes: List FileLine -> Bytes
+file-bytes rows =
+  let newline = bytes-from-u8s [ascii-newline] in
+  bytes-concat (concat-map (\r ->
+    append-list (map (\p -> slice p.use.document.source p.at) r.pieces) [newline]) rows)

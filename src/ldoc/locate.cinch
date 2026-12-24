@@ -1,0 +1,106 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/model
+import ldoc/source-map
+import ldoc/text
+import text/scan (string-split-on)
+
+export Position (..), read-position, show-position, origins-of, tangled-from
+
+data Position = { path: String, line: I64, column: Option I64 }
+
+#[diverges]
+read-position: String -> Option Position
+read-position text = case reverse (string-split-on ":" text) of
+  Cons last (Cons before rest) -> case (read-number last, read-number before) of
+    (Some c, Some n) | not (is-empty rest) -> position rest n (Some c)
+    (Some n, _) -> position (Cons before rest) n None
+    _ -> None
+  _ -> None
+
+position: List String -> I64 -> Option I64 -> Option Position
+position backwards line column =
+  let path = string-join (reverse backwards) ":" in
+  if path == "" || line <= 0 then None
+    else Some (Position { path = path, line = line, column = column })
+
+show-position: Position -> String
+show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> ""]
+
+#[diverges]
+origins-of: Position -> Tangled -> List (Position, String, I64)
+origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
+  Nil -> Nil
+  Cons row _ -> case spot-at p.column (spots row) of
+    None -> Nil
+    Some s ->
+      let here = Position { path = s.use.document.home, line = spot-line s
+            , column = map-option (source-column s) p.column }
+      in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
+
+source-column: Spot -> I64 -> I64
+source-column s c = if c <= s.shift then 1 else wrapping-sub-i64 c s.shift
+
+#[diverges]
+users: Use -> List (Position, String, I64)
+users use = case use.from of
+  None -> Nil
+  Some (outer, at) ->
+    let bs = outer.document.source
+        line = line-of bs at.start
+        here = Position { path = outer.document.home, line = line
+          , column = Some (characters bs (line-start bs at.start) at.start 1) }
+    in Cons (here, chunk-title outer.chunk, wrapping-sub-i64 line outer.row) (users outer)
+
+data Search = { line: I64, inside: Bool, found: List Position }
+
+#[diverges]
+tangled-from: Position -> Document -> List Tangled -> List Position
+tangled-from p d files =
+  let whole = line-span d p.line in
+  concat-map (\t -> reverse (foldl (visit p d whole t.path)
+    (Search { line = 1, inside = False, found = Nil }) t.rows).found) files
+
+line-span: Document -> I64 -> Span
+line-span d line =
+  let start = nth-line d.source 0 line in span-of start (line-end d.source start (bytes-len-i64 d.source))
+
+nth-line: Bytes -> I64 -> I64 -> I64
+nth-line bs pos n =
+  let end = bytes-len-i64 bs in
+  if n <= 1 || end <= pos then pos else nth-line bs (wrapping-add-i64 (line-end bs pos end) 1) (wrapping-sub-i64 n 1)
+
+#[diverges]
+visit: Position -> Document -> Span -> String -> Search -> FileLine -> Search
+visit p d whole path s row =
+  let next = wrapping-add-i64 s.line 1
+      direct = filter (\o -> o.use.document.home == d.home && eq-i64 (spot-line o) p.line) (spots row)
+      called = is-used-from d whole (Some (row.use, span-of 0 0))
+      at = \column -> Position { path = path, line = s.line, column = column }
+  in case direct of
+    Cons o rest ->
+      let best = foldl (\b x -> case p.column of
+            Some c | wrapping-sub-i64 x.column x.shift <= c -> x
+            _ -> b) o rest
+          place = at (map-option (tangled-column best) p.column)
+      in Search { line = next, inside = called, found = Cons place s.found }
+    Nil -> Search { line = next, inside = called
+        , found = if called && not s.inside then Cons (at None) s.found else s.found }
+
+tangled-column: Spot -> I64 -> I64
+tangled-column s c =
+  let column = wrapping-add-i64 c s.shift in if column < s.column then s.column else column
+
+is-used-from: Document -> Span -> Option (Use, Span) -> Bool
+is-used-from d whole from = case from of
+  None -> False
+  Some (use, at) ->
+    (0 < at.end && use.document.home == d.home && whole.start <= at.start && at.start < whole.end)
+      || is-used-from d whole use.from

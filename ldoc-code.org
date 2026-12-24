@@ -53,12 +53,15 @@ modules = [
   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+  { name = "ldoc/expand", path = "src/ldoc/expand.cinch" },
   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+  { name = "ldoc/manifest", path = "src/ldoc/manifest.cinch" },
   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
   { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
@@ -67,6 +70,9 @@ modules = [
   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
   { name = "ldoc/samples", path = "tests/samples.cinch" },
+  { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+  { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
@@ -85,28 +91,40 @@ The program looks at its first argument, and calls the function for that command
 #+begin_src haskell
 import data/bytes
 import data/bytes/build (bytes-concat)
+import data/hash-map
 import data/list
 import data/path
+import data/machine
+import data/option
 import data/result
 import data/string
 import effect/file
 import effect/fs
 import effect/process
+import ldoc/ascii
 import ldoc/chunks
 import ldoc/diagnostic
 import ldoc/dump
 import ldoc/event
+import ldoc/expand
 import ldoc/format
 import ldoc/id
 import ldoc/index
 import ldoc/input
 import ldoc/links
+import ldoc/locate
+import ldoc/manifest (fingerprint)
 import ldoc/model
 import ldoc/outline
 import ldoc/parser
 import ldoc/project
 import ldoc/references
 import ldoc/report
+import ldoc/source-map
+import ldoc/store
+import ldoc/text
+import ldoc/translate
+import text/scan (string-split-on)
 import text/string-builder (fd-write-all-span)
 
 <<f:say>>
@@ -134,6 +152,33 @@ import text/string-builder (fd-write-all-span)
 <<f:check-each>>
 <<f:problems-in>>
 <<f:dump-all>>
+<<f:tangle>>
+<<f:tangle-project>>
+<<f:expand-project>>
+<<f:show-errors>>
+<<f:to-wanted>>
+<<f:save-map>>
+<<f:report-stored>>
+<<f:lint>>
+<<f:lint-list>>
+<<f:is-known>>
+<<f:where-is>>
+<<f:map-input>>
+<<data:Atlas>>
+<<f:open-atlas>>
+<<f:map-chunks>>
+<<f:after-last-line>>
+<<f:map-lines>>
+<<f:map-each>>
+<<f:look-up>>
+<<f:look-up-each>>
+<<f:check-mapped>>
+<<f:where-in>>
+<<f:from-document>>
+<<f:from-tangled>>
+<<data:Base>>
+<<f:base-of>>
+<<f:home-of>>
 <<f:missing-files>>
 <<f:missing-file>>
 <<f:is-directory>>
@@ -149,7 +194,6 @@ import text/string-builder (fd-write-all-span)
 <<f:not-formatted>>
 <<f:fresh-ids>>
 <<f:write-file>>
-<<f:replace-file>>
 <<f:unwritable>>
 <<f:outlines>>
 #+end_src
@@ -164,7 +208,11 @@ main = case process-args of
     Cons "check" rest -> with-flag "--json" rest check
     Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
+    Cons "lint" Nil -> lint
+    Cons "map" Nil -> map-input
     Cons "outline" files -> outlines files
+    Cons "tangle" rest -> with-flag "--force" rest tangle
+    Cons "where" rest -> where-is rest
     _ -> do
       _ <- warn usage
       2
@@ -178,7 +226,7 @@ apart.
 #+name: f:usage
 #+begin_src haskell
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 #+end_src
 
 #+name: f:say
@@ -421,7 +469,7 @@ data Reading = { documents: List Document, chosen: List Document, unread: List C
 read-choices: List Choice -> Reading -> [IO] Reading
 read-choices choices r = case choices of
   Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
-  Cons c rest -> case fs-read (path-from-string c.source.path) of
+  Cons c rest -> case read-file c.source.path of
     Ok bs ->
       let d = read-document c.source bs in
       read-choices rest (Reading { ..r, documents = Cons d r.documents
@@ -445,32 +493,34 @@ that an ID doesn't exist, so the index is no longer ~whole~.
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
-  failed <- check-each json root index graph chosen 0
+  let plans = make-plans index graph
+  failed <- check-each (show-problems say json) root index graph plans chosen 0
   failed == 0)
 #+end_src
 
 #+name: f:check-each
 #+begin_src haskell
 #[diverges]
-check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
-check-each json root index graph ds failed = case ds of
+check-each: (String -> Bytes -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
+    List Document -> Nat -> [IO] Nat
+check-each show root index graph plans ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
-    files <- if d.usable then missing-files root (files-of d) else Nil
-    let found = append-list files (problems-in index graph d)
-    ok <- show-problems say json d.path d.original found
-    check-each json root index graph rest (if ok then failed else failed + 1)
+    files <- if d.usable then missing-files root index (files-of d) else Nil
+    let found = append-list files (problems-in index graph plans d)
+    ok <- show d.path d.original found
+    check-each show root index graph plans rest (if ok then failed else failed + 1)
 #+end_src
 
 #+name: f:problems-in
 #+begin_src haskell
 #[diverges]
-problems-in: Index -> Graph -> Document -> List Diagnostic
-problems-in index graph d =
+problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
+problems-in index graph plans d =
   if not d.usable then d.problems
   else concat
     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
-    , link-problems index d, reference-problems index d ]
+    , size-problems plans d, link-problems index d, reference-problems index d ]
 #+end_src
 
 If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
@@ -483,11 +533,11 @@ report nothing else about it.
 
 #+name: f:missing-files
 #+begin_src haskell
-missing-files: Option String -> List FileUse -> [IO] List Diagnostic
-missing-files root uses = case (root, uses) of
+missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
+missing-files root index uses = case (root, uses) of
   (Some top, Cons u rest) -> do
-    more <- missing-files root rest
-    case missing-file top u of
+    more <- missing-files root index rest
+    case missing-file top index u of
       Some p -> Cons p more
       None -> more
   _ -> Nil
@@ -495,8 +545,8 @@ missing-files root uses = case (root, uses) of
 
 #+name: f:missing-file
 #+begin_src haskell
-missing-file: String -> FileUse -> [IO] Option Diagnostic
-missing-file root u =
+missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
+missing-file root index u =
   let bad = \code message -> Some (problem code u.at.start u.at.end message)
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
@@ -509,12 +559,16 @@ missing-file root u =
         in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
           else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
           else None
+      _ | is-tangled index path -> None
       _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
 #+end_src
 
 These are the images and ~file:~ links of a document. We ask the system for the real path of
 each. This way, a symbolic link can't lead out of the project unnoticed. Without a project
 file we don't know where the project ends, so we don't check them.
+
+A link can also lead to a file that is going to be tangled. In a fresh copy of a project, that
+file doesn't exist yet, but the link is still fine.
 
 #+name: f:is-directory
 #+begin_src haskell
@@ -527,6 +581,401 @@ is-directory path = case fs-stat (path-from-string path) of
 #+end_src
 
 A link may lead to a directory, but an image can't be one.
+
+** ~ldoc tangle~
+:PROPERTIES:
+:ID:       4c5ff0a4-2ef0-4bb8-a8a7-1f0fbf3f2c0e
+:END:
+
+#+name: f:tangle
+#+begin_src haskell
+#[diverges]
+tangle: Bool -> List String -> [IO] Int
+tangle force files = case files of
+  Nil -> with-index Nil (\root index _ -> tangle-project force (from-option "." root) index)
+  _ -> do
+    _ <- warn "ldoc: tangling always works on the whole project\n"
+    2
+#+end_src
+
+#+name: f:tangle-project
+#+begin_src haskell
+#[diverges]
+tangle-project: Bool -> String -> Index -> [IO] Bool
+tangle-project force root index = do
+  expanded <- expand-project index
+  case expanded of
+    None -> False
+    Some files -> do
+      let all = map to-wanted files
+      stored <- store-files root force all
+      mapped <- if is-empty stored.refused then save-map root files all else True
+      report-stored root (if mapped then stored
+        else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+#+end_src
+
+#+name: f:expand-project
+#+begin_src haskell
+#[diverges]
+expand-project: Index -> [IO] Option (List Tangled)
+expand-project index = do
+  let graph = make-graph index
+  let plans = make-plans index graph
+  failed <- check-each show-errors None index graph plans index.documents 0
+  if index.whole && failed == 0 then Some (expand-all plans index) else None
+#+end_src
+
+#+name: f:show-errors
+#+begin_src haskell
+#[diverges]
+show-errors: String -> Bytes -> List Diagnostic -> [IO] Bool
+show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+#+end_src
+
+#+name: f:to-wanted
+#+begin_src haskell
+to-wanted: Tangled -> Wanted
+to-wanted t = wanted t.path t.mode (file-bytes t.rows)
+#+end_src
+
+If there is an error anywhere in the project, we write nothing at all. Otherwise a compiler
+could run on a mixture of old and new files. The warnings are left to ~ldoc check~, because it would
+be tiresome to see the same ones before every build.
+
+The files that the links lead to don't matter here, so we don't look for them. This is why
+[[f:check-each]] gets no project directory. Such a file could even be made by a later step of the build.
+
+There is no way to tangle a single document. The files of the others would look as if no chunk
+produced them any more, and ldoc would delete them.
+
+#+name: f:save-map
+#+begin_src haskell
+#[diverges]
+save-map: String -> List Tangled -> List Wanted -> [IO] Bool
+save-map root files all =
+  save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
+#+end_src
+
+The [[id:5a003889-460f-45c7-8937-d700401f6bdf][source map]] goes next to the manifest.
+
+#+name: f:report-stored
+#+begin_src haskell
+report-stored: String -> Stored -> [IO] Bool
+report-stored root s = do
+  _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+    (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+  _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
+  _ <- warn (if is-empty s.refused then "" else string-concat-all
+    [ "ldoc: nothing was written, because these are in the way:\n"
+    , string-concat-all (map (\r -> case r of
+        (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
+    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
+  is-empty s.failed && is-empty s.refused
+#+end_src
+
+** ~ldoc where~
+:PROPERTIES:
+:ID:       60f57fa9-1147-4c0c-b830-59f902a06a0a
+:END:
+
+#+name: f:where-is
+#+begin_src haskell
+#[diverges]
+where-is: List String -> [IO] Int
+where-is args = case map read-position args of
+  Cons (Some p) Nil -> with-index Nil (\root index _ -> where-in (from-option "." root) index p)
+  _ -> do
+    _ <- warn usage
+    2
+#+end_src
+
+#+name: f:where-in
+#+begin_src haskell
+#[diverges]
+where-in: String -> Index -> Position -> [IO] Bool
+where-in root index p = do
+  expanded <- expand-project index
+  base <- base-of root
+  let home = from-option p.path (home-of base p.path)
+  let here = Position { ..p, path = home }
+  case (expanded, find (\d -> d.home == home) index.documents) of
+    (None, _) -> False
+    (Some files, Some d) -> from-document root p (tangled-from here d files)
+    (Some files, None) -> case find (\t -> t.path == home) files of
+      None -> do
+        _ <- warn (string-concat-all ["ldoc: no chunk is tangled to ", p.path, "\n"])
+        False
+      Some t -> from-tangled root p here t
+#+end_src
+
+Like ~ldoc tangle~, this needs a project without errors. If a reference is broken, nobody can
+say what the tangled file looks like.
+
+#+name: f:from-document
+#+begin_src haskell
+from-document: String -> Position -> List Position -> [IO] Bool
+from-document root p found = case found of
+  Nil -> do
+    _ <- warn (string-concat-all ["ldoc: nothing is tangled from ", show-position p, "\n"])
+    False
+  _ -> do
+    _ <- say (string-concat-all (map (\q ->
+      string-concat (show-position (Position { ..q, path = join root q.path })) "\n") found))
+    True
+#+end_src
+
+#+name: f:from-tangled
+#+begin_src haskell
+#[diverges]
+from-tangled: String -> Position -> Position -> Tangled -> [IO] Bool
+from-tangled root p here t = do
+  current <- read-file (join root t.path)
+  _ <- case current of
+    Ok bs | bs == file-bytes t.rows -> ()
+    _ -> warn (string-concat-all
+      ["ldoc: ", p.path, " isn't up to date, so its lines may have moved. Run \"ldoc tangle\" first.\n"])
+  case origins-of here t of
+    Nil -> do
+      _ <- warn (string-concat-all ["ldoc: there is no line ", string-from-i64 p.line, " in ", p.path, "\n"])
+      False
+    Cons first rest -> do
+      let show-origin = \before o -> case o of
+            (at, chunk, line) -> string-concat-all
+              [ before, show-position (Position { ..at, path = join root at.path }), ": line "
+              , string-from-i64 line, " of \"", chunk, "\"\n" ]
+      _ <- say (string-concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
+      True
+#+end_src
+
+** ~ldoc lint~
+:PROPERTIES:
+:ID:       456d8a6c-a721-435d-9702-dd1ce814bb48
+:END:
+
+#+name: f:lint
+#+begin_src haskell
+#[diverges]
+lint: [IO] Int
+lint = with-index Nil (\root index _ -> do
+  base <- base-of (from-option "." root)
+  input <- read-all Nil
+  let listed = lint-list (from-option "" (string-from-bytes input))
+  let unknown = filter (\f -> not (is-known base index f)) listed
+  _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
+  index.whole && is-empty unknown)
+#+end_src
+
+In a literate project, a file that no chunk is tangled to is often a mistake. Somebody may have written it by hand, or
+the chunk is gone and Git still has the file. ~git ls-files | ldoc lint~ finds such files.
+
+Some files are fine without a chunk, such as images. Git can leave them out of its list:
+
+#+begin_src sh
+git ls-files -- ':!*.png' ':!LICENSE' | ldoc lint
+#+end_src
+
+#+name: f:lint-list
+#+begin_src haskell
+#[diverges]
+lint-list: String -> List String
+lint-list text =
+  let separator = if string-has-substring "\u{0}" text then "\u{0}" else "\n" in
+  filter (\f -> not (f == "")) (string-split-on separator text)
+#+end_src
+
+Git puts quotes around a path with special characters. ~git ls-files -z~ doesn't, and puts a zero
+byte after each path, so we also understand that.
+
+#+name: f:is-known
+#+begin_src haskell
+is-known: Base -> Index -> String -> Bool
+is-known base index path = case home-of base path of
+  None -> False
+  Some home -> home == "ldoc.toml" || is-some (hash-map-lookup-str home index.homes)
+    || is-output index home
+#+end_src
+
+** ~ldoc map~
+:PROPERTIES:
+:ID:       09516add-d4d8-4a21-9ca9-ee7d2d1645ae
+:END:
+
+#+name: f:map-input
+#+begin_src haskell
+#[diverges]
+map-input: [IO] Int
+map-input = do
+  atlas <- open-atlas
+  map-chunks atlas (bytes-new 0)
+#+end_src
+
+This [[id:73a30aac-5243-4b39-890d-680475851642][translates the output of a compiler]]. Whatever goes wrong, we still copy the text.
+Nobody wants to lose the messages of a long build, only because there is no map.
+
+#+name: data:Atlas
+#+begin_src haskell
+data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: HashMap String Bool }
+#+end_src
+
+~known~ remembers for each file if we can trust its part of the map.
+
+#+name: f:open-atlas
+#+begin_src haskell
+#[diverges]
+open-atlas: [IO] Atlas
+open-atlas = do
+  let empty = Atlas { root = ".", base = Base { top = ".", here = "." }
+        , files = hash-map-empty, known = hash-map-empty }
+  case find-project "." of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      empty
+    Ok None -> do
+      _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+      empty
+    Ok (Some project) -> do
+      base <- base-of project.root
+      let file = own-file project.root "tangle.map"
+      case read-file file of
+        Err _ -> do
+          _ <- warn (string-concat-all ["ldoc: can't read ", file, ". Run \"ldoc tangle\" first.\n"])
+          empty
+        Ok bs -> Atlas { ..empty, root = project.root, base = base
+            , files = read-map (from-option "" (string-from-bytes bs)) }
+#+end_src
+
+#+name: f:map-chunks
+#+begin_src haskell
+#[diverges]
+map-chunks: Atlas -> Bytes -> [IO] Int
+map-chunks atlas pending = case ioRead 65536 of
+  None -> do
+    _ <- map-lines atlas pending
+    0
+  Some more -> do
+    let bs = bytes-concat [pending, more]
+    let end = after-last-line bs (bytes-len-i64 bs)
+    next <- map-lines atlas (slice bs (span-of 0 end))
+    map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
+#+end_src
+
+#+name: f:after-last-line
+#+begin_src haskell
+after-last-line: Bytes -> I64 -> I64
+after-last-line bs pos =
+  if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
+  else after-last-line bs (wrapping-sub-i64 pos 1)
+#+end_src
+
+We print each line as soon as it's complete, so you can watch a long build.
+
+#+name: f:map-lines
+#+begin_src haskell
+#[diverges]
+map-lines: Atlas -> Bytes -> [IO] Atlas
+map-lines atlas bs = do
+  (next, out) <- map-each atlas bs 0 Nil
+  _ <- ioWrite (bytes-concat (reverse out))
+  next
+#+end_src
+
+#+name: f:map-each
+#+begin_src haskell
+#[diverges]
+map-each: Atlas -> Bytes -> I64 -> List Bytes -> [IO] (Atlas, List Bytes)
+map-each atlas bs pos out =
+  let end = bytes-len-i64 bs in
+  if end <= pos then (atlas, out)
+  else do
+    let eol = line-end bs pos end
+    let line = slice bs (span-of pos eol)
+    let after = if eol < end then wrapping-add-i64 eol 1 else end
+    (next, found) <- look-up-each atlas (mentions line) Nil
+    let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
+    map-each next bs after done
+#+end_src
+
+#+name: f:look-up-each
+#+begin_src haskell
+#[diverges]
+look-up-each: Atlas -> List Mention -> List (Mention, Option Origin) ->
+    [IO] (Atlas, List (Mention, Option Origin))
+look-up-each atlas ms acc = case ms of
+  Nil -> (atlas, reverse acc)
+  Cons m rest -> do
+    (next, origin) <- look-up atlas m
+    look-up-each next rest (Cons (m, origin) acc)
+#+end_src
+
+#+name: f:look-up
+#+begin_src haskell
+#[diverges]
+look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
+look-up atlas m = case home-of atlas.base m.path of
+  None -> (atlas, None)
+  Some home -> case hash-map-lookup-str home atlas.files of
+    None -> (atlas, None)
+    Some f -> do
+      good <- case hash-map-lookup-str home atlas.known of
+        Some b -> b
+        None -> check-mapped atlas f
+      let next = Atlas { ..atlas, known = hash-map-insert-str home good atlas.known }
+      let origin = if good then find-origin f m.line m.column else None
+      (next, map-option (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
+#+end_src
+
+#+name: f:check-mapped
+#+begin_src haskell
+#[diverges]
+check-mapped: Atlas -> Mapped -> [IO] Bool
+check-mapped atlas f = do
+  let path = join atlas.root f.path
+  current <- read-file path
+  let good = case current of
+        Ok bs -> fingerprint bs == f.digest
+        Err _ -> False
+  _ <- if good then () else warn (string-concat-all
+    ["ldoc: ", path, " was changed after ldoc wrote it, so its positions are left alone\n"])
+  good
+#+end_src
+
+A wrong position is worse than none. So if the file isn't the one that the map is about, we leave
+its positions alone, and say so once.
+
+*** Paths
+:PROPERTIES:
+:ID:       80dcaa00-bc6c-436c-b7f9-800ebb699f72
+:END:
+
+#+name: data:Base
+#+begin_src haskell
+data Base = { top: String, here: String }
+#+end_src
+
+#+name: f:base-of
+#+begin_src haskell
+base-of: String -> [IO] Base
+base-of root = do
+  here <- real-home root "."
+  case fs-canonicalize (path-from-string root) of
+    Ok top -> Base { top = path-to-string top, here = here }
+    Err _ -> Base { top = root, here = here }
+#+end_src
+
+#+name: f:home-of
+#+begin_src haskell
+home-of: Base -> String -> Option String
+home-of base path =
+  let inside = string-concat base.top "/" in
+  if string-has-prefix inside path
+    then normal-path (string-slice path (string-length inside) (string-length path))
+    else if path-is-absolute (path-from-string path) then None
+    else normal-path (join base.here path)
+#+end_src
+
+The user can be in any directory of the project, and can also give a full path. The index only knows
+paths that start at the project's directory. [[f:real-home]] can't help here, because it only works
+for files that exist.
 
 ** ~ldoc dump~
 :PROPERTIES:
@@ -595,7 +1044,7 @@ formatter exists to repair these: a heading without an ID, and Windows line endi
 #[diverges]
 read-input: String -> [IO] Result FsError Bytes
 read-input path =
-  if path == "-" then Ok (read-all Nil) else fs-read (path-from-string path)
+  if path == "-" then Ok (read-all Nil) else read-file path
 #+end_src
 
 #+name: f:read-all
@@ -697,25 +1146,14 @@ write-file path bs =
     Ok target -> case fs-stat target of
       Err _ -> unwritable path
       Ok stat ->
-        let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
-        case replace-file temporary target bs (file-stat-mode stat) of
+        case replace-file target bs (Some (file-stat-mode stat)) of
           Err _ -> unwritable path
           Ok _ -> do
             _ <- say (string-concat-all ["formatted ", path, "\n"])
             True
 #+end_src
 
-#+name: f:replace-file
-#+begin_src haskell
-replace-file: Path -> Path -> Bytes -> U32 -> [IO] Result FsError Unit
-replace-file temporary target bs mode = case fs-write temporary bs of
-  Err e -> Err e
-  Ok _ -> case fs-chmod temporary mode of
-    Err e -> Err e
-    Ok _ -> fs-rename temporary target
-#+end_src
-
-As the design asks, we write to a new file and move it over the old one, so that nobody
+As the design asks, we [[id:3d8c9833-98e9-4e8d-a412-f58f684a0a7a::f:replace-file][write to a new file]] and move it over the old one, so that nobody
 ever sees half a file. Two details need care, because the new file is not the old one. If
 the path is a symbolic link, we must replace the file that it points to, and not the link.
 And the new file has to get the permissions of the old one.
@@ -739,7 +1177,7 @@ unwritable path = do
 outlines: List String -> [IO] Int
 outlines files = case files of
   Nil -> 0
-  Cons path rest -> case fs-read (path-from-string path) of
+  Cons path rest -> case read-file path of
     Err _ -> do
       _ <- unreadable path
       1
@@ -1231,6 +1669,9 @@ The three rewritten documents are formatted already, so formatting must not chan
 (check "check of a file that isn't there"
        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+(doseq [command ["check" "dump" "fmt" "outline"]]
+  (check (str command " of a directory") [1 "ldoc: can't read other\n"]
+         ((juxt :exit :err) (ldoc command "other"))))
 
 (write-file "doc/copy.ldoc" good)
 (check "a problem with another document is reported in the file that was asked for"

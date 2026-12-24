@@ -1383,6 +1383,7 @@ export parse, parse-document, sections
 <<f:open-line>>
 <<f:argument-of>>
 <<f:settings>>
+<<f:is-mode>>
 <<f:argument>>
 <<f:close-env>>
 <<f:close-to>>
@@ -2208,6 +2209,8 @@ settings bs name rules ws seen st = case ws of
           then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
       else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
         bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+      else if key == "mode" && not (is-mode bs w.value) then
+        bad "bad-setting" "\"mode\" is three digits from 0 to 7, such as 755"
       else if key == "name" && not (name == "use") && not (name == "fragment")
           && inside "fragment" st.envs then
         bad "bad-fragment" "nothing inside a fragment can have a name"
@@ -2219,6 +2222,15 @@ settings bs name rules ws seen st = case ws of
 
 A ~use~ is special here. Its settings are the parameters of the fragment, so any name is
 fine, and the values hold markup.
+
+#+name: f:is-mode
+#+begin_src haskell
+is-mode: Bytes -> Span -> Bool
+is-mode bs s = eq-i64 (span-length s) 3
+  && eq-i64 (skip-while (\b -> 48 <= b && b <= 55) bs s.start s.end) s.end
+#+end_src
+
+The mode has the permissions of the tangled file, in the form that ~chmod~ uses.
 
 #+name: f:argument
 #+begin_src haskell
@@ -2388,7 +2400,9 @@ operators in ~a << b >> c~.
 label: Bytes -> I64 -> I64 -> Option I64
 label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of
   Some close | start < close
-      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol -> Some close
+      && eq-i64 (skip-while closes-comment bs (close + 1) eol) eol
+      && eq-i64 (skip-while (\b -> not (eq-u8 b ascii-open-paren || eq-u8 b ascii-double-quote))
+          bs start close) close -> Some close
   _ -> None
 #+end_src
 
@@ -2559,6 +2573,9 @@ t-errors = map error-check
   , ("an unknown setting", ".quote by=me\n.end quote\n", "unknown-setting")
   , ("a repeated setting", ".table name=a name=b\n.end table\n", "repeated-setting")
   , ("a switch with a value", ".code c hidden=yes\n.end code\n", "bad-setting")
+  , ("a mode that chmod doesn't know", ".code c mode=788\n.end code\n", "bad-setting")
+  , ("a mode in words", ".code c mode=u+x\n.end code\n", "bad-setting")
+  , ("a good mode", ".code c mode=755\n.end code\n", "")
   , ("a setting without its value", ".code c name\n.end code\n", "bad-setting")
   , ("a caption without a figure", ".caption\nWords.\n.end caption\n\nMore.\n", "stray-caption")
   , ("a table row without bars", ".table\na | b\n.end table\n", "bad-row")

@@ -2,9 +2,9 @@ import data/bytes
 import data/machine
 import ldoc/ascii
 
-export Span (..), span-of, span-length, byte-at, slice, slice-string
+export Span (..), span-of, span-length, read-number, byte-at, slice, slice-string
 export starts-with, find-byte, find-text, skip-byte, skip-while
-export line-of, line-end, trimmed-end, is-blank
+export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
 data Span = { start: I64, end: I64 }
@@ -69,6 +69,15 @@ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos 
   None -> n
   Some at -> count-lines bs (at + 1) end (n + 1)
 
+characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters bs pos end n =
+  if end <= pos then n
+  else characters bs (wrapping-add-i64 pos 1) end
+    (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+
+is-continuation: U8 -> Bool
+is-continuation b = 128 <= b && b < 192
+
 line-end: Bytes -> I64 -> I64 -> I64
 line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
 
@@ -100,3 +109,18 @@ is-punctuation b = 33 <= b && b <= 126 && not (is-base62 b)
 
 is-blank: Bytes -> I64 -> I64 -> Bool
 is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
+
+read-number: String -> Option I64
+read-number text =
+  let bs = string-to-bytes text
+      n = bytes-len-i64 bs
+      value = add-digits bs 0 n 0
+  in if 0 < n && n < 20 && eq-i64 (skip-while is-digit bs 0 n) n && 0 <= value then Some value
+    else None
+
+add-digits: Bytes -> I64 -> I64 -> I64 -> I64
+add-digits bs pos end n =
+  if end <= pos then n
+  else
+    let digit = wrapping-sub-i64 (u8-to-i64 (byte-at bs pos)) 48 in
+    add-digits bs (wrapping-add-i64 pos 1) end (wrapping-add-i64 (wrapping-mul-i64 n 10) digit)

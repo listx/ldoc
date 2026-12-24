@@ -14,10 +14,10 @@ export Graph (..), make-graph, chunk-problems, chunk-key
 data Step = { document: Document, chunk: Chunk, edges: List (String, Span) }
 
 data Graph = { steps: HashMap String Step, reached: HashMap String Bool
-  , cycles: HashMap String (List Diagnostic) }
+  , cycles: HashMap String (List Diagnostic), order: List String }
 
 data Walk = { seen: HashMap String Bool, stack: List (String, Step)
-  , cycles: HashMap String (List Diagnostic) }
+  , cycles: HashMap String (List Diagnostic), order: List String }
 
 chunk-key: Document -> Chunk -> String
 chunk-key d c = case c.name of
@@ -36,10 +36,11 @@ make-graph index =
       linked = linked-names index
       is-root = \p -> case p of
         (key, s) -> is-some s.chunk.file || is-some (hash-map-lookup-str key linked)
-      start = Walk { seen = hash-map-empty, stack = Nil, cycles = hash-map-empty }
+      start = Walk { seen = hash-map-empty, stack = Nil, cycles = hash-map-empty, order = Nil }
       from-roots = foldl (\w p -> visit steps p w) start (filter is-root all-steps)
       done = foldl (\w p -> visit steps p w) from-roots all-steps
-  in Graph { steps = steps, reached = from-roots.seen, cycles = done.cycles }
+  in Graph { steps = steps, reached = from-roots.seen, cycles = done.cycles
+      , order = reverse done.order }
 
 linked-names: Index -> HashMap String Bool
 linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
@@ -50,7 +51,7 @@ linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
 
 steps-in: Index -> Document -> List (String, Step)
 steps-in index d = map (\c ->
-  (chunk-key d c, Step { document = d, chunk = c, edges = filter-map (edge index d) c.refs })) d.chunks
+  (chunk-key d c, Step { document = d, chunk = c, edges = filter-map (edge index d) (refs-of c) })) d.chunks
 
 edge: Index -> Document -> (String, Span) -> Option (String, Span)
 edge index d ref = case ref of
@@ -74,7 +75,8 @@ walk: HashMap String Step -> Walk -> Walk
 walk steps w = case w.stack of
   Nil -> w
   Cons (key, s) below -> case s.edges of
-    Nil -> walk steps (Walk { ..w, seen = hash-map-insert-str key True w.seen, stack = below })
+    Nil -> walk steps (Walk { ..w, seen = hash-map-insert-str key True w.seen, stack = below
+      , order = Cons key w.order })
     Cons (to, at) more ->
       let next = Walk { ..w, stack = Cons (key, Step { ..s, edges = more }) below } in
       case hash-map-lookup-str to w.seen of
@@ -107,7 +109,7 @@ step-name d s =
 
 chunk-problems: Index -> Graph -> Document -> List Diagnostic
 chunk-problems index graph d = concat
-  [ concat-map (\c -> filter-map (bad-reference index d) c.refs) d.chunks
+  [ concat-map (\c -> filter-map (bad-reference index d) (refs-of c)) d.chunks
   , from-option Nil (hash-map-lookup-str d.home graph.cycles)
   , if index.whole && not index.broken then filter-map (unused graph d) d.chunks else Nil
   ]

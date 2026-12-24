@@ -1,0 +1,73 @@
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/source-map
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-map, t-places, t-damaged])
+
+example: String
+example = string-concat-all
+  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  , "\nMore.\n\n.code c name=greet\nif (y)\n  z();\n.end code\n"
+  , "\n.code c name=args\n1 + 2\n.end code\n"
+  , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
+
+#[diverges]
+shown-map: String
+shown-map =
+  let index = make-index True [sample "a.ldoc" id-a example]
+      files = expand-all (make-plans index (make-graph index)) index
+  in map-file (map (\t -> (t, "abc")) files)
+
+#[diverges]
+t-map: List Check
+t-map =
+  [ expect "the map" shown-map (string-concat-all
+      [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+      , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n", "C\t5\t6\ta.ldoc\t19\t5\targs\t1\n", "C\t5\t11\ta.ldoc\t8\t-3\tsrc/x.c\t4\n"
+      , "R\t4\t2\ta.ldoc\t7\t0\tsrc/x.c\t3\n"
+      , "F\tsrc/y.c\tabc\n", "C\t1\t3\ta.ldoc\t14\t2\tgreet\t1\n"
+      , "R\t1\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n", "C\t2\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n"
+      , "C\t2\t3\ta.ldoc\t15\t2\tgreet\t2\n", "C\t2\t9\ta.ldoc\t23\t-3\tsrc/y.c\t1\n"
+      , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
+
+#[diverges]
+place: I64 -> I64 -> String
+place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
+  None -> "no file"
+  Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
+
+shown: Option Origin -> String
+shown p = case p of
+  None -> "nothing"
+  Some p -> string-join
+    [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
+
+#[diverges]
+t-places: List Check
+t-places =
+  [ expect "a line" (place 3 0) "a.ldoc:15:-"
+  , expect "a column" (place 1 4) "a.ldoc:5:4"
+  , expect "a column behind a prefix" (place 3 5) "a.ldoc:15:3"
+  , expect "a column in the prefix" (place 3 1) "a.ldoc:15:1"
+  , expect "before the text of another chunk" (place 5 2) "a.ldoc:8:2"
+  , expect "in the text of another chunk" (place 5 8) "a.ldoc:19:3"
+  , expect "after the text of another chunk" (place 5 13) "a.ldoc:8:16"
+  , expect "an empty line" (place 4 0) "a.ldoc:7:-"
+  , expect "after the end" (place 6 1) "nothing" ]
+
+#[diverges]
+t-damaged: List Check
+t-damaged =
+  [ expect "another version" (string-from-nat (hash-map-size (read-map "ldoc-map 2\nF\tx\ty\n"))) "0"
+  , expect "lines that make no sense" (string-from-nat (hash-map-size
+      (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]

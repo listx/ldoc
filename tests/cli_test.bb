@@ -140,6 +140,9 @@
 (check "check of a file that isn't there"
        {:exit 1 :out "" :err "ldoc: can't read nothing.ldoc\n"}
        (select-keys (ldoc "check" "nothing.ldoc") [:exit :out :err]))
+(doseq [command ["check" "dump" "fmt" "outline"]]
+  (check (str command " of a directory") [1 "ldoc: can't read other\n"]
+         ((juxt :exit :err) (ldoc command "other"))))
 
 (write-file "doc/copy.ldoc" good)
 (check "a problem with another document is reported in the file that was asked for"

@@ -4,10 +4,11 @@ import data/string
 import ldoc/model
 import ldoc/samples
 import ldoc/testing
+import ldoc/text
 
 #[diverges]
 main: [IO] Int
-main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable])
+main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable, t-parts])
 
 #[diverges]
 names: String -> String
@@ -77,3 +78,23 @@ t-unusable =
   [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
   , expect-that "but the names are still known" (is-some (find-name "t" d))
   ]
+
+#[diverges]
+t-parts: List Check
+t-parts =
+  let shown = \body ->
+        let d = sample "a.ldoc" id-a body in
+        string-join (map (\c -> string-concat-all (append-list (map (show-part d) c.parts)
+            [from-option "" c.mode, if c.pad then "" else "no padding"])) d.chunks) "; "
+  in [ expect "the parts of a chunk"
+        (shown "\n.code c mode=755\na\n  <<b>>, c // (ref:d)\n\n.end code\n.code c\n.end code\n")
+        "[a\n  ]<b>[, c // ](d)[\n\n]755; "
+    , expect "no padding for one chunk" (shown "\n.code c pad=off\n.end code\n") "no padding"
+    , expect "no padding for a document" (shown ".pad off\n\n.code c\n.end code\n") "no padding"
+    ]
+
+show-part: Document -> Part -> String
+show-part d p = case p of
+  Written s -> string-concat-all ["[", slice-string d.source s, "]"]
+  Referred name _ -> string-concat-all ["<", name, ">"]
+  Labeled s -> string-concat-all ["(", slice-string d.source s, ")"]

@@ -1,0 +1,1353 @@
+:PROPERTIES:
+:ID:       5a003889-460f-45c7-8937-d700401f6bdf
+:END:
+#+title: From the tangled files back to the documents
+
+A compiler only sees the tangled files. So its messages talk about lines in
+~src/main.cinch~, but we want to fix the mistake in a document. This document is about
+finding the way back.
+
+* The source map
+:PROPERTIES:
+:ID:       5898e5ba-0724-4c06-8ee5-c11f4f5bcbcd
+:END:
+
+~ldoc tangle~ writes where each line came from into ~.ldoc/tangle.map~. It's a text file
+with tabs between the fields, so that even a small script can read it. Here is an example of
+a document:
+
+#+header: :noweb off
+#+begin_src txt
+.code c file=src/x.c
+int x;
+  <<greet>>
+
+call(<<args>>, 3);
+.end code
+#+end_src
+
+If ~greet~ has two lines, and ~args~ is ~1 + 2~, then the map could look like this:
+
+#+name: ex:map
+#+begin_src txt
+ldoc-map 1
+F  src/x.c  (the SHA-256 of the file)
+R  1  1  a.ldoc  5   0   src/x.c  1
+R  2  2  a.ldoc  14  2   greet    1
+C  5  6  a.ldoc  19  5   args     1
+C  5  11 a.ldoc  8   -3  src/x.c  4
+R  4  2  a.ldoc  7   0   src/x.c  3
+#+end_src
+
+An ~F~ line starts a file. An ~R~ line stands for a /run/: some lines in a row that come
+from lines in a row of the same chunk. Its fields are the first line, the number of lines,
+the document, the line in the document, the shift, the name of the chunk, and the line in
+the chunk. The /shift/ is the number of columns that the text moved to the right.
+
+That's enough as long as every line comes from a single chunk. But line 5 is made of three
+pieces. Its run describes the first piece, and each ~C~ line describes one more. Its fields
+are the same, but the second one is the column at which the piece starts. The ~C~ lines come
+before the run that they belong to.
+
+[[id:406a4e4a-f48d-410e-b797-e453a10c60c0][The design]] doesn't have ~C~ lines. We added
+them, because an error in the middle of such a line would otherwise point to the wrong
+chunk.
+
+#+name: module:source-map
+#+header: :tangle src/ldoc/source-map.cinch
+#+begin_src haskell
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/expand
+import ldoc/model
+import ldoc/text
+import text/scan (string-split-on)
+
+export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
+export Mapped (..), Origin (..), read-map, find-origin
+
+<<data:Spot>>
+<<data:Measure>>
+<<f:spots>>
+<<f:main-spot>>
+<<f:is-same>>
+<<f:same-use>>
+<<f:is-blank-piece>>
+<<f:measure>>
+<<f:line-start>>
+<<f:spot-line>>
+<<f:spot-at>>
+<<data:Run>>
+<<data:Drawing>>
+<<f:map-file>>
+<<f:map-header>>
+<<f:draw>>
+<<f:continues>>
+<<f:show-run>>
+<<f:show-cell>>
+<<f:fields>>
+<<f:plain>>
+<<f:chunk-title>>
+<<data:Origin>>
+<<data:Record>>
+<<data:Mapped>>
+<<data:Reading>>
+<<f:read-map>>
+<<f:finished>>
+<<f:read-line>>
+<<f:read-shift>>
+<<f:is-cell>>
+<<f:find-origin>>
+#+end_src
+
+#+name: data:Spot
+#+begin_src haskell
+data Spot = { use: Use, number: I64, column: I64, shift: I64 }
+#+end_src
+
+#+name: f:spots
+#+begin_src haskell
+spots: FileLine -> List Spot
+spots row =
+  let measured = (foldl measure (Measure { column = 1, spots = Nil }) row.pieces).spots
+      pairs = filter (\pair -> case pair of (p, _) -> not (is-blank-piece p)) (zip row.pieces (reverse measured))
+      first = main-spot row pairs
+      others = map (\pair -> case pair of (_, s) -> s) pairs
+      after = filter (\s -> first.column < s.column) others
+      before = any (\s -> s.column < first.column) others
+  in if all (is-same first) others then [first]
+    else Cons first (if before || not (any (is-same first) others) then others else after)
+#+end_src
+
+#+name: f:main-spot
+#+begin_src haskell
+main-spot: FileLine -> List (Piece, Spot) -> Spot
+main-spot row pairs = case find (\pair -> case pair of (p, _) -> not p.copied) pairs of
+  Some (_, s) -> s
+  None -> Spot { use = row.use, number = row.number, column = 1, shift = 0 }
+#+end_src
+
+#+name: f:is-same
+#+begin_src haskell
+is-same: Spot -> Spot -> Bool
+is-same a b = same-use a.use b.use && eq-i64 a.number b.number && eq-i64 a.shift b.shift
+#+end_src
+
+#+name: f:same-use
+#+begin_src haskell
+same-use: Use -> Use -> Bool
+same-use a b = a.document.home == b.document.home && eq-i64 a.row b.row
+#+end_src
+
+#+name: f:is-blank-piece
+#+begin_src haskell
+is-blank-piece: Piece -> Bool
+is-blank-piece p = is-blank p.use.document.source p.at.start p.at.end
+#+end_src
+
+The [[id:09fc31a3-58c8-4a34-9270-3f09a6c23ae4][expansion]] keeps the pieces of each line. Here, we turn them into
+~Spot~ values. A line that comes from one chunk gets a single one, even if the text before a
+line label and after it are two pieces.
+
+The first spot is the one that stands for the whole line. It has to be text of the chunk
+itself. The first piece of a line is often a copy of the spaces in front of a reference, and
+it would be of no help to point there. An empty line has no pieces at all, but it still
+knows its line in the document.
+
+The prefix isn't always blank. In ~foo(<<args>>~, it is a piece of code that is copied to
+every line. A mistake can be in there, too. So the copy gets a spot that leads back to the
+reference's line.
+
+#+name: data:Measure
+#+begin_src haskell
+data Measure = { column: I64, spots: List Spot }
+#+end_src
+
+#+name: f:measure
+#+begin_src haskell
+measure: Measure -> Piece -> Measure
+measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let bs = p.use.document.source
+      column = characters bs (line-start bs p.at.start) p.at.start 1
+      spot = Spot { use = p.use, number = p.number, column = m.column, shift = m.column - column }
+  in Measure { column = characters bs p.at.start p.at.end m.column, spots = Cons spot m.spots }
+#+end_src
+
+#+name: f:line-start
+#+begin_src haskell
+line-start: Bytes -> I64 -> I64
+line-start bs pos =
+  if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
+  else line-start bs (wrapping-sub-i64 pos 1)
+#+end_src
+
+#+name: f:spot-line
+#+begin_src haskell
+spot-line: Spot -> I64
+spot-line s = wrapping-add-i64 s.use.row s.number
+#+end_src
+
+#+name: f:spot-at
+#+begin_src haskell
+spot-at: Option I64 -> List Spot -> Option Spot
+spot-at column all = case (column, all) of
+  (_, Nil) -> None
+  (Some c, Cons s rest) -> Some (foldl (\best o -> if o.column <= c then o else best) s rest)
+  (None, Cons s _) -> Some s
+#+end_src
+
+A column counts characters, as in all other messages of ldoc.
+
+** Writing it
+
+#+name: data:Run
+#+begin_src haskell
+data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+#+end_src
+
+#+name: f:map-file
+#+begin_src haskell
+#[diverges]
+map-file: List (Tangled, String) -> String
+map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
+  (t, digest) ->
+    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+        done = foldl draw start t.rows
+    in reverse (append-list (show-run done.run) done.out)) files))
+#+end_src
+
+#+name: f:map-header
+#+begin_src haskell
+map-header: String
+map-header = "ldoc-map 1"
+#+end_src
+
+#+name: data:Drawing
+#+begin_src haskell
+data Drawing = { line: I64, run: Option Run, out: List String }
+#+end_src
+
+#+name: f:draw
+#+begin_src haskell
+draw: Drawing -> FileLine -> Drawing
+draw d row = with (add = WrappingAddI64) in
+  let here = spots row
+      empty = is-empty row.pieces
+      line = d.line
+      start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
+  in case here of
+    Nil -> d
+    Cons s rest -> case d.run of
+      Some r | continues r s empty -> Drawing
+        { line = line + 1, out = cells rest d.out
+        , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+            , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+      _ -> Drawing
+        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
+#+end_src
+
+#+name: f:continues
+#+begin_src haskell
+continues: Run -> Spot -> Bool -> Bool
+continues r s empty = with (add = WrappingAddI64) in
+  same-use r.spot.use s.use && eq-i64 (r.spot.number + r.count) s.number
+    && (empty || r.empty || eq-i64 r.spot.shift s.shift)
+#+end_src
+
+An empty line has no shift of its own. So it can be a part of any run, and an empty line in
+the middle of an indented chunk doesn't split it. If a run starts with an empty line, it
+takes its shift from the next one.
+
+#+name: f:show-run
+#+begin_src haskell
+show-run: Option Run -> List String
+show-run run = case run of
+  None -> Nil
+  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
+    , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
+#+end_src
+
+#+name: f:show-cell
+#+begin_src haskell
+show-cell: I64 -> Spot -> String
+show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
+  , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
+#+end_src
+
+#+name: f:fields
+#+begin_src haskell
+fields: List String -> String
+fields parts = string-concat (string-join parts "\t") "\n"
+#+end_src
+
+#+name: f:plain
+#+begin_src haskell
+plain: String -> String
+plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+#+end_src
+
+#+name: f:chunk-title
+#+begin_src haskell
+chunk-title: Chunk -> String
+chunk-title c = case (c.name, c.file) of
+  (Some name, _) -> name
+  (None, Some (path, _)) -> path
+  _ -> ""
+#+end_src
+
+A path with a tab in it would break the format. We write a space instead. Such a file can't
+be found in the map then, which is fine.
+
+** Reading it
+
+#+name: data:Mapped
+#+begin_src haskell
+data Mapped = { path: String, digest: String, records: List Record }
+#+end_src
+
+#+name: data:Record
+#+begin_src haskell
+data Record = { cell: Bool, first: I64, extent: I64, document: String, line: I64, shift: I64 }
+#+end_src
+
+#+name: f:read-map
+#+begin_src haskell
+#[diverges]
+read-map: String -> HashMap String Mapped
+read-map text = case string-split-on "\n" text of
+  Cons header rest | header == map-header ->
+    let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
+  _ -> hash-map-empty
+#+end_src
+
+#+name: data:Reading
+#+begin_src haskell
+data Reading = { done: List Mapped, current: Option Mapped }
+#+end_src
+
+#+name: f:finished
+#+begin_src haskell
+finished: Reading -> List Mapped
+finished r = case r.current of
+  Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+  None -> r.done
+#+end_src
+
+#+name: f:read-line
+#+begin_src haskell
+#[diverges]
+read-line: Reading -> String -> Reading
+read-line r line = case (string-split-on "\t" line, r.current) of
+  (Cons "F" (Cons path (Cons digest _)), _) ->
+    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+  (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+    case (read-number first, read-number extent, read-number at, read-shift shift) of
+      (Some a, Some b, Some n, Some s) ->
+        let record = Record
+              { cell = kind == "C", first = a, extent = b, document = document, line = n, shift = s }
+        in Reading { ..r, current = Some (Mapped { ..f, records = Cons record f.records }) }
+      _ -> r
+  _ -> r
+#+end_src
+
+#+name: f:read-shift
+#+begin_src haskell
+read-shift: String -> Option I64
+read-shift text =
+  if string-has-prefix "-" text
+    then map-option (wrapping-sub-i64 0) (read-number (string-slice text 1 (string-length text)))
+    else read-number text
+#+end_src
+
+Lines that make no sense are skipped. The worst that can happen is that a position isn't
+found.
+
+#+name: data:Origin
+#+begin_src haskell
+data Origin = { document: String, line: I64, column: Option I64 }
+#+end_src
+
+#+name: f:find-origin
+#+begin_src haskell
+find-origin: Mapped -> I64 -> Option I64 -> Option Origin
+find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let best = foldl (\found r ->
+        if r.cell then (case column of
+          Some c | eq-i64 r.first line && r.extent <= c -> Some r
+          _ -> found)
+        else if r.first <= line && line < r.first + r.extent && not (is-cell found) then Some r
+        else found) None f.records
+  in map-option (\r -> Origin
+    { document = r.document, line = if r.cell then r.line else r.line + (line - r.first)
+    , column = map-option (\c -> if c <= r.shift then 1 else c - r.shift) column }) best
+#+end_src
+
+#+name: f:is-cell
+#+begin_src haskell
+is-cell: Option Record -> Bool
+is-cell found = case found of
+  Some r -> r.cell
+  None -> False
+#+end_src
+
+If there is no column, we take the run. Otherwise, the last ~C~ line that starts at the
+column or before it wins.
+
+** Tests
+
+#+name: module:map_test
+#+header: :tangle tests/map_test.cinch
+#+begin_src haskell
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/source-map
+import ldoc/testing
+
+<<t:map-tests>>
+<<f:example>>
+<<f:shown-map>>
+<<t:map>>
+<<f:place>>
+<<f:shown>>
+<<t:places>>
+<<t:damaged>>
+#+end_src
+
+#+name: t:map-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-map, t-places, t-damaged])
+#+end_src
+
+#+name: f:example
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+example: String
+example = string-concat-all
+  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  , "\nMore.\n\n.code c name=greet\nif (y)\n  z();\n.end code\n"
+  , "\n.code c name=args\n1 + 2\n.end code\n"
+  , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
+#+end_src
+
+#+name: f:shown-map
+#+begin_src haskell
+#[diverges]
+shown-map: String
+shown-map =
+  let index = make-index True [sample "a.ldoc" id-a example]
+      files = expand-all (make-plans index (make-graph index)) index
+  in map-file (map (\t -> (t, "abc")) files)
+#+end_src
+
+#+name: t:map
+#+begin_src haskell
+#[diverges]
+t-map: List Check
+t-map =
+  [ expect "the map" shown-map (string-concat-all
+      [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+      , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n", "C\t5\t6\ta.ldoc\t19\t5\targs\t1\n", "C\t5\t11\ta.ldoc\t8\t-3\tsrc/x.c\t4\n"
+      , "R\t4\t2\ta.ldoc\t7\t0\tsrc/x.c\t3\n"
+      , "F\tsrc/y.c\tabc\n", "C\t1\t3\ta.ldoc\t14\t2\tgreet\t1\n"
+      , "R\t1\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n", "C\t2\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n"
+      , "C\t2\t3\ta.ldoc\t15\t2\tgreet\t2\n", "C\t2\t9\ta.ldoc\t23\t-3\tsrc/y.c\t1\n"
+      , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
+#+end_src
+
+#+name: f:place
+#+begin_src haskell
+#[diverges]
+place: I64 -> I64 -> String
+place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
+  None -> "no file"
+  Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
+#+end_src
+
+#+name: f:shown
+#+begin_src haskell
+shown: Option Origin -> String
+shown p = case p of
+  None -> "nothing"
+  Some p -> string-join
+    [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
+#+end_src
+
+#+name: t:places
+#+begin_src haskell
+#[diverges]
+t-places: List Check
+t-places =
+  [ expect "a line" (place 3 0) "a.ldoc:15:-"
+  , expect "a column" (place 1 4) "a.ldoc:5:4"
+  , expect "a column behind a prefix" (place 3 5) "a.ldoc:15:3"
+  , expect "a column in the prefix" (place 3 1) "a.ldoc:15:1"
+  , expect "before the text of another chunk" (place 5 2) "a.ldoc:8:2"
+  , expect "in the text of another chunk" (place 5 8) "a.ldoc:19:3"
+  , expect "after the text of another chunk" (place 5 13) "a.ldoc:8:16"
+  , expect "an empty line" (place 4 0) "a.ldoc:7:-"
+  , expect "after the end" (place 6 1) "nothing" ]
+#+end_src
+
+#+name: t:damaged
+#+begin_src haskell
+#[diverges]
+t-damaged: List Check
+t-damaged =
+  [ expect "another version" (string-from-nat (hash-map-size (read-map "ldoc-map 2\nF\tx\ty\n"))) "0"
+  , expect "lines that make no sense" (string-from-nat (hash-map-size
+      (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]
+#+end_src
+
+* Looking up a position
+:PROPERTIES:
+:ID:       3c903127-db8f-4c4b-9a3b-32b33a64217c
+:END:
+
+~ldoc where~ answers two questions. Given a position in a tangled file, it says where in the
+documents the text is. Given a position in a document, it says where the text went. A line
+like ~src/main.cinch:12:5~ is what editors and compilers print, so this is also what we
+read.
+
+#+name: module:locate
+#+header: :tangle src/ldoc/locate.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/model
+import ldoc/source-map
+import ldoc/text
+import text/scan (string-split-on)
+
+export Position (..), read-position, show-position, origins-of, tangled-from
+
+<<data:Position>>
+<<f:read-position>>
+<<f:position>>
+<<f:show-position>>
+<<f:origins-of>>
+<<f:source-column>>
+<<f:users>>
+<<data:Search>>
+<<f:tangled-from>>
+<<f:line-span>>
+<<f:nth-line>>
+<<f:visit>>
+<<f:tangled-column>>
+<<f:is-used-from>>
+#+end_src
+
+#+name: data:Position
+#+begin_src haskell
+data Position = { path: String, line: I64, column: Option I64 }
+#+end_src
+
+#+name: f:read-position
+#+begin_src haskell
+#[diverges]
+read-position: String -> Option Position
+read-position text = case reverse (string-split-on ":" text) of
+  Cons last (Cons before rest) -> case (read-number last, read-number before) of
+    (Some c, Some n) | not (is-empty rest) -> position rest n (Some c)
+    (Some n, _) -> position (Cons before rest) n None
+    _ -> None
+  _ -> None
+#+end_src
+
+#+name: f:position
+#+begin_src haskell
+position: List String -> I64 -> Option I64 -> Option Position
+position backwards line column =
+  let path = string-join (reverse backwards) ":" in
+  if path == "" || line <= 0 then None
+    else Some (Position { path = path, line = line, column = column })
+#+end_src
+
+#+name: f:show-position
+#+begin_src haskell
+show-position: Position -> String
+show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> ""]
+#+end_src
+
+The colon at the end is allowed, because it often gets copied along with the rest.
+
+This doesn't use the map, but the documents themselves. So it also works before the first
+~ldoc tangle~, and it knows more than the map does: which chunk used which.
+
+** From a tangled file
+:PROPERTIES:
+:ID:       5e761922-589d-47e4-bfe9-a70ef5e11fde
+:END:
+
+#+name: f:origins-of
+#+begin_src haskell
+#[diverges]
+origins-of: Position -> Tangled -> List (Position, String, I64)
+origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
+  Nil -> Nil
+  Cons row _ -> case spot-at p.column (spots row) of
+    None -> Nil
+    Some s ->
+      let here = Position { path = s.use.document.home, line = spot-line s
+            , column = map-option (source-column s) p.column }
+      in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
+#+end_src
+
+#+name: f:source-column
+#+begin_src haskell
+source-column: Spot -> I64 -> I64
+source-column s c = if c <= s.shift then 1 else wrapping-sub-i64 c s.shift
+#+end_src
+
+#+name: f:users
+#+begin_src haskell
+#[diverges]
+users: Use -> List (Position, String, I64)
+users use = case use.from of
+  None -> Nil
+  Some (outer, at) ->
+    let bs = outer.document.source
+        line = line-of bs at.start
+        here = Position { path = outer.document.home, line = line
+          , column = Some (characters bs (line-start bs at.start) at.start 1) }
+    in Cons (here, chunk-title outer.chunk, wrapping-sub-i64 line outer.row) (users outer)
+#+end_src
+
+The first result is the text itself. The others are the references that lead there, from the
+innermost to the outermost.
+
+** From a document
+:PROPERTIES:
+:ID:       976164f9-a1cd-432b-a96a-a744f8a696e2
+:END:
+
+#+name: f:tangled-from
+#+begin_src haskell
+#[diverges]
+tangled-from: Position -> Document -> List Tangled -> List Position
+tangled-from p d files =
+  let whole = line-span d p.line in
+  concat-map (\t -> reverse (foldl (visit p d whole t.path)
+    (Search { line = 1, inside = False, found = Nil }) t.rows).found) files
+#+end_src
+
+#+name: data:Search
+#+begin_src haskell
+data Search = { line: I64, inside: Bool, found: List Position }
+#+end_src
+
+#+name: f:visit
+#+begin_src haskell
+#[diverges]
+visit: Position -> Document -> Span -> String -> Search -> FileLine -> Search
+visit p d whole path s row =
+  let next = wrapping-add-i64 s.line 1
+      direct = filter (\o -> o.use.document.home == d.home && eq-i64 (spot-line o) p.line) (spots row)
+      called = is-used-from d whole (Some (row.use, span-of 0 0))
+      at = \column -> Position { path = path, line = s.line, column = column }
+  in case direct of
+    Cons o rest ->
+      let best = foldl (\b x -> case p.column of
+            Some c | wrapping-sub-i64 x.column x.shift <= c -> x
+            _ -> b) o rest
+          place = at (map-option (tangled-column best) p.column)
+      in Search { line = next, inside = called, found = Cons place s.found }
+    Nil -> Search { line = next, inside = called
+        , found = if called && not s.inside then Cons (at None) s.found else s.found }
+#+end_src
+
+#+name: f:tangled-column
+#+begin_src haskell
+tangled-column: Spot -> I64 -> I64
+tangled-column s c =
+  let column = wrapping-add-i64 c s.shift in if column < s.column then s.column else column
+#+end_src
+
+A chunk can be used many times, so there can be many results. We look at every line of every
+file, but this only takes a moment, even in a large project.
+
+#+name: f:line-span
+#+begin_src haskell
+line-span: Document -> I64 -> Span
+line-span d line =
+  let start = nth-line d.source 0 line in span-of start (line-end d.source start (bytes-len-i64 d.source))
+#+end_src
+
+#+name: f:nth-line
+#+begin_src haskell
+nth-line: Bytes -> I64 -> I64 -> I64
+nth-line bs pos n =
+  let end = bytes-len-i64 bs in
+  if n <= 1 || end <= pos then pos else nth-line bs (wrapping-add-i64 (line-end bs pos end) 1) (wrapping-sub-i64 n 1)
+#+end_src
+
+#+name: f:is-used-from
+#+begin_src haskell
+is-used-from: Document -> Span -> Option (Use, Span) -> Bool
+is-used-from d whole from = case from of
+  None -> False
+  Some (use, at) ->
+    (0 < at.end && use.document.home == d.home && whole.start <= at.start && at.start < whole.end)
+      || is-used-from d whole use.from
+#+end_src
+
+A line that has only a reference puts no text of its own into the file. For such a line, we
+show where the text of the other chunk starts.
+
+** Tests
+
+#+name: module:locate_test
+#+header: :tangle tests/locate_test.cinch
+#+begin_src haskell
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/locate
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+<<t:locate-tests>>
+<<t:read-position>>
+<<f:map-or-none>>
+<<f:documents>>
+<<f:files>>
+<<f:origins>>
+<<t:origins>>
+<<f:tangled>>
+<<t:tangled>>
+#+end_src
+
+#+name: t:locate-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-read-position, t-origins, t-tangled])
+#+end_src
+
+#+name: f:map-or-none
+#+begin_src haskell
+map-or-none: forall a. (a -> String) -> Option a -> String
+map-or-none f x = case x of
+  Some y -> f y
+  None -> "none"
+#+end_src
+
+#+name: t:read-position
+#+begin_src haskell
+#[diverges]
+t-read-position: List Check
+t-read-position = map (\c -> case c of
+    (text, want) -> expect text (map-or-none show-position (read-position text)) want)
+  [ ("a.c:3", "a.c:3"), ("a.c:3:4", "a.c:3:4"), ("a.c:3:4:", "a.c:3:4"), ("a:b.c:3", "a:b.c:3")
+  , ("a.c", "none"), ("a.c:", "none"), (":3", "none"), ("3", "none"), ("a.c:0", "none"), ("a.c:x:3", "a.c:x:3") ]
+#+end_src
+
+#+name: f:documents
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+documents: String
+documents = string-concat-all
+  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  , "\nMore.\n\n.code c name=greet\nif (y)\n  z(<<args>>);\n.end code\n"
+  , "\n.code c name=args\n1 + 2\n.end code\n"
+  , "\n.code c file=src/y.c\nf(<<args>>);\n.end code\n" ]
+#+end_src
+
+#+name: f:files
+#+begin_src haskell
+#[diverges]
+files: Document -> List Tangled
+files d = let index = make-index True [d] in expand-all (make-plans index (make-graph index)) index
+#+end_src
+
+#+name: f:origins
+#+begin_src haskell
+#[diverges]
+origins: String -> String
+origins text =
+  let all = files (sample "a.ldoc" id-a documents) in
+  case read-position text of
+    None -> "no position"
+    Some p -> string-join (map (\o -> case o of
+      (at, chunk, line) -> string-concat-all [show-position at, " ", chunk, " ", string-from-i64 line])
+      (concat-map (origins-of p) (filter (\t -> t.path == p.path) all))) ", "
+#+end_src
+
+#+name: t:origins
+#+begin_src haskell
+#[diverges]
+t-origins: List Check
+t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want)
+  [ ("src/x.c:1", "a.ldoc:5 src/x.c 1")
+  , ("src/x.c:3:5", "a.ldoc:15:3 greet 2, a.ldoc:6:5 src/x.c 2")
+  , ("src/x.c:3:7", "a.ldoc:19:1 args 1, a.ldoc:15:7 greet 2, a.ldoc:6:5 src/x.c 2")
+  , ("src/x.c:5:13", "a.ldoc:8:16 src/x.c 4")
+  , ("src/x.c:6", "") ]
+#+end_src
+
+#+name: f:tangled
+#+begin_src haskell
+#[diverges]
+tangled: String -> String
+tangled text =
+  let d = sample "a.ldoc" id-a documents in
+  case read-position text of
+    None -> "no position"
+    Some p -> string-join (map show-position (tangled-from p d (files d))) ", "
+#+end_src
+
+#+name: t:tangled
+#+begin_src haskell
+#[diverges]
+t-tangled: List Check
+t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want)
+  [ ("a.ldoc:5:4", "src/x.c:1:4")
+  , ("a.ldoc:19", "src/x.c:3, src/x.c:5, src/y.c:1")
+  , ("a.ldoc:19:3", "src/x.c:3:9, src/x.c:5:8, src/y.c:1:5")
+  , ("a.ldoc:8:16", "src/x.c:5:13")
+  , ("a.ldoc:6", "src/x.c:2")
+  , ("a.ldoc:7", "src/x.c:4")
+  , ("a.ldoc:11", "")
+  , ("a.ldoc:4", "") ]
+#+end_src
+
+* Translating the messages of a compiler
+:PROPERTIES:
+:ID:       73a30aac-5243-4b39-890d-680475851642
+:END:
+
+~make 2>&1 | ldoc map~ shows the output of ~make~ with all positions translated. It uses the
+source map, because the documents may have changed in the meantime.
+
+These are the forms that we know:
+
+  - ~src/main.c:12:5~ and ~src/main.c:12~, anywhere in a line. Most compilers print this
+    one.
+
+  - ~src/main.cinch: 12:5:~, with a space. Cinch prints it for syntax errors.
+
+  - ~cinch: 12:5: type mismatch (in src/main.cinch)~, with the path at the end of the line.
+    Cinch prints it for all other errors.
+
+#+name: module:translate
+#+header: :tangle src/ldoc/translate.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/source-map
+import ldoc/text
+
+export Mention (..), mentions, translated
+
+<<data:Mention>>
+<<data:Numbers>>
+<<f:mentions>>
+<<f:next-mention>>
+<<f:first-digit>>
+<<f:ends-path>>
+<<f:elem-byte>>
+<<f:numbers-after>>
+<<f:numbers>>
+<<f:trailing-path>>
+<<f:last-byte>>
+<<f:translated>>
+<<f:shown-numbers>>
+<<f:replaced>>
+#+end_src
+
+#+name: data:Mention
+#+begin_src haskell
+data Mention = { path: String, at: Span, place: Span, line: I64, column: Option I64, split: Bool }
+#+end_src
+
+#+name: f:mentions
+#+begin_src haskell
+mentions: Bytes -> List Mention
+mentions bs = case trailing-path bs of
+  Some m -> [m]
+  None -> next-mention bs 0 (bytes-len-i64 bs) Nil
+#+end_src
+
+#+name: f:next-mention
+#+begin_src haskell
+#[diverges]
+next-mention: Bytes -> I64 -> I64 -> List Mention -> List Mention
+next-mention bs pos end acc = with (add = WrappingAddI64) in
+  let start = skip-while ends-path bs pos end
+      stop = skip-while (\b -> not (ends-path b)) bs start end
+  in if end <= start then reverse acc
+    else case numbers-after bs stop end of
+      Some n ->
+        let m = Mention { path = slice-string bs (span-of start stop), at = span-of start stop
+              , place = span-of (first-digit bs stop end) n.end, line = n.line, column = n.column
+              , split = False }
+        in next-mention bs n.end end (Cons m acc)
+      None -> next-mention bs stop end acc
+#+end_src
+
+#+name: f:first-digit
+#+begin_src haskell
+first-digit: Bytes -> I64 -> I64 -> I64
+first-digit bs pos end = skip-while (\b -> not (is-digit b)) bs pos end
+#+end_src
+
+#+name: f:ends-path
+#+begin_src haskell
+ends-path: U8 -> Bool
+ends-path b = b <= 32 || elem-byte b (string-to-bytes ":\"'`()[]{}<>,;|")
+#+end_src
+
+#+name: f:elem-byte
+#+begin_src haskell
+elem-byte: U8 -> Bytes -> Bool
+elem-byte b set = is-some (find-byte set 0 (bytes-len-i64 set) b)
+#+end_src
+
+A ~Mention~ is something that looks like a position. We don't know yet if it is one. In
+~12:30:10~, the path would be ~12~. That does no harm, because there is no such file in the
+map, and then we leave the text as it is.
+
+A path with a space in it isn't found. There would be no way to tell where it starts.
+
+#+name: data:Numbers
+#+begin_src haskell
+data Numbers = { line: I64, column: Option I64, end: I64 }
+#+end_src
+
+#+name: f:numbers-after
+#+begin_src haskell
+numbers-after: Bytes -> I64 -> I64 -> Option Numbers
+numbers-after bs pos end = with (add = WrappingAddI64) in
+  if not (eq-u8 (byte-at bs pos) ascii-colon) then None
+  else if eq-u8 (byte-at bs (pos + 1)) ascii-space then case numbers bs (pos + 2) end of
+    Some n | is-some n.column -> Some n
+    _ -> None
+  else numbers bs (pos + 1) end
+#+end_src
+
+#+name: f:numbers
+#+begin_src haskell
+numbers: Bytes -> I64 -> I64 -> Option Numbers
+numbers bs pos end = with (add = WrappingAddI64) in
+  let stop = skip-while is-digit bs pos end in
+  case read-number (slice-string bs (span-of pos stop)) of
+    None -> None
+    Some line ->
+      let after = skip-while is-digit bs (stop + 1) end
+          column = if eq-u8 (byte-at bs stop) ascii-colon
+            then read-number (slice-string bs (span-of (stop + 1) after)) else None
+      in Some (Numbers { line = line, column = column, end = if is-some column then after else stop })
+#+end_src
+
+With a space after the path, we want both a line and a column. Otherwise, ~a.c: 3 errors~
+would be a position, too.
+
+#+name: f:trailing-path
+#+begin_src haskell
+trailing-path: Bytes -> Option Mention
+trailing-path bs = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let end = bytes-len-i64 bs
+      open = last-byte bs end ascii-open-paren
+      colon = find-byte bs 0 end ascii-colon
+  in case (colon, starts-with bs open end (string-to-bytes "(in ")) of
+    (Some c, True) | eq-u8 (byte-at bs (end - 1)) ascii-close-paren
+        && eq-u8 (byte-at bs (c + 1)) ascii-space -> case numbers bs (c + 2) end of
+      Some n | is-some n.column ->
+        let at = span-of (open + 4) (end - 1) in
+        Some (Mention { path = slice-string bs at, at = at, place = span-of (c + 2) n.end
+            , line = n.line, column = n.column, split = True })
+      _ -> None
+    _ -> None
+#+end_src
+
+#+name: f:last-byte
+#+begin_src haskell
+last-byte: Bytes -> I64 -> U8 -> I64
+last-byte bs pos b =
+  if pos <= 0 then 0
+  else
+    let before = wrapping-sub-i64 pos 1 in
+    if eq-u8 (byte-at bs before) b then before else last-byte bs before b
+#+end_src
+
+#+name: f:translated
+#+begin_src haskell
+translated: Bytes -> List (Mention, Option Origin) -> List Bytes
+translated bs found =
+  let edits = concat-map (\pair -> case pair of
+        (m, Some p) ->
+          let numbers = string-to-bytes (shown-numbers p)
+              path = (m.at, string-to-bytes p.document)
+          in if m.split then [(m.place, numbers), path] else [path, (m.place, numbers)]
+        _ -> Nil) found
+  in replaced bs 0 edits
+#+end_src
+
+#+name: f:shown-numbers
+#+begin_src haskell
+shown-numbers: Origin -> String
+shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> "")
+#+end_src
+
+#+name: f:replaced
+#+begin_src haskell
+replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
+replaced bs pos edits = case edits of
+  Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
+  Cons (at, text) rest -> Cons (slice bs (span-of pos at.start)) (Cons text (replaced bs at.end rest))
+#+end_src
+
+The caller finds the position in the map. Here we only put it into the text. Everything else
+in the line stays the same, to the byte. A compiler could print something that isn't UTF-8.
+
+** Tests
+
+#+name: module:translate_test
+#+header: :tangle tests/translate_test.cinch
+#+begin_src haskell
+import data/bytes/build (bytes-concat)
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/source-map
+import ldoc/testing
+import ldoc/translate
+
+<<t:translate-tests>>
+<<f:small-map>>
+<<f:translate>>
+<<t:translation>>
+#+end_src
+
+#+name: t:translate-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks t-translation
+#+end_src
+
+#+name: f:small-map
+#+begin_src haskell
+small-map: String
+small-map = string-concat-all
+  [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+  , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n" ]
+#+end_src
+
+#+name: f:translate
+#+begin_src haskell
+#[diverges]
+translate: String -> String
+translate line =
+  let bs = string-to-bytes line
+      m = read-map small-map
+      find-one = \n -> case hash-map-lookup-str n.path m of
+        Some f -> (n, find-origin f n.line n.column)
+        None -> (n, None)
+  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated bs (map find-one (mentions bs)))))
+#+end_src
+
+#+name: t:translation
+#+begin_src haskell
+#[diverges]
+t-translation: List Check
+t-translation = map (\c -> case c of (what, line, want) -> expect what (translate line) want)
+  [ ("gcc", "src/x.c:3:5: error: no z", "a.ldoc:15:3: error: no z")
+  , ("without a column", "src/x.c:3: error", "a.ldoc:15: error")
+  , ("rustc", "  --> src/x.c:1:4", "  --> a.ldoc:5:4")
+  , ("in brackets", "at f (src/x.c:1:4)", "at f (a.ldoc:5:4)")
+  , ("several", "src/x.c:1, src/x.c:3", "a.ldoc:5, a.ldoc:15")
+  , ("Cinch, a syntax error", "cinch: src/x.c: 3:5: expected", "cinch: a.ldoc: 15:3: expected")
+  , ("Cinch, any other error", "cinch: 3:5: bad (it) (in src/x.c)", "cinch: 15:3: bad (it) (in a.ldoc)")
+  , ("a line that isn't there", "src/x.c:9:1: x", "src/x.c:9:1: x")
+  , ("a file that isn't tangled", "src/y.c:1:1: src/x.c", "src/y.c:1:1: src/x.c")
+  , ("no numbers", "src/x.c: 3 errors, src/x.c:", "src/x.c: 3 errors, src/x.c:")
+  , ("a time and a URL", "12:30:10 http://x.c:80/", "12:30:10 http://x.c:80/")
+  , ("text that isn't ASCII", "\u{fc}ber \u{201c}src/x.c:1\u{201d}", "\u{fc}ber \u{201c}src/x.c:1\u{201d}")
+  , ("an empty line", "", "") ]
+#+end_src
+
+** Without ldoc
+:PROPERTIES:
+:ID:       d54d9324-4d27-4209-81c6-2e0f2a16b34c
+:END:
+
+ldoc is going to be tangled by ldoc. If we break it, we can't use ~ldoc map~ to read the
+messages about our mistake. So there is a script that does the same. It's not as careful,
+but it only needs the map from the last time that ~ldoc tangle~ worked.
+
+#+name: tools/ldoc-map.bb
+#+header: :tangle tools/ldoc-map.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+<<script:start>>
+<<script:read-map>>
+<<script:files>>
+<<script:trusted>>
+<<script:origin>>
+<<script:translate>>
+<<script:main>>
+#+end_src
+
+#+name: script:start
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[clojure.string :as str])
+
+(def root (->> (iterate fs/parent (fs/canonicalize "."))
+               (take-while some?)
+               (filter #(fs/exists? (fs/path % "ldoc.toml")))
+               first))
+#+end_src
+
+#+name: script:read-map
+#+begin_src clojure
+(defn number [text] (parse-long text))
+
+(defn read-record [line]
+  (let [[kind first-line extent document at shift] (str/split line #"\t")]
+    {:cell (= kind "C") :first (number first-line) :extent (number extent)
+     :document document :line (number at) :shift (number shift)}))
+
+(defn read-map [lines]
+  (into {} (for [[[head] records] (partition 2 (partition-by #(str/starts-with? % "F\t") lines))
+                 :let [[_ path digest] (str/split head #"\t")]]
+             [path {:digest digest :records (map read-record records)}])))
+#+end_src
+
+#+name: script:files
+#+begin_src clojure
+(def files
+  (let [file (some-> root (fs/path ".ldoc/tangle.map"))
+        [header & lines] (when (and file (fs/exists? file)) (str/split-lines (slurp (str file))))]
+    (if (= header "ldoc-map 1")
+      (read-map lines)
+      (binding [*out* *err*] (println "ldoc-map: there is no .ldoc/tangle.map") {}))))
+#+end_src
+
+Like ~ldoc map~, it leaves positions alone if the file has changed since:
+
+#+name: script:trusted
+#+begin_src clojure
+(defn fingerprint [file]
+  (let [bytes (.digest (java.security.MessageDigest/getInstance "SHA-256") (fs/read-all-bytes file))]
+    (apply str (map #(format "%02x" %) bytes))))
+
+(def trusted
+  (memoize
+   (fn [path]
+     (let [file (fs/path root path)]
+       (or (and (fs/exists? file) (= (fingerprint file) (:digest (files path))))
+           (binding [*out* *err*]
+             (println (str "ldoc-map: " path " was changed after ldoc wrote it")))
+           false)))))
+#+end_src
+
+This is the same lookup as in [[f:find-origin]]:
+
+#+name: script:origin
+#+begin_src clojure
+(defn home-of [path]
+  (let [full (fs/normalize (fs/absolutize path))]
+    (when (and root (fs/starts-with? full root))
+      (str (fs/relativize root full)))))
+
+(defn origin [path line column]
+  (let [home (home-of path) {:keys [records]} (files home)
+        cell (when column
+               (last (filter #(and (:cell %) (= line (:first %)) (<= (:extent %) column)) records)))
+        run (first (filter #(and (not (:cell %)) (< -1 (- line (:first %)) (:extent %))) records))
+        {:keys [document shift] :as found} (or cell run)]
+    (when (and found (trusted home))
+      [(str (fs/relativize (fs/canonicalize ".") (fs/path root document)))
+       (str (if cell (:line cell) (+ (:line run) (- line (:first run))))
+            (when column (str ":" (max 1 (- column shift)))))])))
+#+end_src
+
+#+name: script:translate
+#+begin_src clojure
+(def anywhere #"([^\s:\"'`()\[\]{}<>,;|]+):(?:(\d+)(?::(\d+))?| (\d+):(\d+))")
+
+(defn translate-one [[whole path line column line-2 column-2]]
+  (let [[document place] (origin path (number (or line line-2)) (some-> (or column column-2) number))]
+    (cond (nil? document) whole
+          line (str document ":" place)
+          :else (str document ": " place))))
+
+(defn translate [text]
+  (if-let [[_ before line column between path] (re-matches #"([^:]*: )(\d+):(\d+)(.*\(in )([^()]*)\)" text)]
+    (if-let [[document place] (origin path (number line) (number column))]
+      (str before place between document ")")
+      text)
+    (str/replace text anywhere translate-one)))
+#+end_src
+
+#+name: script:main
+#+begin_src clojure
+(doseq [line (line-seq (java.io.BufferedReader. *in*))]
+  (println (translate line)))
+#+end_src
+
+The next test runs both, and compares them.
+
+#+name: tests/map_command_test.bb
+#+header: :tangle tests/map_command_test.bb
+#+header: :shebang #!/usr/bin/env bb
+#+begin_src clojure
+<<map-test:helpers>>
+<<map-test:project>>
+<<t:map-messages>>
+<<t:map-paths>>
+<<t:map-changed>>
+<<t:map-long>>
+<<map-test:summary>>
+#+end_src
+
+#+name: map-test:helpers
+#+begin_src clojure
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize "build/ldoc")))
+
+(def script (str (fs/absolutize "tools/ldoc-map.bb")))
+
+(def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+
+(def failures (atom 0))
+
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+
+(defn at [path] (str workspace "/" path))
+
+(defn write-file [path text]
+  (fs/create-dirs (fs/parent (at path)))
+  (spit (at path) text))
+
+(defn run [dir input & command]
+  (let [{:keys [out err]} (apply p/sh {:dir (at dir) :in input} "timeout" "20" command)]
+    [out (count (str/split-lines err))  (first (str/split-lines err))]))
+
+(defn both [what dir input want warnings]
+  (doseq [command [[program "map"] ["bb" script]]
+          :let [[out n err] (apply run dir input command)]]
+    (check (str what ", " (last command)) [want warnings] [out (if (= err "") 0 n)])))
+#+end_src
+
+#+name: map-test:project
+#+header: :noweb off
+#+begin_src clojure
+(write-file "p/ldoc.toml" "")
+(write-file "p/doc/a.ldoc" (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n"
+                                ".code c file=src/x.c\nint x;\n  <<greet>>\ncall(<<args>>, 3);\n.end code\n\n"
+                                ".code c name=greet\nif (y)\n  z();\n.end code\n\n"
+                                ".code c name=args\n1 + 2\n.end code\n\n"
+                                ".code c file=src/y.c\nint y;\n.end code\n"))
+
+(both "without a map" "p" "src/x.c:1:1: x\n" "src/x.c:1:1: x\n" 1)
+(p/sh {:dir (at "p")} program "tangle")
+#+end_src
+
+#+name: t:map-messages
+#+begin_src clojure
+(def messages
+  (str "src/x.c:3:5: error: no z\n"
+       "  --> src/x.c:4:8\n"
+       "src/x.c:1: and (src/x.c:4:1)\n"
+       "cinch: src/x.c: 4:13: expected\n"
+       "cinch: 3:5: bad (it) (in src/x.c)\n"
+       "cinch: 3:5: bad (in src/z.c)\n"
+       "src/z.c:1:1: src/x.c, 12:30:10\n"
+       "\n"
+       "src/x.c:99:1: \u00fcber"))
+
+(def translated
+  (str "doc/a.ldoc:12:3: error: no z\n"
+       "  --> doc/a.ldoc:16:3\n"
+       "doc/a.ldoc:5: and (doc/a.ldoc:7:1)\n"
+       "cinch: doc/a.ldoc: 7:16: expected\n"
+       "cinch: 12:3: bad (it) (in doc/a.ldoc)\n"
+       "cinch: 3:5: bad (in src/z.c)\n"
+       "src/z.c:1:1: src/x.c, 12:30:10\n"
+       "\n"
+       "src/x.c:99:1: \u00fcber"))
+
+(both "messages" "p" (str messages "\n") (str translated "\n") 0)
+(check "a last line without an end" translated (first (run "p" messages program "map")))
+(check "text that isn't UTF-8" [1 255 58 10]
+       (let [input (byte-array [1 255 58 10])]
+         (map #(bit-and % 255) (:out (p/sh {:dir (at "p") :in input :out :bytes} program "map")))))
+#+end_src
+
+#+name: t:map-paths
+#+begin_src clojure
+(both "from another directory" "p/src" "x.c:3:5: z\n./y.c:1:2: y\nsrc/x.c:3\n"
+      "../doc/a.ldoc:12:3: z\n../doc/a.ldoc:20:2: y\nsrc/x.c:3\n" 0)
+(both "a full path" "p" (str (fs/canonicalize (at "p/src/x.c")) ":3:5: z\n") "doc/a.ldoc:12:3: z\n" 0)
+#+end_src
+
+#+name: t:map-changed
+#+begin_src clojure
+(write-file "p/src/x.c" "int changed;\n")
+(both "a file that was changed" "p" "src/x.c:1: x\nsrc/x.c:1: x\nsrc/y.c:1: y\n"
+      "src/x.c:1: x\nsrc/x.c:1: x\ndoc/a.ldoc:20: y\n" 1)
+#+end_src
+
+#+name: t:map-long
+#+begin_src clojure
+(let [long-line (apply str (repeat 200000 "x"))
+      input (str long-line "\n" (apply str (repeat 5000 "src/y.c:1:1: y\n")))]
+  (check "a lot of input" (str/replace input "src/y.c:1:1" "doc/a.ldoc:20:1")
+         (first (run "p" input program "map"))))
+
+(both "outside of a project" "." "p/src/y.c:1: y\n" "p/src/y.c:1: y\n" 1)
+#+end_src
+
+#+name: map-test:summary
+#+begin_src clojure
+(fs/delete-tree workspace)
+(when (pos? @failures)
+  (println @failures "failed")
+  (System/exit 1))
+#+end_src

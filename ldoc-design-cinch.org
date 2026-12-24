@@ -527,7 +527,7 @@ The new checks make ~ldoc check~ 42 to 69% slower. We ran the program from the e
 |---------------------------+---------------------------+----------------------|
 | ~ldoc check~ in Phase 1   | 64 ms                     | 616 ms               |
 | ~ldoc check~ in Phase 2   | 91 ms                     | 1042 ms              |
-| ~ldoc dump~               | 122 ms                    | 2022 ms              |
+| ~ldoc dump~               | 122 ms                    | 1447 ms              |
 
 These numbers can't be compared with
 [[id:982bf3bb-789a-4efc-827d-b5dbea9ac5ff][those above]]. The computer was slower this time,
@@ -538,6 +538,92 @@ The time grows evenly with the size of the project. Most of it is still spent in
 For the largest document, parsing takes 21 ms, and building the model from the events takes
 another 9 ms.
 
+The last number in the table comes from a later run. In the first one, we got 2022 ms, but
+measuring again didn't confirm that.
+
 There is one case that is slow. A message about a repeated name or ID counts the lines up to
 the first place, from the top of the file. With thousands of such errors in one huge file,
 this takes several seconds.
+
+* Phase 3 in Cinch
+:PROPERTIES:
+:ID:       1af8720c-2ec9-492f-a09f-23e39aa6db0a
+:END:
+
+After this phase, ~ldoc tangle~ can do what ~lilac tangle~ does. It is the first point at which
+ldoc could build itself. The design's Phase 3 has four items. This is the order in which we build
+them here:
+
+  1) *The text of chunks.* So far, the model only knows which references a chunk has. Now it also
+     keeps the text around them.
+
+  2) *Expansion.* First we work out how large each file will be, and only then do we put
+     it together. This also finds a chunk with several lines that is used in the middle of a line.
+
+  3) *~ldoc tangle~*, with the manifest. It writes only the files that changed, deletes those that no
+     chunk produces any more, and never overwrites one that was edited by hand.
+
+  4) *Source maps*, with ~ldoc where~ and ~ldoc map~.
+
+  5) *~ldoc lint~.*
+
+  6) *A comparison with Lilac*, for its own documents and for ours.
+
+All of this still runs on one thread. These are the points where we do something else than
+[[id:47786026-fa8f-4988-acb6-b4fd4a4f86ca][the design]]:
+
+  - The sizes that we work out in advance are upper bounds. The exact size depends on which
+    spaces are trimmed at the end of a line, and we only know that while we put the lines together.
+    The bound is still enough to stop before a mistake fills the memory.
+
+  - The script that reads the map without ldoc is written in Babashka instead of awk, like all other
+    scripts in this repository.
+
+  - Cinch puts the position and the path in different places of a message, as in ~3:7: type
+    mismatch (in src/a.cinch)~. So ~ldoc map~ needs to know this form, too.
+
+  - ~ldoc lint~ has no list of exceptions. It reads the files to check from its input. Git
+    can already leave files out of such a list.
+
+This repository stays with Lilac until this phase is done. Moving it over is a separate
+step.
+
+** What the comparison showed
+:PROPERTIES:
+:ID:       9111470d-0eaf-4c32-9478-4f51d3a92cf5
+:END:
+
+The goal was that nobody can tell if a file was tangled by Lilac or by ldoc. For our own
+documents, that's true. The files are the same to the byte. For Lilac's documents, there are
+two differences, and [[id:8d403fa2-a7e2-4ca1-af49-7e460044dcdc][both are on purpose]].
+
+We also planted mistakes in the converted documents, tangled them, and gave the files to
+Cinch. ~ldoc map~ turned each message into the line and the column of the mistake in the
+document. The script does the same.
+
+A [[id:90c9a173-b05d-4d06-ba85-e46317b3fff6][random test]] compares ldoc with a second, very
+simple tangler. It found a mistake in the source map: positions in a prefix that isn't
+blank, such as ~foo(~, led to the wrong chunk.
+
+** How fast it is after Phase 3
+:PROPERTIES:
+:ID:       14488447-8170-423e-ae86-4c9afe6c6952
+:END:
+
+#+name: tbl:phase3-speed
+#+caption: The best of several runs, on one thread, with the projects of [[tbl:phase2-speed]]. The large project has 4570 files to tangle, with 8.5 MB.
+| Command                               | Lilac's documents, 1.9 MB | Large project, 19 MB |
+|---------------------------------------+---------------------------+----------------------|
+| ~ldoc check~                          | 139 ms                    | 1487 ms              |
+| ~ldoc dump~                           | 131 ms                    | 1447 ms              |
+| ~ldoc tangle~, all files are new      | 218 ms                    | 2469 ms              |
+| ~ldoc tangle~, nothing has changed    | 201 ms                    | 2298 ms              |
+
+~ldoc check~ got slower again, because it now cuts all chunks into lines and works out the
+size of every file. For the large project, we also know where ~ldoc tangle~ spends its time.
+About a quarter of it is the parser and the model. The source map takes 380 ms, putting the
+lines together 230 ms, and the fingerprints 80 ms.
+
+~lilac tangle~ takes 1.7 seconds for Lilac's documents. But it starts from an archive in
+which everything is parsed already, and ldoc starts from the documents each time.
+

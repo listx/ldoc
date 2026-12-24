@@ -538,6 +538,8 @@ code sh name="install script" file=bin/install mode=755 collapsed
   raw "cargo install ldoc"
 #+end_src
 
+The ~mode~ has the permissions of the tangled file, as three digits from 0 to 7.
+
 An unknown setting is an error, and so is a setting that is given twice. The
 environment still opens, so that its closing line fits:
 
@@ -1226,6 +1228,28 @@ quote with a name, and quotes have no names in ldoc.
 
 Three comments in the Org files are lost, because Lilac's archive doesn't hold them.
 
+** The tangled files
+:PROPERTIES:
+:ID:       8d403fa2-a7e2-4ca1-af49-7e460044dcdc
+:END:
+
+The result has to tangle to the same files, too. [[file:experiments/convert/tangled.bb][tangled.bb]] compares the files that Lilac
+wrote with those that ~ldoc tangle~ writes. Our own documents give 63 files, and all of them are the same
+to the byte. Lilac's documents give 457 files. Here is what differs in them:
+
+  - In 36 files, the only difference is an empty comment, such as a ~--~ at the end of a line.
+    Lilac leaves it there when it removes a line label, and [[id:09fc31a3-58c8-4a34-9270-3f09a6c23ae4][ldoc removes it]].
+
+  - Four files of the Nix setup and the release workflow keep their line labels in Lilac, because
+    their chunks say ~:line-label tangle~. ldoc has no such setting.
+
+The other 417 files are the same.
+
+This took some work in the converter. Lilac drops an empty line at the end of a file,
+so the converter leaves such a line out. Lilac also puts the ~:shebang~ of a chunk only into the file, and not
+in the places where other chunks use the same chunk. So the converter makes two chunks out of
+one: the file starts with the shebang, and then uses the other.
+
 * Details that came up later
 :PROPERTIES:
 :ID:       5370cc40-357d-423d-8491-502c2fd0e768
@@ -1243,6 +1267,23 @@ comment looks like in each language, and in some of them a comment has an end, a
 Only punctuation and blanks may follow a line label. If anything else follows, the text
 ~(ref:x)~ is part of the code. This happens once in Lilac's documents, inside of an
 error message about line labels, and there it is what we want.
+
+The name of a line label can't hold a double quote or an opening parenthesis. Without this rule, a
+program that puts such a label together would have one by accident:
+
+#+name: ex:code-3
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src txt
+.code c
+label = "(ref:" <> name <> ")"
+x = 1; // (ref:shift)
+.end code
+--->
+code c
+  raw "label = \"(ref:\" <> name <> \")\""
+  raw "x = 1; // " label "shift"
+#+end_src
 
 ** Extra blanks in a list item
 
