@@ -3,7 +3,7 @@ import data/machine
 import ldoc/ascii
 
 export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
-export starts-with, matches, find-byte, find-text, skip-byte, skip-while
+export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
 export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
@@ -54,6 +54,38 @@ find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
   let at = string-find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
+
+find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
+find-any bs pos end a b c =
+  let stop = if text-length bs < end then text-length bs else end in
+  if pos < 0 then end
+  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
+
+#[diverges]
+next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
+next-any bs pos stop a b c =
+  if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
+  else
+    let eight = string-load-le64-at bs pos
+        found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
+          (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
+    in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
+      else Some (wrapping-add-i64 pos (wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3))
+
+any-in-tail: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
+any-in-tail bs pos stop a b c =
+  if stop <= pos then None
+  else
+    let here = eight-of (byte-at bs pos) in
+    if eq-u64 here a || eq-u64 here b || eq-u64 here c then Some pos
+    else any-in-tail bs (wrapping-add-i64 pos 1) stop a b c
+
+eight-of: U8 -> U64
+eight-of b = wrapping-mul-u64 (u8-to-u64 b) 0x0101010101010101
+
+zero-bytes: U64 -> U64
+zero-bytes x = bit-and-u64 (wrapping-sub-u64 x 0x0101010101010101)
+  (bit-and-u64 (bit-not-u64 x) 0x8080808080808080)
 
 #[diverges]
 find-text: String -> I64 -> I64 -> String -> Option I64

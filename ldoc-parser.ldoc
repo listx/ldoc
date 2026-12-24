@@ -561,16 +561,8 @@ If a code span or an element isn't closed, we can't know where it was meant to e
 
 .code cinch name=f:plain-end
 plain-end: String -> I64 -> I64 -> I64
-plain-end bs pos end =
-  if 0 <= pos && pos < end && pos < text-length bs then
-    let b = string-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
-    else plain-end bs (wrapping-add-i64 pos 1) end
-  else end
+plain-end bs pos end = find-any bs pos end ascii-less-than ascii-backslash ascii-backtick
 .end code
-
-This loop looks at every byte of prose in the file.
-That is why it is a function of its own that takes nothing but offsets, as <# 4tRb16jL2TpNBVtPXbMqfJ our coding rules #> say.
 
 .code cinch name=f:emit-text
 emit-text: I64 -> I64 -> Log -> Log
@@ -1701,7 +1693,8 @@ item: String -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
 item bs start eol stop column marker st = with (add = WrappingAddI64) in
   let end = trimmed-end bs start eol
       text = skip-while is-blank-byte bs (start + 2) end
-      split = if eq-u8 marker ascii-dash then find-outside bs text end " :: "
+      split = if eq-u8 marker ascii-dash && is-some (find-byte bs text end ascii-colon)
+        then find-outside bs text end " :: "
           else None
       glossary = is-some split
       placed = enter-item bs start end column marker glossary st
@@ -2150,16 +2143,11 @@ code bs from at end log = with (add = WrappingAddI64) in
 
 .code cinch name=f:code-end
 code-end: String -> I64 -> I64 -> I64
-code-end bs pos end =
-  if 0 <= pos && pos < end && pos < text-length bs then
-    let b = string-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
-    else code-end bs (wrapping-add-i64 pos 1) end
-  else end
+code-end bs pos end = find-any bs pos end ascii-less-than ascii-open-paren ascii-open-paren
 .end code
 
-This is the other loop that looks at every byte, next to <# ::f:plain-end #>.
-It doesn't stop at line breaks.
+There are only two bytes to look for here, so we give one of them twice.
+The search doesn't stop at line breaks.
 A reference and a label must each end on the line that they start on, but their own functions see to that.
 
 .code cinch name=f:reference

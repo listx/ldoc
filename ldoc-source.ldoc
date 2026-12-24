@@ -18,7 +18,7 @@ import data/machine
 import ldoc/ascii
 
 export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
-export starts-with, matches, find-byte, find-text, skip-byte, skip-while
+export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
 export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
@@ -33,6 +33,11 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:starts-with>>
 <<f:matches>>
 <<f:find-byte>>
+<<f:find-any>>
+<<f:next-any>>
+<<f:any-in-tail>>
+<<f:eight-of>>
+<<f:zero-bytes>>
 <<f:find-text>>
 <<f:skip-byte>>
 <<f:skip-while>>
@@ -168,6 +173,67 @@ find-byte bs pos end b =
 
 The function from the standard library compares many bytes at once, but it returns a negative number if there is no such byte.
 An `Option` is harder to misuse.
+
+.code cinch name=f:find-any
+find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
+find-any bs pos end a b c =
+  let stop = if text-length bs < end then text-length bs else end in
+  if pos < 0 then end
+  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
+.end code
+
+Most of the text in a file is plain, and the parser only has to find the next byte that could start something.
+`find-any` gives the offset of the first byte that is one of three, or `end`.
+The parser spends much of its time here, so this function looks at eight bytes at once.
+
+.code cinch name=f:next-any
+#[diverges]
+next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
+next-any bs pos stop a b c =
+  if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
+  else
+    let eight = string-load-le64-at bs pos
+        found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
+          (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
+    in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
+      else Some (wrapping-add-i64 pos (wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3))
+.end code
+
+.code cinch name=f:eight-of
+eight-of: U8 -> U64
+eight-of b = wrapping-mul-u64 (u8-to-u64 b) 0x0101010101010101
+.end code
+
+.code cinch name=f:zero-bytes
+zero-bytes: U64 -> U64
+zero-bytes x = bit-and-u64 (wrapping-sub-u64 x 0x0101010101010101)
+  (bit-and-u64 (bit-not-u64 x) 0x8080808080808080)
+.end code
+
+`eight-of` fills a word with eight copies of one byte.
+If we combine it with eight bytes of the text by an exclusive or, then every byte that is equal becomes 0.
+So we only have to find a zero byte.
+
+`zero-bytes` does that with a well-known trick.
+Subtracting 1 from every byte sets the highest bit of a byte that was 0.
+It also does so for a byte of 129 or more, but there the highest bit was set before, and the `and` with the inverse removes it.
+The lowest bit that is left belongs to the first zero byte.
+A borrow can set wrong bits above it, but we never look at those.
+
+The word holds the first byte of the text in its lowest bits.
+So the number of zero bits below the first match, divided by 8, is its distance from `pos`.
+
+.code cinch name=f:any-in-tail
+any-in-tail: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
+any-in-tail bs pos stop a b c =
+  if stop <= pos then None
+  else
+    let here = eight-of (byte-at bs pos) in
+    if eq-u64 here a || eq-u64 here b || eq-u64 here c then Some pos
+    else any-in-tail bs (wrapping-add-i64 pos 1) stop a b c
+.end code
+
+The last few bytes are fewer than eight, so we compare them one by one.
 
 .code cinch name=f:find-text
 #[diverges]
@@ -420,6 +486,8 @@ import ldoc/text
 <<t:numbers>>
 <<t:searches>>
 <<f:place>>
+<<f:padded>>
+<<f:many>>
 <<t:classes>>
 .end code
 
@@ -462,6 +530,9 @@ t-searches: List Check
 t-searches =
   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
+  , expect "the first of three bytes" (many (\n -> find-any (padded n) 0 (text-length (padded n)) 60 40 92)) (many (\n -> n))
+  , expect "none of three bytes" (many (\n -> find-any (padded n) 0 n 60 40 92)) (many (\n -> n))
+  , expect "letters that aren't ASCII" (string-from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
   , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
   , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
       "none"
@@ -471,6 +542,19 @@ t-searches =
 
 A search must also stop at the end of its range when the text it looks for is only half inside.
 The check for "a text cut off by the range" covers that.
+
+`find-any` takes a different path for the last few bytes, so we try it with a match at each of the first 20 places.
+
+.code cinch name=f:padded
+padded: I64 -> String
+padded n = string-concat (string-repeat (natural n) "x") "(<"
+.end code
+
+.code cinch name=f:many
+#[diverges]
+many: (I64 -> I64) -> String
+many f = string-join (map (\n -> string-from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
+.end code
 
 .code cinch name=f:place
 place: Option I64 -> String

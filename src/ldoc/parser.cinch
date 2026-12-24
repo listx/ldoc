@@ -342,7 +342,8 @@ item: String -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
 item bs start eol stop column marker st = with (add = WrappingAddI64) in
   let end = trimmed-end bs start eol
       text = skip-while is-blank-byte bs (start + 2) end
-      split = if eq-u8 marker ascii-dash then find-outside bs text end " :: "
+      split = if eq-u8 marker ascii-dash && is-some (find-byte bs text end ascii-colon)
+        then find-outside bs text end " :: "
           else None
       glossary = is-some split
       placed = enter-item bs start end column marker glossary st
@@ -673,12 +674,7 @@ code bs from at end log = with (add = WrappingAddI64) in
     else code bs from (pos + 1) end log
 
 code-end: String -> I64 -> I64 -> I64
-code-end bs pos end =
-  if 0 <= pos && pos < end && pos < text-length bs then
-    let b = string-get-u8-at bs pos in
-    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
-    else code-end bs (wrapping-add-i64 pos 1) end
-  else end
+code-end bs pos end = find-any bs pos end ascii-less-than ascii-open-paren ascii-open-paren
 
 #[diverges]
 reference: String -> I64 -> I64 -> Option I64
