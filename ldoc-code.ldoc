@@ -7,6 +7,7 @@
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
 .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
 This document holds the parts of ldoc's source that belong to no single feature: the package, the build, the test setup, and the command line. ldoc is written in Cinch.
 <# ldoc-design-cinch ldoc in Cinch #> says why, and holds the plan that the code follows.
@@ -40,6 +41,7 @@ name = "ldoc/ldoc"
 version = "0.1.0"
 
 modules = [
+  { name = "ldoc/address", path = "src/ldoc/address.cinch" },
   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
@@ -48,27 +50,33 @@ modules = [
   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
   { name = "ldoc/expand", path = "src/ldoc/expand.cinch" },
   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+  { name = "ldoc/html", path = "src/ldoc/html.cinch" },
   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
-  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
+  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
-  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
+  { name = "ldoc/layout", path = "src/ldoc/layout.cinch" },
   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
+  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
   { name = "ldoc/manifest", path = "src/ldoc/manifest.cinch" },
   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
   { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+  { name = "ldoc/page", path = "src/ldoc/page.cinch" },
   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+  { name = "ldoc/render", path = "src/ldoc/render.cinch" },
   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
   { name = "ldoc/samples", path = "tests/samples.cinch" },
   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
-  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
   { name = "ldoc/testing", path = "tests/testing.cinch" },
   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+  { name = "ldoc/theme", path = "src/ldoc/theme.cinch" },
+  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
+  { name = "ldoc/weave", path = "src/ldoc/weave.cinch" },
 ]
 .end code
 
@@ -113,6 +121,7 @@ import ldoc/source-map
 import ldoc/store
 import ldoc/text
 import ldoc/translate
+import ldoc/weave
 import text/scan (string-split-on)
 import text/string-builder (fd-write-all-span)
 
@@ -137,6 +146,7 @@ import text/string-builder (fd-write-all-span)
 <<data:Reading>>
 <<f:read-choices>>
 <<f:with-index>>
+<<f:with-workspace>>
 <<f:check>>
 <<f:check-each>>
 <<f:problems-in>>
@@ -185,6 +195,9 @@ import text/string-builder (fd-write-all-span)
 <<f:write-file>>
 <<f:unwritable>>
 <<f:outlines>>
+<<ldoc-weave::f:weave>>
+<<ldoc-weave::f:weave-project>>
+<<ldoc-weave::f:read-linked>>
 .end code
 
 .code cinch name=f:main
@@ -200,6 +213,7 @@ main = case process-args of
     Cons "map" Nil -> map-input
     Cons "outline" files -> outlines files
     Cons "tangle" rest -> with-flag "--force" rest tangle
+    Cons "weave" rest -> with-flag "--force" rest weave
     Cons "where" rest -> where-is rest
     _ -> do
       _ <- warn usage
@@ -212,7 +226,7 @@ That leaves 1 for "I did what you asked, and found problems", so that a script c
 
 .code cinch name=f:usage
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 .end code
 
 .code cinch name=f:say
@@ -335,22 +349,30 @@ It only reports the problems of that one file, though.
 .code cinch name=f:with-index
 #[diverges]
 with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-index files run = case find-workspace files of
+with-index files run = with-workspace files (\project index chosen ->
+  run (map-option (\p -> p.root) project) index chosen)
+.end code
+
+.code cinch name=f:with-workspace
+#[diverges]
+with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
+with-workspace files run = case find-workspace files of
   Err e -> do
     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
     2
   Ok w -> do
     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
-    let index = make-index (is-some w.root && is-empty r.unread) r.documents
-    ok <- run w.root index r.chosen
+    let index = make-index (is-some w.project && is-empty r.unread) r.documents
+    ok <- run w.project index r.chosen
     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 .end code
 
 A command such as `ldoc check` passes in the function that does its work.
-This function gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
+Most of them only need the project's directory, and not its settings.
+The function also gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
 
 .code cinch name=data:Workspace
-data Workspace = { root: Option String, choices: List Choice }
+data Workspace = { project: Option Project, choices: List Choice }
 .end code
 
 .code cinch name=data:Choice
@@ -366,7 +388,7 @@ find-workspace files = case find-project "." of
     Nil -> Err no-project
     _ ->
       let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
-      in Ok (Workspace { root = None, choices = choices })
+      in Ok (Workspace { project = None, choices = choices })
   Ok (Some project) -> case find-documents project of
     Err e -> Err e
     Ok found -> do
@@ -375,7 +397,7 @@ find-workspace files = case find-project "." of
       let known = map (choose files given) (zip found homes)
       let others = filter (\s -> not (elem s.home homes)) given
       let extra = map (\s -> Choice { source = s, chosen = True }) others
-      Ok (Workspace { root = Some project.root, choices = append-list known extra })
+      Ok (Workspace { project = Some project, choices = append-list known extra })
 .end code
 
 If there is no project, we take the files that were given, and leave out everything that needs the others.
@@ -557,9 +579,9 @@ tangle-project force root index = do
     None -> False
     Some files -> do
       let all = map to-wanted files
-      stored <- store-files root force all
+      stored <- store-files root "manifest" force all
       mapped <- if is-empty stored.refused then save-map root files all else True
-      report-stored root (if mapped then stored
+      report-stored "tangle" root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 .end code
 
@@ -605,8 +627,8 @@ save-map root files all =
 The <# ldoc-map source map #> goes next to the manifest.
 
 .code cinch name=f:report-stored
-report-stored: String -> Stored -> [IO] Bool
-report-stored root s = do
+report-stored: String -> String -> Stored -> [IO] Bool
+report-stored command root s = do
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
   _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
@@ -614,7 +636,7 @@ report-stored root s = do
     [ "ldoc: nothing was written, because these are in the way:\n"
     , string-concat-all (map (\r -> case r of
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
-    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
+    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
   is-empty s.failed && is-empty s.refused
 .end code
 

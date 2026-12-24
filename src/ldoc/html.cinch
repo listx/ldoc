@@ -1,0 +1,37 @@
+import data/bytes
+import data/list
+import data/string
+import ldoc/text
+import text/builder
+import text/html
+
+export raw, words, source, element, wrapped, empty-element, html-of
+
+raw: String -> Builder -> Builder
+raw s b = builder-add-string s b
+
+words: String -> Builder -> Builder
+words s b = builder-add-string (html-escape s) b
+
+source: Bytes -> Span -> Builder -> Builder
+source bs at b = builder-add-bytes (html-escape-bytes (slice bs at)) b
+
+attributes: List (String, String) -> String
+attributes given = string-concat-all (concat-map (\a -> case a of
+  (_, "") -> Nil
+  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
+
+element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+element tag given inside b =
+  let open = string-concat-all ["<", tag, attributes given, ">"]
+      close = string-concat-all ["</", tag, ">"]
+  in raw close (inside (raw open b))
+
+wrapped: String -> List (String, String) -> String -> Builder -> Builder
+wrapped tag given text b = element tag given (words text) b
+
+empty-element: String -> List (String, String) -> Builder -> Builder
+empty-element tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
+
+html-of: (Builder -> Builder) -> Bytes
+html-of f = builder-bytes (f builder-new)

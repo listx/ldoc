@@ -42,9 +42,9 @@ own-file: String -> String -> String
 own-file root name = join root (string-concat ".ldoc/" name)
 
 #[diverges]
-store-files: String -> Bool -> List Wanted -> [IO] Stored
-store-files root force files = do
-  old <- old-manifest root
+store-files: String -> String -> Bool -> List Wanted -> [IO] Stored
+store-files root name force files = do
+  old <- old-manifest root name
   let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
   let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
   let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
@@ -52,18 +52,18 @@ store-files root force files = do
   fresh <- each-action (look-at root force table) files Nil
   let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
   let refused = filter-map refusal (append-list fresh stale)
-  if is-empty refused then carry-out root table stale fresh nothing
+  if is-empty refused then carry-out root name table stale fresh nothing
     else Stored { ..nothing, refused = refused }
 
 #[diverges]
-carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
-carry-out root table stale fresh nothing = do
+carry-out: String -> String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
+carry-out root name table stale fresh nothing = do
   (kept, first) <- act root table stale Nil nothing
   (entries, done) <- act root table fresh kept first
-  saved <- save-manifest root (show-manifest (reverse entries))
+  saved <- save-own root name (string-to-bytes (show-manifest (reverse entries)))
   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
   if saved then result
-    else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
+    else Stored { ..result, failed = Cons (own-file root name) result.failed }
 
 refusal: Action -> Option (String, String)
 refusal action = case action of
@@ -78,8 +78,8 @@ each-action f xs acc = case xs of
     each-action f rest (Cons action acc)
 
 #[diverges]
-old-manifest: String -> [IO] List Entry
-old-manifest root = case read-file (own-file root "manifest") of
+old-manifest: String -> String -> [IO] List Entry
+old-manifest root name = case read-file (own-file root name) of
   Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
   Err _ -> Nil
 
@@ -171,7 +171,7 @@ look-at-stale root force e = do
         Err _ -> Refuse e.path "it can't be read"
         Ok bs ->
           if force || fingerprint bs == e.digest then Delete e.path
-          else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
+          else Refuse e.path "ldoc doesn't need it any more, but it was changed after ldoc wrote it"
       _ -> Forget
 
 #[diverges]
@@ -222,10 +222,6 @@ set-mode: Path -> Option U32 -> [IO] Result FsError Unit
 set-mode path mode = case mode of
   Some m -> fs-chmod path m
   None -> Ok ()
-
-#[diverges]
-save-manifest: String -> String -> [IO] Bool
-save-manifest root text = save-own root "manifest" (string-to-bytes text)
 
 #[diverges]
 save-own: String -> String -> Bytes -> [IO] Bool

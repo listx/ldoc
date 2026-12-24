@@ -1,0 +1,121 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/address
+import ldoc/html
+import ldoc/model
+import ldoc/numbers
+import ldoc/page
+import ldoc/render
+import text/builder
+
+export layout
+
+#[diverges]
+layout: String -> Page -> Bytes
+layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+  element "body" [] (\y ->
+    element "main" [] (\z -> bottom page (builder-add-bytes (render page) z))
+      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+    (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+
+head-of: String -> Page -> Builder -> Builder
+head-of style page b = element "head" [] (\x ->
+  let site = page.site
+      title = if page.title == site || site == "" then page.title
+        else string-concat-all [page.title, " - ", site]
+  in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
+    (wrapped "title" [] title
+      (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+        (empty-element "meta" [("charset", "utf-8")] x)))) b
+
+crumbs: Page -> Builder -> Builder
+crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+  if e.here then wrapped "span" [] e.title acc
+  else wrapped "a" [("href", e.href)] e.title acc)
+    (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+
+#[diverges]
+site-list: Page -> Builder -> Builder
+site-list page b = case page.tree of
+  Some top | not (is-empty top.inside) ->
+    element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+  _ -> b
+
+#[diverges]
+site-items: List PageLink -> Builder -> Builder
+site-items entries b = foldl (\acc e -> element "li" [] (\x ->
+  let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+        else wrapped "a" [("href", e.href)] e.title x
+  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) acc) b entries
+
+#[diverges]
+toc: Page -> Builder -> Builder
+toc page b =
+  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+  if is-empty sections then b
+  else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
+
+#[diverges]
+toc-items: List (Section, String) -> Builder -> Builder
+toc-items sections b = case sections of
+  Nil -> b
+  Cons (s, number) rest ->
+    let (inside, after) = deeper s.level rest Nil
+        name = \x -> element "a" [("href", string-concat "#" (section-anchor s))] (\y ->
+          words s.title (words " " (wrapped "span" [("class", "number")] number y))) x
+        item = \x -> if is-empty inside then name x else element "ul" [] (toc-items inside) (name x)
+    in toc-items after (element "li" [] item b)
+
+deeper: I64 -> List (Section, String) -> List (Section, String) ->
+    (List (Section, String), List (Section, String))
+deeper level sections acc = case sections of
+  Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
+  _ -> (reverse acc, sections)
+
+#[diverges]
+bottom: Page -> Builder -> Builder
+bottom page b = names-list page (files-list page (backlinks-list page b))
+
+#[diverges]
+backlinks-list: Page -> Builder -> Builder
+backlinks-list page b =
+  if is-empty page.below then b
+  else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
+
+one-below: Builder -> Below -> Builder
+one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+  (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+
+one-place: Builder -> (Address, Address) -> Builder
+one-place b p = case p of
+  (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
+
+address-link: Address -> Builder -> Builder
+address-link to b = element "a" [("href", to.href)]
+  (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+
+files-list: Page -> Builder -> Builder
+files-list page b =
+  let files = filter-map (\v -> case v.chunk.file of
+        Some (file, _) -> Some (file, v.anchor)
+        None -> None) page.views
+  in if is-empty files then b
+  else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+    (wrapped "h2" [] "Files from this page" x)) b
+
+one-name: Builder -> (String, String) -> Builder
+one-name b p = case p of
+  (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+    (wrapped "code" [] name)) b
+
+names-list: Page -> Builder -> Builder
+names-list page b =
+  let names = filter-map (\v -> case v.chunk.name of
+        Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+        _ -> None) page.views
+  in if is-empty names then b
+  else element "section" [("class", "bottom names")] (\x -> element "ul" [] (\y -> foldl one-name y names)
+    (wrapped "h2" [] "Chunks on this page" x)) b

@@ -1,0 +1,78 @@
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/string
+import ldoc/model
+import ldoc/text
+
+export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
+
+page-path: String -> String
+page-path home =
+  let n = string-byte-length home in
+  string-concat (if 5 <= n then string-slice-bytes home 0 (n - 5) else home) ".html"
+
+relative: String -> String -> String
+relative from to =
+  if from == to then ""
+  else
+    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
+    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
+
+anchor-part: String -> String
+anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
+
+encoded: String -> (U8 -> Bool) -> String -> String
+encoded sign stays s =
+  let bs = string-to-bytes s in
+  string-concat-all (encode sign (\b -> is-base62 b || stays b) bs 0 (bytes-len-i64 bs) Nil)
+
+#[diverges]
+encode: String -> (U8 -> Bool) -> Bytes -> I64 -> I64 -> List String -> List String
+encode sign stays bs pos end acc =
+  if end <= pos then reverse acc
+  else
+    let plain = skip-while stays bs pos end in
+    if pos < plain then encode sign stays bs plain end (Cons (slice-string bs (span-of pos plain)) acc)
+    else encode sign stays bs (wrapping-add-i64 pos 1) end
+      (Cons (string-concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
+
+hex: I64 -> String
+hex n =
+  let digits = "0123456789ABCDEF"
+      high = natural (wrapping-shr-i64 n 4)
+      low = natural (bit-and-i64 n 15)
+  in string-concat (string-slice-bytes digits high (high + 1)) (string-slice-bytes digits low (low + 1))
+
+section-anchor: Section -> String
+section-anchor s =
+  if s.level <= 1 then "" else string-concat "h-" (from-option "" s.id)
+
+name-anchor: Kind -> I64 -> String -> String
+name-anchor kind number name = case kind of
+  ChunkName -> string-concat "b-" (anchor-part name)
+  FigureName -> numbered-anchor "fig-" number name
+  TableName -> numbered-anchor "tbl-" number name
+  EquationName -> numbered-anchor "eq-" number name
+  TermEntry -> string-concat "glossary-" (anchor-part name)
+  FootnoteName -> string-concat "footnote-" (anchor-part name)
+  FragmentName -> ""
+  LineLabel -> string-concat-all ["ll--", anchor-part name, "-"]
+
+numbered-anchor: String -> I64 -> String -> String
+numbered-anchor prefix number name = string-concat-all
+  [ prefix, string-from-i64 number, if name == "" then "" else string-concat "-" (anchor-part name) ]
+
+chunk-anchor: Option String -> I64 -> String
+chunk-anchor name number = case name of
+  Some n -> name-anchor ChunkName 0 n
+  None -> string-concat "ba-" (string-from-i64 number)
+
+use-anchor: String -> String -> I64 -> String
+use-anchor chunk used times = string-concat-all
+  [ "lb-", chunk, "~", used, if times <= 1 then "" else string-concat "~" (string-from-i64 times) ]
+
+link-anchor: I64 -> String
+link-anchor number = string-concat "linkNumber-" (string-from-i64 number)

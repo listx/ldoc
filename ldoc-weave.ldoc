@@ -1,0 +1,381 @@
+= Weaving
+.id 3BXr4My1FPwBvnWShLApvw
+.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+.alias ldoc-page 0VnS69chUdqWiZlPTcBSit
+.alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
+.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+
+`ldoc weave` writes the site.
+All the hard work is done elsewhere: in <# ldoc-page the record of a page #>, <# ldoc-render the renderer #> and <# ldoc-layout the layout #>.
+Here we put them together, and add the command.
+
+== The files of a site
+.id 42Hsh7jOGdoeWD5UzMM59v
+
+.code cinch name=module:weave file=src/ldoc/weave.cinch
+import data/bytes
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import data/unicode/kernel (unicode-to-lower)
+import ldoc/address
+import ldoc/index
+import ldoc/layout
+import ldoc/links
+import ldoc/manifest (fingerprint)
+import ldoc/model
+import ldoc/page
+import ldoc/theme
+
+export site-files, linked-files, clash-in
+
+<<f:site-files>>
+<<f:style-path>>
+<<f:linked-files>>
+<<f:by-text>>
+<<f:clash-in>>
+.end code
+
+.code cinch name=f:site-files
+#[diverges]
+site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
+site-files name index linked =
+  let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+      site = make-site name index present
+      css = string-to-bytes stylesheet
+      style = style-path css
+      page = \d -> (page-path d.home, layout style (make-page site d))
+  in Cons (style, css) (append-list (map page index.documents) linked)
+.end code
+
+This is a pure function from the documents to the files of the site.
+`linked` has the images and all the other files that the documents link to, together with what is in them.
+
+.code cinch name=f:style-path
+style-path: Bytes -> String
+style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+.end code
+
+The name of the stylesheet changes whenever the stylesheet does.
+So a browser can keep it forever, and never shows a new page with an old stylesheet.
+
+.code cinch name=f:linked-files
+#[diverges]
+linked-files: Index -> List String
+linked-files index =
+  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
+      distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
+  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+.end code
+
+.code cinch name=f:by-text
+by-text: String -> String -> Ordering
+by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+.end code
+
+.code cinch name=f:clash-in
+clash-in: List (String, Bytes) -> Option (String, String)
+clash-in files =
+  let lower = \s -> pack (map unicode-to-lower (unpack s))
+      sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
+        (map (\p -> case p of (path, _) -> (lower path, path)) files)
+  in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
+    (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))
+.end code
+
+Two files of the site can't have the same path.
+This could happen if a document links to `notes.html`, and there is a `notes.ldoc` as well.
+Upper and lower case count as the same here, because they are the same to some file systems.
+
+== The command
+.id 3eKvVidKSArtewOYSwSvYi
+
+.code cinch name=f:weave
+#[diverges]
+weave: Bool -> List String -> [IO] Int
+weave force files = case files of
+  Nil -> with-workspace Nil (\project index _ -> case project of
+    Some p -> weave-project force p index
+    None -> False)
+  _ -> do
+    _ <- warn "ldoc: weaving always works on the whole project\n"
+    2
+.end code
+
+.code cinch name=f:weave-project
+#[diverges]
+weave-project: Bool -> Project -> Index -> [IO] Bool
+weave-project force project index = do
+  let graph = make-graph index
+  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
+  if not (index.whole && failed == 0) then False
+    else do
+      linked <- read-linked project.root (linked-files index) Nil
+      case linked of
+        None -> False
+        Some found -> do
+          let files = site-files project.settings.name index found
+          case clash-in files of
+            Some (a, b) -> do
+              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+              False
+            None -> do
+              stored <- store-files project.root "site-manifest" force
+                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              report-stored "weave" project.root stored
+.end code
+
+As with tangling, one error anywhere means that nothing is written.
+Unlike tangling, this includes links to files that don't exist.
+
+The site has its own manifest, so <# ldoc-store the same rules #> hold for it as for the tangled files.
+Pages that didn't change keep their time stamps, the page of a deleted document goes away, and ldoc never replaces a file that it didn't write.
+
+.code cinch name=f:read-linked
+#[diverges]
+read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
+read-linked root paths acc = case paths of
+  Nil -> Some (reverse acc)
+  Cons path rest ->
+    if is-directory (join root path) then read-linked root rest acc
+    else case read-file (join root path) of
+      Ok bs -> read-linked root rest (Cons (path, bs) acc)
+      Err _ -> do
+        _ <- unreadable (join root path)
+        None
+.end code
+
+== Tests
+.id 6sAyYdv5nXX8HXOlg4PLav
+
+These tests run the whole program on a small project.
+
+.code clojure name=weave-test file=tests/weave_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.set :as set]
+         '[clojure.string :as str])
+
+(load-file "tests/site.bb")
+
+<<t:weave-setup>>
+<<t:weave-project>>
+<<t:weave-pages>>
+<<t:weave-again>>
+<<t:weave-refuses>>
+<<t:weave-clash>>
+<<t:weave-this>>
+<<t:weave-end>>
+.end code
+
+.code clojure name=t:weave-setup
+(def program (str (fs/absolutize "build/ldoc")))
+
+(def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+
+(def failures (atom 0))
+
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+
+(defn weave [& args]
+  (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
+
+(defn write-file [name text]
+  (fs/create-dirs (fs/parent (fs/path workspace name)))
+  (spit (str workspace "/" name) text))
+.end code
+
+.code clojure name=t:weave-project refs=off end=PROJECT
+(def index-id "3fK9aLm2QxZ8vR1tB7nYc0")
+(def guide-id "1aB2cD3eF4gH5iJ6kL7mN8")
+
+(write-file "ldoc.toml" "name = \"Example\"\nsite = \"out\"\n")
+(write-file "pic.svg" "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+(write-file "index.ldoc" (str "= Start\n.id " index-id "\n.alias guide " guide-id "
+
+Read <# guide #>, or <# guide::one #> at once.
+
+.contents
+doc/guide.ldoc
+.end contents
+"))
+(write-file "doc/guide.ldoc" (str "= The <guide>\n.id " guide-id "\n.alias start " index-id "
+
+Back to <# start the start #>.
+
+.caption
+A <#b small #> picture.
+.end caption
+.figure ../pic.svg name=pic
+
+.code sh name=one file=run.sh
+<<two>> (ref:here)
+.end code
+
+.code sh name=two
+echo \"<\"
+.end code
+
+See <# ::here #>, <# ::pic #> and a note.<#fn n #>
+
+.footnote n
+The note.
+.end footnote
+"))
+.end PROJECT
+
+.code clojure name=t:weave-pages
+(let [{:keys [exit out err]} (weave)]
+  (check "weaving works" [0 ""] [exit err])
+  (check "it writes these files" ["wrote out/doc/guide.html" "wrote out/index.html" "wrote out/pic.svg"]
+         (remove #(re-find #"style-" %) (sort (str/split-lines out)))))
+
+(let [page (slurp (str workspace "/out/doc/guide.html"))
+      has #(str/includes? page %)]
+  (check "the title is escaped" true (has "<title>The &lt;guide&gt; - Example</title>"))
+  (check "a link to another page" true (has "href=\"../index.html\">the start</a>"))
+  (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
+  (check "a reference to a chunk" true
+         (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))
+  (check "the way back" true (has "Used in <a href=\"#lb-b-one~b-two\"><code>one</code></a>"))
+  (check "a figure" true (has "<img src=\"../pic.svg\" alt=\"A small picture.\">"))
+  (check "a link to the figure" true (has "href=\"#fig-1-pic\">Figure 1</a>"))
+  (check "a line label" true (has "id=\"ll--here-\" href=\"#ll--here-\">1</a>"))
+  (check "a footnote" true (has "<li id=\"footnote-n\">"))
+  (check "a backlink" true (has "Links to this page")))
+
+(check "the links of the site" [] (site-problems (str workspace "/out")))
+.end code
+
+.code clojure name=t:weave-again
+(check "weaving again changes nothing" {:exit 0 :out "" :err ""}
+       (select-keys (weave) [:exit :out :err]))
+.end code
+
+.code clojure name=t:weave-refuses
+(write-file "out/index.html" "mine")
+(let [{:keys [exit out err]} (weave)]
+  (check "a page that somebody changed is left alone" [1 "" "mine"]
+         [exit out (slurp (str workspace "/out/index.html"))])
+  (check "and the message says how to replace it" true (str/includes? err "\"ldoc weave --force\"")))
+(check "weaving with --force" 0 (:exit (weave "--force")))
+.end code
+
+.code clojure name=t:weave-clash
+(write-file "doc/Guide.html" "")
+(spit (str workspace "/index.ldoc") "\nAnd <# file:doc/Guide.html #>.\n" :append true)
+(let [{:keys [exit err]} (weave)]
+  (check "two files with the same path" [1 true] [exit (str/includes? err "can't have both")]))
+.end code
+
+.code clojure name=t:weave-this
+(let [here (str (fs/create-temp-dir {:prefix "ldoc-weave"}))]
+  (doseq [f (concat (fs/glob "." "*.ldoc") ["ldoc.toml"])] (fs/copy f here))
+  (doseq [{:keys [exit out]} [(p/sh ["git" "ls-files"])]
+          f (when (zero? exit) (str/split-lines out))
+          :when (and (fs/regular-file? f) (not (fs/exists? (fs/path here f))))]
+    (fs/create-dirs (fs/parent (fs/path here f)))
+    (fs/copy f (fs/path here f)))
+  (let [{:keys [exit err]} (p/sh ["timeout" "60" program "weave"] {:dir here})]
+    (check "the documents of ldoc can be woven" [0 ""] [exit err]))
+  (check "the links of ldoc's own site" []
+         (site-problems (str (first (filter fs/exists? [(fs/path here "build/site") (fs/path here "site")])))))
+  (fs/delete-tree here))
+.end code
+
+The last one weaves these documents.
+
+.code clojure name=t:weave-end
+(fs/delete-tree workspace)
+(if (zero? @failures)
+  (println "weave_test: ok")
+  (System/exit 1))
+.end code
+
+=== Checking a site
+.id 6saptBQiH0HI1GE4vYJbm0
+
+The design asks for a separate program that checks the links, because ldoc can't be trusted to find its own mistakes.
+This one reads the finished HTML.
+
+.code clojure name=site-check file=tests/site.bb
+(require '[babashka.fs :as fs]
+         '[clojure.string :as str])
+
+<<f:decode>>
+<<f:tags-of>>
+<<f:page-facts>>
+<<f:nesting-problems>>
+<<f:site-problems>>
+.end code
+
+.code clojure name=f:decode
+(defn decode [s]
+  (-> (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+      (str/replace "&#34;" "\"") (str/replace "&quot;" "\"") (str/replace "&#39;" "'")
+      (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&amp;" "&")))
+.end code
+
+.code clojure name=f:tags-of
+(defn tags-of [html]
+  (for [[_ close name attributes] (re-seq #"<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-z-]+(?:=\"[^\"]*\")?)*)\s*>" html)]
+    {:name name
+     :close (= close "/")
+     :attributes (into {} (for [[_ k v] (re-seq #"([a-z-]+)=\"([^\"]*)\"" attributes)] [k (decode v)]))}))
+.end code
+
+.code clojure name=f:page-facts
+(defn page-facts [file]
+  (let [html (slurp (str file))
+        tags (tags-of html)
+        opened (remove :close tags)]
+    {:tags tags
+     :stray (count (re-seq #"<(?![/!a-zA-Z])" html))
+     :ids (keep #(get-in % [:attributes "id"]) opened)
+     :links (mapcat #(vals (select-keys (:attributes %) ["href" "src"])) opened)}))
+.end code
+
+.code clojure name=f:nesting-problems
+(def empty-tags #{"meta" "link" "img" "br" "hr"})
+
+(defn nesting-problems [tags]
+  (loop [[t & more] tags open []]
+    (cond
+      (nil? t) (when (seq open) [(str "not closed: " (str/join " " open))])
+      (empty-tags (:name t)) (recur more open)
+      (not (:close t)) (if (and (= "p" (peek open)) (#{"p" "div" "ul" "ol" "dl" "pre" "table" "figure"} (:name t)))
+                         [(str "a " (:name t) " inside of a p")]
+                         (recur more (conj open (:name t))))
+      (= (:name t) (peek open)) (recur more (pop open))
+      :else [(str "</" (:name t) "> closes " (or (peek open) "nothing"))])))
+.end code
+
+An HTML parser would quietly repair a page with a missing tag.
+So we count the tags ourselves, and also look for a block inside of a paragraph, which HTML doesn't allow.
+
+.code clojure name=f:site-problems
+(defn site-problems [dir]
+  (let [pages (into {} (for [f (fs/glob dir "**.html")] [(str (fs/relativize dir f)) (page-facts f)]))
+        ids (update-vals pages (comp set :ids))]
+    (vec
+     (for [[page {:keys [tags links stray] page-ids :ids}] (sort-by key pages)
+           problem
+           (concat
+            (nesting-problems tags)
+            (when (pos? stray) ["a < that isn't escaped"])
+            (for [[id n] (frequencies page-ids) :when (> n 1)] (str "the id " id " is there " n " times"))
+            (for [link (distinct links)
+                  :when (not (re-find #"^[a-z]+:" link))
+                  :let [[path anchor] (str/split link #"#" 2)
+                        target (if (str/blank? path) page
+                                   (str (fs/normalize (fs/path (or (fs/parent page) "") path))))]
+                  :when (not (and (fs/regular-file? (fs/path dir target))
+                                  (or (nil? anchor) (contains? (get ids target #{}) anchor))))]
+              (str "a link to " link " leads nowhere")))]
+       (str page ": " problem)))))
+.end code
