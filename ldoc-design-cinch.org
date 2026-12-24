@@ -396,3 +396,50 @@ code follows these rules:
 
   - An error never stops the parser. It writes the error down and goes on with
     something harmless in place of the bad part.
+
+** How fast it is
+:PROPERTIES:
+:ID:       982bf3bb-789a-4efc-827d-b5dbea9ac5ff
+:END:
+
+The cost table in the design assumes that the parser reads 300 MB/s on one core. It doesn't get
+there. It reads 60 to 70 MB/s, so it is between four and five times too slow. We measured it
+on Lilac's documents after [[id:9dfb96d3-2683-40e0-a365-1a89685c3898][converting]] them, with ~make bench~:
+
+#+name: tbl:phase1-speed
+#+caption: The parts of ldoc on one thread. The largest document is ~parse.ldoc~, with 754 kB. The large file holds all 31 documents ten times, 19 MB in all.
+| Part              | Largest document | Large file |
+|-------------------+------------------+------------|
+| Check of UTF-8    | 3.2 GB/s         | 4.8 GB/s   |
+| Input rules       | 2.1 GB/s         | 2.8 GB/s   |
+| Finding sections  | 403 MB/s         | 424 MB/s   |
+| Parser            | 69 MB/s          | 63 MB/s    |
+| Formatter         | 87 MB/s          | 71 MB/s    |
+
+The parser includes finding the sections. The compiler was a release build of Cinch. The
+programs that a debug build makes are just as fast, but it takes several times longer to make them.
+
+For documents like Lilac's this is fast enough. ~ldoc check~ takes 37 ms for all of
+them, and 11 ms of that is for the largest one. For the 50 MB in the cost table, the parser
+would need about 770 ms of core time instead of 170 ms. On 8 cores that is at best 100 ms of
+waiting instead of 21 ms.
+
+Where the time goes:
+
+  - About 40% is spent on allocating and freeing memory. Every event is an object of its own,
+    and so is its span, and the element of the list that holds it.
+
+  - The rest is spread thinly, with no function above 6%.
+
+Writing the events into one flat piece of memory would remove most of the first part. In a small
+test with 1.1 million events, making and freeing the list took 67 ms, and writing the
+same numbers to a flat buffer took 28 ms. But even if the first part went away altogether, the parser
+would only reach about 110 MB/s. So we need more than that, and we should first
+decide how much speed we need.
+
+*Q1:* Is 65 MB/s fine for now? We recommend to go on with Phase 2, and to come back to
+this when ldoc uses several threads. All readers of the events go through the list
+only once, so we can still change how it is stored. But the more code reads events, the more
+there is to change.
+
+*A1:*

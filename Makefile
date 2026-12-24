@@ -59,6 +59,12 @@ test: build
 	CINCH=$(CINCH) bb tests/run.bb
 .PHONY: test
 
+bench: tangle
+	mkdir -p build
+	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 bench/speed.cinch -o build/speed
+	build/speed $(FILE)
+.PHONY: bench
+
 gitconfig:
 	git config diff.orderfile .git-orderfile
 .PHONY: gitconfig

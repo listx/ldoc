@@ -434,7 +434,7 @@ verbatim bs es out = case es of
       verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
   Cons (Label s) rest ->
       verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
-  Cons _ rest -> verbatim bs rest (put "\n" out)
+  Cons _ rest -> verbatim bs rest out
 #+end_src
 
 #+name: f:row
@@ -523,14 +523,19 @@ element tag content = with-signs tag content "#"
 #[diverges]
 with-signs: String -> String -> String -> String
 with-signs tag content signs =
-  if string-has-substring (string-concat-all [" ", signs, ">"]) content
+  let inside = string-concat " " content in
+  if string-has-substring (string-concat-all [" ", signs, ">"]) inside
       then with-signs tag content (string-concat signs "#")
-  else string-concat-all ["<", signs, tag, " ", content, " ", signs, ">"]
+  else string-concat-all ["<", signs, tag, inside, " ", signs, ">"]
 #+end_src
 
 An element ends at the first closing sign that has its number of ~#~ signs. So we take the
 smallest number whose closing sign isn't in the content. For most elements this is one. An
 element around another one gets two.
+
+~inside~ includes the space in front of the content, because a closing sign starts with a space.
+Take a bold ~#>~, which is written ~<##b #> ##>~. The content has no space in it. But with a
+single ~#~, the parser would take it for the closing sign, and find nothing inside.
 
 ** Tests
 :PROPERTIES:
@@ -583,6 +588,7 @@ ti-formats =
   , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
   , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
   , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+  , ("a closing sign as content", "<###b #> ###>\n", "<##b #> ##>\n")
   , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
   , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
   ]

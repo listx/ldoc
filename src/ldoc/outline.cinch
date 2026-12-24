@@ -104,8 +104,8 @@ trees bs es texts acc caption = case es of
                   Some c | takes -> Tree { ..t, kids = Cons c t.kids }
                   _ -> t
             in trees bs after Nil (Cons t2 (flush texts acc)) None
-      _ -> case raw-line bs es Nil of
-        (t, after) -> trees bs after Nil (Cons t (flush texts acc)) caption
+      _ -> case raw-body bs es Nil (flush texts acc) of
+        (acc2, after) -> trees bs after Nil acc2 caption
 
 simple: String -> List Tree -> Tree
 simple label kids = Tree { label = label, plain = "", kids = kids }
@@ -128,15 +128,25 @@ meta-tree key value =
   in simple (string-concat-all
        (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
 
-raw-line: Bytes -> List Event -> List String -> (Tree, List Event)
-raw-line bs es parts = case es of
-  Cons (Raw s) rest -> raw-line bs rest (Cons (quoted (slice-string bs s)) parts)
+#[diverges]
+raw-body: Bytes -> List Event -> List String -> List Tree -> (List Tree, List Event)
+raw-body bs es parts acc = case es of
+  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+    (parts2, acc2) -> raw-body bs rest parts2 acc2
   Cons (Ref s) rest ->
-      raw-line bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts)
+      raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
   Cons (Label s) rest ->
-      raw-line bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts)
-  Cons _ rest -> (raw-tree parts, rest)
-  Nil -> (raw-tree parts, Nil)
+      raw-body bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts) acc
+  _ -> (if is-empty parts then acc else Cons (raw-tree parts) acc, es)
+
+#[diverges]
+raw-pieces: Bytes -> I64 -> I64 -> List String -> List Tree -> (List String, List Tree)
+raw-pieces bs from to parts acc =
+  let eol = line-end bs from to
+      parts2 = if from < eol then Cons (quoted (slice-string bs (span-of from eol))) parts else parts
+  in if eol < to
+       then raw-pieces bs (wrapping-add-i64 eol 1) to Nil (Cons (raw-tree parts2) acc)
+     else (parts2, acc)
 
 raw-tree: List String -> Tree
 raw-tree parts = simple (string-concat "raw " (case parts of

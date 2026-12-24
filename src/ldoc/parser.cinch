@@ -133,21 +133,26 @@ child kind start end st = with (add = WrappingAddI64) in case st.envs of
 parse: Bytes -> Log
 parse bs =
   let log = parse-sections bs (sections bs) empty-log in
-  check-levels bs (reverse log.events) 0 log
+  check-levels bs (headings log.events Nil) 0 log
 
 #[diverges]
 parse-document: Bytes -> Log
 parse-document bs = check-title bs (parse bs)
 
-check-levels: Bytes -> List Event -> I64 -> Log -> Log
-check-levels bs es above log = case es of
+headings: List Event -> List (I64, I64) -> List (I64, I64)
+headings es acc = case es of
+  Nil -> acc
+  Cons (Open (Heading level pos)) rest -> headings rest (Cons (level, pos) acc)
+  Cons _ rest -> headings rest acc
+
+check-levels: Bytes -> List (I64, I64) -> I64 -> Log -> Log
+check-levels bs hs above log = case hs of
   Nil -> log
-  Cons (Open (Heading level pos)) rest ->
+  Cons (level, pos) rest ->
     let checked = if 0 < above && wrapping-add-i64 above 1 < level
           then report (skipped-level bs level above pos) log
           else log
     in check-levels bs rest level checked
-  Cons _ rest -> check-levels bs rest above log
 
 skipped-level: Bytes -> I64 -> I64 -> I64 -> Diagnostic
 skipped-level bs level above pos =
@@ -164,7 +169,7 @@ check-title bs log =
           && is-heading bs at eol then log
         else report (problem "missing-title" at eol
             "a document starts with its title, a level-1 heading (only comments may stand in front of it)") log
-  in second-title bs (reverse log.events) False named
+  in second-title bs (headings log.events Nil) False named
 
 #[diverges]
 first-cell: Bytes -> I64 -> I64 -> I64
@@ -177,16 +182,15 @@ first-cell bs pos end = with (add = WrappingAddI64) in
         then first-cell bs (cell-end bs (eol + 1) end) end
     else pos
 
-second-title: Bytes -> List Event -> Bool -> Log -> Log
-second-title bs es seen log = case es of
+second-title: Bytes -> List (I64, I64) -> Bool -> Log -> Log
+second-title bs hs seen log = case hs of
   Nil -> log
-  Cons (Open (Heading level pos)) rest ->
+  Cons (level, pos) rest ->
     let checked = if seen && level == 1
           then report (problem "second-title" pos (line-end bs pos (bytes-len-i64 bs))
               "a document has only one level-1 heading, its title") log
           else log
     in second-title bs rest (seen || level == 1) checked
-  Cons _ rest -> second-title bs rest seen log
 
 #[diverges]
 parse-sections: Bytes -> List I64 -> Log -> Log
@@ -632,43 +636,36 @@ closed e pos eol st =
 verbatim: Bytes -> Line -> String -> I64 -> I64 -> I64 -> State -> State
 verbatim bs line name pos eol end st = with (add = WrappingAddI64) in
   let refs = name == "code" && is-none (setting bs "refs" line.words)
+      body = \from to log -> if refs then code bs from from to log else raw from to log
       stop = find-close bs (eol + 1) end (closer-name bs line)
       body-end = from-option end stop
-      filled = tell (\log -> emit Close (body bs refs (eol + 1) body-end log)) st
+      filled = tell (\log -> emit Close (body (eol + 1) body-end log)) st
   in case stop of
     Some at -> cells bs (line-end bs at end + 1) end filled
     None -> complain "unclosed-environment" pos eol
         (string-concat-all ["\"", name, "\" is not closed"]) filled
 
-#[diverges]
-body: Bytes -> Bool -> I64 -> I64 -> Log -> Log
-body bs refs pos end log = with (add = WrappingAddI64) in
-  if end <= pos then log
-  else
-    let eol = line-end bs pos end in
-    body bs refs (eol + 1) end
-        (emit EndRaw (if refs then code-line bs pos pos eol log else raw pos eol log))
-
 raw: I64 -> I64 -> Log -> Log
 raw from to log = if from < to then emit (Raw (span-of from to)) log else log
 
 #[diverges]
-code-line: Bytes -> I64 -> I64 -> I64 -> Log -> Log
-code-line bs from at eol log = with (add = WrappingAddI64) in
-  let pos = code-end bs at eol in
-  if eol <= pos then raw from eol log
+code: Bytes -> I64 -> I64 -> I64 -> Log -> Log
+code bs from at end log = with (add = WrappingAddI64) in
+  let pos = code-end bs at end in
+  if end <= pos then raw from end log
   else
     let b = byte-at bs pos in
     if eq-u8 b ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-less-than
-        then case reference bs (pos + 2) eol of
-      Some close -> code-line bs (close + 2) (close + 2) eol
+        then case reference bs (pos + 2) end of
+      Some close -> code bs (close + 2) (close + 2) end
         (emit (Ref (span-of (pos + 2) close)) (raw from pos log))
-      None -> code-line bs from (pos + 1) eol log
-    else if eq-u8 b ascii-open-paren && starts-with bs pos eol (string-to-bytes "(ref:")
-        then case label bs (pos + 5) eol of
-      Some close -> raw (close + 1) eol (emit (Label (span-of (pos + 5) close)) (raw from pos log))
-      None -> code-line bs from (pos + 1) eol log
-    else code-line bs from (pos + 1) eol log
+      None -> code bs from (pos + 1) end log
+    else if eq-u8 b ascii-open-paren && starts-with bs pos end (string-to-bytes "(ref:")
+        then case label bs (pos + 5) (line-end bs pos end) of
+      Some close -> code bs (close + 1) (line-end bs close end) end
+        (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+      None -> code bs from (pos + 1) end log
+    else code bs from (pos + 1) end log
 
 code-end: Bytes -> I64 -> I64 -> I64
 code-end bs pos end =
@@ -679,15 +676,16 @@ code-end bs pos end =
   else end
 
 reference: Bytes -> I64 -> I64 -> Option I64
-reference bs start eol = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let close = skip-while is-not-angle bs start eol in
-  if start < close && starts-with bs close eol (string-to-bytes ">>")
+reference bs start end = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let close = skip-while is-name-byte bs start end in
+  if start < close && starts-with bs close end (string-to-bytes ">>")
     && not (eq-u8 (byte-at bs start) ascii-space)
         && not (eq-u8 (byte-at bs (close - 1)) ascii-space) then Some close
   else None
 
-is-not-angle: U8 -> Bool
-is-not-angle b = not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than)
+is-name-byte: U8 -> Bool
+is-name-byte b =
+  not (eq-u8 b ascii-less-than || eq-u8 b ascii-greater-than || eq-u8 b ascii-newline)
 
 label: Bytes -> I64 -> I64 -> Option I64
 label bs start eol = with (add = WrappingAddI64) in case find-byte bs start eol ascii-close-paren of

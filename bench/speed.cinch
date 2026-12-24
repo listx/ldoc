@@ -1,0 +1,54 @@
+import data/bytes
+import data/bytes/utf8 (utf8-valid)
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/string
+import effect/clock
+import effect/fs
+import effect/process
+import ldoc/event
+import ldoc/format
+import ldoc/input
+import ldoc/parser
+
+#[diverges]
+main: [IO r] Int
+main = case process-args of
+  Ok (Cons path Nil) -> case fs-read (path-from-string path) of
+    Err _ -> 1
+    Ok bs -> do
+      _ <- measure "UTF-8 check" bs (\u -> if utf8-valid bs then 1 else 0)
+      _ <- measure "input rules" bs (\u -> length-of (input-problems bs) 0)
+      _ <- measure "sections" bs (\u -> length-of (sections bs) 0)
+      _ <- measure "parser" bs (\u -> let log = parse bs in length-of log.events 0)
+      let log = parse bs
+      let events = reverse log.events
+      _ <- measure "formatter" bs (\u -> bytes-len-i64 (format bs events Nil))
+      0
+  _ -> 2
+
+#[diverges]
+measure: String -> Bytes -> (Unit -> I64) -> [IO] Unit
+measure name bs run = do
+  ns <- fastest run 9 9000000000000000000
+  let speed = from-option 0 (checked-div-i64 (wrapping-mul-i64 (bytes-len-i64 bs) 1000) ns)
+  ioWrite (string-to-bytes (string-concat-all
+    [name, ": ", string-from-i64 (from-option 0 (checked-div-i64 ns 1000)), " us, ", string-from-i64 speed, " MB/s\n"]))
+
+#[diverges]
+fastest: (Unit -> I64) -> Nat -> I64 -> [IO] I64
+fastest run n low =
+  if n == 0 then low
+  else do
+    before <- clock-monotonic-ns
+    result <- run ()
+    after <- if result < 0 then clock-monotonic-ns else clock-monotonic-ns
+    let ns = from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))
+    fastest run (nat-sub n 1) (if ns < low then ns else low)
+
+length-of: List a -> I64 -> I64
+length-of xs n = case xs of
+  Nil -> n
+  Cons _ rest -> length-of rest (wrapping-add-i64 n 1)
