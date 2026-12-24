@@ -1,0 +1,1916 @@
+From e2db9bc0f8d2b5db72f51b796b42815ea7f3d4ae Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 03:00:21 +1100
+Subject: [PATCH] render: turn the events of a document into HTML
+
+This goes through the events once, and gets everything that isn't in
+them from the record of the page. The numbers of links and figures are
+counted along the way, and not looked up. The same fragment can be used
+twice, and then its figure has two numbers for the same place in the
+text.
+
+A formula is shown as its TeX source for now. Highlighting and citations
+aren't there yet either.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc              |    2 +
+ ldoc-code.ldoc          |    1 +
+ ldoc-render.ldoc        | 1068 +++++++++++++++++++++++++++++++++++++++
+ ldoc.toml               |    1 +
+ package.toml            |    1 +
+ src/ldoc/render.cinch   |  574 +++++++++++++++++++++
+ tests/render_test.cinch |  151 ++++++
+ 7 files changed, 1798 insertions(+)
+ create mode 100644 ldoc-render.ldoc
+ create mode 100644 src/ldoc/render.cinch
+ create mode 100644 tests/render_test.cinch
+
+diff --git a/index.ldoc b/index.ldoc
+index 88cfac1..a96e053 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -28,10 +28,11 @@ ldoc-store.ldoc
+ ldoc-map.ldoc
+ ldoc-numbers.ldoc
+ ldoc-dump.ldoc
+ ldoc-html.ldoc
+ ldoc-page.ldoc
++ldoc-render.ldoc
+ ldoc-random.ldoc
+ .end contents
+ 
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+@@ -59,10 +60,11 @@ sources = [
+   "ldoc-map.ldoc",
+   "ldoc-numbers.ldoc",
+   "ldoc-dump.ldoc",
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
++  "ldoc-render.ldoc",
+   "ldoc-random.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 0e1d5ad..88e793d 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -62,10 +62,11 @@ modules = [
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/page", path = "src/ldoc/page.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
++  { name = "ldoc/render", path = "src/ldoc/render.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+new file mode 100644
+index 0000000..8247991
+--- /dev/null
++++ b/ldoc-render.ldoc
+@@ -0,0 +1,1068 @@
++= From events to HTML
++.id 3fIT5tHU3Tv7IXQp16UtiY
++.alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
++.alias ldoc-page 0VnS69chUdqWiZlPTcBSit
++
++This is where a document becomes HTML.
++<# ::f:render #> goes through the events that the parser made, in the order of the text, and writes a tag for each of them.
++It gets everything else that it needs from <# ldoc-page the record of the page #>.
++The page around it comes later.
++
++.code cinch name=module:render file=src/ldoc/render.cinch
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/address
++import ldoc/event
++import ldoc/html
++import ldoc/links
++import ldoc/model
++import ldoc/numbers
++import ldoc/page
++import ldoc/target
++import ldoc/text
++import text/builder
++
++export render
++
++<<data:Context>>
++<<data:State>>
++<<f:render>>
++<<f:write>>
++<<f:within>>
++<<f:captured>>
++<<f:nodes>>
++<<f:event>>
++<<f:node>>
++<<f:around>>
++<<f:heading>>
++<<f:item>>
++<<f:definition>>
++<<f:link>>
++<<f:link-parts>>
++<<f:link-text>>
++<<f:plain-link>>
++<<f:note-ref>>
++<<f:notes-list>>
++<<f:one-note>>
++<<f:written-note>>
++<<f:foreign-note>>
++<<f:environment>>
++<<f:admonition>>
++<<f:tabs>>
++<<f:tab-list>>
++<<f:one-tab>>
++<<f:caption>>
++<<f:with-caption>>
++<<f:plain-text>>
++<<f:value-of>>
++<<f:figure>>
++<<f:picture>>
++<<f:math>>
++<<f:chunk>>
++<<f:chunk-head>>
++<<f:used-by>>
++<<f:code-lines>>
++<<f:code-body>>
++<<f:call>>
++<<f:angled>>
++<<f:line-label>>
++<<f:use>>
++<<f:arguments>>
++<<f:print>>
++<<f:printed-term>>
++<<data:Column>>
++<<f:table>>
++<<f:rows-of>>
++<<f:cells-of>>
++<<f:is-marking>>
++<<f:is-alignment>>
++<<f:marks-of>>
++<<f:columns>>
++<<f:column-class>>
++<<f:is-numeric>>
++<<f:without-lines>>
++<<f:write-rows>>
++<<f:write-row>>
++<<f:write-cells>>
++.end code
++
++== The state
++.id 0VdY4ojDd2JrfjkQoMZqNt
++
++.code cinch name=data:Context
++data Context =
++  { page: Page, document: Document, foreign: Bool, counting: Bool, given: List (String, List Event), reader: Option Document }
++.end code
++
++The context says what we are in the middle of.
++`document` is the one that the events come from.
++In <# ::f:use a fragment #> this can be another document, and `foreign` is true.
++Then `given` has the values for the parameters of the fragment.
++
++.code cinch name=data:State
++data State =
++  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
++  , sections: List (Section, String), caption: Option (Bytes, String)
++  , notes: List (String, Bytes), note-refs: HashMap String I64 }
++.end code
++
++Links, figures, tables and equations are counted here in the same order as in <# ldoc-numbers Numbers #>, so both get the same numbers.
++We can't look a number up by the place in the text, because a fragment that is used twice shows the same figure under two numbers.
++
++.code cinch name=f:render
++#[diverges]
++render: Page -> Bytes
++render page =
++  let d = page.document
++      c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
++      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
++        , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
++  in case nodes c page.events start of
++    (st, _) -> builder-bytes (notes-list c st).out
++.end code
++
++.code cinch name=f:write
++write: (Builder -> Builder) -> State -> State
++write f st = State { ..st, out = f st.out }
++.end code
++
++.code cinch name=f:within
++within: String -> List (String, String) -> (State -> State) -> State -> State
++within tag given inside st = case captured inside st of
++  (b, after) -> write (element tag given (builder-add-bytes b)) after
++.end code
++
++.code cinch name=f:captured
++captured: (State -> State) -> State -> (Bytes, State)
++captured inside st =
++  let after = inside (State { ..st, out = builder-new }) in
++  (builder-bytes after.out, State { ..after, out = st.out })
++.end code
++
++<# ::f:captured #> runs something and gives us its HTML, instead of adding it to the page.
++We need this for the parts that go to another place than where they are written, such as captions and footnotes.
++
++.code cinch name=f:nodes
++#[diverges]
++nodes: Context -> List Event -> State -> (State, List Event)
++nodes c es st = case es of
++  Nil -> (st, Nil)
++  Cons Close rest -> (st, rest)
++  Cons e rest -> case event c e rest st of
++    (after, more) -> nodes c more after
++.end code
++
++This goes on until the node that we are in is closed, and also returns the events after it.
++
++.code cinch name=f:event
++#[diverges]
++event: Context -> Event -> List Event -> State -> (State, List Event)
++event c e rest st =
++  let bs = c.document.source
++      put = \f -> (write f st, rest)
++  in case e of
++    Open n -> node c n rest st
++    Text s -> put (source bs s)
++    Escaped at -> put (source bs (span-of at (wrapping-add-i64 at 1)))
++    Break -> put (raw "\n")
++    Code s -> put (element "code" [] (source bs s))
++    Math s -> put (element "code" [("class", "math")] (source bs s))
++    Equation s -> put (element "code" [("class", "math")] (source bs s))
++    FootnoteRef s -> (note-ref c (slice-string bs s) st, rest)
++    Parameter s -> case find (\g -> case g of (name, _) -> name == slice-string bs s) c.given of
++      Some (_, es) ->
++        let home = from-option c.document c.reader
++            inner = Context { ..c, document = home, given = Nil, reader = None
++              , foreign = not (home.home == c.page.document.home) }
++        in case nodes inner es st of (after, _) -> (after, rest)
++      None -> (st, rest)
++    _ -> (st, rest)
++.end code
++
++The value of a parameter was written by the document that uses the fragment, so the links in it have to be looked up from there.
++The events that we ignore at the end are settings and metadata.
++Whoever needs those takes them out before the rest gets here.
++
++.code cinch name=f:node
++#[diverges]
++node: Context -> Node -> List Event -> State -> (State, List Event)
++node c n rest st = case n of
++  Paragraph -> around c "p" [] rest st
++  Heading level at -> heading c level at rest st
++  UnorderedList -> around c "ul" [] rest st
++  OrderedList -> around c "ol" [] rest st
++  Glossary -> around c "dl" [] rest st
++  Item -> item c rest st
++  Bold -> around c "strong" [] rest st
++  Italic -> around c "em" [] rest st
++  Link s -> link c (slice-string c.document.source s) rest st
++  Environment s -> environment c (slice-string c.document.source s) s rest st
++  _ -> case enclosed rest 0 Nil of (_, after) -> (st, after)
++.end code
++
++The last case is for comments, which don't show up on the page.
++
++.code cinch name=f:around
++#[diverges]
++around: Context -> String -> List (String, String) -> List Event -> State -> (State, List Event)
++around c tag given rest st = case enclosed rest 0 Nil of
++  (inside, after) -> (within tag given (all-of c inside) st, after)
++
++#[diverges]
++all-of: Context -> List Event -> State -> State
++all-of c es st = case nodes c es st of (after, _) -> after
++.end code
++
++== Headings and lists
++.id 22lIkSs4NNoOTHigNKcb3T
++
++.code cinch name=f:heading
++#[diverges]
++heading: Context -> I64 -> I64 -> List Event -> State -> (State, List Event)
++heading c level _ rest st = case enclosed rest 0 Nil of
++  (inside, after) -> case st.sections of
++    Nil -> (st, after)
++    Cons (s, number) more ->
++      let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
++          anchor = section-anchor s
++          top = anchor == ""
++          self = if top then \b -> b
++            else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
++          title = \x -> all-of c inside (write self x)
++      in (within tag [("id", if top then "top" else anchor)] title (State { ..st, sections = more }), after)
++.end code
++
++The number of a heading is also a link to the heading.
++This way a reader can copy the address of a section.
++
++.code cinch name=f:item
++#[diverges]
++item: Context -> List Event -> State -> (State, List Event)
++item c rest st = case rest of
++  Cons (Open TermName) _ -> case enclosed rest 0 Nil of
++    (inside, after) -> (definition c None inside st, after)
++  _ -> around c "li" [] rest st
++.end code
++
++.code cinch name=f:definition
++#[diverges]
++definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
++definition c extra es st =
++  let d = c.document
++      at = first-place (drop 1 es)
++      anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
++        Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
++        _ -> ""
++  in case enclosed (drop 1 es) 0 Nil of
++    (term, body) ->
++      let name = within "dt" [("id", anchor)] (\x -> case extra of
++            Some f -> write f (all-of c term x)
++            None -> all-of c term x) st
++      in within "dd" [] (all-of c body) name
++.end code
++
++A term can only have an anchor once on a page, and that is where it is defined.
++A glossary that is <# ::f:print printed #> has none.
++
++== Links
++.id 0TuDVyQ04FH8PAdC5Iw1kn
++
++.code cinch name=f:link
++#[diverges]
++link: Context -> String -> List Event -> State -> (State, List Event)
++link c written rest st = case enclosed rest 0 Nil of
++  (inside, after) ->
++    let to = target-in c.page c.document written
++        counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
++        anchor = if c.counting then link-anchor counted.links else ""
++        text = if is-empty inside then write (link-text to) else all-of c inside
++        (tag, given) = link-parts to anchor
++    in (within tag given text counted, after)
++.end code
++
++.code cinch name=f:link-parts
++link-parts: Address -> String -> (String, List (String, String))
++link-parts to anchor =
++  if to.href == "" then ("span", [("id", anchor)])
++  else ("a", [("id", anchor), ("class", if to.outside then "outside" else ""), ("href", to.href)])
++.end code
++
++.code cinch name=f:link-text
++link-text: Address -> Builder -> Builder
++link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
++.end code
++
++.code cinch name=f:plain-link
++plain-link: Address -> Builder -> Builder
++plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
++.end code
++
++== Footnotes
++.id 3k4SsP9nLNBC1ImTH6qBkW
++
++.code cinch name=f:note-ref
++note-ref: Context -> String -> State -> State
++note-ref c name st =
++  case find (\n -> n.name == name && n.passage.document.home == c.document.home) c.page.notes of
++    Some n ->
++      let times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str n.anchor st.note-refs)) 1
++          anchor = if c.counting then ref-anchor n times else ""
++          mark = element "sup" [] (element "a" [("id", anchor), ("href", string-concat "#" n.anchor)]
++            (words (string-from-i64 n.number)))
++          counted = if c.counting
++            then State { ..st, note-refs = hash-map-insert-str n.anchor times st.note-refs } else st
++      in write mark counted
++    None -> st
++
++ref-anchor: NoteView -> I64 -> String
++ref-anchor n times = string-concat-all
++  ["footnote-ref-", string-from-i64 n.number, "-", string-from-i64 times]
++.end code
++
++A footnote can be referred to more than once, and it gets a link back to each of these places.
++So we count them.
++
++.code cinch name=f:notes-list
++#[diverges]
++notes-list: Context -> State -> State
++notes-list c st =
++  let numbered = map (\n -> n.name) (filter (\n -> n.ours) c.page.notes)
++      unused = filter (\p -> case p of (name, _) -> not (elem name numbered)) (reverse st.notes)
++  in if is-empty c.page.notes && is-empty unused then st
++  else within "ol" [("class", "footnotes")] (\x ->
++    let shown = foldl (\acc n -> one-note c n acc) x c.page.notes in
++    foldl (\acc p -> unused-note p acc) shown unused) st
++
++unused-note: (String, Bytes) -> State -> State
++unused-note p st = case p of
++  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
++.end code
++
++The numbers of the footnotes follow their first use, and so does this list.
++A footnote that nothing refers to gets a warning from `ldoc check`.
++We still show it at the end, because something else could link to it.
++
++.code cinch name=f:one-note
++#[diverges]
++one-note: Context -> NoteView -> State -> State
++one-note c n st =
++  let body = if n.ours then written-note n.name st else foreign-note c n st
++      times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
++  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
++
++links-back: NoteView -> I64 -> Builder -> Builder
++links-back n times b = foldl (\acc k ->
++  let there = string-concat "#" (ref-anchor n k) in
++  element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
++
++#[diverges]
++count-up: I64 -> I64 -> List I64
++count-up from to = if to < from then Nil else Cons from (count-up (wrapping-add-i64 from 1) to)
++.end code
++
++.code cinch name=f:written-note
++written-note: String -> State -> Bytes
++written-note name st = case find (\p -> case p of (given, _) -> given == name) st.notes of
++  Some (_, b) -> b
++  None -> string-to-bytes ""
++.end code
++
++.code cinch name=f:foreign-note
++#[diverges]
++foreign-note: Context -> NoteView -> State -> Bytes
++foreign-note c n st =
++  let inner = Context { ..c, document = n.passage.document, foreign = True, counting = False, given = Nil, reader = None }
++  in case captured (all-of inner n.passage.events) st of (b, _) -> b
++.end code
++
++== Environments
++.id 7djyZFpyNV6WcXz207NrQp
++
++.code cinch name=f:environment
++#[diverges]
++environment: Context -> String -> Span -> List Event -> State -> (State, List Event)
++environment c kind at rest st = case enclosed rest 0 Nil of
++  (all, after) -> case settings c.document.source all Nil of
++    (given, inside) ->
++      let done = case kind of
++            "quote" -> within "blockquote" [] (all-of c inside) st
++            "aside" -> within "aside" [] (all-of c inside) st
++            "note" -> admonition c kind "Note" inside st
++            "tip" -> admonition c kind "Tip" inside st
++            "important" -> admonition c kind "Important" inside st
++            "warning" -> admonition c kind "Warning" inside st
++            "caution" -> admonition c kind "Caution" inside st
++            "tabs" -> tabs c inside st
++            "tab" -> one-tab (from-option "" (map-option (\g -> g.value) (setting-of "label" given)))
++              (all-of c inside) st
++            "caption" -> caption c inside st
++            "code" -> chunk c at given inside st
++            "figure" -> figure c given st
++            "table" -> table c given inside st
++            "math" -> math c given inside st
++            "footnote" -> case argument-in given of
++              Some g -> case captured (all-of c inside) st of
++                (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
++              None -> st
++            "use" -> use c given inside st
++            "print" -> print c given st
++            _ -> st
++      in (done, after)
++.end code
++
++The last case is for `fragment` and `contents`.
++A fragment only shows up where it is used, and the contents of an index are in the list of the site's pages.
++
++.code cinch name=f:admonition
++#[diverges]
++admonition: Context -> String -> String -> List Event -> State -> State
++admonition c kind title inside st = within "div" [("class", string-concat "admonition " kind)] (\x ->
++  all-of c inside (write (wrapped "p" [("class", "label")] title) x)) st
++.end code
++
++=== Tabs
++.id 7E1jsrSu4gacrnVRdjRSUX
++
++.code cinch name=f:tabs
++#[diverges]
++tabs: Context -> List Event -> State -> State
++tabs c inside st = within "div" [("class", "tabs")] (tab-list c inside) st
++.end code
++
++.code cinch name=f:tab-list
++#[diverges]
++tab-list: Context -> List Event -> State -> State
++tab-list c es st = case es of
++  Nil -> st
++  Cons (Open (Environment s)) rest | slice-string c.document.source s == "code" ->
++    case settings c.document.source rest Nil of
++      (given, _) ->
++        let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
++        case enclosed rest 0 Nil of
++          (inside, after) -> tab-list c after (one-tab language (all-of c
++            (Cons (Open (Environment s)) (append-list inside [Close]))) st)
++  Cons e rest -> case event c e rest st of (x, more) -> tab-list c more x
++.end code
++
++A chunk can be a tab by itself, and then its language is the label.
++
++.code cinch name=f:one-tab
++one-tab: String -> (State -> State) -> State -> State
++one-tab label inside st = within "section" [("class", "tab")] (\x ->
++  inside (write (wrapped "p" [("class", "label")] label) x)) st
++.end code
++
++All tabs of a group are shown below each other, each with its label.
++
++=== Captions, figures and formulas
++.id 0srbEnRZ331aIiBX6t6RMR
++
++.code cinch name=f:caption
++#[diverges]
++caption: Context -> List Event -> State -> State
++caption c inside st = case captured (all-of c inside) st of
++  (b, x) -> State { ..x, caption = Some (b, plain-text c.document.source inside) }
++.end code
++
++A caption stands in front of the thing that it describes.
++So we keep it until that comes.
++
++.code cinch name=f:with-caption
++with-caption: String -> String -> State -> State
++with-caption tag label st = case st.caption of
++  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
++      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
++  None -> if label == "" then st
++    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
++.end code
++
++.code cinch name=f:plain-text
++plain-text: Bytes -> List Event -> String
++plain-text bs es = string-concat-all (concat-map (\e -> case e of
++  Text s -> [slice-string bs s]
++  Escaped at -> [slice-string bs (span-of at (wrapping-add-i64 at 1))]
++  Break -> [" "]
++  Code s -> [slice-string bs s]
++  Math s -> [slice-string bs s]
++  Equation s -> [slice-string bs s]
++  _ -> Nil) es)
++.end code
++
++.code cinch name=f:value-of
++value-of: String -> List Given -> String
++value-of key given = from-option "" (map-option (\g -> g.value) (setting-of key given))
++.end code
++
++.code cinch name=f:figure
++#[diverges]
++figure: Context -> List Given -> State -> State
++figure c given st =
++  let n = wrapping-add-i64 st.figures 1
++      alt = case st.caption of
++        Some (_, plain) -> plain
++        None -> ""
++      anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
++  in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
++      (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
++    (State { ..st, figures = n })
++.end code
++
++.code cinch name=f:picture
++picture: Context -> List Given -> String -> Builder -> Builder
++picture c given alt b =
++  let written = from-option "" (map-option (\g -> g.value) (argument-in given))
++      there = from-option written (beside c.document.home written)
++      described = if alt == "" then [("alt", written)] else [("alt", alt)]
++  in empty-element "img" (append-list [("src", relative c.page.path there)]
++      (append-list described [("width", value-of "width" given), ("height", value-of "height" given)])) b
++.end code
++
++People who can't see an image get its caption read to them.
++
++.code cinch name=f:math
++#[diverges]
++math: Context -> List Given -> List Event -> State -> State
++math c given inside st =
++  let name = value-of "name" given
++      n = if name == "" then st.equations else wrapping-add-i64 st.equations 1
++      anchor = if name == "" || c.foreign then "" else name-anchor EquationName n name
++      body = element "pre" [("class", "math")] (\b -> code-body c.document.source inside b)
++      number = if name == "" then \b -> b
++        else wrapped "span" [("class", "label")] (string-concat-all ["(", string-from-i64 n, ")"])
++  in write (element "div" [("class", "equation"), ("id", anchor)] (\b -> number (body b)))
++    (State { ..st, equations = n })
++.end code
++
++There is no math yet, so a formula is shown as it was written.
++
++== Chunks
++.id 4mQ9r0uF6KHP4F71yASQ31
++
++.code cinch name=f:chunk
++#[diverges]
++chunk: Context -> Span -> List Given -> List Event -> State -> State
++chunk c at given inside st =
++  let view = chunk-at c.page c.document at.start
++      anchor = case view of
++        Some v | not c.foreign -> v.anchor
++        _ -> ""
++      calls = case view of
++        Some v -> v.calls
++        None -> Nil
++      code = \x -> code-lines c inside calls (State { ..x, out = raw "<pre><code>" x.out })
++      whole = \x -> write (raw "</code></pre>") (code x)
++      head = chunk-head anchor given
++      collapsed = switched "collapsed" given
++      body = if collapsed
++        then \x -> within "details" [] (\y -> whole (write (element "summary" [] head) y)) x
++        else \x -> whole (write (element "div" [("class", "head")] head) x)
++      callers = case view of
++        Some v | not c.foreign -> v.callers
++        _ -> Nil
++  in within "div" [("class", "chunk"), ("id", anchor)]
++    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
++.end code
++
++.code cinch name=f:chunk-head
++chunk-head: String -> List Given -> Builder -> Builder
++chunk-head anchor given b =
++  let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
++      language = from-option "" (map-option (\g -> g.value) (argument-in given))
++      name = value-of "name" given
++      link = if name == "" then b
++        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string-concat "#" anchor)] name b
++  in part "language" language (part "file" (value-of "file" given) link)
++.end code
++
++The line above the code says what the chunk is called, which file it goes to, and which language it is in.
++As with a heading, the name is a link to the chunk itself.
++
++.code cinch name=f:used-by
++used-by: List Address -> Builder -> Builder
++used-by callers b = if is-empty callers then b
++  else element "p" [("class", "used-by")] (\x ->
++    foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
++.end code
++
++.code cinch name=f:code-lines
++code-lines: Context -> List Event -> List (String, Address) -> State -> State
++code-lines c es calls st =
++  let bs = c.document.source in case es of
++    Nil -> st
++    Cons (Raw s) rest -> code-lines c rest calls (write (source bs s) st)
++    Cons (Ref s) rest -> case calls of
++      Cons to more -> code-lines c rest more (write (call c to) st)
++      Nil -> code-lines c rest Nil (write (words (angled (slice-string bs s))) st)
++    Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
++    Cons _ rest -> code-lines c rest calls st
++.end code
++
++`calls` has one entry for each reference in the chunk, in the same order.
++
++.code cinch name=f:code-body
++code-body: Bytes -> List Event -> Builder -> Builder
++code-body bs es b = foldl (\acc e -> case e of
++  Raw s -> source bs s acc
++  _ -> acc) b es
++.end code
++
++.code cinch name=f:call
++call: Context -> (String, Address) -> Builder -> Builder
++call c to b = case to of
++  (anchor, address) -> element "a"
++    [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]
++    (words (angled address.shown)) b
++.end code
++
++.code cinch name=f:angled
++angled: String -> String
++angled name = string-concat-all ["<", "<", name, ">", ">"]
++.end code
++
++We write the angle brackets one by one, because ldoc would see a reference here otherwise.
++
++.code cinch name=f:line-label
++line-label: Context -> String -> State -> State
++line-label c name st =
++  let n = wrapping-add-i64 st.labels 1
++      anchor = name-anchor LineLabel 0 name
++      label = if c.foreign then wrapped "span" [("class", "line-label")] (string-from-i64 n)
++        else wrapped "a" [("class", "line-label"), ("id", anchor), ("href", string-concat "#" anchor)]
++          (string-from-i64 n)
++  in write label (State { ..st, labels = if c.foreign then st.labels else n })
++.end code
++
++== Fragments and glossaries
++.id 3PafUDIuy45LhAvjo5uLJ6
++
++.code cinch name=f:use
++#[diverges]
++use: Context -> List Given -> List Event -> State -> State
++use c given inside st = case argument-in given of
++  None -> st
++  Some g -> case fragment-in c.page c.document g.value of
++    None -> st
++    Some p ->
++      let inner = Context { ..c, document = p.document, foreign = True, reader = Some c.document
++        , given = arguments c.document.source inside Nil }
++      in all-of inner p.events st
++.end code
++
++Everything in a fragment counts as `foreign`, even if it is a fragment of the same document.
++It can be shown more than once, so nothing in it can have an anchor of its own, except for the links, which are numbered.
++
++.code cinch name=f:arguments
++#[diverges]
++arguments: Bytes -> List Event -> List (String, List Event) -> List (String, List Event)
++arguments bs es acc = case es of
++  Nil -> acc
++  Cons (Open (Argument s)) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> arguments bs after (Cons (slice-string bs s, inside) acc)
++  Cons _ rest -> arguments bs rest acc
++.end code
++
++.code cinch name=f:print
++#[diverges]
++print: Context -> List Given -> State -> State
++print c given st =
++  let whole = switched "site" given
++      terms = if whole then c.page.glossary-all else c.page.glossary
++  in within "dl" [("class", "printed")] (\x -> foldl (\acc p -> printed-term c p acc) x terms) st
++.end code
++
++.code cinch name=f:printed-term
++#[diverges]
++printed-term: Context -> Passage -> State -> State
++printed-term c p st =
++  let inner = Context { ..c, document = p.document, foreign = True, counting = False, given = Nil, reader = None }
++      there = string-concat-all [relative c.page.path (page-path p.document.home), "#"
++        , name-anchor TermEntry 0 p.title]
++      back = element "a" [("class", "back"), ("href", there)] (raw "&#8617;")
++  in definition inner (Some back) p.events st
++.end code
++
++Each term has a link to the place where it is defined.
++
++== Tables
++.id 3ATUkDcHKJLMTe6x8zMbBr
++
++.code cinch name=data:Column
++data Column = { align: String, starts: Bool }
++.end code
++
++Tables follow the conventions of Org.
++A row whose cells are all `<l>`, `<c>` or `<r>` sets the alignment, and in a row that begins with `/`, a `<` marks the first column of a group.
++Neither of them is shown.
++A column without an alignment is aligned to the right if most of its cells are numbers.
++
++.code cinch name=f:table
++#[diverges]
++table: Context -> List Given -> List Event -> State -> State
++table c given inside st =
++  let bs = c.document.source
++      n = wrapping-add-i64 st.tables 1
++      all = rows-of inside Nil
++      special = any (is-marking bs) all && not (any (\r -> case r of
++        Some (Cons cell _) -> not (elem (plain-text bs cell) ["", "/"])
++        _ -> False) all)
++      trimmed = if special then map (map-option (drop 1)) all else all
++      marks = marks-of bs all special
++      shown = filter (\r -> not (is-marking bs r || is-alignment bs r)) all
++      rows = if special then map (map-option (drop 1)) shown else shown
++      alignment = from-option Nil (find-some (filter (is-alignment bs) trimmed))
++      cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
++      anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
++  in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
++      (with-caption "caption" (string-concat-all ["Table ", string-from-i64 n, "."]) x)) y)
++    (State { ..st, tables = n })
++
++width-of: List (Option (List (List Event))) -> List Unit
++width-of rows = case rows of
++  Nil -> Nil
++  Cons (Some cells) _ -> map (\_ -> ()) cells
++  Cons None rest -> width-of rest
++
++find-some: List (Option (List (List Event))) -> Option (List (List Event))
++find-some rows = case rows of
++  Cons (Some r) _ -> Some r
++  _ -> None
++.end code
++
++The table is inside of a `div`, so that a wide table can scroll without moving the rest of the page.
++
++.code cinch name=f:rows-of
++#[diverges]
++rows-of: List Event -> List (Option (List (List Event))) -> List (Option (List (List Event)))
++rows-of es acc = case es of
++  Nil -> reverse acc
++  Cons Separator rest -> rows-of rest (Cons None acc)
++  Cons (Open Row) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> rows-of after (Cons (Some (cells-of inside Nil)) acc)
++  Cons _ rest -> rows-of rest acc
++.end code
++
++A `None` is one of the lines that separate the rows.
++
++.code cinch name=f:cells-of
++#[diverges]
++cells-of: List Event -> List (List Event) -> List (List Event)
++cells-of es acc = case es of
++  Nil -> reverse acc
++  Cons (Open Cell) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> cells-of after (Cons inside acc)
++  Cons _ rest -> cells-of rest acc
++.end code
++
++.code cinch name=f:is-marking
++is-marking: Bytes -> Option (List (List Event)) -> Bool
++is-marking bs row = case row of
++  Some (Cons cell _) -> plain-text bs cell == "/"
++  _ -> False
++.end code
++
++.code cinch name=f:is-alignment
++is-alignment: Bytes -> Option (List (List Event)) -> Bool
++is-alignment bs row = case row of
++  Some cells ->
++    let texts = map (plain-text bs) cells in
++    all (\t -> elem t ["", "<l>", "<c>", "<r>"]) texts && any (\t -> not (t == "")) texts
++  None -> False
++.end code
++
++.code cinch name=f:marks-of
++marks-of: Bytes -> List (Option (List (List Event))) -> Bool -> List Bool
++marks-of bs rows special = case find (is-marking bs) rows of
++  Some (Some cells) -> map (\cell -> string-has-prefix "<" (plain-text bs cell))
++    (if special then drop 1 cells else cells)
++  _ -> Nil
++.end code
++
++.code cinch name=f:columns
++#[diverges]
++columns: Bytes -> List (List Event) -> List Bool -> List (List (List Event)) -> List Unit -> List Column
++columns bs alignment marks body width = case width of
++  Nil -> Nil
++  Cons _ more ->
++    let written = from-option "" (map-option (plain-text bs) (head alignment))
++        cells = filter-map (\r -> head r) body
++        align = case written of
++          "<l>" -> ""
++          "<c>" -> "center"
++          "<r>" -> "right"
++          _ -> if is-numeric bs cells then "right" else ""
++    in Cons (Column { align = align, starts = from-option False (head marks) })
++      (columns bs (drop 1 alignment) (drop 1 marks) (map (\r -> drop 1 r) body) more)
++.end code
++
++.code cinch name=f:is-numeric
++is-numeric: Bytes -> List (List Event) -> Bool
++is-numeric bs cells =
++  let texts = filter (\t -> not (t == "")) (map (plain-text bs) cells)
++      number = \t -> let b = string-to-bytes t in is-digit (byte-at b (skip-while is-sign b 0 (bytes-len-i64 b)))
++      count = \xs -> foldl (\n _ -> wrapping-add-i64 n 1) 0 xs
++  in count texts < wrapping-mul-i64 2 (count (filter number texts))
++
++is-sign: U8 -> Bool
++is-sign b = b == 43 || b == 45 || b == 60 || b == 62 || b == 126
++.end code
++
++A cell counts as a number if it starts with a digit, so `12 ms` is one too.
++There can be a sign in front, or one of `<`, `>` and `~`.
++
++.code cinch name=f:column-class
++column-class: Column -> String
++column-class col =
++  if col.starts then (if col.align == "" then "group" else string-concat col.align " group") else col.align
++.end code
++
++.code cinch name=f:without-lines
++without-lines: List (Option (List (List Event))) -> List (Option (List (List Event)))
++without-lines rows = case rows of
++  Cons None rest -> without-lines rest
++  _ -> rows
++
++after-first-line: List (Option (List (List Event))) -> List (Option (List (List Event)))
++after-first-line rows = case span is-some (without-lines rows) of
++  (first, rest) -> if is-empty (without-lines rest) then first else rest
++.end code
++
++.code cinch name=f:write-rows
++#[diverges]
++write-rows: Context -> List Column -> List (Option (List (List Event))) -> State -> State
++write-rows c cols rows st =
++  let (first, rest) = span is-some (without-lines rows)
++      after = without-lines rest
++      part = \tag cell rs x -> within tag [] (\y -> foldl (\acc r -> case r of
++        Some cells -> write-row c cell cols cells acc
++        None -> acc) y rs) x
++  in if is-empty first then st
++    else if is-empty after then part "tbody" "td" first st
++    else bodies part after (part "thead" "th" first st)
++
++#[diverges]
++bodies: (String -> String -> List (Option (List (List Event))) -> State -> State) ->
++    List (Option (List (List Event))) -> State -> State
++bodies part rows st = case span is-some (without-lines rows) of
++  (Nil, _) -> st
++  (first, rest) -> bodies part rest (part "tbody" "td" first st)
++.end code
++
++The rows above the first line are the header.
++Every other line starts a new `tbody`, which gets a border above it.
++
++.code cinch name=f:write-row
++#[diverges]
++write-row: Context -> String -> List Column -> List (List Event) -> State -> State
++write-row c tag cols cells st = within "tr" [] (write-cells c tag cols cells) st
++.end code
++
++.code cinch name=f:write-cells
++#[diverges]
++write-cells: Context -> String -> List Column -> List (List Event) -> State -> State
++write-cells c tag cols cells st = case (cols, cells) of
++  (Cons col more, Cons cell rest) ->
++    write-cells c tag more rest (within tag [("class", column-class col)] (all-of c cell) st)
++  _ -> st
++.end code
++
++== Tests
++.id 5c5Rl2c6gc6S7A2mxX6Fhq
++
++Each test is a piece of a document, and the HTML that it turns into.
++
++.code cinch name=module:render_test file=tests/render_test.cinch
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/page
++import ldoc/render
++import ldoc/samples
++import ldoc/testing
++
++<<t:render-tests>>
++<<f:html-in>>
++<<f:rendered>>
++<<t:inline>>
++<<t:blocks>>
++<<t:links>>
++<<t:notes>>
++<<t:chunks>>
++<<t:tables>>
++<<t:environments>>
++<<t:fragments>>
++<<t:glossaries>>
++.end code
++
++.code cinch name=t:render-tests
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-tables, t-environments
++  , t-fragments, t-glossaries ])
++.end code
++
++.code cinch name=f:html-in
++#[diverges]
++html-in: List Document -> Document -> String
++html-in others d =
++  let site = make-site "" (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++      text = from-option "" (string-from-bytes (render (make-page site d)))
++      title = "<h1 id=\"top\">T</h1>"
++  in if string-has-prefix title text
++    then string-slice text (string-length title) (string-length text) else text
++.end code
++
++.code cinch name=f:rendered
++#[diverges]
++rendered: String -> String
++rendered body = html-in Nil (sample "a.ldoc" id-a (string-concat-all ["\n", body]))
++.end code
++
++.code cinch name=t:inline
++#[diverges]
++t-inline: List Check
++t-inline = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("text", "a < b\nc\n", "<p>a &lt; b\nc</p>")
++  , ("markup", "<#b a #> <#i b #> `<c>`\n", "<p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p>")
++  , ("a character with a backslash", "\\`a\n", "<p>`a</p>")
++  ]
++.end code
++
++.code cinch name=t:blocks
++#[diverges]
++t-blocks: List Check
++t-blocks = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("a list", "  - a\n\n  - b\n", "<ul><li><p>a</p></li><li><p>b</p></li></ul>")
++  , ("steps", "  + a\n\n  + b\n", "<ol><li><p>a</p></li><li><p>b</p></li></ol>")
++  , ("a heading", "== Two `x`\n.id 5dcMtNFwxcrdHMDGQXFuAW\n"
++    , "<h2 id=\"h-5dcMtNFwxcrdHMDGQXFuAW\"><a class=\"number\" href=\"#h-5dcMtNFwxcrdHMDGQXFuAW\">1</a>Two <code>x</code></h2>")
++  ]
++.end code
++
++.code cinch name=t:links
++#[diverges]
++t-links: List Check
++t-links =
++  let other = sample "d/b.ldoc" id-b "\n.code c name=one\nx (ref:l)\n.end code\n"
++      page = \body -> html-in [other] (sample "a.ldoc" id-a (string-concat-all [".alias b ", id-b, "\n\n", body]))
++  in
++  [ expect "a link to a document shows its title" (page "<# b #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a></p>"
++  , expect "a link to a chunk" (page "<# b::one #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html#b-one\"><code>one</code></a></p>"
++  , expect "a line label of another document has the name of its chunk" (page "<# b::l #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html#ll--l-\"><code>one 1</code></a></p>"
++  , expect "a link to another site" (page "<# https://example.org/?a&b here #>\n")
++      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://example.org/?a&amp;b\">here</a></p>"
++  , expect "a link to a file" (page "<# file:a.txt #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"a.txt\"><code>a.txt</code></a></p>"
++  , expect "a link to a directory leads nowhere" (page "<# file:src #>\n")
++      "<p><span id=\"linkNumber-1\"><code>src</code></span></p>"
++  ]
++.end code
++
++.code cinch name=t:notes
++#[diverges]
++t-notes: List Check
++t-notes =
++  [ expect "a footnote that is used twice"
++      (rendered "a<#fn n #> b<#fn n #>\n\n.footnote n\nN.\n.end footnote\n")
++      (string-concat-all
++        [ "<p>a<sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup>"
++        , " b<sup><a id=\"footnote-ref-1-2\" href=\"#footnote-n\">1</a></sup></p>"
++        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>N.</p>"
++        , "<a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a>"
++        , "<a class=\"back\" href=\"#footnote-ref-1-2\">&#8617;</a></li></ol>" ])
++  ]
++.end code
++
++.code cinch name=t:chunks
++#[diverges]
++t-chunks: List Check
++t-chunks =
++  [ expect "a chunk without a name" (rendered ".code c\nif (a < b)\n.end code\n")
++      "<div class=\"chunk\" id=\"ba-1\"><div class=\"head\"><span class=\"language\">c</span></div><pre><code>if (a &lt; b)\n</code></pre></div>"
++  , expect "a collapsed chunk" (rendered ".code c name=x collapsed\na\n.end code\n")
++      "<div class=\"chunk\" id=\"b-x\"><details><summary><a class=\"name\" href=\"#b-x\">x</a><span class=\"language\">c</span></summary><pre><code>a\n</code></pre></details></div>"
++  ]
++.end code
++
++.code cinch name=t:tables
++#[diverges]
++t-tables: List Check
++t-tables =
++  [ expect "a table with a caption"
++      (rendered ".caption\nC.\n.end caption\n.table\n| a | b |\n|-\n| x | 1 |\n| y | 2 |\n.end table\n")
++      (string-concat-all
++        [ "<div class=\"table\"><table id=\"tbl-1\">"
++        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span><p>C.</p></caption>"
++        , "<thead><tr><th>a</th><th class=\"right\">b</th></tr></thead>"
++        , "<tbody><tr><td>x</td><td class=\"right\">1</td></tr>"
++        , "<tr><td>y</td><td class=\"right\">2</td></tr></tbody></table></div>" ])
++  , expect "marks for the columns"
++      (rendered ".table\n| / | < | < |\n|   | <c> | <l> |\n|   | x | 1 |\n.end table\n")
++      (string-concat-all
++        [ "<div class=\"table\"><table id=\"tbl-1\">"
++        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span></caption>"
++        , "<tbody><tr><td class=\"center group\">x</td><td class=\"group\">1</td></tr></tbody></table></div>" ])
++  ]
++.end code
++
++.code cinch name=t:environments
++#[diverges]
++t-environments: List Check
++t-environments = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("a warning", ".warning\nHot.\n.end warning\n"
++    , "<div class=\"admonition warning\"><p class=\"label\">Warning</p><p>Hot.</p></div>")
++  , ("tabs", ".tabs\n.tab label=A\na\n.end tab\n.code c\nb\n.end code\n.end tabs\n", string-concat-all
++    [ "<div class=\"tabs\"><section class=\"tab\"><p class=\"label\">A</p><p>a</p></section>"
++    , "<section class=\"tab\"><p class=\"label\">c</p><div class=\"chunk\" id=\"ba-1\">"
++    , "<div class=\"head\"><span class=\"language\">c</span></div><pre><code>b\n</code></pre></div></section></div>" ])
++  , ("a figure", ".caption\nA `b`.\n.end caption\n.figure p.svg width=20\n", string-concat-all
++    [ "<figure id=\"fig-1\"><img src=\"p.svg\" alt=\"A b.\" width=\"20\">"
++    , "<figcaption class=\"caption\"><span class=\"label\">Figure 1.</span><p>A <code>b</code>.</p></figcaption></figure>" ])
++  , ("a formula", ".math name=e\na < b\n.end math\n"
++    , "<div class=\"equation\" id=\"eq-1-e\"><pre class=\"math\">a &lt; b\n</pre><span class=\"label\">(1)</span></div>")
++  ]
++.end code
++
++.code cinch name=t:fragments
++#[diverges]
++t-fragments: List Check
++t-fragments =
++  let shared = sample "d/b.ldoc" id-b
++        "\n.fragment name=f params=p\n<#param p #> <# ::t #><#fn n #>\n.end fragment\n\n.footnote n\nN.\n.end footnote\n\n.table name=t\n| a |\n.end table\n"
++      page = html-in [shared] (sample "a.ldoc" id-a (string-concat-all
++        [".alias b ", id-b, "\n\n<#fn n #>\n\n.use b::f p=\"<# b #>\"\n\n.footnote n\nM.\n.end footnote\n"]))
++  in
++  [ expect "a fragment with a link in its argument, a link of its own, and a footnote" page
++      (string-concat-all
++        [ "<p><sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup></p>"
++        , "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a>"
++        , " <a id=\"linkNumber-2\" href=\"d/b.html#tbl-1-t\">Table 1</a>"
++        , "<sup><a id=\"footnote-ref-2-1\" href=\"#footnote-n~2\">2</a></sup></p>"
++        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>M.</p><a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a></li>"
++        , "<li id=\"footnote-n~2\"><p>N.</p><a class=\"back\" href=\"#footnote-ref-2-1\">&#8617;</a></li></ol>" ])
++  ]
++.end code
++
++Both documents have a footnote `n` here, and each of them gets its own number and its own anchor.
++
++.code cinch name=t:glossaries
++#[diverges]
++t-glossaries: List Check
++t-glossaries =
++  [ expect "a glossary, and the same one printed"
++      (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
++      (string-concat-all
++        [ "<dl><dt id=\"glossary-b\">b</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A</dt><dd><p>One.</p></dd></dl>"
++        , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
++        , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
++  ]
++.end code
+diff --git a/ldoc.toml b/ldoc.toml
+index 3ede3de..9fca4d9 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -18,7 +18,8 @@ sources = [
+   "ldoc-map.ldoc",
+   "ldoc-numbers.ldoc",
+   "ldoc-dump.ldoc",
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
++  "ldoc-render.ldoc",
+   "ldoc-random.ldoc",
+ ]
+diff --git a/package.toml b/package.toml
+index fd11c85..11481f6 100644
+--- a/package.toml
++++ b/package.toml
+@@ -25,10 +25,11 @@ modules = [
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/page", path = "src/ldoc/page.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+   { name = "ldoc/project", path = "src/ldoc/project.cinch" },
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
++  { name = "ldoc/render", path = "src/ldoc/render.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+diff --git a/src/ldoc/render.cinch b/src/ldoc/render.cinch
+new file mode 100644
+index 0000000..443bd60
+--- /dev/null
++++ b/src/ldoc/render.cinch
+@@ -0,0 +1,574 @@
++import data/bytes
++import data/hash-map
++import data/list
++import data/machine
++import data/option
++import data/string
++import ldoc/address
++import ldoc/event
++import ldoc/html
++import ldoc/links
++import ldoc/model
++import ldoc/numbers
++import ldoc/page
++import ldoc/target
++import ldoc/text
++import text/builder
++
++export render
++
++data Context =
++  { page: Page, document: Document, foreign: Bool, counting: Bool, given: List (String, List Event), reader: Option Document }
++
++data State =
++  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
++  , sections: List (Section, String), caption: Option (Bytes, String)
++  , notes: List (String, Bytes), note-refs: HashMap String I64 }
++
++#[diverges]
++render: Page -> Bytes
++render page =
++  let d = page.document
++      c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
++      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
++        , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
++  in case nodes c page.events start of
++    (st, _) -> builder-bytes (notes-list c st).out
++
++write: (Builder -> Builder) -> State -> State
++write f st = State { ..st, out = f st.out }
++
++within: String -> List (String, String) -> (State -> State) -> State -> State
++within tag given inside st = case captured inside st of
++  (b, after) -> write (element tag given (builder-add-bytes b)) after
++
++captured: (State -> State) -> State -> (Bytes, State)
++captured inside st =
++  let after = inside (State { ..st, out = builder-new }) in
++  (builder-bytes after.out, State { ..after, out = st.out })
++
++#[diverges]
++nodes: Context -> List Event -> State -> (State, List Event)
++nodes c es st = case es of
++  Nil -> (st, Nil)
++  Cons Close rest -> (st, rest)
++  Cons e rest -> case event c e rest st of
++    (after, more) -> nodes c more after
++
++#[diverges]
++event: Context -> Event -> List Event -> State -> (State, List Event)
++event c e rest st =
++  let bs = c.document.source
++      put = \f -> (write f st, rest)
++  in case e of
++    Open n -> node c n rest st
++    Text s -> put (source bs s)
++    Escaped at -> put (source bs (span-of at (wrapping-add-i64 at 1)))
++    Break -> put (raw "\n")
++    Code s -> put (element "code" [] (source bs s))
++    Math s -> put (element "code" [("class", "math")] (source bs s))
++    Equation s -> put (element "code" [("class", "math")] (source bs s))
++    FootnoteRef s -> (note-ref c (slice-string bs s) st, rest)
++    Parameter s -> case find (\g -> case g of (name, _) -> name == slice-string bs s) c.given of
++      Some (_, es) ->
++        let home = from-option c.document c.reader
++            inner = Context { ..c, document = home, given = Nil, reader = None
++              , foreign = not (home.home == c.page.document.home) }
++        in case nodes inner es st of (after, _) -> (after, rest)
++      None -> (st, rest)
++    _ -> (st, rest)
++
++#[diverges]
++node: Context -> Node -> List Event -> State -> (State, List Event)
++node c n rest st = case n of
++  Paragraph -> around c "p" [] rest st
++  Heading level at -> heading c level at rest st
++  UnorderedList -> around c "ul" [] rest st
++  OrderedList -> around c "ol" [] rest st
++  Glossary -> around c "dl" [] rest st
++  Item -> item c rest st
++  Bold -> around c "strong" [] rest st
++  Italic -> around c "em" [] rest st
++  Link s -> link c (slice-string c.document.source s) rest st
++  Environment s -> environment c (slice-string c.document.source s) s rest st
++  _ -> case enclosed rest 0 Nil of (_, after) -> (st, after)
++
++#[diverges]
++around: Context -> String -> List (String, String) -> List Event -> State -> (State, List Event)
++around c tag given rest st = case enclosed rest 0 Nil of
++  (inside, after) -> (within tag given (all-of c inside) st, after)
++
++#[diverges]
++all-of: Context -> List Event -> State -> State
++all-of c es st = case nodes c es st of (after, _) -> after
++
++#[diverges]
++heading: Context -> I64 -> I64 -> List Event -> State -> (State, List Event)
++heading c level _ rest st = case enclosed rest 0 Nil of
++  (inside, after) -> case st.sections of
++    Nil -> (st, after)
++    Cons (s, number) more ->
++      let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
++          anchor = section-anchor s
++          top = anchor == ""
++          self = if top then \b -> b
++            else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
++          title = \x -> all-of c inside (write self x)
++      in (within tag [("id", if top then "top" else anchor)] title (State { ..st, sections = more }), after)
++
++#[diverges]
++item: Context -> List Event -> State -> (State, List Event)
++item c rest st = case rest of
++  Cons (Open TermName) _ -> case enclosed rest 0 Nil of
++    (inside, after) -> (definition c None inside st, after)
++  _ -> around c "li" [] rest st
++
++#[diverges]
++definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
++definition c extra es st =
++  let d = c.document
++      at = first-place (drop 1 es)
++      anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
++        Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
++        _ -> ""
++  in case enclosed (drop 1 es) 0 Nil of
++    (term, body) ->
++      let name = within "dt" [("id", anchor)] (\x -> case extra of
++            Some f -> write f (all-of c term x)
++            None -> all-of c term x) st
++      in within "dd" [] (all-of c body) name
++
++#[diverges]
++link: Context -> String -> List Event -> State -> (State, List Event)
++link c written rest st = case enclosed rest 0 Nil of
++  (inside, after) ->
++    let to = target-in c.page c.document written
++        counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
++        anchor = if c.counting then link-anchor counted.links else ""
++        text = if is-empty inside then write (link-text to) else all-of c inside
++        (tag, given) = link-parts to anchor
++    in (within tag given text counted, after)
++
++link-parts: Address -> String -> (String, List (String, String))
++link-parts to anchor =
++  if to.href == "" then ("span", [("id", anchor)])
++  else ("a", [("id", anchor), ("class", if to.outside then "outside" else ""), ("href", to.href)])
++
++link-text: Address -> Builder -> Builder
++link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
++
++plain-link: Address -> Builder -> Builder
++plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
++
++note-ref: Context -> String -> State -> State
++note-ref c name st =
++  case find (\n -> n.name == name && n.passage.document.home == c.document.home) c.page.notes of
++    Some n ->
++      let times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str n.anchor st.note-refs)) 1
++          anchor = if c.counting then ref-anchor n times else ""
++          mark = element "sup" [] (element "a" [("id", anchor), ("href", string-concat "#" n.anchor)]
++            (words (string-from-i64 n.number)))
++          counted = if c.counting
++            then State { ..st, note-refs = hash-map-insert-str n.anchor times st.note-refs } else st
++      in write mark counted
++    None -> st
++
++ref-anchor: NoteView -> I64 -> String
++ref-anchor n times = string-concat-all
++  ["footnote-ref-", string-from-i64 n.number, "-", string-from-i64 times]
++
++#[diverges]
++notes-list: Context -> State -> State
++notes-list c st =
++  let numbered = map (\n -> n.name) (filter (\n -> n.ours) c.page.notes)
++      unused = filter (\p -> case p of (name, _) -> not (elem name numbered)) (reverse st.notes)
++  in if is-empty c.page.notes && is-empty unused then st
++  else within "ol" [("class", "footnotes")] (\x ->
++    let shown = foldl (\acc n -> one-note c n acc) x c.page.notes in
++    foldl (\acc p -> unused-note p acc) shown unused) st
++
++unused-note: (String, Bytes) -> State -> State
++unused-note p st = case p of
++  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
++
++#[diverges]
++one-note: Context -> NoteView -> State -> State
++one-note c n st =
++  let body = if n.ours then written-note n.name st else foreign-note c n st
++      times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
++  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
++
++links-back: NoteView -> I64 -> Builder -> Builder
++links-back n times b = foldl (\acc k ->
++  let there = string-concat "#" (ref-anchor n k) in
++  element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
++
++#[diverges]
++count-up: I64 -> I64 -> List I64
++count-up from to = if to < from then Nil else Cons from (count-up (wrapping-add-i64 from 1) to)
++
++written-note: String -> State -> Bytes
++written-note name st = case find (\p -> case p of (given, _) -> given == name) st.notes of
++  Some (_, b) -> b
++  None -> string-to-bytes ""
++
++#[diverges]
++foreign-note: Context -> NoteView -> State -> Bytes
++foreign-note c n st =
++  let inner = Context { ..c, document = n.passage.document, foreign = True, counting = False, given = Nil, reader = None }
++  in case captured (all-of inner n.passage.events) st of (b, _) -> b
++
++#[diverges]
++environment: Context -> String -> Span -> List Event -> State -> (State, List Event)
++environment c kind at rest st = case enclosed rest 0 Nil of
++  (all, after) -> case settings c.document.source all Nil of
++    (given, inside) ->
++      let done = case kind of
++            "quote" -> within "blockquote" [] (all-of c inside) st
++            "aside" -> within "aside" [] (all-of c inside) st
++            "note" -> admonition c kind "Note" inside st
++            "tip" -> admonition c kind "Tip" inside st
++            "important" -> admonition c kind "Important" inside st
++            "warning" -> admonition c kind "Warning" inside st
++            "caution" -> admonition c kind "Caution" inside st
++            "tabs" -> tabs c inside st
++            "tab" -> one-tab (from-option "" (map-option (\g -> g.value) (setting-of "label" given)))
++              (all-of c inside) st
++            "caption" -> caption c inside st
++            "code" -> chunk c at given inside st
++            "figure" -> figure c given st
++            "table" -> table c given inside st
++            "math" -> math c given inside st
++            "footnote" -> case argument-in given of
++              Some g -> case captured (all-of c inside) st of
++                (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
++              None -> st
++            "use" -> use c given inside st
++            "print" -> print c given st
++            _ -> st
++      in (done, after)
++
++#[diverges]
++admonition: Context -> String -> String -> List Event -> State -> State
++admonition c kind title inside st = within "div" [("class", string-concat "admonition " kind)] (\x ->
++  all-of c inside (write (wrapped "p" [("class", "label")] title) x)) st
++
++#[diverges]
++tabs: Context -> List Event -> State -> State
++tabs c inside st = within "div" [("class", "tabs")] (tab-list c inside) st
++
++#[diverges]
++tab-list: Context -> List Event -> State -> State
++tab-list c es st = case es of
++  Nil -> st
++  Cons (Open (Environment s)) rest | slice-string c.document.source s == "code" ->
++    case settings c.document.source rest Nil of
++      (given, _) ->
++        let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
++        case enclosed rest 0 Nil of
++          (inside, after) -> tab-list c after (one-tab language (all-of c
++            (Cons (Open (Environment s)) (append-list inside [Close]))) st)
++  Cons e rest -> case event c e rest st of (x, more) -> tab-list c more x
++
++one-tab: String -> (State -> State) -> State -> State
++one-tab label inside st = within "section" [("class", "tab")] (\x ->
++  inside (write (wrapped "p" [("class", "label")] label) x)) st
++
++#[diverges]
++caption: Context -> List Event -> State -> State
++caption c inside st = case captured (all-of c inside) st of
++  (b, x) -> State { ..x, caption = Some (b, plain-text c.document.source inside) }
++
++with-caption: String -> String -> State -> State
++with-caption tag label st = case st.caption of
++  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
++      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
++  None -> if label == "" then st
++    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
++
++plain-text: Bytes -> List Event -> String
++plain-text bs es = string-concat-all (concat-map (\e -> case e of
++  Text s -> [slice-string bs s]
++  Escaped at -> [slice-string bs (span-of at (wrapping-add-i64 at 1))]
++  Break -> [" "]
++  Code s -> [slice-string bs s]
++  Math s -> [slice-string bs s]
++  Equation s -> [slice-string bs s]
++  _ -> Nil) es)
++
++value-of: String -> List Given -> String
++value-of key given = from-option "" (map-option (\g -> g.value) (setting-of key given))
++
++#[diverges]
++figure: Context -> List Given -> State -> State
++figure c given st =
++  let n = wrapping-add-i64 st.figures 1
++      alt = case st.caption of
++        Some (_, plain) -> plain
++        None -> ""
++      anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
++  in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
++      (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
++    (State { ..st, figures = n })
++
++picture: Context -> List Given -> String -> Builder -> Builder
++picture c given alt b =
++  let written = from-option "" (map-option (\g -> g.value) (argument-in given))
++      there = from-option written (beside c.document.home written)
++      described = if alt == "" then [("alt", written)] else [("alt", alt)]
++  in empty-element "img" (append-list [("src", relative c.page.path there)]
++      (append-list described [("width", value-of "width" given), ("height", value-of "height" given)])) b
++
++#[diverges]
++math: Context -> List Given -> List Event -> State -> State
++math c given inside st =
++  let name = value-of "name" given
++      n = if name == "" then st.equations else wrapping-add-i64 st.equations 1
++      anchor = if name == "" || c.foreign then "" else name-anchor EquationName n name
++      body = element "pre" [("class", "math")] (\b -> code-body c.document.source inside b)
++      number = if name == "" then \b -> b
++        else wrapped "span" [("class", "label")] (string-concat-all ["(", string-from-i64 n, ")"])
++  in write (element "div" [("class", "equation"), ("id", anchor)] (\b -> number (body b)))
++    (State { ..st, equations = n })
++
++#[diverges]
++chunk: Context -> Span -> List Given -> List Event -> State -> State
++chunk c at given inside st =
++  let view = chunk-at c.page c.document at.start
++      anchor = case view of
++        Some v | not c.foreign -> v.anchor
++        _ -> ""
++      calls = case view of
++        Some v -> v.calls
++        None -> Nil
++      code = \x -> code-lines c inside calls (State { ..x, out = raw "<pre><code>" x.out })
++      whole = \x -> write (raw "</code></pre>") (code x)
++      head = chunk-head anchor given
++      collapsed = switched "collapsed" given
++      body = if collapsed
++        then \x -> within "details" [] (\y -> whole (write (element "summary" [] head) y)) x
++        else \x -> whole (write (element "div" [("class", "head")] head) x)
++      callers = case view of
++        Some v | not c.foreign -> v.callers
++        _ -> Nil
++  in within "div" [("class", "chunk"), ("id", anchor)]
++    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
++
++chunk-head: String -> List Given -> Builder -> Builder
++chunk-head anchor given b =
++  let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
++      language = from-option "" (map-option (\g -> g.value) (argument-in given))
++      name = value-of "name" given
++      link = if name == "" then b
++        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string-concat "#" anchor)] name b
++  in part "language" language (part "file" (value-of "file" given) link)
++
++used-by: List Address -> Builder -> Builder
++used-by callers b = if is-empty callers then b
++  else element "p" [("class", "used-by")] (\x ->
++    foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
++
++code-lines: Context -> List Event -> List (String, Address) -> State -> State
++code-lines c es calls st =
++  let bs = c.document.source in case es of
++    Nil -> st
++    Cons (Raw s) rest -> code-lines c rest calls (write (source bs s) st)
++    Cons (Ref s) rest -> case calls of
++      Cons to more -> code-lines c rest more (write (call c to) st)
++      Nil -> code-lines c rest Nil (write (words (angled (slice-string bs s))) st)
++    Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
++    Cons _ rest -> code-lines c rest calls st
++
++code-body: Bytes -> List Event -> Builder -> Builder
++code-body bs es b = foldl (\acc e -> case e of
++  Raw s -> source bs s acc
++  _ -> acc) b es
++
++call: Context -> (String, Address) -> Builder -> Builder
++call c to b = case to of
++  (anchor, address) -> element "a"
++    [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]
++    (words (angled address.shown)) b
++
++angled: String -> String
++angled name = string-concat-all ["<", "<", name, ">", ">"]
++
++line-label: Context -> String -> State -> State
++line-label c name st =
++  let n = wrapping-add-i64 st.labels 1
++      anchor = name-anchor LineLabel 0 name
++      label = if c.foreign then wrapped "span" [("class", "line-label")] (string-from-i64 n)
++        else wrapped "a" [("class", "line-label"), ("id", anchor), ("href", string-concat "#" anchor)]
++          (string-from-i64 n)
++  in write label (State { ..st, labels = if c.foreign then st.labels else n })
++
++#[diverges]
++use: Context -> List Given -> List Event -> State -> State
++use c given inside st = case argument-in given of
++  None -> st
++  Some g -> case fragment-in c.page c.document g.value of
++    None -> st
++    Some p ->
++      let inner = Context { ..c, document = p.document, foreign = True, reader = Some c.document
++        , given = arguments c.document.source inside Nil }
++      in all-of inner p.events st
++
++#[diverges]
++arguments: Bytes -> List Event -> List (String, List Event) -> List (String, List Event)
++arguments bs es acc = case es of
++  Nil -> acc
++  Cons (Open (Argument s)) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> arguments bs after (Cons (slice-string bs s, inside) acc)
++  Cons _ rest -> arguments bs rest acc
++
++#[diverges]
++print: Context -> List Given -> State -> State
++print c given st =
++  let whole = switched "site" given
++      terms = if whole then c.page.glossary-all else c.page.glossary
++  in within "dl" [("class", "printed")] (\x -> foldl (\acc p -> printed-term c p acc) x terms) st
++
++#[diverges]
++printed-term: Context -> Passage -> State -> State
++printed-term c p st =
++  let inner = Context { ..c, document = p.document, foreign = True, counting = False, given = Nil, reader = None }
++      there = string-concat-all [relative c.page.path (page-path p.document.home), "#"
++        , name-anchor TermEntry 0 p.title]
++      back = element "a" [("class", "back"), ("href", there)] (raw "&#8617;")
++  in definition inner (Some back) p.events st
++
++data Column = { align: String, starts: Bool }
++
++#[diverges]
++table: Context -> List Given -> List Event -> State -> State
++table c given inside st =
++  let bs = c.document.source
++      n = wrapping-add-i64 st.tables 1
++      all = rows-of inside Nil
++      special = any (is-marking bs) all && not (any (\r -> case r of
++        Some (Cons cell _) -> not (elem (plain-text bs cell) ["", "/"])
++        _ -> False) all)
++      trimmed = if special then map (map-option (drop 1)) all else all
++      marks = marks-of bs all special
++      shown = filter (\r -> not (is-marking bs r || is-alignment bs r)) all
++      rows = if special then map (map-option (drop 1)) shown else shown
++      alignment = from-option Nil (find-some (filter (is-alignment bs) trimmed))
++      cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
++      anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
++  in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
++      (with-caption "caption" (string-concat-all ["Table ", string-from-i64 n, "."]) x)) y)
++    (State { ..st, tables = n })
++
++width-of: List (Option (List (List Event))) -> List Unit
++width-of rows = case rows of
++  Nil -> Nil
++  Cons (Some cells) _ -> map (\_ -> ()) cells
++  Cons None rest -> width-of rest
++
++find-some: List (Option (List (List Event))) -> Option (List (List Event))
++find-some rows = case rows of
++  Cons (Some r) _ -> Some r
++  _ -> None
++
++#[diverges]
++rows-of: List Event -> List (Option (List (List Event))) -> List (Option (List (List Event)))
++rows-of es acc = case es of
++  Nil -> reverse acc
++  Cons Separator rest -> rows-of rest (Cons None acc)
++  Cons (Open Row) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> rows-of after (Cons (Some (cells-of inside Nil)) acc)
++  Cons _ rest -> rows-of rest acc
++
++#[diverges]
++cells-of: List Event -> List (List Event) -> List (List Event)
++cells-of es acc = case es of
++  Nil -> reverse acc
++  Cons (Open Cell) rest -> case enclosed rest 0 Nil of
++    (inside, after) -> cells-of after (Cons inside acc)
++  Cons _ rest -> cells-of rest acc
++
++is-marking: Bytes -> Option (List (List Event)) -> Bool
++is-marking bs row = case row of
++  Some (Cons cell _) -> plain-text bs cell == "/"
++  _ -> False
++
++is-alignment: Bytes -> Option (List (List Event)) -> Bool
++is-alignment bs row = case row of
++  Some cells ->
++    let texts = map (plain-text bs) cells in
++    all (\t -> elem t ["", "<l>", "<c>", "<r>"]) texts && any (\t -> not (t == "")) texts
++  None -> False
++
++marks-of: Bytes -> List (Option (List (List Event))) -> Bool -> List Bool
++marks-of bs rows special = case find (is-marking bs) rows of
++  Some (Some cells) -> map (\cell -> string-has-prefix "<" (plain-text bs cell))
++    (if special then drop 1 cells else cells)
++  _ -> Nil
++
++#[diverges]
++columns: Bytes -> List (List Event) -> List Bool -> List (List (List Event)) -> List Unit -> List Column
++columns bs alignment marks body width = case width of
++  Nil -> Nil
++  Cons _ more ->
++    let written = from-option "" (map-option (plain-text bs) (head alignment))
++        cells = filter-map (\r -> head r) body
++        align = case written of
++          "<l>" -> ""
++          "<c>" -> "center"
++          "<r>" -> "right"
++          _ -> if is-numeric bs cells then "right" else ""
++    in Cons (Column { align = align, starts = from-option False (head marks) })
++      (columns bs (drop 1 alignment) (drop 1 marks) (map (\r -> drop 1 r) body) more)
++
++column-class: Column -> String
++column-class col =
++  if col.starts then (if col.align == "" then "group" else string-concat col.align " group") else col.align
++
++is-numeric: Bytes -> List (List Event) -> Bool
++is-numeric bs cells =
++  let texts = filter (\t -> not (t == "")) (map (plain-text bs) cells)
++      number = \t -> let b = string-to-bytes t in is-digit (byte-at b (skip-while is-sign b 0 (bytes-len-i64 b)))
++      count = \xs -> foldl (\n _ -> wrapping-add-i64 n 1) 0 xs
++  in count texts < wrapping-mul-i64 2 (count (filter number texts))
++
++is-sign: U8 -> Bool
++is-sign b = b == 43 || b == 45 || b == 60 || b == 62 || b == 126
++
++without-lines: List (Option (List (List Event))) -> List (Option (List (List Event)))
++without-lines rows = case rows of
++  Cons None rest -> without-lines rest
++  _ -> rows
++
++after-first-line: List (Option (List (List Event))) -> List (Option (List (List Event)))
++after-first-line rows = case span is-some (without-lines rows) of
++  (first, rest) -> if is-empty (without-lines rest) then first else rest
++
++#[diverges]
++write-rows: Context -> List Column -> List (Option (List (List Event))) -> State -> State
++write-rows c cols rows st =
++  let (first, rest) = span is-some (without-lines rows)
++      after = without-lines rest
++      part = \tag cell rs x -> within tag [] (\y -> foldl (\acc r -> case r of
++        Some cells -> write-row c cell cols cells acc
++        None -> acc) y rs) x
++  in if is-empty first then st
++    else if is-empty after then part "tbody" "td" first st
++    else bodies part after (part "thead" "th" first st)
++
++#[diverges]
++bodies: (String -> String -> List (Option (List (List Event))) -> State -> State) ->
++    List (Option (List (List Event))) -> State -> State
++bodies part rows st = case span is-some (without-lines rows) of
++  (Nil, _) -> st
++  (first, rest) -> bodies part rest (part "tbody" "td" first st)
++
++#[diverges]
++write-row: Context -> String -> List Column -> List (List Event) -> State -> State
++write-row c tag cols cells st = within "tr" [] (write-cells c tag cols cells) st
++
++#[diverges]
++write-cells: Context -> String -> List Column -> List (List Event) -> State -> State
++write-cells c tag cols cells st = case (cols, cells) of
++  (Cons col more, Cons cell rest) ->
++    write-cells c tag more rest (within tag [("class", column-class col)] (all-of c cell) st)
++  _ -> st
+diff --git a/tests/render_test.cinch b/tests/render_test.cinch
+new file mode 100644
+index 0000000..bf060fb
+--- /dev/null
++++ b/tests/render_test.cinch
+@@ -0,0 +1,151 @@
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import ldoc/index
++import ldoc/model
++import ldoc/page
++import ldoc/render
++import ldoc/samples
++import ldoc/testing
++
++#[diverges]
++main: [IO] Int
++main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-tables, t-environments
++  , t-fragments, t-glossaries ])
++
++#[diverges]
++html-in: List Document -> Document -> String
++html-in others d =
++  let site = make-site "" (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++      text = from-option "" (string-from-bytes (render (make-page site d)))
++      title = "<h1 id=\"top\">T</h1>"
++  in if string-has-prefix title text
++    then string-slice text (string-length title) (string-length text) else text
++
++#[diverges]
++rendered: String -> String
++rendered body = html-in Nil (sample "a.ldoc" id-a (string-concat-all ["\n", body]))
++
++#[diverges]
++t-inline: List Check
++t-inline = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("text", "a < b\nc\n", "<p>a &lt; b\nc</p>")
++  , ("markup", "<#b a #> <#i b #> `<c>`\n", "<p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p>")
++  , ("a character with a backslash", "\\`a\n", "<p>`a</p>")
++  ]
++
++#[diverges]
++t-blocks: List Check
++t-blocks = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("a list", "  - a\n\n  - b\n", "<ul><li><p>a</p></li><li><p>b</p></li></ul>")
++  , ("steps", "  + a\n\n  + b\n", "<ol><li><p>a</p></li><li><p>b</p></li></ol>")
++  , ("a heading", "== Two `x`\n.id 5dcMtNFwxcrdHMDGQXFuAW\n"
++    , "<h2 id=\"h-5dcMtNFwxcrdHMDGQXFuAW\"><a class=\"number\" href=\"#h-5dcMtNFwxcrdHMDGQXFuAW\">1</a>Two <code>x</code></h2>")
++  ]
++
++#[diverges]
++t-links: List Check
++t-links =
++  let other = sample "d/b.ldoc" id-b "\n.code c name=one\nx (ref:l)\n.end code\n"
++      page = \body -> html-in [other] (sample "a.ldoc" id-a (string-concat-all [".alias b ", id-b, "\n\n", body]))
++  in
++  [ expect "a link to a document shows its title" (page "<# b #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a></p>"
++  , expect "a link to a chunk" (page "<# b::one #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html#b-one\"><code>one</code></a></p>"
++  , expect "a line label of another document has the name of its chunk" (page "<# b::l #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"d/b.html#ll--l-\"><code>one 1</code></a></p>"
++  , expect "a link to another site" (page "<# https://example.org/?a&b here #>\n")
++      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://example.org/?a&amp;b\">here</a></p>"
++  , expect "a link to a file" (page "<# file:a.txt #>\n")
++      "<p><a id=\"linkNumber-1\" href=\"a.txt\"><code>a.txt</code></a></p>"
++  , expect "a link to a directory leads nowhere" (page "<# file:src #>\n")
++      "<p><span id=\"linkNumber-1\"><code>src</code></span></p>"
++  ]
++
++#[diverges]
++t-notes: List Check
++t-notes =
++  [ expect "a footnote that is used twice"
++      (rendered "a<#fn n #> b<#fn n #>\n\n.footnote n\nN.\n.end footnote\n")
++      (string-concat-all
++        [ "<p>a<sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup>"
++        , " b<sup><a id=\"footnote-ref-1-2\" href=\"#footnote-n\">1</a></sup></p>"
++        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>N.</p>"
++        , "<a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a>"
++        , "<a class=\"back\" href=\"#footnote-ref-1-2\">&#8617;</a></li></ol>" ])
++  ]
++
++#[diverges]
++t-chunks: List Check
++t-chunks =
++  [ expect "a chunk without a name" (rendered ".code c\nif (a < b)\n.end code\n")
++      "<div class=\"chunk\" id=\"ba-1\"><div class=\"head\"><span class=\"language\">c</span></div><pre><code>if (a &lt; b)\n</code></pre></div>"
++  , expect "a collapsed chunk" (rendered ".code c name=x collapsed\na\n.end code\n")
++      "<div class=\"chunk\" id=\"b-x\"><details><summary><a class=\"name\" href=\"#b-x\">x</a><span class=\"language\">c</span></summary><pre><code>a\n</code></pre></details></div>"
++  ]
++
++#[diverges]
++t-tables: List Check
++t-tables =
++  [ expect "a table with a caption"
++      (rendered ".caption\nC.\n.end caption\n.table\n| a | b |\n|-\n| x | 1 |\n| y | 2 |\n.end table\n")
++      (string-concat-all
++        [ "<div class=\"table\"><table id=\"tbl-1\">"
++        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span><p>C.</p></caption>"
++        , "<thead><tr><th>a</th><th class=\"right\">b</th></tr></thead>"
++        , "<tbody><tr><td>x</td><td class=\"right\">1</td></tr>"
++        , "<tr><td>y</td><td class=\"right\">2</td></tr></tbody></table></div>" ])
++  , expect "marks for the columns"
++      (rendered ".table\n| / | < | < |\n|   | <c> | <l> |\n|   | x | 1 |\n.end table\n")
++      (string-concat-all
++        [ "<div class=\"table\"><table id=\"tbl-1\">"
++        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span></caption>"
++        , "<tbody><tr><td class=\"center group\">x</td><td class=\"group\">1</td></tr></tbody></table></div>" ])
++  ]
++
++#[diverges]
++t-environments: List Check
++t-environments = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
++  [ ("a warning", ".warning\nHot.\n.end warning\n"
++    , "<div class=\"admonition warning\"><p class=\"label\">Warning</p><p>Hot.</p></div>")
++  , ("tabs", ".tabs\n.tab label=A\na\n.end tab\n.code c\nb\n.end code\n.end tabs\n", string-concat-all
++    [ "<div class=\"tabs\"><section class=\"tab\"><p class=\"label\">A</p><p>a</p></section>"
++    , "<section class=\"tab\"><p class=\"label\">c</p><div class=\"chunk\" id=\"ba-1\">"
++    , "<div class=\"head\"><span class=\"language\">c</span></div><pre><code>b\n</code></pre></div></section></div>" ])
++  , ("a figure", ".caption\nA `b`.\n.end caption\n.figure p.svg width=20\n", string-concat-all
++    [ "<figure id=\"fig-1\"><img src=\"p.svg\" alt=\"A b.\" width=\"20\">"
++    , "<figcaption class=\"caption\"><span class=\"label\">Figure 1.</span><p>A <code>b</code>.</p></figcaption></figure>" ])
++  , ("a formula", ".math name=e\na < b\n.end math\n"
++    , "<div class=\"equation\" id=\"eq-1-e\"><pre class=\"math\">a &lt; b\n</pre><span class=\"label\">(1)</span></div>")
++  ]
++
++#[diverges]
++t-fragments: List Check
++t-fragments =
++  let shared = sample "d/b.ldoc" id-b
++        "\n.fragment name=f params=p\n<#param p #> <# ::t #><#fn n #>\n.end fragment\n\n.footnote n\nN.\n.end footnote\n\n.table name=t\n| a |\n.end table\n"
++      page = html-in [shared] (sample "a.ldoc" id-a (string-concat-all
++        [".alias b ", id-b, "\n\n<#fn n #>\n\n.use b::f p=\"<# b #>\"\n\n.footnote n\nM.\n.end footnote\n"]))
++  in
++  [ expect "a fragment with a link in its argument, a link of its own, and a footnote" page
++      (string-concat-all
++        [ "<p><sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup></p>"
++        , "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a>"
++        , " <a id=\"linkNumber-2\" href=\"d/b.html#tbl-1-t\">Table 1</a>"
++        , "<sup><a id=\"footnote-ref-2-1\" href=\"#footnote-n~2\">2</a></sup></p>"
++        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>M.</p><a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a></li>"
++        , "<li id=\"footnote-n~2\"><p>N.</p><a class=\"back\" href=\"#footnote-ref-2-1\">&#8617;</a></li></ol>" ])
++  ]
++
++#[diverges]
++t-glossaries: List Check
++t-glossaries =
++  [ expect "a glossary, and the same one printed"
++      (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
++      (string-concat-all
++        [ "<dl><dt id=\"glossary-b\">b</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A</dt><dd><p>One.</p></dd></dl>"
++        , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
++        , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
++  ]
+-- 
+2.56.1
+

@@ -1,0 +1,251 @@
+From 431660726d7c597d4501eb7bddb356f3a71d0cd1 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 03:00:20 +1100
+Subject: [PATCH] store: take the name of the manifest
+
+The site will be written with the same care as the tangled files. It
+needs a manifest of its own, or else tangling would delete the pages,
+and weaving would delete the source files.
+
+Pass in the name of the manifest. There should be no functional change,
+except that the message about an old file that somebody changed doesn't
+talk about chunks any more.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc       |  2 +-
+ ldoc-store.ldoc      | 29 +++++++++++------------------
+ src/ldoc/store.cinch | 26 +++++++++++---------------
+ src/main.cinch       |  2 +-
+ 4 files changed, 24 insertions(+), 35 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 08cca31..d289a65 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -557,11 +557,11 @@ tangle-project force root index = do
+   expanded <- expand-project index
+   case expanded of
+     None -> False
+     Some files -> do
+       let all = map to-wanted files
+-      stored <- store-files root force all
++      stored <- store-files root "manifest" force all
+       mapped <- if is-empty stored.refused then save-map root files all else True
+       report-stored root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ .end code
+ 
+diff --git a/ldoc-store.ldoc b/ldoc-store.ldoc
+index bc15132..bfb62b7 100644
+--- a/ldoc-store.ldoc
++++ b/ldoc-store.ldoc
+@@ -146,27 +146,26 @@ export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, sa
+ <<f:look-at-stale>>
+ <<f:act>>
+ <<f:save-wanted>>
+ <<f:replace-file>>
+ <<f:set-mode>>
+-<<f:save-manifest>>
+ <<f:save-own>>
+ .end code
+ 
+ .code cinch name=f:store-files
+ #[diverges]
+-store-files: String -> Bool -> List Wanted -> [IO] Stored
+-store-files root force files = do
+-  old <- old-manifest root
++store-files: String -> String -> Bool -> List Wanted -> [IO] Stored
++store-files root name force files = do
++  old <- old-manifest root name
+   let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
+   let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
+   let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
+   stale <- each-action (look-at-stale root force) gone Nil
+   fresh <- each-action (look-at root force table) files Nil
+   let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
+   let refused = filter-map refusal (append-list fresh stale)
+-  if is-empty refused then carry-out root table stale fresh nothing
++  if is-empty refused then carry-out root name table stale fresh nothing
+     else Stored { ..nothing, refused = refused }
+ .end code
+ 
+ .code cinch name=data:Wanted
+ data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
+@@ -220,12 +219,12 @@ each-action f xs acc = case xs of
+     each-action f rest (Cons action acc)
+ .end code
+ 
+ .code cinch name=f:old-manifest
+ #[diverges]
+-old-manifest: String -> [IO] List Entry
+-old-manifest root = case read-file (own-file root "manifest") of
++old-manifest: String -> String -> [IO] List Entry
++old-manifest root name = case read-file (own-file root name) of
+   Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
+   Err _ -> Nil
+ .end code
+ 
+ .code cinch name=f:own-file
+@@ -371,11 +370,11 @@ look-at-stale root force e = do
+     Ok stat -> case file-stat-kind stat of
+       StatFile | inside -> case fs-read full of
+         Err _ -> Refuse e.path "it can't be read"
+         Ok bs ->
+           if force || fingerprint bs == e.digest then Delete e.path
+-          else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
++          else Refuse e.path "ldoc doesn't need it any more, but it was changed after ldoc wrote it"
+       _ -> Forget
+ .end code
+ 
+ These are the files in the manifest that no chunk is tangled to any more.
+ We delete such a file if nobody has changed it since.
+@@ -387,18 +386,18 @@ A file outside of the project isn't ours any more, so we only forget about it.
+ == Writing
+ .id 6W3jFZWoP5cyQOLYW6AEoD
+ 
+ .code cinch name=f:carry-out
+ #[diverges]
+-carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
+-carry-out root table stale fresh nothing = do
++carry-out: String -> String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
++carry-out root name table stale fresh nothing = do
+   (kept, first) <- act root table stale Nil nothing
+   (entries, done) <- act root table fresh kept first
+-  saved <- save-manifest root (show-manifest (reverse entries))
++  saved <- save-own root name (string-to-bytes (show-manifest (reverse entries)))
+   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
+   if saved then result
+-    else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
++    else Stored { ..result, failed = Cons (own-file root name) result.failed }
+ .end code
+ 
+ .code cinch name=f:act
+ #[diverges]
+ act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [IO] (List Entry, Stored)
+@@ -462,16 +461,10 @@ set-mode path mode = case mode of
+ .end code
+ 
+ We write the text into a new file next to the old one, and then move it over the old one.
+ This way, nobody ever sees half a file, even if ldoc is stopped at the wrong moment.
+ 
+-.code cinch name=f:save-manifest
+-#[diverges]
+-save-manifest: String -> String -> [IO] Bool
+-save-manifest root text = save-own root "manifest" (string-to-bytes text)
+-.end code
+-
+ .code cinch name=f:save-own
+ #[diverges]
+ save-own: String -> String -> Bytes -> [IO] Bool
+ save-own root name bs = do
+   let target = path-from-string (own-file root name)
+diff --git a/src/ldoc/store.cinch b/src/ldoc/store.cinch
+index 4b59702..6e5f5fd 100644
+--- a/src/ldoc/store.cinch
++++ b/src/ldoc/store.cinch
+@@ -40,32 +40,32 @@ permissions stat = rem-u32 (file-stat-mode stat) 512
+ 
+ own-file: String -> String -> String
+ own-file root name = join root (string-concat ".ldoc/" name)
+ 
+ #[diverges]
+-store-files: String -> Bool -> List Wanted -> [IO] Stored
+-store-files root force files = do
+-  old <- old-manifest root
++store-files: String -> String -> Bool -> List Wanted -> [IO] Stored
++store-files root name force files = do
++  old <- old-manifest root name
+   let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
+   let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
+   let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
+   stale <- each-action (look-at-stale root force) gone Nil
+   fresh <- each-action (look-at root force table) files Nil
+   let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
+   let refused = filter-map refusal (append-list fresh stale)
+-  if is-empty refused then carry-out root table stale fresh nothing
++  if is-empty refused then carry-out root name table stale fresh nothing
+     else Stored { ..nothing, refused = refused }
+ 
+ #[diverges]
+-carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
+-carry-out root table stale fresh nothing = do
++carry-out: String -> String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
++carry-out root name table stale fresh nothing = do
+   (kept, first) <- act root table stale Nil nothing
+   (entries, done) <- act root table fresh kept first
+-  saved <- save-manifest root (show-manifest (reverse entries))
++  saved <- save-own root name (string-to-bytes (show-manifest (reverse entries)))
+   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
+   if saved then result
+-    else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
++    else Stored { ..result, failed = Cons (own-file root name) result.failed }
+ 
+ refusal: Action -> Option (String, String)
+ refusal action = case action of
+   Refuse path why -> Some (path, why)
+   _ -> None
+@@ -76,12 +76,12 @@ each-action f xs acc = case xs of
+   Cons x rest -> do
+     action <- f x
+     each-action f rest (Cons action acc)
+ 
+ #[diverges]
+-old-manifest: String -> [IO] List Entry
+-old-manifest root = case read-file (own-file root "manifest") of
++old-manifest: String -> String -> [IO] List Entry
++old-manifest root name = case read-file (own-file root name) of
+   Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
+   Err _ -> Nil
+ 
+ #[diverges]
+ look-at: String -> Bool -> HashMap String Entry -> Wanted -> [IO] Action
+@@ -169,11 +169,11 @@ look-at-stale root force e = do
+     Ok stat -> case file-stat-kind stat of
+       StatFile | inside -> case fs-read full of
+         Err _ -> Refuse e.path "it can't be read"
+         Ok bs ->
+           if force || fingerprint bs == e.digest then Delete e.path
+-          else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
++          else Refuse e.path "ldoc doesn't need it any more, but it was changed after ldoc wrote it"
+       _ -> Forget
+ 
+ #[diverges]
+ act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [IO] (List Entry, Stored)
+ act root old actions entries done = case actions of
+@@ -221,14 +221,10 @@ replace-file target bs mode =
+ set-mode: Path -> Option U32 -> [IO] Result FsError Unit
+ set-mode path mode = case mode of
+   Some m -> fs-chmod path m
+   None -> Ok ()
+ 
+-#[diverges]
+-save-manifest: String -> String -> [IO] Bool
+-save-manifest root text = save-own root "manifest" (string-to-bytes text)
+-
+ #[diverges]
+ save-own: String -> String -> Bytes -> [IO] Bool
+ save-own root name bs = do
+   let target = path-from-string (own-file root name)
+   old <- read-file (own-file root name)
+diff --git a/src/main.cinch b/src/main.cinch
+index 4726a55..dd25587 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -242,11 +242,11 @@ tangle-project force root index = do
+   expanded <- expand-project index
+   case expanded of
+     None -> False
+     Some files -> do
+       let all = map to-wanted files
+-      stored <- store-files root force all
++      stored <- store-files root "manifest" force all
+       mapped <- if is-empty stored.refused then save-map root files all else True
+       report-stored root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ 
+ #[diverges]
+-- 
+2.56.1
+

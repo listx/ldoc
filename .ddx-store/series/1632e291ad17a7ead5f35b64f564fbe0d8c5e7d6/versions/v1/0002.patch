@@ -1,0 +1,818 @@
+From d7c27bb21697f1ea7a8b43521aaa13160850ed9c Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 03:00:20 +1100
+Subject: [PATCH] html: write tags and make addresses
+
+These are the two lowest layers of the weaver. One adds escaped text and
+tags to a builder, and the other decides on the path of each page and
+on the anchor of everything that a link can lead to.
+
+The anchors are the ones that Lilac 0.4 makes, so links to the names on
+an existing site keep working. A glossary term is the exception, because
+its anchor in Lilac changes when somebody adds a paragraph above it.
+
+Also move the helper that turns a machine integer into a natural number
+to the source module, because the numbers module had it to itself.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc             |   2 +
+ ldoc-code.ldoc         |   8 +-
+ ldoc-html.ldoc         | 310 +++++++++++++++++++++++++++++++++++++++++
+ ldoc-numbers.ldoc      |  10 +-
+ ldoc-source.ldoc       |  12 +-
+ ldoc.toml              |   1 +
+ package.toml           |   8 +-
+ src/ldoc/address.cinch |  78 +++++++++++
+ src/ldoc/html.cinch    |  37 +++++
+ src/ldoc/numbers.cinch |   7 +-
+ src/ldoc/text.cinch    |   5 +-
+ tests/html_test.cinch  |  47 +++++++
+ 12 files changed, 504 insertions(+), 21 deletions(-)
+ create mode 100644 ldoc-html.ldoc
+ create mode 100644 src/ldoc/address.cinch
+ create mode 100644 src/ldoc/html.cinch
+ create mode 100644 tests/html_test.cinch
+
+diff --git a/index.ldoc b/index.ldoc
+index e0c0816..9f639b1 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -26,10 +26,11 @@ ldoc-chunks.ldoc
+ ldoc-expand.ldoc
+ ldoc-store.ldoc
+ ldoc-map.ldoc
+ ldoc-numbers.ldoc
+ ldoc-dump.ldoc
++ldoc-html.ldoc
+ ldoc-random.ldoc
+ .end contents
+ 
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+@@ -55,10 +56,11 @@ sources = [
+   "ldoc-expand.ldoc",
+   "ldoc-store.ldoc",
+   "ldoc-map.ldoc",
+   "ldoc-numbers.ldoc",
+   "ldoc-dump.ldoc",
++  "ldoc-html.ldoc",
+   "ldoc-random.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 2fb93a4..08cca31 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -38,24 +38,26 @@ Every new module needs a line here, or an import of it fails.
+ schema = 2
+ name = "ldoc/ldoc"
+ version = "0.1.0"
+ 
+ modules = [
++  { name = "ldoc/address", path = "src/ldoc/address.cinch" },
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/expand", path = "src/ldoc/expand.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
++  { name = "ldoc/html", path = "src/ldoc/html.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+-  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
++  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+-  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
++  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
+   { name = "ldoc/manifest", path = "src/ldoc/manifest.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+@@ -63,14 +65,14 @@ modules = [
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+-  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
++  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
+ ]
+ .end code
+ 
+ == Command line
+ .id 4weMU8GYdlOMSIMt8eCqIP
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+new file mode 100644
+index 0000000..376d47e
+--- /dev/null
++++ b/ldoc-html.ldoc
+@@ -0,0 +1,310 @@
++= HTML and addresses
++.id 6ya2k0YDXy00eIBuwgRuQ8
++.alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
++
++This document has the two modules that know what HTML looks like.
++The first one writes it, and the second one decides on the addresses in it.
++
++== Writing HTML
++.id 5ciwDFg7WnWtFjyFUWPQCv
++
++.code cinch name=module:html file=src/ldoc/html.cinch
++import data/bytes
++import data/list
++import data/string
++import ldoc/text
++import text/builder
++import text/html
++
++export raw, words, source, element, wrapped, empty-element, html-of
++
++<<f:raw>>
++<<f:words>>
++<<f:source>>
++<<f:attributes>>
++<<f:element>>
++<<f:wrapped>>
++<<f:empty-element>>
++<<f:html-of>>
++.end code
++
++A page is made of thousands of small pieces.
++If we joined two strings each time, we would copy the beginning of the page over and over.
++So all of these functions add something to the end of a `Builder`.
++It keeps a list of the pieces, and copies each of them once, at the very end.
++
++.code cinch name=f:raw
++raw: String -> Builder -> Builder
++raw s b = builder-add-string s b
++.end code
++
++.code cinch name=f:words
++words: String -> Builder -> Builder
++words s b = builder-add-string (html-escape s) b
++.end code
++
++.code cinch name=f:source
++source: Bytes -> Span -> Builder -> Builder
++source bs at b = builder-add-bytes (html-escape-bytes (slice bs at)) b
++.end code
++
++Only <# ::f:raw #> takes something that is HTML already.
++Text from a document always goes through one of the other two, which turn a `<` into `&lt;`, and so on.
++
++.code cinch name=f:element
++element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
++element tag given inside b =
++  let open = string-concat-all ["<", tag, attributes given, ">"]
++      close = string-concat-all ["</", tag, ">"]
++  in raw close (inside (raw open b))
++.end code
++
++.code cinch name=f:wrapped
++wrapped: String -> List (String, String) -> String -> Builder -> Builder
++wrapped tag given text b = element tag given (words text) b
++.end code
++
++.code cinch name=f:empty-element
++empty-element: String -> List (String, String) -> Builder -> Builder
++empty-element tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
++.end code
++
++<# ::f:element #> gets a function for what is inside of the element.
++So it is impossible to forget the closing tag.
++
++.code cinch name=f:attributes
++attributes: List (String, String) -> String
++attributes given = string-concat-all (concat-map (\a -> case a of
++  (_, "") -> Nil
++  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
++.end code
++
++An attribute without a value is left out.
++This saves a condition in all the places where an element only sometimes has an `id`.
++
++.code cinch name=f:html-of
++html-of: (Builder -> Builder) -> Bytes
++html-of f = builder-bytes (f builder-new)
++.end code
++
++== Addresses
++.id 2ebyk845FijfLPcYVvbufh
++
++.code cinch name=module:address file=src/ldoc/address.cinch
++import data/bytes
++import data/list
++import data/machine
++import data/option
++import data/path
++import data/string
++import ldoc/model
++import ldoc/text
++
++export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
++
++<<f:page-path>>
++<<f:relative>>
++<<f:anchor-part>>
++<<f:encoded>>
++<<f:encode>>
++<<f:hex>>
++<<f:section-anchor>>
++<<f:name-anchor>>
++<<f:numbered-anchor>>
++<<f:chunk-anchor>>
++<<f:use-anchor>>
++<<f:link-anchor>>
++.end code
++
++.code cinch name=f:page-path
++page-path: String -> String
++page-path home =
++  let n = string-byte-length home in
++  string-concat (if 5 <= n then string-slice-bytes home 0 (n - 5) else home) ".html"
++.end code
++
++The page of `design/syntax.ldoc` is `design/syntax.html`.
++The 5 is the length of `.ldoc`.
++
++.code cinch name=f:relative
++relative: String -> String -> String
++relative from to =
++  if from == to then ""
++  else
++    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
++    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
++.end code
++
++A link from one page to another says how to get there from the directory of the first page.
++A link to something on the same page needs only the anchor.
++In an address, a space and most other special characters have to be written as `%` and two hexadecimal digits.
++
++=== Anchors
++.id 31WuZmAfBo2MlJT2nEBDn4
++
++An <#i anchor #> is the `id` of an HTML element, and stands behind the `#` in an address.
++Anchors have to stay the same for as long as possible, because other sites link to them.
++
++.code cinch name=f:section-anchor
++section-anchor: Section -> String
++section-anchor s =
++  if s.level <= 1 then "" else string-concat "h-" (from-option "" s.id)
++.end code
++
++The anchor of a heading is made from its ID, so it doesn't change when somebody rewords the heading or moves it.
++The title of the document has no anchor, because a link to it leads to the page itself.
++
++.code cinch name=f:name-anchor
++name-anchor: Kind -> I64 -> String -> String
++name-anchor kind number name = case kind of
++  ChunkName -> string-concat "b-" (anchor-part name)
++  FigureName -> numbered-anchor "fig-" number name
++  TableName -> numbered-anchor "tbl-" number name
++  EquationName -> numbered-anchor "eq-" number name
++  TermEntry -> string-concat "glossary-" (anchor-part name)
++  FootnoteName -> string-concat "footnote-" (anchor-part name)
++  FragmentName -> ""
++  LineLabel -> string-concat-all ["ll--", anchor-part name, "-"]
++.end code
++
++.code cinch name=f:numbered-anchor
++numbered-anchor: String -> I64 -> String -> String
++numbered-anchor prefix number name = string-concat-all
++  [ prefix, string-from-i64 number, if name == "" then "" else string-concat "-" (anchor-part name) ]
++.end code
++
++These are the anchors that Lilac 0.4 makes, so links to the names on an existing site keep working.
++The only exception is a glossary term.
++Lilac puts the number of the cell into its anchor, and that number changes with every paragraph that is added above it.
++
++.code cinch name=f:anchor-part
++anchor-part: String -> String
++anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
++.end code
++
++.code cinch name=f:encoded
++encoded: String -> (U8 -> Bool) -> String -> String
++encoded sign stays s =
++  let bs = string-to-bytes s in
++  string-concat-all (encode sign (\b -> is-base62 b || stays b) bs 0 (bytes-len-i64 bs) Nil)
++.end code
++
++.code cinch name=f:encode
++#[diverges]
++encode: String -> (U8 -> Bool) -> Bytes -> I64 -> I64 -> List String -> List String
++encode sign stays bs pos end acc =
++  if end <= pos then reverse acc
++  else
++    let plain = skip-while stays bs pos end in
++    if pos < plain then encode sign stays bs plain end (Cons (slice-string bs (span-of pos plain)) acc)
++    else encode sign stays bs (wrapping-add-i64 pos 1) end
++      (Cons (string-concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
++.end code
++
++.code cinch name=f:hex
++hex: I64 -> String
++hex n =
++  let digits = "0123456789ABCDEF"
++      high = natural (wrapping-shr-i64 n 4)
++      low = natural (bit-and-i64 n 15)
++  in string-concat (string-slice-bytes digits high (high + 1)) (string-slice-bytes digits low (low + 1))
++.end code
++
++In an anchor, letters, digits, `-`, `.` and `:` stay as they are.
++Every other byte becomes `_` and two hexadecimal digits, so `install script` turns into `install_20script`.
++Two different names can never get the same anchor this way, because `_` itself is encoded as well.
++
++.code cinch name=f:chunk-anchor
++chunk-anchor: Option String -> I64 -> String
++chunk-anchor name number = case name of
++  Some n -> name-anchor ChunkName 0 n
++  None -> string-concat "ba-" (string-from-i64 number)
++.end code
++
++A chunk without a name is numbered.
++Nothing in the documents can link to it, but a reader may want to.
++
++.code cinch name=f:use-anchor
++use-anchor: String -> String -> I64 -> String
++use-anchor chunk used times = string-concat-all
++  [ "lb-", chunk, "~", used, if times <= 1 then "" else string-concat "~" (string-from-i64 times) ]
++.end code
++
++This is the anchor of the place where one chunk uses another one.
++If it does that more than once, the places are numbered.
++
++.code cinch name=f:link-anchor
++link-anchor: I64 -> String
++link-anchor number = string-concat "linkNumber-" (string-from-i64 number)
++.end code
++
++Every link in the prose is numbered as well (see <# ldoc-numbers Numbers #>), so that <# 64nHmkNNkeKeXiHJDSCgUn a backlink #> can lead right to it.
++
++== Tests
++.id 5VXusnRQr8PiUFaeMlnUV9
++
++.code cinch name=module:html_test file=tests/html_test.cinch
++import data/list
++import data/option
++import data/string
++import ldoc/address
++import ldoc/html
++import ldoc/model
++import ldoc/testing
++import text/builder
++
++<<t:html-tests>>
++<<f:shown>>
++<<t:html>>
++<<t:relative>>
++<<t:anchors>>
++.end code
++
++.code cinch name=t:html-tests
++main: [IO] Int
++main = run-checks (concat [t-html, t-relative, t-anchors])
++.end code
++
++.code cinch name=f:shown
++shown: (Builder -> Builder) -> String
++shown f = from-option "" (string-from-bytes (html-of f))
++.end code
++
++.code cinch name=t:html
++t-html: List Check
++t-html =
++  [ expect "text is escaped" (shown (words "a < b & \"c\"")) "a &lt; b &amp; &#34;c&#34;"
++  , expect "an element" (shown (wrapped "p" [("class", "x"), ("id", "")] "<")) "<p class=\"x\">&lt;</p>"
++  , expect "an attribute is escaped" (shown (empty-element "img" [("alt", "\"")]))
++      "<img alt=\"&#34;\">"
++  , expect "elements inside of each other" (shown (element "ul" [] (wrapped "li" [] "a")))
++      "<ul><li>a</li></ul>"
++  ]
++.end code
++
++.code cinch name=t:relative
++t-relative: List Check
++t-relative = map (\c -> case c of
++  (from, to, want) -> expect (string-concat-all [from, " to ", to]) (relative from to) want)
++  [ ("a.html", "b.html", "b.html")
++  , ("a.html", "a.html", "")
++  , ("d/a.html", "b.html", "../b.html")
++  , ("a.html", "d/b.html", "d/b.html")
++  , ("d/a.html", "d/b.html", "b.html")
++  , ("d/e/a.html", "d/f/b.html", "../f/b.html")
++  , ("a.html", "my file#1.txt", "my%20file%231.txt")
++  ]
++.end code
++
++.code cinch name=t:anchors
++t-anchors: List Check
++t-anchors =
++  [ expect "the page of a document" (page-path "d/a.ldoc") "d/a.html"
++  , expect "a chunk" (name-anchor ChunkName 0 "f:my_name 2") "b-f:my_5Fname_202"
++  , expect "a figure" (name-anchor FigureName 3 "fig:x") "fig-3-fig:x"
++  , expect "a table without a name" (name-anchor TableName 3 "") "tbl-3"
++  , expect "a line label" (name-anchor LineLabel 0 "end") "ll--end-"
++  , expect "a letter of two bytes" (anchor-part "\u{e9}") "_C3_A9"
++  , expect "a chunk that is used twice" (use-anchor "b-x" "b-y" 2) "lb-b-x~b-y~2"
++  ]
++.end code
+diff --git a/ldoc-numbers.ldoc b/ldoc-numbers.ldoc
+index 3c7d1c6..581bb27 100644
+--- a/ldoc-numbers.ldoc
++++ b/ldoc-numbers.ldoc
+@@ -30,11 +30,10 @@ export Backlink (..), backlinks, target-key, section-key
+ <<f:next-number>>
+ <<f:next-link>>
+ <<f:count-section>>
+ <<f:next-levels>>
+ <<f:grown>>
+-<<f:nat-from-i64-or-zero>>
+ <<f:count-note>>
+ <<data:Backlink>>
+ <<f:section-key>>
+ <<f:target-key>>
+ <<f:backlinks>>
+@@ -162,23 +161,18 @@ count-section s n =
+ .code cinch name=f:next-levels
+ next-levels: I64 -> List I64 -> List I64
+ next-levels depth levels =
+   let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
+   if have < depth then grown (wrapping-sub-i64 depth have) levels
+-  else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
++  else case drop (natural (wrapping-sub-i64 have depth)) levels of
+     Cons n rest -> Cons (wrapping-add-i64 n 1) rest
+     Nil -> Nil
+ .end code
+ 
+ .code cinch name=f:grown
+ grown: I64 -> List I64 -> List I64
+-grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
+-.end code
+-
+-.code cinch name=f:nat-from-i64-or-zero
+-nat-from-i64-or-zero: I64 -> Nat
+-nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
++grown n levels = append-list (replicate (natural n) 1) levels
+ .end code
+ 
+ `levels` holds the current number of each level, and the deepest level comes first.
+ In section 2.1.3 it is `[3, 1, 2]`.
+ The next level-3 heading makes it `[1, 2]` first, by dropping what is deeper, and then `[2, 2]`.
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 208c083..5123809 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -14,11 +14,11 @@ The Phase 0 <# 1bqxd4amGSEENqC3SH88jg scanning experiment #> showed that copying
+ .code cinch name=module:text file=src/ldoc/text.cinch
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+-export Span (..), span-of, span-length, read-number, byte-at, slice, slice-string
++export Span (..), span-of, span-length, natural, read-number, byte-at, slice, slice-string
+ export starts-with, find-byte, find-text, skip-byte, skip-while
+ export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ <<data:Span>>
+@@ -45,10 +45,11 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
+ <<f:is-digit>>
+ <<f:is-upper>>
+ <<f:is-base62>>
+ <<f:is-punctuation>>
+ <<f:is-blank>>
++<<f:natural>>
+ <<f:read-number>>
+ <<f:add-digits>>
+ .end code
+ 
+ === Spans
+@@ -338,10 +339,19 @@ ascii-close-brace = 125
+ .end code
+ 
+ === Numbers
+ .id 1VuRJoO5Ox88hUs6s516sE
+ 
++.code cinch name=f:natural
++natural: I64 -> Nat
++natural n = if 0 <= n then nat-from-i64 n else 0
++.end code
++
++We count with machine integers, but functions like `take` and `string-slice` want a natural number.
++None of our counts should ever be negative.
++If one is, it becomes 0.
++
+ .code cinch name=f:read-number
+ read-number: String -> Option I64
+ read-number text =
+   let bs = string-to-bytes text
+       n = bytes-len-i64 bs
+diff --git a/ldoc.toml b/ldoc.toml
+index a4d7210..1b6ac44 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -16,7 +16,8 @@ sources = [
+   "ldoc-expand.ldoc",
+   "ldoc-store.ldoc",
+   "ldoc-map.ldoc",
+   "ldoc-numbers.ldoc",
+   "ldoc-dump.ldoc",
++  "ldoc-html.ldoc",
+   "ldoc-random.ldoc",
+ ]
+diff --git a/package.toml b/package.toml
+index 6eefe16..3ad04fc 100644
+--- a/package.toml
++++ b/package.toml
+@@ -1,24 +1,26 @@
+ schema = 2
+ name = "ldoc/ldoc"
+ version = "0.1.0"
+ 
+ modules = [
++  { name = "ldoc/address", path = "src/ldoc/address.cinch" },
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+   { name = "ldoc/expand", path = "src/ldoc/expand.cinch" },
+   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
++  { name = "ldoc/html", path = "src/ldoc/html.cinch" },
+   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+-  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/index", path = "src/ldoc/index.cinch" },
++  { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+-  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
+   { name = "ldoc/links", path = "src/ldoc/links.cinch" },
++  { name = "ldoc/locate", path = "src/ldoc/locate.cinch" },
+   { name = "ldoc/manifest", path = "src/ldoc/manifest.cinch" },
+   { name = "ldoc/model", path = "src/ldoc/model.cinch" },
+   { name = "ldoc/numbers", path = "src/ldoc/numbers.cinch" },
+   { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+   { name = "ldoc/parser", path = "src/ldoc/parser.cinch" },
+@@ -26,10 +28,10 @@ modules = [
+   { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   { name = "ldoc/samples", path = "tests/samples.cinch" },
+   { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+-  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
++  { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
+ ]
+diff --git a/src/ldoc/address.cinch b/src/ldoc/address.cinch
+new file mode 100644
+index 0000000..895a3e1
+--- /dev/null
++++ b/src/ldoc/address.cinch
+@@ -0,0 +1,78 @@
++import data/bytes
++import data/list
++import data/machine
++import data/option
++import data/path
++import data/string
++import ldoc/model
++import ldoc/text
++
++export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
++
++page-path: String -> String
++page-path home =
++  let n = string-byte-length home in
++  string-concat (if 5 <= n then string-slice-bytes home 0 (n - 5) else home) ".html"
++
++relative: String -> String -> String
++relative from to =
++  if from == to then ""
++  else
++    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
++    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
++
++anchor-part: String -> String
++anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
++
++encoded: String -> (U8 -> Bool) -> String -> String
++encoded sign stays s =
++  let bs = string-to-bytes s in
++  string-concat-all (encode sign (\b -> is-base62 b || stays b) bs 0 (bytes-len-i64 bs) Nil)
++
++#[diverges]
++encode: String -> (U8 -> Bool) -> Bytes -> I64 -> I64 -> List String -> List String
++encode sign stays bs pos end acc =
++  if end <= pos then reverse acc
++  else
++    let plain = skip-while stays bs pos end in
++    if pos < plain then encode sign stays bs plain end (Cons (slice-string bs (span-of pos plain)) acc)
++    else encode sign stays bs (wrapping-add-i64 pos 1) end
++      (Cons (string-concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
++
++hex: I64 -> String
++hex n =
++  let digits = "0123456789ABCDEF"
++      high = natural (wrapping-shr-i64 n 4)
++      low = natural (bit-and-i64 n 15)
++  in string-concat (string-slice-bytes digits high (high + 1)) (string-slice-bytes digits low (low + 1))
++
++section-anchor: Section -> String
++section-anchor s =
++  if s.level <= 1 then "" else string-concat "h-" (from-option "" s.id)
++
++name-anchor: Kind -> I64 -> String -> String
++name-anchor kind number name = case kind of
++  ChunkName -> string-concat "b-" (anchor-part name)
++  FigureName -> numbered-anchor "fig-" number name
++  TableName -> numbered-anchor "tbl-" number name
++  EquationName -> numbered-anchor "eq-" number name
++  TermEntry -> string-concat "glossary-" (anchor-part name)
++  FootnoteName -> string-concat "footnote-" (anchor-part name)
++  FragmentName -> ""
++  LineLabel -> string-concat-all ["ll--", anchor-part name, "-"]
++
++numbered-anchor: String -> I64 -> String -> String
++numbered-anchor prefix number name = string-concat-all
++  [ prefix, string-from-i64 number, if name == "" then "" else string-concat "-" (anchor-part name) ]
++
++chunk-anchor: Option String -> I64 -> String
++chunk-anchor name number = case name of
++  Some n -> name-anchor ChunkName 0 n
++  None -> string-concat "ba-" (string-from-i64 number)
++
++use-anchor: String -> String -> I64 -> String
++use-anchor chunk used times = string-concat-all
++  [ "lb-", chunk, "~", used, if times <= 1 then "" else string-concat "~" (string-from-i64 times) ]
++
++link-anchor: I64 -> String
++link-anchor number = string-concat "linkNumber-" (string-from-i64 number)
+diff --git a/src/ldoc/html.cinch b/src/ldoc/html.cinch
+new file mode 100644
+index 0000000..db27e25
+--- /dev/null
++++ b/src/ldoc/html.cinch
+@@ -0,0 +1,37 @@
++import data/bytes
++import data/list
++import data/string
++import ldoc/text
++import text/builder
++import text/html
++
++export raw, words, source, element, wrapped, empty-element, html-of
++
++raw: String -> Builder -> Builder
++raw s b = builder-add-string s b
++
++words: String -> Builder -> Builder
++words s b = builder-add-string (html-escape s) b
++
++source: Bytes -> Span -> Builder -> Builder
++source bs at b = builder-add-bytes (html-escape-bytes (slice bs at)) b
++
++attributes: List (String, String) -> String
++attributes given = string-concat-all (concat-map (\a -> case a of
++  (_, "") -> Nil
++  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
++
++element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
++element tag given inside b =
++  let open = string-concat-all ["<", tag, attributes given, ">"]
++      close = string-concat-all ["</", tag, ">"]
++  in raw close (inside (raw open b))
++
++wrapped: String -> List (String, String) -> String -> Builder -> Builder
++wrapped tag given text b = element tag given (words text) b
++
++empty-element: String -> List (String, String) -> Builder -> Builder
++empty-element tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
++
++html-of: (Builder -> Builder) -> Bytes
++html-of f = builder-bytes (f builder-new)
+diff --git a/src/ldoc/numbers.cinch b/src/ldoc/numbers.cinch
+index 0653cb0..92d6bd1 100644
+--- a/src/ldoc/numbers.cinch
++++ b/src/ldoc/numbers.cinch
+@@ -77,19 +77,16 @@ count-section s n =
+ 
+ next-levels: I64 -> List I64 -> List I64
+ next-levels depth levels =
+   let have = foldl (\n _ -> wrapping-add-i64 n 1) 0 levels in
+   if have < depth then grown (wrapping-sub-i64 depth have) levels
+-  else case drop (nat-from-i64-or-zero (wrapping-sub-i64 have depth)) levels of
++  else case drop (natural (wrapping-sub-i64 have depth)) levels of
+     Cons n rest -> Cons (wrapping-add-i64 n 1) rest
+     Nil -> Nil
+ 
+ grown: I64 -> List I64 -> List I64
+-grown n levels = append-list (replicate (nat-from-i64-or-zero n) 1) levels
+-
+-nat-from-i64-or-zero: I64 -> Nat
+-nat-from-i64-or-zero n = if 0 <= n then nat-from-i64 n else 0
++grown n levels = append-list (replicate (natural n) 1) levels
+ 
+ count-note: Document -> String -> Numbers -> Numbers
+ count-note d name n =
+   if any (\t -> t.name == name && t.from.home == d.home) n.notes then n
+   else
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index 5d59b2c..12b2a62 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -1,10 +1,10 @@
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+-export Span (..), span-of, span-length, read-number, byte-at, slice, slice-string
++export Span (..), span-of, span-length, natural, read-number, byte-at, slice, slice-string
+ export starts-with, find-byte, find-text, skip-byte, skip-while
+ export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ data Span = { start: I64, end: I64 }
+@@ -108,10 +108,13 @@ is-punctuation: U8 -> Bool
+ is-punctuation b = 33 <= b && b <= 126 && not (is-base62 b)
+ 
+ is-blank: Bytes -> I64 -> I64 -> Bool
+ is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
+ 
++natural: I64 -> Nat
++natural n = if 0 <= n then nat-from-i64 n else 0
++
+ read-number: String -> Option I64
+ read-number text =
+   let bs = string-to-bytes text
+       n = bytes-len-i64 bs
+       value = add-digits bs 0 n 0
+diff --git a/tests/html_test.cinch b/tests/html_test.cinch
+new file mode 100644
+index 0000000..7a080dd
+--- /dev/null
++++ b/tests/html_test.cinch
+@@ -0,0 +1,47 @@
++import data/list
++import data/option
++import data/string
++import ldoc/address
++import ldoc/html
++import ldoc/model
++import ldoc/testing
++import text/builder
++
++main: [IO] Int
++main = run-checks (concat [t-html, t-relative, t-anchors])
++
++shown: (Builder -> Builder) -> String
++shown f = from-option "" (string-from-bytes (html-of f))
++
++t-html: List Check
++t-html =
++  [ expect "text is escaped" (shown (words "a < b & \"c\"")) "a &lt; b &amp; &#34;c&#34;"
++  , expect "an element" (shown (wrapped "p" [("class", "x"), ("id", "")] "<")) "<p class=\"x\">&lt;</p>"
++  , expect "an attribute is escaped" (shown (empty-element "img" [("alt", "\"")]))
++      "<img alt=\"&#34;\">"
++  , expect "elements inside of each other" (shown (element "ul" [] (wrapped "li" [] "a")))
++      "<ul><li>a</li></ul>"
++  ]
++
++t-relative: List Check
++t-relative = map (\c -> case c of
++  (from, to, want) -> expect (string-concat-all [from, " to ", to]) (relative from to) want)
++  [ ("a.html", "b.html", "b.html")
++  , ("a.html", "a.html", "")
++  , ("d/a.html", "b.html", "../b.html")
++  , ("a.html", "d/b.html", "d/b.html")
++  , ("d/a.html", "d/b.html", "b.html")
++  , ("d/e/a.html", "d/f/b.html", "../f/b.html")
++  , ("a.html", "my file#1.txt", "my%20file%231.txt")
++  ]
++
++t-anchors: List Check
++t-anchors =
++  [ expect "the page of a document" (page-path "d/a.ldoc") "d/a.html"
++  , expect "a chunk" (name-anchor ChunkName 0 "f:my_name 2") "b-f:my_5Fname_202"
++  , expect "a figure" (name-anchor FigureName 3 "fig:x") "fig-3-fig:x"
++  , expect "a table without a name" (name-anchor TableName 3 "") "tbl-3"
++  , expect "a line label" (name-anchor LineLabel 0 "end") "ll--end-"
++  , expect "a letter of two bytes" (anchor-part "\u{e9}") "_C3_A9"
++  , expect "a chunk that is used twice" (use-anchor "b-x" "b-y" 2) "lb-b-x~b-y~2"
++  ]
+-- 
+2.56.1
+

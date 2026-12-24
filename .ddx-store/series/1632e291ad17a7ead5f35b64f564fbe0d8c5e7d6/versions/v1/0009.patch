@@ -1,0 +1,185 @@
+From f8e5f4da779a6d8596039cb504b3f018e828aebc Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 03:00:21 +1100
+Subject: [PATCH] all: weave our own documents
+
+"make" writes the site again, for the first time since the documents
+moved to ldoc. It goes to build/site, because there can still be an
+older site from Lilac in "site", and ldoc doesn't replace files that it
+didn't write.
+
+If you get this error
+
+    ldoc: ldoc.toml: unknown setting "name"
+
+then your build/tangler is older than this series. Run "make build/ldoc"
+and copy build/ldoc over it.
+
+Also write down what we found when we compared the new site with the old
+one, and how long weaving takes.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile               |  6 +++++-
+ index.ldoc             | 15 ++++++++++++++-
+ ldoc-design-cinch.ldoc | 36 ++++++++++++++++++++++++++++++++++++
+ ldoc.toml              |  2 ++
+ 4 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index d7be0ad..509b3b7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,6 +1,6 @@
+-all: check tangle lint
++all: check tangle weave lint
+ .PHONY: all
+ 
+ TANGLER ?= build/tangler
+ 
+ build/tangler:
+@@ -17,10 +17,14 @@ check: | $(TANGLER)
+ 
+ tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+ 	$(TANGLER) tangle
+ 	touch tangle
+ 
++weave: | $(TANGLER)
++	$(TANGLER) weave
++.PHONY: weave
++
+ lint: tangle
+ 	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
+ .PHONY: lint
+ 
+ clean:
+diff --git a/index.ldoc b/index.ldoc
+index 6924279..bc89d1f 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -40,10 +40,12 @@ ldoc-random.ldoc
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+ 
+ ldoc tangles its own source, so this repository is an <# ldoc-project ldoc project #>.
+ 
+ .code toml file=ldoc.toml
++name = "ldoc"
++site = "build/site"
+ sources = [
+   "index.ldoc",
+   "ldoc-design.ldoc",
+   "ldoc-design-cinch.ldoc",
+   "ldoc-syntax.ldoc",
+@@ -83,16 +85,17 @@ Its `grammar` directory is different: it holds some of Lilac's documents, rewrit
+ 
+ == Makefile
+ .id 4UzrfQNw4VkVPjMTJ4bC8w
+ 
+ .code makefile name=Makefile file=Makefile
+-all: check tangle lint
++all: check tangle weave lint
+ .PHONY: all
+ 
+ <<ldoc-code::make:tangler>>
+ <<make:check>>
+ <<make:tangle>>
++<<make:weave>>
+ <<make:lint>>
+ <<make:clean>>
+ <<ldoc-code::make:build>>
+ <<ldoc-code::make:test>>
+ <<ldoc-code::make:bench>>
+@@ -114,10 +117,20 @@ tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+ 	touch tangle
+ .end code
+ 
+ `tangle` is an empty file, which only tells Make when we last tangled.
+ 
++.code makefile name=make:weave
++weave: | $(TANGLER)
++	$(TANGLER) weave
++.PHONY: weave
++.end code
++
++The site ends up in `build/site`.
++There is an older one in `site` if you have built these documents with Lilac.
++ldoc leaves it alone, because it didn't write it.
++
+ .code makefile name=make:lint
+ lint: tangle
+ 	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
+ .PHONY: lint
+ .end code
+diff --git a/ldoc-design-cinch.ldoc b/ldoc-design-cinch.ldoc
+index 0dd0eb6..b3f62d7 100644
+--- a/ldoc-design-cinch.ldoc
++++ b/ldoc-design-cinch.ldoc
+@@ -3,10 +3,11 @@
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+ .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+ .alias ldoc-parser 789DCWk68KggJekYaV3fmX
+ .alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
++.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ ldoc is written in Cinch.
+ This is an experiment.
+ The Rust design (<# ldoc-design ldoc: design notes #>) stays as a separate, parallel design, on hiatus while we try Cinch.
+ Everything that design says about goals, syntax, the build pipeline, IDs, tangling, weaving and the performance budget holds here too, except where this document leaves something out of the first release.
+@@ -630,5 +631,40 @@ What this phase leaves out.
+ | Math | The TeX source is shown as it is |
+ | Citations | They are an error, as before |
+ | Drafts | Every document is woven, because there is no published build yet |
+ | Permanent links, search, feeds, a sitemap | Nothing. The design has them in <# 6PxFQ5HdOkMrhlWjQA5Cyc a later phase #> |
+ .end table
++
++=== The comparison with the site from Lilac
++.id 4IXCQzwD54IUAEIU2OeK9E
++
++We compared five of our pages with the ones that Lilac made from the same documents.
++They have the same chunks, tables and figures.
++All of Lilac's anchors for them are there too, apart from those whose names we have changed since.
++
++<# ldoc-weave A small program #> checks the finished site.
++It found that every link leads somewhere, and that no `id` is there twice.
++We planted six kinds of mistakes in a copy of the site, and it noticed all of them.
++
++The design has <# 1aG2tC3TODF1FMt0kautyn a list of what Lilac can do #>.
++Apart from the features in <# ::tbl:phase4-left-out #>, these are still missing:
++
++  - The page contents don't follow the reader.
++    This needs a script, see above.
++
++  - The header of a long table doesn't stay in view.
++    That doesn't work together with wide tables that scroll sideways, and those are more common here.
++
++  - A term in a glossary has an anchor, but no link that you could copy.
++
++  - There is no version string on the site.
++
++=== How fast it is after Phase 4
++.id 3FDpkqspBcUG6c3mTVsKpd
++
++Weaving our documents takes about 150 ms.
++They have 760 kB, and the site has 1.5 MB.
++`ldoc check` takes 47 ms for the same documents, so two thirds of the time go into writing HTML.
++It makes no difference whether the pages have changed, because we make all of them to find out.
++
++The design wants less than 200 ms for a cold build and less than 20 ms for a warm one.
++The next phase is about speed.
+diff --git a/ldoc.toml b/ldoc.toml
+index b2c2575..e05f0fc 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -1,5 +1,7 @@
++name = "ldoc"
++site = "build/site"
+ sources = [
+   "index.ldoc",
+   "ldoc-design.ldoc",
+   "ldoc-design-cinch.ldoc",
+   "ldoc-syntax.ldoc",
+-- 
+2.56.1
+

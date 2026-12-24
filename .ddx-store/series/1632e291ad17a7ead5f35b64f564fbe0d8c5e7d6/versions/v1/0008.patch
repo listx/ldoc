@@ -1,0 +1,1116 @@
+From 20219aa68a725dfa528b98adaeb6b2d2795eb71b Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 03:00:21 +1100
+Subject: [PATCH] ldoc weave: write the site
+
+Add the command that puts the weaver together. It writes nothing if
+there is an error in any document, leaves alone the pages that didn't
+change, and deletes the page of a document that is gone.
+
+The design asks for a link checker that is separate from ldoc, so add
+one in Babashka. It reads the finished HTML, and looks for links that
+lead nowhere, an "id" that is there twice, and tags that aren't closed.
+The new test weaves a small project and ldoc's own documents, and runs
+the checker on both.
+
+Commands get the whole project now, and not only its directory, because
+weaving needs the settings.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc           |   2 +
+ ldoc-code.ldoc       |  40 +++--
+ ldoc-layout.ldoc     |   2 +
+ ldoc-weave.ldoc      | 381 +++++++++++++++++++++++++++++++++++++++++++
+ ldoc.toml            |   1 +
+ package.toml         |   1 +
+ src/ldoc/weave.cinch |  47 ++++++
+ src/main.cinch       |  72 ++++++--
+ tests/site.bb        |  55 +++++++
+ tests/weave_test.bb  | 116 +++++++++++++
+ 10 files changed, 694 insertions(+), 23 deletions(-)
+ create mode 100644 ldoc-weave.ldoc
+ create mode 100644 src/ldoc/weave.cinch
+ create mode 100644 tests/site.bb
+ create mode 100755 tests/weave_test.bb
+
+diff --git a/index.ldoc b/index.ldoc
+index a97afe0..6924279 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -30,10 +30,11 @@ ldoc-numbers.ldoc
+ ldoc-dump.ldoc
+ ldoc-html.ldoc
+ ldoc-page.ldoc
+ ldoc-render.ldoc
+ ldoc-layout.ldoc
++ldoc-weave.ldoc
+ ldoc-random.ldoc
+ .end contents
+ 
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+@@ -63,10 +64,11 @@ sources = [
+   "ldoc-dump.ldoc",
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
++  "ldoc-weave.ldoc",
+   "ldoc-random.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index adff391..2f6b2f9 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -5,10 +5,11 @@
+ .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+ .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+ .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
++.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ This document holds the parts of ldoc's source that belong to no single feature: the package, the build, the test setup, and the command line. ldoc is written in Cinch.
+ <# ldoc-design-cinch ldoc in Cinch #> says why, and holds the plan that the code follows.
+ 
+ == Layout
+@@ -73,10 +74,11 @@ modules = [
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+   { name = "ldoc/theme", path = "src/ldoc/theme.cinch" },
+   { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
++  { name = "ldoc/weave", path = "src/ldoc/weave.cinch" },
+ ]
+ .end code
+ 
+ == Command line
+ .id 4weMU8GYdlOMSIMt8eCqIP
+@@ -117,10 +119,11 @@ import ldoc/references
+ import ldoc/report
+ import ldoc/source-map
+ import ldoc/store
+ import ldoc/text
+ import ldoc/translate
++import ldoc/weave
+ import text/scan (string-split-on)
+ import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
+ <<f:warn>>
+@@ -141,10 +144,11 @@ import text/string-builder (fd-write-all-span)
+ <<f:with-homes>>
+ <<f:real-home>>
+ <<data:Reading>>
+ <<f:read-choices>>
+ <<f:with-index>>
++<<f:with-workspace>>
+ <<f:check>>
+ <<f:check-each>>
+ <<f:problems-in>>
+ <<f:dump-all>>
+ <<f:tangle>>
+@@ -189,10 +193,13 @@ import text/string-builder (fd-write-all-span)
+ <<f:not-formatted>>
+ <<f:fresh-ids>>
+ <<f:write-file>>
+ <<f:unwritable>>
+ <<f:outlines>>
++<<ldoc-weave::f:weave>>
++<<ldoc-weave::f:weave-project>>
++<<ldoc-weave::f:read-linked>>
+ .end code
+ 
+ .code cinch name=f:main
+ #[diverges]
+ main: [IO r] Int
+@@ -204,10 +211,11 @@ main = case process-args of
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
+     Cons "tangle" rest -> with-flag "--force" rest tangle
++    Cons "weave" rest -> with-flag "--force" rest weave
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+       2
+ .end code
+@@ -216,11 +224,11 @@ What `main` returns is the exit status of the program.
+ We use 2 for a command line that we can't make sense of, as many Unix tools do.
+ That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
+ 
+ .code cinch name=f:usage
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ .end code
+ 
+ .code cinch name=f:say
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+@@ -339,26 +347,34 @@ So even if you ask ldoc to check a single file, it has to read all of them.
+ It only reports the problems of that one file, though.
+ 
+ .code cinch name=f:with-index
+ #[diverges]
+ with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
+-with-index files run = case find-workspace files of
++with-index files run = with-workspace files (\project index chosen ->
++  run (map-option (\p -> p.root) project) index chosen)
++.end code
++
++.code cinch name=f:with-workspace
++#[diverges]
++with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
++with-workspace files run = case find-workspace files of
+   Err e -> do
+     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+     2
+   Ok w -> do
+     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+-    let index = make-index (is-some w.root && is-empty r.unread) r.documents
+-    ok <- run w.root index r.chosen
++    let index = make-index (is-some w.project && is-empty r.unread) r.documents
++    ok <- run w.project index r.chosen
+     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ .end code
+ 
+ A command such as `ldoc check` passes in the function that does its work.
+-This function gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
++Most of them only need the project's directory, and not its settings.
++The function also gets <# ldoc-index the index #> of all the documents, and the list of those that were asked for.
+ 
+ .code cinch name=data:Workspace
+-data Workspace = { root: Option String, choices: List Choice }
++data Workspace = { project: Option Project, choices: List Choice }
+ .end code
+ 
+ .code cinch name=data:Choice
+ data Choice = { source: Source, chosen: Bool }
+ .end code
+@@ -370,20 +386,20 @@ find-workspace files = case find-project "." of
+   Err e -> Err e
+   Ok None -> case files of
+     Nil -> Err no-project
+     _ ->
+       let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
+-      in Ok (Workspace { root = None, choices = choices })
++      in Ok (Workspace { project = None, choices = choices })
+   Ok (Some project) -> case find-documents project of
+     Err e -> Err e
+     Ok found -> do
+       given <- with-homes project.root files Nil
+       let homes = map (home-in project.root) found
+       let known = map (choose files given) (zip found homes)
+       let others = filter (\s -> not (elem s.home homes)) given
+       let extra = map (\s -> Choice { source = s, chosen = True }) others
+-      Ok (Workspace { root = Some project.root, choices = append-list known extra })
++      Ok (Workspace { project = Some project, choices = append-list known extra })
+ .end code
+ 
+ If there is no project, we take the files that were given, and leave out everything that needs the others.
+ If there is a project, but a given file isn't among its documents, we add it.
+ This way you can check a draft before you put it in its place.
+@@ -563,11 +579,11 @@ tangle-project force root index = do
+     None -> False
+     Some files -> do
+       let all = map to-wanted files
+       stored <- store-files root "manifest" force all
+       mapped <- if is-empty stored.refused then save-map root files all else True
+-      report-stored root (if mapped then stored
++      report-stored "tangle" root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ .end code
+ 
+ .code cinch name=f:expand-project
+ #[diverges]
+@@ -609,20 +625,20 @@ save-map root files all =
+ .end code
+ 
+ The <# ldoc-map source map #> goes next to the manifest.
+ 
+ .code cinch name=f:report-stored
+-report-stored: String -> Stored -> [IO] Bool
+-report-stored root s = do
++report-stored: String -> String -> Stored -> [IO] Bool
++report-stored command root s = do
+   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+   _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
+   _ <- warn (if is-empty s.refused then "" else string-concat-all
+     [ "ldoc: nothing was written, because these are in the way:\n"
+     , string-concat-all (map (\r -> case r of
+         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
+-    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
++    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
+   is-empty s.failed && is-empty s.refused
+ .end code
+ 
+ === `ldoc where`
+ .id 2wxSJA6nTlp58CdIhtdld4
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index 4891da1..426ddf5 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -1,8 +1,9 @@
+ = The page around the text
+ .id 1E024mAYjowymwvoOnNYMM
+ .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
++.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ The <# ldoc-render renderer #> makes HTML out of the text of a document.
+ This document adds everything around it, such as the list of pages, and also has the stylesheet.
+ 
+ .code cinch name=module:layout file=src/ldoc/layout.cinch
+@@ -408,10 +409,11 @@ The bar at the top then has a link that jumps to them.
+ 
+ == Tests
+ .id 3bZin8D93Hrq6Z37PWP6Zq
+ 
+ What the finished pages look like is hard to test, and most of it changes often.
++The tests in <# ldoc-weave Weaving #> check that all of their links work.
+ Here we only look at the parts with some logic in them.
+ 
+ .code cinch name=module:layout_test file=tests/layout_test.cinch
+ import data/hash-map
+ import data/list
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+new file mode 100644
+index 0000000..c3d0538
+--- /dev/null
++++ b/ldoc-weave.ldoc
+@@ -0,0 +1,381 @@
++= Weaving
++.id 3BXr4My1FPwBvnWShLApvw
++.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
++.alias ldoc-page 0VnS69chUdqWiZlPTcBSit
++.alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
++.alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
++
++`ldoc weave` writes the site.
++All the hard work is done elsewhere: in <# ldoc-page the record of a page #>, <# ldoc-render the renderer #> and <# ldoc-layout the layout #>.
++Here we put them together, and add the command.
++
++== The files of a site
++.id 42Hsh7jOGdoeWD5UzMM59v
++
++.code cinch name=module:weave file=src/ldoc/weave.cinch
++import data/bytes
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import data/unicode/kernel (unicode-to-lower)
++import ldoc/address
++import ldoc/index
++import ldoc/layout
++import ldoc/links
++import ldoc/manifest (fingerprint)
++import ldoc/model
++import ldoc/page
++import ldoc/theme
++
++export site-files, linked-files, clash-in
++
++<<f:site-files>>
++<<f:style-path>>
++<<f:linked-files>>
++<<f:by-text>>
++<<f:clash-in>>
++.end code
++
++.code cinch name=f:site-files
++#[diverges]
++site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
++site-files name index linked =
++  let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
++      site = make-site name index present
++      css = string-to-bytes stylesheet
++      style = style-path css
++      page = \d -> (page-path d.home, layout style (make-page site d))
++  in Cons (style, css) (append-list (map page index.documents) linked)
++.end code
++
++This is a pure function from the documents to the files of the site.
++`linked` has the images and all the other files that the documents link to, together with what is in them.
++
++.code cinch name=f:style-path
++style-path: Bytes -> String
++style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
++.end code
++
++The name of the stylesheet changes whenever the stylesheet does.
++So a browser can keep it forever, and never shows a new page with an old stylesheet.
++
++.code cinch name=f:linked-files
++#[diverges]
++linked-files: Index -> List String
++linked-files index =
++  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
++      distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
++  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
++.end code
++
++.code cinch name=f:by-text
++by-text: String -> String -> Ordering
++by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
++.end code
++
++.code cinch name=f:clash-in
++clash-in: List (String, Bytes) -> Option (String, String)
++clash-in files =
++  let lower = \s -> pack (map unicode-to-lower (unpack s))
++      sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
++        (map (\p -> case p of (path, _) -> (lower path, path)) files)
++  in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
++    (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))
++.end code
++
++Two files of the site can't have the same path.
++This could happen if a document links to `notes.html`, and there is a `notes.ldoc` as well.
++Upper and lower case count as the same here, because they are the same to some file systems.
++
++== The command
++.id 3eKvVidKSArtewOYSwSvYi
++
++.code cinch name=f:weave
++#[diverges]
++weave: Bool -> List String -> [IO] Int
++weave force files = case files of
++  Nil -> with-workspace Nil (\project index _ -> case project of
++    Some p -> weave-project force p index
++    None -> False)
++  _ -> do
++    _ <- warn "ldoc: weaving always works on the whole project\n"
++    2
++.end code
++
++.code cinch name=f:weave-project
++#[diverges]
++weave-project: Bool -> Project -> Index -> [IO] Bool
++weave-project force project index = do
++  let graph = make-graph index
++  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
++  if not (index.whole && failed == 0) then False
++    else do
++      linked <- read-linked project.root (linked-files index) Nil
++      case linked of
++        None -> False
++        Some found -> do
++          let files = site-files project.settings.name index found
++          case clash-in files of
++            Some (a, b) -> do
++              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
++              False
++            None -> do
++              stored <- store-files project.root "site-manifest" force
++                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
++              report-stored "weave" project.root stored
++.end code
++
++As with tangling, one error anywhere means that nothing is written.
++Unlike tangling, this includes links to files that don't exist.
++
++The site has its own manifest, so <# ldoc-store the same rules #> hold for it as for the tangled files.
++Pages that didn't change keep their time stamps, the page of a deleted document goes away, and ldoc never replaces a file that it didn't write.
++
++.code cinch name=f:read-linked
++#[diverges]
++read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
++read-linked root paths acc = case paths of
++  Nil -> Some (reverse acc)
++  Cons path rest ->
++    if is-directory (join root path) then read-linked root rest acc
++    else case read-file (join root path) of
++      Ok bs -> read-linked root rest (Cons (path, bs) acc)
++      Err _ -> do
++        _ <- unreadable (join root path)
++        None
++.end code
++
++== Tests
++.id 6sAyYdv5nXX8HXOlg4PLav
++
++These tests run the whole program on a small project.
++
++.code clojure name=weave-test file=tests/weave_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.set :as set]
++         '[clojure.string :as str])
++
++(load-file "tests/site.bb")
++
++<<t:weave-setup>>
++<<t:weave-project>>
++<<t:weave-pages>>
++<<t:weave-again>>
++<<t:weave-refuses>>
++<<t:weave-clash>>
++<<t:weave-this>>
++<<t:weave-end>>
++.end code
++
++.code clojure name=t:weave-setup
++(def program (str (fs/absolutize "build/ldoc")))
++
++(def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
++
++(def failures (atom 0))
++
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
++
++(defn weave [& args]
++  (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
++
++(defn write-file [name text]
++  (fs/create-dirs (fs/parent (fs/path workspace name)))
++  (spit (str workspace "/" name) text))
++.end code
++
++.code clojure name=t:weave-project refs=off end=PROJECT
++(def index-id "3fK9aLm2QxZ8vR1tB7nYc0")
++(def guide-id "1aB2cD3eF4gH5iJ6kL7mN8")
++
++(write-file "ldoc.toml" "name = \"Example\"\nsite = \"out\"\n")
++(write-file "pic.svg" "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
++(write-file "index.ldoc" (str "= Start\n.id " index-id "\n.alias guide " guide-id "
++
++Read <# guide #>, or <# guide::one #> at once.
++
++.contents
++doc/guide.ldoc
++.end contents
++"))
++(write-file "doc/guide.ldoc" (str "= The <guide>\n.id " guide-id "\n.alias start " index-id "
++
++Back to <# start the start #>.
++
++.caption
++A <#b small #> picture.
++.end caption
++.figure ../pic.svg name=pic
++
++.code sh name=one file=run.sh
++<<two>> (ref:here)
++.end code
++
++.code sh name=two
++echo \"<\"
++.end code
++
++See <# ::here #>, <# ::pic #> and a note.<#fn n #>
++
++.footnote n
++The note.
++.end footnote
++"))
++.end PROJECT
++
++.code clojure name=t:weave-pages
++(let [{:keys [exit out err]} (weave)]
++  (check "weaving works" [0 ""] [exit err])
++  (check "it writes these files" ["wrote out/doc/guide.html" "wrote out/index.html" "wrote out/pic.svg"]
++         (remove #(re-find #"style-" %) (sort (str/split-lines out)))))
++
++(let [page (slurp (str workspace "/out/doc/guide.html"))
++      has #(str/includes? page %)]
++  (check "the title is escaped" true (has "<title>The &lt;guide&gt; - Example</title>"))
++  (check "a link to another page" true (has "href=\"../index.html\">the start</a>"))
++  (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
++  (check "a reference to a chunk" true
++         (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))
++  (check "the way back" true (has "Used in <a href=\"#lb-b-one~b-two\"><code>one</code></a>"))
++  (check "a figure" true (has "<img src=\"../pic.svg\" alt=\"A small picture.\">"))
++  (check "a link to the figure" true (has "href=\"#fig-1-pic\">Figure 1</a>"))
++  (check "a line label" true (has "id=\"ll--here-\" href=\"#ll--here-\">1</a>"))
++  (check "a footnote" true (has "<li id=\"footnote-n\">"))
++  (check "a backlink" true (has "Links to this page")))
++
++(check "the links of the site" [] (site-problems (str workspace "/out")))
++.end code
++
++.code clojure name=t:weave-again
++(check "weaving again changes nothing" {:exit 0 :out "" :err ""}
++       (select-keys (weave) [:exit :out :err]))
++.end code
++
++.code clojure name=t:weave-refuses
++(write-file "out/index.html" "mine")
++(let [{:keys [exit out err]} (weave)]
++  (check "a page that somebody changed is left alone" [1 "" "mine"]
++         [exit out (slurp (str workspace "/out/index.html"))])
++  (check "and the message says how to replace it" true (str/includes? err "\"ldoc weave --force\"")))
++(check "weaving with --force" 0 (:exit (weave "--force")))
++.end code
++
++.code clojure name=t:weave-clash
++(write-file "doc/Guide.html" "")
++(spit (str workspace "/index.ldoc") "\nAnd <# file:doc/Guide.html #>.\n" :append true)
++(let [{:keys [exit err]} (weave)]
++  (check "two files with the same path" [1 true] [exit (str/includes? err "can't have both")]))
++.end code
++
++.code clojure name=t:weave-this
++(let [here (str (fs/create-temp-dir {:prefix "ldoc-weave"}))]
++  (doseq [f (concat (fs/glob "." "*.ldoc") ["ldoc.toml"])] (fs/copy f here))
++  (doseq [{:keys [exit out]} [(p/sh ["git" "ls-files"])]
++          f (when (zero? exit) (str/split-lines out))
++          :when (and (fs/regular-file? f) (not (fs/exists? (fs/path here f))))]
++    (fs/create-dirs (fs/parent (fs/path here f)))
++    (fs/copy f (fs/path here f)))
++  (let [{:keys [exit err]} (p/sh ["timeout" "60" program "weave"] {:dir here})]
++    (check "the documents of ldoc can be woven" [0 ""] [exit err]))
++  (check "the links of ldoc's own site" []
++         (site-problems (str (first (filter fs/exists? [(fs/path here "build/site") (fs/path here "site")])))))
++  (fs/delete-tree here))
++.end code
++
++The last one weaves these documents.
++
++.code clojure name=t:weave-end
++(fs/delete-tree workspace)
++(if (zero? @failures)
++  (println "weave_test: ok")
++  (System/exit 1))
++.end code
++
++=== Checking a site
++.id 6saptBQiH0HI1GE4vYJbm0
++
++The design asks for a separate program that checks the links, because ldoc can't be trusted to find its own mistakes.
++This one reads the finished HTML.
++
++.code clojure name=site-check file=tests/site.bb
++(require '[babashka.fs :as fs]
++         '[clojure.string :as str])
++
++<<f:decode>>
++<<f:tags-of>>
++<<f:page-facts>>
++<<f:nesting-problems>>
++<<f:site-problems>>
++.end code
++
++.code clojure name=f:decode
++(defn decode [s]
++  (-> (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
++      (str/replace "&#34;" "\"") (str/replace "&quot;" "\"") (str/replace "&#39;" "'")
++      (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&amp;" "&")))
++.end code
++
++.code clojure name=f:tags-of
++(defn tags-of [html]
++  (for [[_ close name attributes] (re-seq #"<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-z-]+(?:=\"[^\"]*\")?)*)\s*>" html)]
++    {:name name
++     :close (= close "/")
++     :attributes (into {} (for [[_ k v] (re-seq #"([a-z-]+)=\"([^\"]*)\"" attributes)] [k (decode v)]))}))
++.end code
++
++.code clojure name=f:page-facts
++(defn page-facts [file]
++  (let [html (slurp (str file))
++        tags (tags-of html)
++        opened (remove :close tags)]
++    {:tags tags
++     :stray (count (re-seq #"<(?![/!a-zA-Z])" html))
++     :ids (keep #(get-in % [:attributes "id"]) opened)
++     :links (mapcat #(vals (select-keys (:attributes %) ["href" "src"])) opened)}))
++.end code
++
++.code clojure name=f:nesting-problems
++(def empty-tags #{"meta" "link" "img" "br" "hr"})
++
++(defn nesting-problems [tags]
++  (loop [[t & more] tags open []]
++    (cond
++      (nil? t) (when (seq open) [(str "not closed: " (str/join " " open))])
++      (empty-tags (:name t)) (recur more open)
++      (not (:close t)) (if (and (= "p" (peek open)) (#{"p" "div" "ul" "ol" "dl" "pre" "table" "figure"} (:name t)))
++                         [(str "a " (:name t) " inside of a p")]
++                         (recur more (conj open (:name t))))
++      (= (:name t) (peek open)) (recur more (pop open))
++      :else [(str "</" (:name t) "> closes " (or (peek open) "nothing"))])))
++.end code
++
++An HTML parser would quietly repair a page with a missing tag.
++So we count the tags ourselves, and also look for a block inside of a paragraph, which HTML doesn't allow.
++
++.code clojure name=f:site-problems
++(defn site-problems [dir]
++  (let [pages (into {} (for [f (fs/glob dir "**.html")] [(str (fs/relativize dir f)) (page-facts f)]))
++        ids (update-vals pages (comp set :ids))]
++    (vec
++     (for [[page {:keys [tags links stray] page-ids :ids}] (sort-by key pages)
++           problem
++           (concat
++            (nesting-problems tags)
++            (when (pos? stray) ["a < that isn't escaped"])
++            (for [[id n] (frequencies page-ids) :when (> n 1)] (str "the id " id " is there " n " times"))
++            (for [link (distinct links)
++                  :when (not (re-find #"^[a-z]+:" link))
++                  :let [[path anchor] (str/split link #"#" 2)
++                        target (if (str/blank? path) page
++                                   (str (fs/normalize (fs/path (or (fs/parent page) "") path))))]
++                  :when (not (and (fs/regular-file? (fs/path dir target))
++                                  (or (nil? anchor) (contains? (get ids target #{}) anchor))))]
++              (str "a link to " link " leads nowhere")))]
++       (str page ": " problem)))))
++.end code
+diff --git a/ldoc.toml b/ldoc.toml
+index abc0efb..b2c2575 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -20,7 +20,8 @@ sources = [
+   "ldoc-dump.ldoc",
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
++  "ldoc-weave.ldoc",
+   "ldoc-random.ldoc",
+ ]
+diff --git a/package.toml b/package.toml
+index 360fa2a..038824b 100644
+--- a/package.toml
++++ b/package.toml
+@@ -36,6 +36,7 @@ modules = [
+   { name = "ldoc/target", path = "src/ldoc/target.cinch" },
+   { name = "ldoc/testing", path = "tests/testing.cinch" },
+   { name = "ldoc/text", path = "src/ldoc/text.cinch" },
+   { name = "ldoc/theme", path = "src/ldoc/theme.cinch" },
+   { name = "ldoc/translate", path = "src/ldoc/translate.cinch" },
++  { name = "ldoc/weave", path = "src/ldoc/weave.cinch" },
+ ]
+diff --git a/src/ldoc/weave.cinch b/src/ldoc/weave.cinch
+new file mode 100644
+index 0000000..1403a2f
+--- /dev/null
++++ b/src/ldoc/weave.cinch
+@@ -0,0 +1,47 @@
++import data/bytes
++import data/hash-map
++import data/list
++import data/option
++import data/string
++import data/unicode/kernel (unicode-to-lower)
++import ldoc/address
++import ldoc/index
++import ldoc/layout
++import ldoc/links
++import ldoc/manifest (fingerprint)
++import ldoc/model
++import ldoc/page
++import ldoc/theme
++
++export site-files, linked-files, clash-in
++
++#[diverges]
++site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
++site-files name index linked =
++  let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
++      site = make-site name index present
++      css = string-to-bytes stylesheet
++      style = style-path css
++      page = \d -> (page-path d.home, layout style (make-page site d))
++  in Cons (style, css) (append-list (map page index.documents) linked)
++
++style-path: Bytes -> String
++style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
++
++#[diverges]
++linked-files: Index -> List String
++linked-files index =
++  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
++      distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
++  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
++
++by-text: String -> String -> Ordering
++by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
++
++clash-in: List (String, Bytes) -> Option (String, String)
++clash-in files =
++  let lower = \s -> pack (map unicode-to-lower (unpack s))
++      sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
++        (map (\p -> case p of (path, _) -> (lower path, path)) files)
++  in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
++    (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))
+diff --git a/src/main.cinch b/src/main.cinch
+index dd25587..746e1d2 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -31,10 +31,11 @@ import ldoc/references
+ import ldoc/report
+ import ldoc/source-map
+ import ldoc/store
+ import ldoc/text
+ import ldoc/translate
++import ldoc/weave
+ import text/scan (string-split-on)
+ import text/string-builder (fd-write-all-span)
+ 
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+@@ -55,17 +56,18 @@ main = case process-args of
+     Cons "fmt" rest -> with-options "--check" rest format-all
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
+     Cons "tangle" rest -> with-flag "--force" rest tangle
++    Cons "weave" rest -> with-flag "--force" rest weave
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ 
+ #[diverges]
+ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-flag flag args run =
+   let given = elem flag args
+@@ -117,30 +119,30 @@ show-problems print json path bs ps = case ps of
+     _ <- print (if json then json-report path bs ps else terminal-report path bs ps)
+     not (any is-error ps)
+ 
+ data Choice = { source: Source, chosen: Bool }
+ 
+-data Workspace = { root: Option String, choices: List Choice }
++data Workspace = { project: Option Project, choices: List Choice }
+ 
+ #[diverges]
+ find-workspace: List String -> [IO] Result String Workspace
+ find-workspace files = case find-project "." of
+   Err e -> Err e
+   Ok None -> case files of
+     Nil -> Err no-project
+     _ ->
+       let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
+-      in Ok (Workspace { root = None, choices = choices })
++      in Ok (Workspace { project = None, choices = choices })
+   Ok (Some project) -> case find-documents project of
+     Err e -> Err e
+     Ok found -> do
+       given <- with-homes project.root files Nil
+       let homes = map (home-in project.root) found
+       let known = map (choose files given) (zip found homes)
+       let others = filter (\s -> not (elem s.home homes)) given
+       let extra = map (\s -> Choice { source = s, chosen = True }) others
+-      Ok (Workspace { root = Some project.root, choices = append-list known extra })
++      Ok (Workspace { project = Some project, choices = append-list known extra })
+ 
+ home-in: String -> String -> String
+ home-in root path =
+   if root == "." then path
+   else string-slice path (string-length root + 1) (string-length path)
+@@ -183,18 +185,23 @@ read-choices choices r = case choices of
+       _ <- unreadable c.source.path
+       read-choices rest (Reading { ..r, unread = Cons c r.unread })
+ 
+ #[diverges]
+ with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
+-with-index files run = case find-workspace files of
++with-index files run = with-workspace files (\project index chosen ->
++  run (map-option (\p -> p.root) project) index chosen)
++
++#[diverges]
++with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
++with-workspace files run = case find-workspace files of
+   Err e -> do
+     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+     2
+   Ok w -> do
+     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
+-    let index = make-index (is-some w.root && is-empty r.unread) r.documents
+-    ok <- run w.root index r.chosen
++    let index = make-index (is-some w.project && is-empty r.unread) r.documents
++    ok <- run w.project index r.chosen
+     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ 
+ #[diverges]
+ check: Bool -> List String -> [IO] Int
+ check json files = with-index files (\root index chosen -> do
+@@ -244,11 +251,11 @@ tangle-project force root index = do
+     None -> False
+     Some files -> do
+       let all = map to-wanted files
+       stored <- store-files root "manifest" force all
+       mapped <- if is-empty stored.refused then save-map root files all else True
+-      report-stored root (if mapped then stored
++      report-stored "tangle" root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ 
+ #[diverges]
+ expand-project: Index -> [IO] Option (List Tangled)
+ expand-project index = do
+@@ -267,20 +274,20 @@ to-wanted t = wanted t.path t.mode (file-bytes t.rows)
+ #[diverges]
+ save-map: String -> List Tangled -> List Wanted -> [IO] Bool
+ save-map root files all =
+   save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
+ 
+-report-stored: String -> Stored -> [IO] Bool
+-report-stored root s = do
++report-stored: String -> String -> Stored -> [IO] Bool
++report-stored command root s = do
+   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+   _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
+   _ <- warn (if is-empty s.refused then "" else string-concat-all
+     [ "ldoc: nothing was written, because these are in the way:\n"
+     , string-concat-all (map (\r -> case r of
+         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
+-    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
++    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
+   is-empty s.failed && is-empty s.refused
+ 
+ #[diverges]
+ lint: [IO] Int
+ lint = with-index Nil (\root index _ -> do
+@@ -618,5 +625,48 @@ outlines files = case files of
+       _ <- unreadable path
+       1
+     Ok bs -> do
+       _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
+       outlines rest
++
++#[diverges]
++weave: Bool -> List String -> [IO] Int
++weave force files = case files of
++  Nil -> with-workspace Nil (\project index _ -> case project of
++    Some p -> weave-project force p index
++    None -> False)
++  _ -> do
++    _ <- warn "ldoc: weaving always works on the whole project\n"
++    2
++
++#[diverges]
++weave-project: Bool -> Project -> Index -> [IO] Bool
++weave-project force project index = do
++  let graph = make-graph index
++  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
++  if not (index.whole && failed == 0) then False
++    else do
++      linked <- read-linked project.root (linked-files index) Nil
++      case linked of
++        None -> False
++        Some found -> do
++          let files = site-files project.settings.name index found
++          case clash-in files of
++            Some (a, b) -> do
++              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
++              False
++            None -> do
++              stored <- store-files project.root "site-manifest" force
++                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
++              report-stored "weave" project.root stored
++
++#[diverges]
++read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
++read-linked root paths acc = case paths of
++  Nil -> Some (reverse acc)
++  Cons path rest ->
++    if is-directory (join root path) then read-linked root rest acc
++    else case read-file (join root path) of
++      Ok bs -> read-linked root rest (Cons (path, bs) acc)
++      Err _ -> do
++        _ <- unreadable (join root path)
++        None
+diff --git a/tests/site.bb b/tests/site.bb
+new file mode 100644
+index 0000000..63ababa
+--- /dev/null
++++ b/tests/site.bb
+@@ -0,0 +1,55 @@
++(require '[babashka.fs :as fs]
++         '[clojure.string :as str])
++
++(defn decode [s]
++  (-> (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
++      (str/replace "&#34;" "\"") (str/replace "&quot;" "\"") (str/replace "&#39;" "'")
++      (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&amp;" "&")))
++
++(defn tags-of [html]
++  (for [[_ close name attributes] (re-seq #"<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-z-]+(?:=\"[^\"]*\")?)*)\s*>" html)]
++    {:name name
++     :close (= close "/")
++     :attributes (into {} (for [[_ k v] (re-seq #"([a-z-]+)=\"([^\"]*)\"" attributes)] [k (decode v)]))}))
++
++(defn page-facts [file]
++  (let [html (slurp (str file))
++        tags (tags-of html)
++        opened (remove :close tags)]
++    {:tags tags
++     :stray (count (re-seq #"<(?![/!a-zA-Z])" html))
++     :ids (keep #(get-in % [:attributes "id"]) opened)
++     :links (mapcat #(vals (select-keys (:attributes %) ["href" "src"])) opened)}))
++
++(def empty-tags #{"meta" "link" "img" "br" "hr"})
++
++(defn nesting-problems [tags]
++  (loop [[t & more] tags open []]
++    (cond
++      (nil? t) (when (seq open) [(str "not closed: " (str/join " " open))])
++      (empty-tags (:name t)) (recur more open)
++      (not (:close t)) (if (and (= "p" (peek open)) (#{"p" "div" "ul" "ol" "dl" "pre" "table" "figure"} (:name t)))
++                         [(str "a " (:name t) " inside of a p")]
++                         (recur more (conj open (:name t))))
++      (= (:name t) (peek open)) (recur more (pop open))
++      :else [(str "</" (:name t) "> closes " (or (peek open) "nothing"))])))
++
++(defn site-problems [dir]
++  (let [pages (into {} (for [f (fs/glob dir "**.html")] [(str (fs/relativize dir f)) (page-facts f)]))
++        ids (update-vals pages (comp set :ids))]
++    (vec
++     (for [[page {:keys [tags links stray] page-ids :ids}] (sort-by key pages)
++           problem
++           (concat
++            (nesting-problems tags)
++            (when (pos? stray) ["a < that isn't escaped"])
++            (for [[id n] (frequencies page-ids) :when (> n 1)] (str "the id " id " is there " n " times"))
++            (for [link (distinct links)
++                  :when (not (re-find #"^[a-z]+:" link))
++                  :let [[path anchor] (str/split link #"#" 2)
++                        target (if (str/blank? path) page
++                                   (str (fs/normalize (fs/path (or (fs/parent page) "") path))))]
++                  :when (not (and (fs/regular-file? (fs/path dir target))
++                                  (or (nil? anchor) (contains? (get ids target #{}) anchor))))]
++              (str "a link to " link " leads nowhere")))]
++       (str page ": " problem)))))
+diff --git a/tests/weave_test.bb b/tests/weave_test.bb
+new file mode 100755
+index 0000000..dc44962
+--- /dev/null
++++ b/tests/weave_test.bb
+@@ -0,0 +1,116 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.set :as set]
++         '[clojure.string :as str])
++
++(load-file "tests/site.bb")
++
++(def program (str (fs/absolutize "build/ldoc")))
++
++(def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
++
++(def failures (atom 0))
++
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
++
++(defn weave [& args]
++  (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
++
++(defn write-file [name text]
++  (fs/create-dirs (fs/parent (fs/path workspace name)))
++  (spit (str workspace "/" name) text))
++
++(def index-id "3fK9aLm2QxZ8vR1tB7nYc0")
++(def guide-id "1aB2cD3eF4gH5iJ6kL7mN8")
++
++(write-file "ldoc.toml" "name = \"Example\"\nsite = \"out\"\n")
++(write-file "pic.svg" "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
++(write-file "index.ldoc" (str "= Start\n.id " index-id "\n.alias guide " guide-id "
++
++Read <# guide #>, or <# guide::one #> at once.
++
++.contents
++doc/guide.ldoc
++.end contents
++"))
++(write-file "doc/guide.ldoc" (str "= The <guide>\n.id " guide-id "\n.alias start " index-id "
++
++Back to <# start the start #>.
++
++.caption
++A <#b small #> picture.
++.end caption
++.figure ../pic.svg name=pic
++
++.code sh name=one file=run.sh
++<<two>> (ref:here)
++.end code
++
++.code sh name=two
++echo \"<\"
++.end code
++
++See <# ::here #>, <# ::pic #> and a note.<#fn n #>
++
++.footnote n
++The note.
++.end footnote
++"))
++
++(let [{:keys [exit out err]} (weave)]
++  (check "weaving works" [0 ""] [exit err])
++  (check "it writes these files" ["wrote out/doc/guide.html" "wrote out/index.html" "wrote out/pic.svg"]
++         (remove #(re-find #"style-" %) (sort (str/split-lines out)))))
++
++(let [page (slurp (str workspace "/out/doc/guide.html"))
++      has #(str/includes? page %)]
++  (check "the title is escaped" true (has "<title>The &lt;guide&gt; - Example</title>"))
++  (check "a link to another page" true (has "href=\"../index.html\">the start</a>"))
++  (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
++  (check "a reference to a chunk" true
++         (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))
++  (check "the way back" true (has "Used in <a href=\"#lb-b-one~b-two\"><code>one</code></a>"))
++  (check "a figure" true (has "<img src=\"../pic.svg\" alt=\"A small picture.\">"))
++  (check "a link to the figure" true (has "href=\"#fig-1-pic\">Figure 1</a>"))
++  (check "a line label" true (has "id=\"ll--here-\" href=\"#ll--here-\">1</a>"))
++  (check "a footnote" true (has "<li id=\"footnote-n\">"))
++  (check "a backlink" true (has "Links to this page")))
++
++(check "the links of the site" [] (site-problems (str workspace "/out")))
++
++(check "weaving again changes nothing" {:exit 0 :out "" :err ""}
++       (select-keys (weave) [:exit :out :err]))
++
++(write-file "out/index.html" "mine")
++(let [{:keys [exit out err]} (weave)]
++  (check "a page that somebody changed is left alone" [1 "" "mine"]
++         [exit out (slurp (str workspace "/out/index.html"))])
++  (check "and the message says how to replace it" true (str/includes? err "\"ldoc weave --force\"")))
++(check "weaving with --force" 0 (:exit (weave "--force")))
++
++(write-file "doc/Guide.html" "")
++(spit (str workspace "/index.ldoc") "\nAnd <# file:doc/Guide.html #>.\n" :append true)
++(let [{:keys [exit err]} (weave)]
++  (check "two files with the same path" [1 true] [exit (str/includes? err "can't have both")]))
++
++(let [here (str (fs/create-temp-dir {:prefix "ldoc-weave"}))]
++  (doseq [f (concat (fs/glob "." "*.ldoc") ["ldoc.toml"])] (fs/copy f here))
++  (doseq [{:keys [exit out]} [(p/sh ["git" "ls-files"])]
++          f (when (zero? exit) (str/split-lines out))
++          :when (and (fs/regular-file? f) (not (fs/exists? (fs/path here f))))]
++    (fs/create-dirs (fs/parent (fs/path here f)))
++    (fs/copy f (fs/path here f)))
++  (let [{:keys [exit err]} (p/sh ["timeout" "60" program "weave"] {:dir here})]
++    (check "the documents of ldoc can be woven" [0 ""] [exit err]))
++  (check "the links of ldoc's own site" []
++         (site-problems (str (first (filter fs/exists? [(fs/path here "build/site") (fs/path here "site")])))))
++  (fs/delete-tree here))
++
++(fs/delete-tree workspace)
++(if (zero? @failures)
++  (println "weave_test: ok")
++  (System/exit 1))
+-- 
+2.56.1
+
