@@ -73,6 +73,13 @@
 (check "an unknown file" [1 "" "ldoc: no chunk is tangled to x.c\n"] (where "p" "x.c:9"))
 (check "no position" 2 (first (where "p" "src/main.c")))
 
+(defn lint [dir input]
+  (let [{:keys [exit out]} (p/sh {:dir (at dir) :in input} "timeout" "20" program "lint")] [exit out]))
+
+(check "files that belong to the project" [0 ""] (lint "p" "ldoc.toml\ndoc/a.ldoc\nsrc/main.c\nbin/run\n"))
+(check "files that nothing is tangled to" [1 "src/b.c\nsrc\n"] (lint "p" "src/b.c\nsrc/main.c\nsrc\n"))
+(check "zero bytes, and another directory" [1 "b\nc.c\n"] (lint "p/src" "main.c\u0000b\nc.c\u0000../ldoc.toml\u0000"))
+
 (write-document (chunk "file=src/main.c" "other();") run-chunk)
 (check "a file that is too old" [0 true]
        (let [[exit _ err] (where "p" "src/main.c:1")] [exit (str/includes? err "Run \"ldoc tangle\" first")]))

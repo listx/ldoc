@@ -33,6 +33,7 @@ import ldoc/source-map
 import ldoc/store
 import ldoc/text
 import ldoc/translate
+import text/scan (string-split-on)
 import text/string-builder (fd-write-all-span)
 
 say: String -> [IO] Unit
@@ -52,6 +53,7 @@ main = case process-args of
     Cons "check" rest -> with-flag "--json" rest check
     Cons "dump" rest -> dump-all rest
     Cons "fmt" rest -> with-options "--check" rest format-all
+    Cons "lint" Nil -> lint
     Cons "map" Nil -> map-input
     Cons "outline" files -> outlines files
     Cons "tangle" rest -> with-flag "--force" rest tangle
@@ -61,7 +63,7 @@ main = case process-args of
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -278,6 +280,28 @@ report-stored root s = do
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
     , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
   is-empty s.failed && is-empty s.refused
+
+#[diverges]
+lint: [IO] Int
+lint = with-index Nil (\root index _ -> do
+  base <- base-of (from-option "." root)
+  input <- read-all Nil
+  let listed = lint-list (from-option "" (string-from-bytes input))
+  let unknown = filter (\f -> not (is-known base index f)) listed
+  _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
+  index.whole && is-empty unknown)
+
+#[diverges]
+lint-list: String -> List String
+lint-list text =
+  let separator = if string-has-substring "\u{0}" text then "\u{0}" else "\n" in
+  filter (\f -> not (f == "")) (string-split-on separator text)
+
+is-known: Base -> Index -> String -> Bool
+is-known base index path = case home-of base path of
+  None -> False
+  Some home -> home == "ldoc.toml" || is-some (hash-map-lookup-str home index.homes)
+    || is-output index home
 
 #[diverges]
 where-is: List String -> [IO] Int
