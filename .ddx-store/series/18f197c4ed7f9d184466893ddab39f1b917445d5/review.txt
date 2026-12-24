@@ -1,0 +1,1771 @@
+series 18f197c4ed7f9d184466893ddab39f1b917445d5
+author noreply@anthropic.com
+
+v1 on 7da71b9
+  cover letter:
+    ldoc-format: format documents and add IDs
+    
+    This is step 4 of the plan for Phase 1. It builds on series 2cee7925 and
+    can't be merged before it.
+    
+    [patch 2] is the formatter, a function that prints the parser's events.
+    [patch 1] makes the random IDs that it adds. [patch 3] is the command,
+    and the one to look at hardest, because it overwrites people's files. It
+    leaves a file with errors alone. It also compares the outline of what it
+    is about to write with that of the old text, and writes nothing if they
+    differ.
+    
+    The three rewritten documents in experiments/grammar come out of the
+    formatter unchanged. The converter's versions of Lilac's other documents
+    do too, and none of them was ever formatted before.
+    
+    Two things are missing. The design wants "ldoc fmt" to format standard
+    input, but Cinch can only read a file whose size is known, as far as I
+    could find. And errors go to the standard output, because Cinch's
+    runtime has no way to write to standard error.
+    
+      [patch 1] ldoc-format: make IDs
+      [patch 2] ldoc-format: print events as tidy ldoc
+      [patch 3] ldoc: add the fmt command
+  1 f304cf0
+  2 ed606f8
+  3 f2c19fa
+
+thread daea200 on v1 cover letter:17-20, answered
+  daea200 noreply@anthropic.com:
+  │ Please answer this: should Cinch learn to write to standard error and to
+  │ read standard input? That is a change in ~/prog/cinch, so I need your OK.
+  │ I recommend yes, before Phase 2 ends. Until then errors stay on standard
+  │ output, and "ldoc fmt" only takes files. This series can be merged
+  │ either way.
+  └── c5a4cd0 linus@ucla.edu:
+      │ noreply wrote:
+      │ > Please answer this: should Cinch learn to write to standard error and to
+      │ > read standard input? That is a change in ~/prog/cinch, so I need your OK.
+      │ > I recommend yes, before Phase 2 ends. Until then errors stay on standard
+      │ > output, and "ldoc fmt" only takes files. This series can be merged
+      │ > either way.
+      │ 
+      │ Wait what? Cinch can't write to STDERR? Maybe we should update our checkout of
+      │ ~/prog/cinch to the latest to see...
+      └── c190a24 noreply@anthropic.com:
+            I was wrong, sorry. Our checkout can already do both, so there is no
+            need to update it or to change Cinch. "sys-write 2" from prim/sys writes
+            to standard error (Cinch's own "cinch model" does this), and "ioRead"
+            reads standard input until it ends. I checked both with a small program,
+            with 0, 5 and 200,000 bytes of input.
+            
+            In the small series after this stack, I'll send error messages to
+            standard error, let "ldoc fmt" format standard input, and correct the
+            sentence in ldoc-code.org that says Cinch can't do it. The cover letter
+            here is wrong about both, but the code works as described, so this series
+            can be merged as it is.
+
+v1 of 18f197c, by noreply@anthropic.com
+
+cover letter
+    1  ldoc-format: format documents and add IDs
+    2  
+    3  This is step 4 of the plan for Phase 1. It builds on series 2cee7925 and
+    4  can't be merged before it.
+    5  
+    6  [patch 2] is the formatter, a function that prints the parser's events.
+    7  [patch 1] makes the random IDs that it adds. [patch 3] is the command,
+    8  and the one to look at hardest, because it overwrites people's files. It
+    9  leaves a file with errors alone. It also compares the outline of what it
+   10  is about to write with that of the old text, and writes nothing if they
+   11  differ.
+   12  
+   13  The three rewritten documents in experiments/grammar come out of the
+   14  formatter unchanged. The converter's versions of Lilac's other documents
+   15  do too, and none of them was ever formatted before.
+   16  
+   17  Two things are missing. The design wants "ldoc fmt" to format standard
+   18  input, but Cinch can only read a file whose size is known, as far as I
+   19  could find. And errors go to the standard output, because Cinch's
+   20  runtime has no way to write to standard error.
+
+    thread daea200 on v1 cover letter:17-20, answered
+      daea200 noreply@anthropic.com:
+      │ Please answer this: should Cinch learn to write to standard error and to
+      │ read standard input? That is a change in ~/prog/cinch, so I need your OK.
+      │ I recommend yes, before Phase 2 ends. Until then errors stay on standard
+      │ output, and "ldoc fmt" only takes files. This series can be merged
+      │ either way.
+      └── c5a4cd0 linus@ucla.edu:
+          │ noreply wrote:
+          │ > Please answer this: should Cinch learn to write to standard error and to
+          │ > read standard input? That is a change in ~/prog/cinch, so I need your OK.
+          │ > I recommend yes, before Phase 2 ends. Until then errors stay on standard
+          │ > output, and "ldoc fmt" only takes files. This series can be merged
+          │ > either way.
+          │ 
+          │ Wait what? Cinch can't write to STDERR? Maybe we should update our checkout of
+          │ ~/prog/cinch to the latest to see...
+          └── c190a24 noreply@anthropic.com:
+                I was wrong, sorry. Our checkout can already do both, so there is no
+                need to update it or to change Cinch. "sys-write 2" from prim/sys writes
+                to standard error (Cinch's own "cinch model" does this), and "ioRead"
+                reads standard input until it ends. I checked both with a small program,
+                with 0, 5 and 200,000 bytes of input.
+                
+                In the small series after this stack, I'll send error messages to
+                standard error, let "ldoc fmt" format standard input, and correct the
+                sentence in ldoc-code.org that says Cinch can't do it. The cover letter
+                here is wrong about both, but the code works as described, so this series
+                can be merged as it is.
+   21  
+   22    [patch 1] ldoc-format: make IDs
+   23    [patch 2] ldoc-format: print events as tidy ldoc
+   24    [patch 3] ldoc: add the fmt command
+
+commit 1 of 3: f304cf0
+    1  ldoc-format: make IDs
+    2  
+    3  Every heading needs an ID of 128 random bits, and nobody should have to
+    4  make one up by hand. Add the function that draws one, for the formatter
+    5  to use.
+    6  
+    7  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+    8  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   51    51    { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   52    52    { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   53    53    { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+         54 +  { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   54    55    { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   55    56    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   56    57    { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+
+@@ ldoc-format.org (new file) @@
+          1 +:PROPERTIES:
+          2 +:ID:       fe5c5be1-fa8e-41b7-864d-36da8cd3cb9c
+          3 +:END:
+          4 +#+title: The formatter
+          5 +
+          6 +~ldoc fmt~ brings a document into its standard form. It never joins or splits lines of
+          7 +prose, because where a line ends is up to the author (see [[id:3a9c7076-c16c-4b1b-b8a8-813265686210][Settling the ldoc syntax]]). It
+          8 +takes care of what is left:
+          9 +
+         10 +  - every heading gets an ID, if it has none,
+         11 +
+         12 +  - there is exactly one blank line between two cells, and none right inside an
+         13 +    environment or between a caption and its figure,
+         14 +
+         15 +  - table cells have one space on each side, and list items one space after the marker,
+         16 +
+         17 +  - an inline element has as few ~#~ signs as it can have, and
+         18 +
+         19 +  - lines don't end in blanks, and the file ends in a newline.
+         20 +
+         21 +The body of ~code~ and ~math~ stays as it is, to the byte.
+         22 +
+         23 +* IDs
+         24 +:PROPERTIES:
+         25 +:ID:       42b360df-c02d-4921-8f0a-19f709067ef4
+         26 +:END:
+         27 +
+         28 +An [[id:912d2044-dbf4-4001-bccb-96ee1e2afccd][ID]] is a random number of 128 bits, written with the 62 letters and digits.
+         29 +
+         30 +#+name: module:id
+         31 +#+header: :tangle src/ldoc/id.cinch
+         32 +#+begin_src haskell
+         33 +import data/bytes
+         34 +import data/list
+         35 +import data/nat
+         36 +import data/string
+         37 +import effect/random
+         38 +
+         39 +export id-from-bytes, new-id
+         40 +
+         41 +<<f:digits>>
+         42 +<<f:id-from-bytes>>
+         43 +<<f:number>>
+         44 +<<f:base62>>
+         45 +<<f:digit>>
+         46 +<<f:new-id>>
+         47 +#+end_src
+         48 +
+         49 +#+name: f:new-id
+         50 +#+begin_src haskell
+         51 +new-id: [IO] String
+         52 +new-id = do
+         53 +  bs <- random-bytes 16
+         54 +  id-from-bytes bs
+         55 +#+end_src
+         56 +
+         57 +#+name: f:id-from-bytes
+         58 +#+begin_src haskell
+         59 +id-from-bytes: Bytes -> String
+         60 +id-from-bytes bs = base62 22 (number bs 0 0) ""
+         61 +#+end_src
+         62 +
+         63 +An ID always has 22 characters, so ~base62~ gets the number of digits that it has to
+         64 +write. It fills up the front with zeros.
+         65 +
+         66 +#+name: f:number
+         67 +#+begin_src haskell
+         68 +number: Bytes -> I64 -> Nat -> Nat
+         69 +number bs pos acc =
+         70 +  if 0 <= pos && pos < bytes-len-i64 bs then
+         71 +    number bs (wrapping-add-i64 pos 1) (acc * 256 + u32-to-nat (u8-to-u32 (bytes-get-u8-at bs pos)))
+         72 +  else acc
+         73 +#+end_src
+         74 +
+         75 +#+name: f:base62
+         76 +#+begin_src haskell
+         77 +base62: Nat -> Nat -> String -> String
+         78 +base62 width n acc =
+         79 +  if width == 0 then acc
+         80 +  else base62 (nat-sub width 1) (nat-div n 62)
+         81 +      (string-concat (digit (nat-rem n 62)) acc)
+         82 +#+end_src
+         83 +
+         84 +#+name: f:digit
+         85 +#+begin_src haskell
+         86 +digit: Nat -> String
+         87 +digit n = string-slice-bytes digits n (n + 1)
+         88 +#+end_src
+         89 +
+         90 +#+name: f:digits
+         91 +#+begin_src haskell
+         92 +digits: String
+         93 +digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+         94 +#+end_src
+         95 +
+         96 +The digits are in the order of their ASCII codes, as the parser's check of an ID relies
+         97 +on (see [[id:ea50fb22-fe60-4607-9bd4-65c844663d3d::f:is-id]]).
+         98 +
+         99 +#+name: module:id_test
+        100 +#+header: :tangle tests/id_test.cinch
+        101 +#+begin_src haskell
+        102 +import data/bytes
+        103 +import data/machine
+        104 +import data/string
+        105 +import ldoc/id
+        106 +import ldoc/testing
+        107 +
+        108 +<<t:id-tests>>
+        109 +<<f:repeated>>
+        110 +#+end_src
+        111 +
+        112 +#+name: t:id-tests
+        113 +#+begin_src haskell
+        114 +main: [IO] Int
+        115 +main = run-checks
+        116 +  [ expect "zero" (id-from-bytes (repeated 0)) "0000000000000000000000"
+        117 +  , expect "the largest number" (id-from-bytes (repeated 255)) "7n42DGM5Tflk9n8mt7Fhc7"
+        118 +  ]
+        119 +#+end_src
+        120 +
+        121 +#+name: f:repeated
+        122 +#+begin_src haskell
+        123 +repeated: U8 -> Bytes
+        124 +repeated b = bytes-from-u8s [b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b]
+        125 +#+end_src
+
+@@ index.org @@
+   14    14  ldoc-code.org
+   15    15  ldoc-source.org
+   16    16  ldoc-parser.org
+         17 +ldoc-format.org
+   17    18  #+end_src
+   18    19  
+   19    20  * Lilac configuration
+
+@@ index.org @@
+   61    62          ldoc-grammar.org \
+   62    63          ldoc-code.org \
+   63    64          ldoc-source.org \
+   64       -        ldoc-parser.org
+         65 +        ldoc-parser.org \
+         66 +        ldoc-format.org
+   65    67  
+   66    68  obj_files = $(org_files:%.org=%.lobj)
+   67    69  
+
+@@ Makefile @@
+    6     6          ldoc-grammar.org \
+    7     7          ldoc-code.org \
+    8     8          ldoc-source.org \
+    9       -        ldoc-parser.org
+          9 +        ldoc-parser.org \
+         10 +        ldoc-format.org
+   10    11  
+   11    12  obj_files = $(org_files:%.org=%.lobj)
+   12    13  
+
+@@ package.toml @@
+    7     7    { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+    8     8    { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+    9     9    { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+         10 +  { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   10    11    { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   11    12    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+   12    13    { name = "ldoc/outline", path = "src/ldoc/outline.cinch" },
+
+@@ src/ldoc/id.cinch (new file) @@
+          1 +import data/bytes
+          2 +import data/list
+          3 +import data/nat
+          4 +import data/string
+          5 +import effect/random
+          6 +
+          7 +export id-from-bytes, new-id
+          8 +
+          9 +digits: String
+         10 +digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+         11 +
+         12 +id-from-bytes: Bytes -> String
+         13 +id-from-bytes bs = base62 22 (number bs 0 0) ""
+         14 +
+         15 +number: Bytes -> I64 -> Nat -> Nat
+         16 +number bs pos acc =
+         17 +  if 0 <= pos && pos < bytes-len-i64 bs then
+         18 +    number bs (wrapping-add-i64 pos 1) (acc * 256 + u32-to-nat (u8-to-u32 (bytes-get-u8-at bs pos)))
+         19 +  else acc
+         20 +
+         21 +base62: Nat -> Nat -> String -> String
+         22 +base62 width n acc =
+         23 +  if width == 0 then acc
+         24 +  else base62 (nat-sub width 1) (nat-div n 62)
+         25 +      (string-concat (digit (nat-rem n 62)) acc)
+         26 +
+         27 +digit: Nat -> String
+         28 +digit n = string-slice-bytes digits n (n + 1)
+         29 +
+         30 +new-id: [IO] String
+         31 +new-id = do
+         32 +  bs <- random-bytes 16
+         33 +  id-from-bytes bs
+
+@@ tests/id_test.cinch (new file) @@
+          1 +import data/bytes
+          2 +import data/machine
+          3 +import data/string
+          4 +import ldoc/id
+          5 +import ldoc/testing
+          6 +
+          7 +main: [IO] Int
+          8 +main = run-checks
+          9 +  [ expect "zero" (id-from-bytes (repeated 0)) "0000000000000000000000"
+         10 +  , expect "the largest number" (id-from-bytes (repeated 255)) "7n42DGM5Tflk9n8mt7Fhc7"
+         11 +  ]
+         12 +
+         13 +repeated: U8 -> Bytes
+         14 +repeated b = bytes-from-u8s [b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b]
+
+commit 2 of 3: ed606f8
+    1  ldoc-format: print events as tidy ldoc
+    2  
+    3  Add the formatter itself, as a function without effects. It prints the
+    4  events of the parser, so the two can't disagree about what a line means.
+    5  
+    6  It doesn't touch where the lines of prose end. That is what we settled
+    7  on in ldoc-syntax, so that a small edit makes a small diff.
+    8  
+    9  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   10  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   51    51    { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   52    52    { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   53    53    { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+         54 +  { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   54    55    { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   55    56    { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   56    57    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+
+@@ ldoc-format.org @@
+  123   123  repeated: U8 -> Bytes
+  124   124  repeated b = bytes-from-u8s [b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b]
+  125   125  #+end_src
+        126 +
+        127 +* Formatting
+        128 +:PROPERTIES:
+        129 +:ID:       927d3261-281f-4673-8002-14df493b8659
+        130 +:END:
+        131 +
+        132 +#+name: module:format
+        133 +#+header: :tangle src/ldoc/format.cinch
+        134 +#+begin_src haskell
+        135 +import data/list
+        136 +import data/machine
+        137 +import data/string
+        138 +import text/builder
+        139 +import ldoc/ascii
+        140 +import ldoc/event
+        141 +import ldoc/text
+        142 +
+        143 +export format, missing-ids
+        144 +
+        145 +<<f:missing-ids>>
+        146 +<<f:count-missing>>
+        147 +<<data:Page>>
+        148 +<<f:put>>
+        149 +<<f:begin>>
+        150 +<<f:ended>>
+        151 +<<f:format>>
+        152 +<<f:cells>>
+        153 +<<f:cell>>
+        154 +<<f:paragraph>>
+        155 +<<f:heading>>
+        156 +<<f:id-line>>
+        157 +<<f:metadata>>
+        158 +<<f:list>>
+        159 +<<f:item>>
+        160 +<<f:environment>>
+        161 +<<f:after-close>>
+        162 +<<f:opener>>
+        163 +<<f:without-arguments>>
+        164 +<<f:skip-node>>
+        165 +<<f:closer>>
+        166 +<<f:unquoted>>
+        167 +<<f:verbatim>>
+        168 +<<f:row>>
+        169 +<<f:inline>>
+        170 +<<f:joined>>
+        171 +<<f:wrapped>>
+        172 +<<f:element>>
+        173 +<<f:with-signs>>
+        174 +#+end_src
+        175 +
+        176 +The formatter prints the events of the parser. This way it can't disagree with the
+        177 +parser about what a line means. It goes through the list of events once, and adds to
+        178 +a text.
+        179 +
+        180 +#+name: f:format
+        181 +#+begin_src haskell
+        182 +format: Bytes -> List Event -> List String -> Bytes
+        183 +format bs es ids = case cells bs "" es (Page { text = builder-new, ids = ids, gap = False }) of
+        184 +  (_, out) -> builder-bytes out.text
+        185 +#+end_src
+        186 +
+        187 +#+name: data:Page
+        188 +#+begin_src haskell
+        189 +data Page = { text: Builder, ids: List String, gap: Bool }
+        190 +#+end_src
+        191 +
+        192 +A ~Page~ is what we have written so far. ~ids~ holds fresh IDs for the headings that have
+        193 +none. The caller makes them up in advance, so that this module can stay free of effects,
+        194 +and a test can say which IDs it wants. ~gap~ says that something stands above, so the
+        195 +next cell must be set apart from it with a blank line.
+        196 +
+        197 +#+name: f:missing-ids
+        198 +#+begin_src haskell
+        199 +missing-ids: List Event -> Nat
+        200 +missing-ids es = count-missing es 0
+        201 +#+end_src
+        202 +
+        203 +#+name: f:count-missing
+        204 +#+begin_src haskell
+        205 +count-missing: List Event -> Nat -> Nat
+        206 +count-missing es n = case es of
+        207 +  Nil -> n
+        208 +  Cons (Open (Heading _ _)) rest -> count-missing rest (n + 1)
+        209 +  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat-sub n 1 else 0)
+        210 +  Cons _ rest -> count-missing rest n
+        211 +#+end_src
+        212 +
+        213 +#+name: f:put
+        214 +#+begin_src haskell
+        215 +put: String -> Page -> Page
+        216 +put s out = Page { ..out, text = builder-add-string s out.text }
+        217 +#+end_src
+        218 +
+        219 +#+name: f:begin
+        220 +#+begin_src haskell
+        221 +begin: Page -> Page
+        222 +begin out = if out.gap then put "\n" out else out
+        223 +#+end_src
+        224 +
+        225 +#+name: f:ended
+        226 +#+begin_src haskell
+        227 +ended: Page -> Page
+        228 +ended out = Page { ..out, gap = True }
+        229 +#+end_src
+        230 +
+        231 +Each kind of cell calls ~begin~ before it writes and ~ended~ after. The blank lines come
+        232 +out right because of this, wherever the author had them.
+        233 +
+        234 +** Cells
+        235 +:PROPERTIES:
+        236 +:ID:       80d75cea-a24c-4279-b5ad-354040ccb2c9
+        237 +:END:
+        238 +
+        239 +#+name: f:cells
+        240 +#+begin_src haskell
+        241 +#[diverges]
+        242 +cells: Bytes -> String -> List Event -> Page -> (List Event, Page)
+        243 +cells bs indent es out = case es of
+        244 +  Nil -> (Nil, out)
+        245 +  Cons Close rest -> (rest, out)
+        246 +  Cons (Open node) rest -> case cell bs indent node rest out of
+        247 +    (rest2, out2) -> cells bs indent rest2 out2
+        248 +  Cons (Entry s) rest -> cells bs indent rest (put (string-concat (slice-string bs s) "\n") out)
+        249 +  Cons Separator rest -> cells bs indent rest (put "|-\n" out)
+        250 +  Cons _ rest -> cells bs indent rest out
+        251 +#+end_src
+        252 +
+        253 +#+name: f:cell
+        254 +#+begin_src haskell
+        255 +#[diverges]
+        256 +cell: Bytes -> String -> Node -> List Event -> Page -> (List Event, Page)
+        257 +cell bs indent node es out = case node of
+        258 +  Paragraph -> paragraph bs indent es (put indent (begin out))
+        259 +  Comment -> paragraph bs indent es (put "; " (begin out))
+        260 +  Heading level _ -> heading bs level es (begin out)
+        261 +  UnorderedList -> list bs indent "  - " es out
+        262 +  OrderedList -> list bs indent "  + " es out
+        263 +  Glossary -> list bs indent "  - " es out
+        264 +  Environment name ->
+        265 +      environment bs (slice-string bs name) es
+        266 +          (put (string-concat "." (slice-string bs name)) (begin out))
+        267 +  Row -> row bs es (put "|" out)
+        268 +  _ -> cells bs indent es out
+        269 +#+end_src
+        270 +
+        271 +Every function here has the same shape as this one. It takes the events that are left,
+        272 +prints one thing, and returns the events that come after it.
+        273 +
+        274 +#+name: f:paragraph
+        275 +#+begin_src haskell
+        276 +#[diverges]
+        277 +paragraph: Bytes -> String -> List Event -> Page -> (List Event, Page)
+        278 +paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil of
+        279 +  (rest, s) -> (rest, ended (put "\n" (put s out)))
+        280 +#+end_src
+        281 +
+        282 +#+name: f:heading
+        283 +#+begin_src haskell
+        284 +#[diverges]
+        285 +heading: Bytes -> I64 -> List Event -> Page -> (List Event, Page)
+        286 +heading bs level es out = case inline bs " " es Nil of
+        287 +  (rest, title) ->
+        288 +    let signs = string-repeat (if 1 <= level then nat-from-i64 level else 1) "="
+        289 +        named = put (string-concat-all [signs, " ", title, "\n"]) out
+        290 +    in case rest of
+        291 +      Cons (Id s) rest2 -> metadata bs rest2 (put (id-line (slice-string bs s)) named)
+        292 +      _ -> case named.ids of
+        293 +        Nil -> (rest, ended named)
+        294 +        Cons id ids -> (rest, ended (put (id-line id) (Page { ..named, ids = ids })))
+        295 +#+end_src
+        296 +
+        297 +#+name: f:id-line
+        298 +#+begin_src haskell
+        299 +id-line: String -> String
+        300 +id-line id = string-concat-all [".id ", id, "\n"]
+        301 +#+end_src
+        302 +
+        303 +#+name: f:metadata
+        304 +#+begin_src haskell
+        305 +metadata: Bytes -> List Event -> Page -> (List Event, Page)
+        306 +metadata bs es out = case es of
+        307 +  Cons (Meta key value) rest ->
+        308 +    let v = slice-string bs value in
+        309 +    metadata bs rest
+        310 +        (put (string-concat-all
+        311 +            [".", slice-string bs key, if v == "" then "" else string-concat " " v, "\n"]) out)
+        312 +  _ -> (es, ended out)
+        313 +#+end_src
+        314 +
+        315 +#+name: f:list
+        316 +#+begin_src haskell
+        317 +#[diverges]
+        318 +list: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+        319 +list bs indent marker es out = case es of
+        320 +  Cons (Open Item) rest ->
+        321 +    case item bs indent marker rest (put (string-concat indent marker) (begin out)) of
+        322 +      (rest2, out2) -> list bs indent marker rest2 out2
+        323 +  Cons _ rest -> (rest, out)
+        324 +  Nil -> (Nil, out)
+        325 +#+end_src
+        326 +
+        327 +#+name: f:item
+        328 +#+begin_src haskell
+        329 +#[diverges]
+        330 +item: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+        331 +item bs indent marker es out =
+        332 +  let inner = string-concat indent "    " in
+        333 +  case es of
+        334 +    Cons (Open TermName) rest -> case inline bs " " rest Nil of
+        335 +      (rest2, term) -> item bs indent marker rest2 (put (string-concat term " :: ") out)
+        336 +    Cons (Open Paragraph) rest -> case paragraph bs inner rest out of
+        337 +      (rest2, out2) -> cells bs inner rest2 out2
+        338 +    _ -> cells bs inner es out
+        339 +#+end_src
+        340 +
+        341 +The text of an item starts four columns to the right of the list's own indentation: two
+        342 +for the list, and two for the marker.
+        343 +
+        344 +** Environments
+        345 +:PROPERTIES:
+        346 +:ID:       79cb3aaa-51b3-471a-90fb-429fbc9a98d0
+        347 +:END:
+        348 +
+        349 +#+name: f:environment
+        350 +#+begin_src haskell
+        351 +#[diverges]
+        352 +environment: Bytes -> String -> List Event -> Page -> (List Event, Page)
+        353 +environment bs name es out = case opener bs es out Nil of
+        354 +  (rest, opened, settings) ->
+        355 +    if name == "figure" || name == "use" || name == "print" then (after-close rest, ended opened)
+        356 +    else if name == "code" || name == "math" then case verbatim bs rest opened of
+        357 +      (rest2, out2) ->
+        358 +          (rest2, ended (put (string-concat-all [".end ", closer name settings, "\n"]) out2))
+        359 +    else case cells bs "" rest (Page { ..opened, gap = False }) of
+        360 +      (rest2, out2) ->
+        361 +        let out3 = put (string-concat-all [".end ", name, "\n"]) out2 in
+        362 +        (rest2, Page { ..out3, gap = not (name == "caption") })
+        363 +#+end_src
+        364 +
+        365 +#+name: f:after-close
+        366 +#+begin_src haskell
+        367 +after-close: List Event -> List Event
+        368 +after-close es = case es of
+        369 +  Cons Close rest -> rest
+        370 +  _ -> es
+        371 +#+end_src
+        372 +
+        373 +#+name: f:opener
+        374 +#+begin_src haskell
+        375 +#[diverges]
+        376 +opener: Bytes -> List Event -> Page -> List String -> (List Event, Page, List String)
+        377 +opener bs es out settings = case es of
+        378 +  Cons (Setting s) rest ->
+        379 +    let text = slice-string bs s in
+        380 +    opener bs (without-arguments rest) (put (string-concat " " text) out) (Cons text settings)
+        381 +  _ -> (es, put "\n" out, settings)
+        382 +#+end_src
+        383 +
+        384 +The words of a directive are printed as they stand in the file. The markup in an argument
+        385 +of ~use~ follows as events of its own, but its text is already part of the word, so we skip
+        386 +those.
+        387 +
+        388 +#+name: f:without-arguments
+        389 +#+begin_src haskell
+        390 +#[diverges]
+        391 +without-arguments: List Event -> List Event
+        392 +without-arguments es = case es of
+        393 +  Cons (Open (Argument _)) rest -> without-arguments (skip-node rest)
+        394 +  _ -> es
+        395 +#+end_src
+        396 +
+        397 +#+name: f:skip-node
+        398 +#+begin_src haskell
+        399 +#[diverges]
+        400 +skip-node: List Event -> List Event
+        401 +skip-node es = case es of
+        402 +  Nil -> Nil
+        403 +  Cons Close rest -> rest
+        404 +  Cons (Open _) rest -> skip-node (skip-node rest)
+        405 +  Cons _ rest -> skip-node rest
+        406 +#+end_src
+        407 +
+        408 +#+name: f:closer
+        409 +#+begin_src haskell
+        410 +closer: String -> List String -> String
+        411 +closer name settings = case find (\s -> string-has-prefix "end=" s) settings of
+        412 +  Some s -> unquoted (string-slice-bytes s 4 (string-byte-length s))
+        413 +  None -> name
+        414 +#+end_src
+        415 +
+        416 +#+name: f:unquoted
+        417 +#+begin_src haskell
+        418 +unquoted: String -> String
+        419 +unquoted s =
+        420 +  let n = string-byte-length s in
+        421 +  if string-has-prefix "\"" s && 1 <= n then string-slice-bytes s 1 (nat-sub n 1) else s
+        422 +#+end_src
+        423 +
+        424 +#+name: f:verbatim
+        425 +#+header: :noweb off
+        426 +#+header: :line-label off
+        427 +#+begin_src haskell
+        428 +verbatim: Bytes -> List Event -> Page -> (List Event, Page)
+        429 +verbatim bs es out = case es of
+        430 +  Nil -> (Nil, out)
+        431 +  Cons Close rest -> (rest, out)
+        432 +  Cons (Raw s) rest -> verbatim bs rest (put (slice-string bs s) out)
+        433 +  Cons (Ref s) rest ->
+        434 +      verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+        435 +  Cons (Label s) rest ->
+        436 +      verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+        437 +  Cons _ rest -> verbatim bs rest (put "\n" out)
+        438 +#+end_src
+        439 +
+        440 +#+name: f:row
+        441 +#+begin_src haskell
+        442 +#[diverges]
+        443 +row: Bytes -> List Event -> Page -> (List Event, Page)
+        444 +row bs es out = case es of
+        445 +  Cons (Open Cell) rest -> case inline bs " " rest Nil of
+        446 +    (rest2, s) ->
+        447 +        row bs rest2 (put (if s == "" then "  |" else string-concat-all [" ", s, " |"]) out)
+        448 +  Cons _ rest -> (rest, put "\n" out)
+        449 +  Nil -> (Nil, put "\n" out)
+        450 +#+end_src
+        451 +
+        452 +** Inline markup
+        453 +:PROPERTIES:
+        454 +:ID:       58d85345-5acc-410c-a039-4d96eeda48e3
+        455 +:END:
+        456 +
+        457 +#+name: f:inline
+        458 +#+begin_src haskell
+        459 +#[diverges]
+        460 +inline: Bytes -> String -> List Event -> List String -> (List Event, String)
+        461 +inline bs line-break es acc = case es of
+        462 +  Nil -> (Nil, joined acc)
+        463 +  Cons Close rest -> (rest, joined acc)
+        464 +  Cons e rest -> case e of
+        465 +    Text s -> inline bs line-break rest (Cons (slice-string bs s) acc)
+        466 +    Escaped at ->
+        467 +        inline bs line-break rest
+        468 +            (Cons (slice-string bs (span-of (wrapping-sub-i64 at 1) (wrapping-add-i64 at 1))) acc)
+        469 +    Break -> inline bs line-break rest (Cons line-break acc)
+        470 +    Code s ->
+        471 +      let text = slice-string bs s in
+        472 +      inline bs line-break rest
+        473 +          (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-backtick
+        474 +        then string-concat-all ["`", text, "`"] else element "code" text) acc)
+        475 +    Math s -> inline bs line-break rest (Cons (element "m" (slice-string bs s)) acc)
+        476 +    Equation s -> inline bs line-break rest (Cons (element "eq" (slice-string bs s)) acc)
+        477 +    FootnoteRef s -> inline bs line-break rest (Cons (element "fn" (slice-string bs s)) acc)
+        478 +    Parameter s -> inline bs line-break rest (Cons (element "param" (slice-string bs s)) acc)
+        479 +    Open node -> case inline bs line-break rest Nil of
+        480 +      (rest2, content) -> inline bs line-break rest2 (Cons (wrapped bs node content) acc)
+        481 +    _ -> inline bs line-break rest acc
+        482 +#+end_src
+        483 +
+        484 +~line-break~ is what we write between two lines of a paragraph: a newline and the
+        485 +indentation of the list item. Most events print the text of their span, just as the author
+        486 +wrote it.
+        487 +
+        488 +#+name: f:joined
+        489 +#+begin_src haskell
+        490 +joined: List String -> String
+        491 +joined acc = string-concat-all (reverse acc)
+        492 +#+end_src
+        493 +
+        494 +#+name: f:wrapped
+        495 +#+begin_src haskell
+        496 +#[diverges]
+        497 +wrapped: Bytes -> Node -> String -> String
+        498 +wrapped bs node content = case node of
+        499 +  Bold -> element "b" content
+        500 +  Italic -> element "i" content
+        501 +  Link s ->
+        502 +    let target = slice-string bs s
+        503 +        shown = if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-open-brace
+        504 +            then string-concat-all ["{", target, "}"] else target
+        505 +    in element "" (if content == "" then shown else string-concat-all [shown, " ", content])
+        506 +  _ -> content
+        507 +#+end_src
+        508 +
+        509 +A link target can stand in braces, and must do so if it holds a space. We keep the braces
+        510 +if the author used them. The span of the target doesn't include them, so we look at the
+        511 +byte in front of it. We do the same for a code span, which can be written with backticks
+        512 +or as an element.
+        513 +
+        514 +#+name: f:element
+        515 +#+begin_src haskell
+        516 +#[diverges]
+        517 +element: String -> String -> String
+        518 +element tag content = with-signs tag content "#"
+        519 +#+end_src
+        520 +
+        521 +#+name: f:with-signs
+        522 +#+begin_src haskell
+        523 +#[diverges]
+        524 +with-signs: String -> String -> String -> String
+        525 +with-signs tag content signs =
+        526 +  if string-has-substring (string-concat-all [" ", signs, ">"]) content
+        527 +      then with-signs tag content (string-concat signs "#")
+        528 +  else string-concat-all ["<", signs, tag, " ", content, " ", signs, ">"]
+        529 +#+end_src
+        530 +
+        531 +An element ends at the first closing sign that has its number of ~#~ signs. So we take the
+        532 +smallest number whose closing sign isn't in the content. For most elements this is one. An
+        533 +element around another one gets two.
+        534 +
+        535 +** Tests
+        536 +:PROPERTIES:
+        537 +:ID:       ec9d9b13-6b04-443b-8d67-beca299a0f00
+        538 +:END:
+        539 +
+        540 +#+name: module:format_test
+        541 +#+header: :tangle tests/format_test.cinch
+        542 +#+begin_src haskell
+        543 +import data/list
+        544 +import data/string
+        545 +import ldoc/event
+        546 +import ldoc/format
+        547 +import ldoc/parser
+        548 +import ldoc/testing
+        549 +
+        550 +<<t:format-tests>>
+        551 +<<f:formatted>>
+        552 +<<f:format-checks>>
+        553 +<<ti:formats>>
+        554 +#+end_src
+        555 +
+        556 +#+name: t:format-tests
+        557 +#+begin_src haskell
+        558 +#[diverges]
+        559 +main: [IO] Int
+        560 +main = run-checks (concat-map format-checks ti-formats)
+        561 +#+end_src
+        562 +
+        563 +#+name: ti:formats
+        564 +#+header: :noweb off
+        565 +#+begin_src haskell
+        566 +ti-formats: List (String, String, String)
+        567 +ti-formats =
+        568 +  [ ("blank lines", "\n\none  \ntwo\t\n\n\n\nthree\n\n", "one\ntwo\n\nthree\n")
+        569 +  , ("a missing ID", "== A\n\ntext\n", "== A\n.id 1111111111111111111111\n\ntext\n")
+        570 +  , ("an ID that is there", "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\ntext\n"
+        571 +    , "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\ntext\n")
+        572 +  , ("two missing IDs", "== A\n\n== B\n"
+        573 +    , "== A\n.id 1111111111111111111111\n\n== B\n.id 2222222222222222222222\n")
+        574 +  , ("nested lists", "  - a\n    more\n\n\n    para\n\n      + b\n\n  - c\n"
+        575 +    , "  - a\n    more\n\n    para\n\n      + b\n\n  - c\n")
+        576 +  , ("a glossary", "  - <#b a #>  ::  b\n", "  - <#b a #> :: b\n")
+        577 +  , ("an environment", ".quote\n\n\nWords.\n\n.end quote \nMore.\n"
+        578 +    , ".quote\nWords.\n.end quote\n\nMore.\n")
+        579 +  , ("a caption", ".caption\nWords.\n.end caption\n\n\n.figure a.svg\n"
+        580 +    , ".caption\nWords.\n.end caption\n.figure a.svg\n")
+        581 +  , ("a table", ".table\n|a|  b |\n|-----|\n| c || \n.end table\n"
+        582 +    , ".table\n| a | b |\n|-\n| c |  |\n.end table\n")
+        583 +  , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+        584 +  , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+        585 +  , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+        586 +  , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+        587 +  , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+        588 +  ]
+        589 +#+end_src
+        590 +
+        591 +#+name: f:format-checks
+        592 +#+begin_src haskell
+        593 +#[diverges]
+        594 +format-checks: (String, String, String) -> List Check
+        595 +format-checks c = case c of
+        596 +  (name, before, after) ->
+        597 +    [ expect name (formatted before) after
+        598 +    , expect (string-concat name ", again") (formatted after) after
+        599 +    ]
+        600 +#+end_src
+        601 +
+        602 +Each case is two checks. The second one formats the wanted result again, and that must not
+        603 +change anything.
+        604 +
+        605 +#+name: f:formatted
+        606 +#+begin_src haskell
+        607 +#[diverges]
+        608 +formatted: String -> String
+        609 +formatted text =
+        610 +  let bs = string-to-bytes text
+        611 +      log = parse bs
+        612 +      ids = ["1111111111111111111111", "2222222222222222222222"]
+        613 +  in from-option "" (string-from-bytes (format bs (reverse log.events) ids))
+        614 +#+end_src
+
+@@ package.toml @@
+    7     7    { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+    8     8    { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+    9     9    { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+         10 +  { name = "ldoc/format", path = "src/ldoc/format.cinch" },
+   10    11    { name = "ldoc/id", path = "src/ldoc/id.cinch" },
+   11    12    { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
+   12    13    { name = "ldoc/input", path = "src/ldoc/input.cinch" },
+
+@@ src/ldoc/format.cinch (new file) @@
+          1 +import data/list
+          2 +import data/machine
+          3 +import data/string
+          4 +import text/builder
+          5 +import ldoc/ascii
+          6 +import ldoc/event
+          7 +import ldoc/text
+          8 +
+          9 +export format, missing-ids
+         10 +
+         11 +missing-ids: List Event -> Nat
+         12 +missing-ids es = count-missing es 0
+         13 +
+         14 +count-missing: List Event -> Nat -> Nat
+         15 +count-missing es n = case es of
+         16 +  Nil -> n
+         17 +  Cons (Open (Heading _ _)) rest -> count-missing rest (n + 1)
+         18 +  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat-sub n 1 else 0)
+         19 +  Cons _ rest -> count-missing rest n
+         20 +
+         21 +data Page = { text: Builder, ids: List String, gap: Bool }
+         22 +
+         23 +put: String -> Page -> Page
+         24 +put s out = Page { ..out, text = builder-add-string s out.text }
+         25 +
+         26 +begin: Page -> Page
+         27 +begin out = if out.gap then put "\n" out else out
+         28 +
+         29 +ended: Page -> Page
+         30 +ended out = Page { ..out, gap = True }
+         31 +
+         32 +format: Bytes -> List Event -> List String -> Bytes
+         33 +format bs es ids = case cells bs "" es (Page { text = builder-new, ids = ids, gap = False }) of
+         34 +  (_, out) -> builder-bytes out.text
+         35 +
+         36 +#[diverges]
+         37 +cells: Bytes -> String -> List Event -> Page -> (List Event, Page)
+         38 +cells bs indent es out = case es of
+         39 +  Nil -> (Nil, out)
+         40 +  Cons Close rest -> (rest, out)
+         41 +  Cons (Open node) rest -> case cell bs indent node rest out of
+         42 +    (rest2, out2) -> cells bs indent rest2 out2
+         43 +  Cons (Entry s) rest -> cells bs indent rest (put (string-concat (slice-string bs s) "\n") out)
+         44 +  Cons Separator rest -> cells bs indent rest (put "|-\n" out)
+         45 +  Cons _ rest -> cells bs indent rest out
+         46 +
+         47 +#[diverges]
+         48 +cell: Bytes -> String -> Node -> List Event -> Page -> (List Event, Page)
+         49 +cell bs indent node es out = case node of
+         50 +  Paragraph -> paragraph bs indent es (put indent (begin out))
+         51 +  Comment -> paragraph bs indent es (put "; " (begin out))
+         52 +  Heading level _ -> heading bs level es (begin out)
+         53 +  UnorderedList -> list bs indent "  - " es out
+         54 +  OrderedList -> list bs indent "  + " es out
+         55 +  Glossary -> list bs indent "  - " es out
+         56 +  Environment name ->
+         57 +      environment bs (slice-string bs name) es
+         58 +          (put (string-concat "." (slice-string bs name)) (begin out))
+         59 +  Row -> row bs es (put "|" out)
+         60 +  _ -> cells bs indent es out
+         61 +
+         62 +#[diverges]
+         63 +paragraph: Bytes -> String -> List Event -> Page -> (List Event, Page)
+         64 +paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil of
+         65 +  (rest, s) -> (rest, ended (put "\n" (put s out)))
+         66 +
+         67 +#[diverges]
+         68 +heading: Bytes -> I64 -> List Event -> Page -> (List Event, Page)
+         69 +heading bs level es out = case inline bs " " es Nil of
+         70 +  (rest, title) ->
+         71 +    let signs = string-repeat (if 1 <= level then nat-from-i64 level else 1) "="
+         72 +        named = put (string-concat-all [signs, " ", title, "\n"]) out
+         73 +    in case rest of
+         74 +      Cons (Id s) rest2 -> metadata bs rest2 (put (id-line (slice-string bs s)) named)
+         75 +      _ -> case named.ids of
+         76 +        Nil -> (rest, ended named)
+         77 +        Cons id ids -> (rest, ended (put (id-line id) (Page { ..named, ids = ids })))
+         78 +
+         79 +id-line: String -> String
+         80 +id-line id = string-concat-all [".id ", id, "\n"]
+         81 +
+         82 +metadata: Bytes -> List Event -> Page -> (List Event, Page)
+         83 +metadata bs es out = case es of
+         84 +  Cons (Meta key value) rest ->
+         85 +    let v = slice-string bs value in
+         86 +    metadata bs rest
+         87 +        (put (string-concat-all
+         88 +            [".", slice-string bs key, if v == "" then "" else string-concat " " v, "\n"]) out)
+         89 +  _ -> (es, ended out)
+         90 +
+         91 +#[diverges]
+         92 +list: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+         93 +list bs indent marker es out = case es of
+         94 +  Cons (Open Item) rest ->
+         95 +    case item bs indent marker rest (put (string-concat indent marker) (begin out)) of
+         96 +      (rest2, out2) -> list bs indent marker rest2 out2
+         97 +  Cons _ rest -> (rest, out)
+         98 +  Nil -> (Nil, out)
+         99 +
+        100 +#[diverges]
+        101 +item: Bytes -> String -> String -> List Event -> Page -> (List Event, Page)
+        102 +item bs indent marker es out =
+        103 +  let inner = string-concat indent "    " in
+        104 +  case es of
+        105 +    Cons (Open TermName) rest -> case inline bs " " rest Nil of
+        106 +      (rest2, term) -> item bs indent marker rest2 (put (string-concat term " :: ") out)
+        107 +    Cons (Open Paragraph) rest -> case paragraph bs inner rest out of
+        108 +      (rest2, out2) -> cells bs inner rest2 out2
+        109 +    _ -> cells bs inner es out
+        110 +
+        111 +#[diverges]
+        112 +environment: Bytes -> String -> List Event -> Page -> (List Event, Page)
+        113 +environment bs name es out = case opener bs es out Nil of
+        114 +  (rest, opened, settings) ->
+        115 +    if name == "figure" || name == "use" || name == "print" then (after-close rest, ended opened)
+        116 +    else if name == "code" || name == "math" then case verbatim bs rest opened of
+        117 +      (rest2, out2) ->
+        118 +          (rest2, ended (put (string-concat-all [".end ", closer name settings, "\n"]) out2))
+        119 +    else case cells bs "" rest (Page { ..opened, gap = False }) of
+        120 +      (rest2, out2) ->
+        121 +        let out3 = put (string-concat-all [".end ", name, "\n"]) out2 in
+        122 +        (rest2, Page { ..out3, gap = not (name == "caption") })
+        123 +
+        124 +after-close: List Event -> List Event
+        125 +after-close es = case es of
+        126 +  Cons Close rest -> rest
+        127 +  _ -> es
+        128 +
+        129 +#[diverges]
+        130 +opener: Bytes -> List Event -> Page -> List String -> (List Event, Page, List String)
+        131 +opener bs es out settings = case es of
+        132 +  Cons (Setting s) rest ->
+        133 +    let text = slice-string bs s in
+        134 +    opener bs (without-arguments rest) (put (string-concat " " text) out) (Cons text settings)
+        135 +  _ -> (es, put "\n" out, settings)
+        136 +
+        137 +#[diverges]
+        138 +without-arguments: List Event -> List Event
+        139 +without-arguments es = case es of
+        140 +  Cons (Open (Argument _)) rest -> without-arguments (skip-node rest)
+        141 +  _ -> es
+        142 +
+        143 +#[diverges]
+        144 +skip-node: List Event -> List Event
+        145 +skip-node es = case es of
+        146 +  Nil -> Nil
+        147 +  Cons Close rest -> rest
+        148 +  Cons (Open _) rest -> skip-node (skip-node rest)
+        149 +  Cons _ rest -> skip-node rest
+        150 +
+        151 +closer: String -> List String -> String
+        152 +closer name settings = case find (\s -> string-has-prefix "end=" s) settings of
+        153 +  Some s -> unquoted (string-slice-bytes s 4 (string-byte-length s))
+        154 +  None -> name
+        155 +
+        156 +unquoted: String -> String
+        157 +unquoted s =
+        158 +  let n = string-byte-length s in
+        159 +  if string-has-prefix "\"" s && 1 <= n then string-slice-bytes s 1 (nat-sub n 1) else s
+        160 +
+        161 +verbatim: Bytes -> List Event -> Page -> (List Event, Page)
+        162 +verbatim bs es out = case es of
+        163 +  Nil -> (Nil, out)
+        164 +  Cons Close rest -> (rest, out)
+        165 +  Cons (Raw s) rest -> verbatim bs rest (put (slice-string bs s) out)
+        166 +  Cons (Ref s) rest ->
+        167 +      verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+        168 +  Cons (Label s) rest ->
+        169 +      verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+        170 +  Cons _ rest -> verbatim bs rest (put "\n" out)
+        171 +
+        172 +#[diverges]
+        173 +row: Bytes -> List Event -> Page -> (List Event, Page)
+        174 +row bs es out = case es of
+        175 +  Cons (Open Cell) rest -> case inline bs " " rest Nil of
+        176 +    (rest2, s) ->
+        177 +        row bs rest2 (put (if s == "" then "  |" else string-concat-all [" ", s, " |"]) out)
+        178 +  Cons _ rest -> (rest, put "\n" out)
+        179 +  Nil -> (Nil, put "\n" out)
+        180 +
+        181 +#[diverges]
+        182 +inline: Bytes -> String -> List Event -> List String -> (List Event, String)
+        183 +inline bs line-break es acc = case es of
+        184 +  Nil -> (Nil, joined acc)
+        185 +  Cons Close rest -> (rest, joined acc)
+        186 +  Cons e rest -> case e of
+        187 +    Text s -> inline bs line-break rest (Cons (slice-string bs s) acc)
+        188 +    Escaped at ->
+        189 +        inline bs line-break rest
+        190 +            (Cons (slice-string bs (span-of (wrapping-sub-i64 at 1) (wrapping-add-i64 at 1))) acc)
+        191 +    Break -> inline bs line-break rest (Cons line-break acc)
+        192 +    Code s ->
+        193 +      let text = slice-string bs s in
+        194 +      inline bs line-break rest
+        195 +          (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-backtick
+        196 +        then string-concat-all ["`", text, "`"] else element "code" text) acc)
+        197 +    Math s -> inline bs line-break rest (Cons (element "m" (slice-string bs s)) acc)
+        198 +    Equation s -> inline bs line-break rest (Cons (element "eq" (slice-string bs s)) acc)
+        199 +    FootnoteRef s -> inline bs line-break rest (Cons (element "fn" (slice-string bs s)) acc)
+        200 +    Parameter s -> inline bs line-break rest (Cons (element "param" (slice-string bs s)) acc)
+        201 +    Open node -> case inline bs line-break rest Nil of
+        202 +      (rest2, content) -> inline bs line-break rest2 (Cons (wrapped bs node content) acc)
+        203 +    _ -> inline bs line-break rest acc
+        204 +
+        205 +joined: List String -> String
+        206 +joined acc = string-concat-all (reverse acc)
+        207 +
+        208 +#[diverges]
+        209 +wrapped: Bytes -> Node -> String -> String
+        210 +wrapped bs node content = case node of
+        211 +  Bold -> element "b" content
+        212 +  Italic -> element "i" content
+        213 +  Link s ->
+        214 +    let target = slice-string bs s
+        215 +        shown = if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-open-brace
+        216 +            then string-concat-all ["{", target, "}"] else target
+        217 +    in element "" (if content == "" then shown else string-concat-all [shown, " ", content])
+        218 +  _ -> content
+        219 +
+        220 +#[diverges]
+        221 +element: String -> String -> String
+        222 +element tag content = with-signs tag content "#"
+        223 +
+        224 +#[diverges]
+        225 +with-signs: String -> String -> String -> String
+        226 +with-signs tag content signs =
+        227 +  if string-has-substring (string-concat-all [" ", signs, ">"]) content
+        228 +      then with-signs tag content (string-concat signs "#")
+        229 +  else string-concat-all ["<", signs, tag, " ", content, " ", signs, ">"]
+
+@@ tests/format_test.cinch (new file) @@
+          1 +import data/list
+          2 +import data/string
+          3 +import ldoc/event
+          4 +import ldoc/format
+          5 +import ldoc/parser
+          6 +import ldoc/testing
+          7 +
+          8 +#[diverges]
+          9 +main: [IO] Int
+         10 +main = run-checks (concat-map format-checks ti-formats)
+         11 +
+         12 +#[diverges]
+         13 +formatted: String -> String
+         14 +formatted text =
+         15 +  let bs = string-to-bytes text
+         16 +      log = parse bs
+         17 +      ids = ["1111111111111111111111", "2222222222222222222222"]
+         18 +  in from-option "" (string-from-bytes (format bs (reverse log.events) ids))
+         19 +
+         20 +#[diverges]
+         21 +format-checks: (String, String, String) -> List Check
+         22 +format-checks c = case c of
+         23 +  (name, before, after) ->
+         24 +    [ expect name (formatted before) after
+         25 +    , expect (string-concat name ", again") (formatted after) after
+         26 +    ]
+         27 +
+         28 +ti-formats: List (String, String, String)
+         29 +ti-formats =
+         30 +  [ ("blank lines", "\n\none  \ntwo\t\n\n\n\nthree\n\n", "one\ntwo\n\nthree\n")
+         31 +  , ("a missing ID", "== A\n\ntext\n", "== A\n.id 1111111111111111111111\n\ntext\n")
+         32 +  , ("an ID that is there", "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\ntext\n"
+         33 +    , "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\ntext\n")
+         34 +  , ("two missing IDs", "== A\n\n== B\n"
+         35 +    , "== A\n.id 1111111111111111111111\n\n== B\n.id 2222222222222222222222\n")
+         36 +  , ("nested lists", "  - a\n    more\n\n\n    para\n\n      + b\n\n  - c\n"
+         37 +    , "  - a\n    more\n\n    para\n\n      + b\n\n  - c\n")
+         38 +  , ("a glossary", "  - <#b a #>  ::  b\n", "  - <#b a #> :: b\n")
+         39 +  , ("an environment", ".quote\n\n\nWords.\n\n.end quote \nMore.\n"
+         40 +    , ".quote\nWords.\n.end quote\n\nMore.\n")
+         41 +  , ("a caption", ".caption\nWords.\n.end caption\n\n\n.figure a.svg\n"
+         42 +    , ".caption\nWords.\n.end caption\n.figure a.svg\n")
+         43 +  , ("a table", ".table\n|a|  b |\n|-----|\n| c || \n.end table\n"
+         44 +    , ".table\n| a | b |\n|-\n| c |  |\n.end table\n")
+         45 +  , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+         46 +  , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+         47 +  , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+         48 +  , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+         49 +  , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+         50 +  ]
+
+commit 3 of 3: f2c19fa
+    1  ldoc: add the fmt command
+    2  
+    3  "ldoc fmt" formats files in place, and "ldoc fmt --check" only says
+    4  which ones aren't formatted, for use in CI.
+    5  
+    6  It is careful, because it overwrites documents that people wrote. It
+    7  leaves a file with errors alone. It also parses what it is about to
+    8  write, and refuses if the outline isn't the same as before, except for
+    9  the new IDs. That should never happen, but if the formatter has a bug,
+   10  this turns it into a message instead of a damaged document.
+   11  
+   12  The command needs the names of files for now. Working on a whole project
+   13  comes with the project file.
+   14  
+   15  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   16  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.org @@
+   78    78  import data/path
+   79    79  import data/result
+   80    80  import data/string
+         81 +import effect/file
+   81    82  import effect/fs
+   82    83  import effect/process
+         84 +import ldoc/diagnostic
+         85 +import ldoc/event
+         86 +import ldoc/format
+         87 +import ldoc/id
+         88 +import ldoc/input
+   83    89  import ldoc/outline
+   84    90  import ldoc/parser
+         91 +import ldoc/report
+   85    92  
+         93 +<<f:say>>
+   86    94  <<f:main>>
+   87    95  <<f:usage>>
+   88       -<<f:say>>
+   89       -<<f:outlines>>
+         96 +<<f:with-options>>
+         97 +<<f:each>>
+   90    98  <<f:unreadable>>
+         99 +<<f:show-problems>>
+        100 +<<f:format-all>>
+        101 +<<f:format-one>>
+        102 +<<f:store>>
+        103 +<<f:outline-without-ids>>
+        104 +<<f:is-not-id>>
+        105 +<<f:would-damage>>
+        106 +<<f:not-formatted>>
+        107 +<<f:fresh-ids>>
+        108 +<<f:write-file>>
+        109 +<<f:replace-file>>
+        110 +<<f:unwritable>>
+        111 +<<f:outlines>>
+   91   112  #+end_src
+   92   113  
+   93   114  #+name: f:main
+
+@@ ldoc-code.org @@
+   95   116  #[diverges]
+   96   117  main: [IO r] Int
+   97   118  main = case process-args of
+   98       -  Ok (Cons "outline" files) -> outlines files
+   99       -  _ -> do
+  100       -    _ <- say usage
+  101       -    2
+        119 +  Err _ -> 2
+        120 +  Ok args -> case args of
+        121 +    Cons "fmt" rest -> with-options "--check" rest format-all
+        122 +    Cons "outline" files -> outlines files
+        123 +    _ -> do
+        124 +      _ <- say usage
+        125 +      2
+  102   126  #+end_src
+  103   127  
+  104   128  What ~main~ returns is the exit status of the program. We use 2 for a command
+
+@@ ldoc-code.org @@
+  109   133  #+name: f:usage
+  110   134  #+begin_src haskell
+  111   135  usage: String
+  112       -usage = "usage: ldoc outline FILE...\n"
+        136 +usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+  113   137  #+end_src
+  114   138  
+  115   139  #+name: f:say
+
+@@ ldoc-code.org @@
+  121   145  Everything goes to the standard output, error messages included, because the
+  122   146  Cinch runtime can't write to the standard error stream yet.
+  123   147  
+        148 +** Options and files
+        149 +:PROPERTIES:
+        150 +:ID:       73ab977f-1116-4604-9555-295bf4e81810
+        151 +:END:
+        152 +
+        153 +#+name: f:with-options
+        154 +#+begin_src haskell
+        155 +#[diverges]
+        156 +with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+        157 +with-options flag args run =
+        158 +  let given = elem flag args
+        159 +      files = filter (\a -> not (a == flag)) args
+        160 +      unknown = find (\a -> string-has-prefix "-" a) files
+        161 +  in case unknown of
+        162 +    Some a -> do
+        163 +      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+        164 +      2
+        165 +    None -> case files of
+        166 +      Nil -> do
+        167 +        _ <- say usage
+        168 +        2
+        169 +      _ -> run given files
+        170 +#+end_src
+        171 +
+        172 +Each command has a single option, which is either there or not. So this is all the option
+        173 +parsing that we need. An option that we don't know is an error, because a typo in
+        174 +~--check~ would otherwise make ~ldoc fmt~ change files.
+        175 +
+        176 +#+name: f:each
+        177 +#+begin_src haskell
+        178 +each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+        179 +each f files failed = case files of
+        180 +  Nil -> failed
+        181 +  Cons path rest -> do
+        182 +    ok <- f path
+        183 +    each f rest (if ok then failed else failed + 1)
+        184 +#+end_src
+        185 +
+        186 +~each~ runs a command on one file after the other. It counts the files that had a problem,
+        187 +and doesn't stop at the first one.
+        188 +
+        189 +#+name: f:show-problems
+        190 +#+begin_src haskell
+        191 +#[diverges]
+        192 +show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+        193 +show-problems json path bs ps = case ps of
+        194 +  Nil -> True
+        195 +  _ -> do
+        196 +    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+        197 +    False
+        198 +#+end_src
+        199 +
+        200 +#+name: f:unreadable
+        201 +#+begin_src haskell
+        202 +unreadable: String -> [IO] Bool
+        203 +unreadable path = do
+        204 +  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+        205 +  False
+        206 +#+end_src
+        207 +
+        208 +** ~ldoc fmt~
+        209 +:PROPERTIES:
+        210 +:ID:       d9a0db21-6f2d-4c48-a9aa-51c03d3c85ae
+        211 +:END:
+        212 +
+        213 +#+name: f:format-all
+        214 +#+begin_src haskell
+        215 +#[diverges]
+        216 +format-all: Bool -> List String -> [IO] Int
+        217 +format-all check files = do
+        218 +  failed <- each (format-one check) files 0
+        219 +  if failed == 0 then 0 else 1
+        220 +#+end_src
+        221 +
+        222 +With ~--check~, no file is changed. The command only names the files that aren't formatted,
+        223 +and exits with 1 if there are any. This is meant for a CI job.
+        224 +
+        225 +#+name: f:format-one
+        226 +#+begin_src haskell
+        227 +#[diverges]
+        228 +format-one: Bool -> String -> [IO] Bool
+        229 +format-one check path = case fs-read (path-from-string path) of
+        230 +  Err _ -> unreadable path
+        231 +  Ok raw ->
+        232 +    let bs = unix-line-endings raw in
+        233 +    case input-problems bs of
+        234 +      Cons p ps -> show-problems False path bs (Cons p ps)
+        235 +      Nil ->
+        236 +        let log = parse-document bs
+        237 +            fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+        238 +        in case fatal of
+        239 +          Cons p ps -> show-problems False path bs (Cons p ps)
+        240 +          Nil -> do
+        241 +            let events = reverse log.events
+        242 +            ids <- fresh-ids (missing-ids events) Nil
+        243 +            store check path raw bs (format bs events ids)
+        244 +#+end_src
+        245 +
+        246 +We only format a file that has no errors. The parser has to guess after an error, and we
+        247 +don't want to write a guess into somebody's file. There are two exceptions, because the
+        248 +formatter exists to repair these: a heading without an ID, and Windows line endings.
+        249 +
+        250 +#+name: f:fresh-ids
+        251 +#+begin_src haskell
+        252 +fresh-ids: Nat -> List String -> [IO] List String
+        253 +fresh-ids n acc =
+        254 +  if n == 0 then acc
+        255 +  else do
+        256 +    id <- new-id
+        257 +    fresh-ids (nat-sub n 1) (Cons id acc)
+        258 +#+end_src
+        259 +
+        260 +#+name: f:store
+        261 +#+begin_src haskell
+        262 +#[diverges]
+        263 +store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+        264 +store check path raw old new =
+        265 +  if new == raw then True
+        266 +  else if check then not-formatted path
+        267 +  else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+        268 +  else write-file path new
+        269 +#+end_src
+        270 +
+        271 +Before we replace a file, we parse the new text too, and compare the two outlines. They
+        272 +must be the same, apart from the IDs. This costs some time, but only for files that change.
+        273 +A bug in the formatter then leads to a message, and not to a damaged document.
+        274 +
+        275 +#+name: f:outline-without-ids
+        276 +#+begin_src haskell
+        277 +#[diverges]
+        278 +outline-without-ids: Bytes -> String
+        279 +outline-without-ids bs =
+        280 +  let log = parse bs
+        281 +      other = filter (\d -> not (d.code == "missing-id")) log.problems
+        282 +  in outline bs (Log { events = filter is-not-id log.events, problems = other })
+        283 +#+end_src
+        284 +
+        285 +#+name: f:is-not-id
+        286 +#+begin_src haskell
+        287 +is-not-id: Event -> Bool
+        288 +is-not-id e = case e of
+        289 +  Id _ -> False
+        290 +  _ -> True
+        291 +#+end_src
+        292 +
+        293 +#+name: f:would-damage
+        294 +#+begin_src haskell
+        295 +would-damage: String -> [IO] Bool
+        296 +would-damage path = do
+        297 +  _ <- say (string-concat-all
+        298 +    ["ldoc: this is a bug in ldoc: formatting ", path,
+        299 +        " would change its meaning, so it is left alone\n"])
+        300 +  False
+        301 +#+end_src
+        302 +
+        303 +#+name: f:not-formatted
+        304 +#+begin_src haskell
+        305 +not-formatted: String -> [IO] Bool
+        306 +not-formatted path = do
+        307 +  _ <- say (string-concat path " is not formatted\n")
+        308 +  False
+        309 +#+end_src
+        310 +
+        311 +#+name: f:write-file
+        312 +#+begin_src haskell
+        313 +write-file: String -> Bytes -> [IO] Bool
+        314 +write-file path bs =
+        315 +  case fs-canonicalize (path-from-string path) of
+        316 +    Err _ -> unwritable path
+        317 +    Ok target -> case fs-stat target of
+        318 +      Err _ -> unwritable path
+        319 +      Ok stat ->
+        320 +        let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
+        321 +        case replace-file temporary target bs (file-stat-mode stat) of
+        322 +          Err _ -> unwritable path
+        323 +          Ok _ -> do
+        324 +            _ <- say (string-concat-all ["formatted ", path, "\n"])
+        325 +            True
+        326 +#+end_src
+        327 +
+        328 +#+name: f:replace-file
+        329 +#+begin_src haskell
+        330 +replace-file: Path -> Path -> Bytes -> U32 -> [IO] Result FsError Unit
+        331 +replace-file temporary target bs mode = case fs-write temporary bs of
+        332 +  Err e -> Err e
+        333 +  Ok _ -> case fs-chmod temporary mode of
+        334 +    Err e -> Err e
+        335 +    Ok _ -> fs-rename temporary target
+        336 +#+end_src
+        337 +
+        338 +As the design asks, we write to a new file and move it over the old one, so that nobody
+        339 +ever sees half a file. Two details need care, because the new file is not the old one. If
+        340 +the path is a symbolic link, we must replace the file that it points to, and not the link.
+        341 +And the new file has to get the permissions of the old one.
+        342 +
+        343 +#+name: f:unwritable
+        344 +#+begin_src haskell
+        345 +unwritable: String -> [IO] Bool
+        346 +unwritable path = do
+        347 +  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+        348 +  False
+        349 +#+end_src
+        350 +
+  124   351  ** ~ldoc outline~
+  125   352  :PROPERTIES:
+  126   353  :ID:       e18f409a-0b56-4733-a631-1d94974150bd
+
+@@ ldoc-code.org @@
+  145   372  file, with the name of the file above it. It takes any piece of ldoc, so it doesn't
+  146   373  complain if there is no title.
+  147   374  
+  148       -#+name: f:unreadable
+  149       -#+begin_src haskell
+  150       -unreadable: String -> [IO] Bool
+  151       -unreadable path = do
+  152       -  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+  153       -  False
+  154       -#+end_src
+  155       -
+  156   375  * Building
+  157   376  :PROPERTIES:
+  158   377  :ID:       378ba339-512a-49f9-94b3-fbc6c5b7f79a
+
+@@ ldoc-code.org @@
+  463   682  
+  464   683  <<cli:helpers>>
+  465   684  <<t:cli-usage>>
+        685 +<<t:cli-fmt>>
+        686 +<<t:cli-fmt-documents>>
+  466   687  <<cli:summary>>
+  467   688  #+end_src
+  468   689  
+
+@@ ldoc-code.org @@
+  493   714    (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+  494   715  #+end_src
+  495   716  
+        717 +#+name: t:cli-fmt
+        718 +#+begin_src clojure
+        719 +(def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+        720 +
+        721 +(def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+        722 +
+        723 +(defn write-file [name text]
+        724 +  (spit (str workspace "/" name) text))
+        725 +
+        726 +(defn read-file [name]
+        727 +  (slurp (str workspace "/" name)))
+        728 +
+        729 +(write-file "a.ldoc" untidy)
+        730 +(fs/set-posix-file-permissions (str workspace "/a.ldoc") "rw-------")
+        731 +(fs/create-sym-link (str workspace "/link.ldoc") "a.ldoc")
+        732 +
+        733 +(check "fmt --check finds an untidy file"
+        734 +       {:exit 1 :out "a.ldoc is not formatted\n"}
+        735 +       (select-keys (ldoc "fmt" "--check" "a.ldoc") [:exit :out]))
+        736 +(check "fmt --check changes nothing" untidy (read-file "a.ldoc"))
+        737 +(check "fmt formats a file through a link"
+        738 +       {:exit 0 :out "formatted link.ldoc\n"}
+        739 +       (select-keys (ldoc "fmt" "link.ldoc") [:exit :out]))
+        740 +(check "the file is tidy" true (some? (re-matches tidy (read-file "a.ldoc"))))
+        741 +(check "the link is still a link" true (fs/sym-link? (str workspace "/link.ldoc")))
+        742 +(check "the permissions are the same" "rw-------"
+        743 +       (fs/posix->str (fs/posix-file-permissions (str workspace "/a.ldoc"))))
+        744 +(check "formatting again does nothing"
+        745 +       {:exit 0 :out ""}
+        746 +       (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+        747 +
+        748 +(write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+        749 +(check "a file with errors is left alone"
+        750 +       [1 "= Title\n\n\n<#b open\n"]
+        751 +       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+        752 +(check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+        753 +#+end_src
+        754 +
+        755 +The three rewritten documents are formatted already, so formatting must not change them.
+        756 +
+        757 +#+name: t:cli-fmt-documents
+        758 +#+begin_src clojure
+        759 +(let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+        760 +  (check "the rewritten documents are formatted"
+        761 +         {:exit 0 :out ""}
+        762 +         (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+        763 +#+end_src
+        764 +
+  496   765  #+name: cli:summary
+  497   766  #+begin_src clojure
+  498   767  (fs/delete-tree workspace)
+
+@@ src/main.cinch @@
+    3     3  import data/path
+    4     4  import data/result
+    5     5  import data/string
+          6 +import effect/file
+    6     7  import effect/fs
+    7     8  import effect/process
+          9 +import ldoc/diagnostic
+         10 +import ldoc/event
+         11 +import ldoc/format
+         12 +import ldoc/id
+         13 +import ldoc/input
+    8    14  import ldoc/outline
+    9    15  import ldoc/parser
+         16 +import ldoc/report
+         17 +
+         18 +say: String -> [IO] Unit
+         19 +say s = ioWrite (string-to-bytes s)
+   10    20  
+   11    21  #[diverges]
+   12    22  main: [IO r] Int
+   13    23  main = case process-args of
+   14       -  Ok (Cons "outline" files) -> outlines files
+   15       -  _ -> do
+   16       -    _ <- say usage
+   17       -    2
+         24 +  Err _ -> 2
+         25 +  Ok args -> case args of
+         26 +    Cons "fmt" rest -> with-options "--check" rest format-all
+         27 +    Cons "outline" files -> outlines files
+         28 +    _ -> do
+         29 +      _ <- say usage
+         30 +      2
+   18    31  
+   19    32  usage: String
+   20       -usage = "usage: ldoc outline FILE...\n"
+         33 +usage = "usage: ldoc fmt [--check] FILE...\n       ldoc outline FILE...\n"
+   21    34  
+   22       -say: String -> [IO] Unit
+   23       -say s = ioWrite (string-to-bytes s)
+         35 +#[diverges]
+         36 +with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+         37 +with-options flag args run =
+         38 +  let given = elem flag args
+         39 +      files = filter (\a -> not (a == flag)) args
+         40 +      unknown = find (\a -> string-has-prefix "-" a) files
+         41 +  in case unknown of
+         42 +    Some a -> do
+         43 +      _ <- say (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+         44 +      2
+         45 +    None -> case files of
+         46 +      Nil -> do
+         47 +        _ <- say usage
+         48 +        2
+         49 +      _ -> run given files
+         50 +
+         51 +each: (String -> [IO] Bool) -> List String -> Nat -> [IO] Nat
+         52 +each f files failed = case files of
+         53 +  Nil -> failed
+         54 +  Cons path rest -> do
+         55 +    ok <- f path
+         56 +    each f rest (if ok then failed else failed + 1)
+         57 +
+         58 +unreadable: String -> [IO] Bool
+         59 +unreadable path = do
+         60 +  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+         61 +  False
+         62 +
+         63 +#[diverges]
+         64 +show-problems: Bool -> String -> Bytes -> List Diagnostic -> [IO] Bool
+         65 +show-problems json path bs ps = case ps of
+         66 +  Nil -> True
+         67 +  _ -> do
+         68 +    _ <- say (if json then json-report path bs ps else terminal-report path bs ps)
+         69 +    False
+         70 +
+         71 +#[diverges]
+         72 +format-all: Bool -> List String -> [IO] Int
+         73 +format-all check files = do
+         74 +  failed <- each (format-one check) files 0
+         75 +  if failed == 0 then 0 else 1
+         76 +
+         77 +#[diverges]
+         78 +format-one: Bool -> String -> [IO] Bool
+         79 +format-one check path = case fs-read (path-from-string path) of
+         80 +  Err _ -> unreadable path
+         81 +  Ok raw ->
+         82 +    let bs = unix-line-endings raw in
+         83 +    case input-problems bs of
+         84 +      Cons p ps -> show-problems False path bs (Cons p ps)
+         85 +      Nil ->
+         86 +        let log = parse-document bs
+         87 +            fatal = filter (\d -> not (d.code == "missing-id")) log.problems
+         88 +        in case fatal of
+         89 +          Cons p ps -> show-problems False path bs (Cons p ps)
+         90 +          Nil -> do
+         91 +            let events = reverse log.events
+         92 +            ids <- fresh-ids (missing-ids events) Nil
+         93 +            store check path raw bs (format bs events ids)
+         94 +
+         95 +#[diverges]
+         96 +store: Bool -> String -> Bytes -> Bytes -> Bytes -> [IO] Bool
+         97 +store check path raw old new =
+         98 +  if new == raw then True
+         99 +  else if check then not-formatted path
+        100 +  else if not (outline-without-ids old == outline-without-ids new) then would-damage path
+        101 +  else write-file path new
+        102 +
+        103 +#[diverges]
+        104 +outline-without-ids: Bytes -> String
+        105 +outline-without-ids bs =
+        106 +  let log = parse bs
+        107 +      other = filter (\d -> not (d.code == "missing-id")) log.problems
+        108 +  in outline bs (Log { events = filter is-not-id log.events, problems = other })
+        109 +
+        110 +is-not-id: Event -> Bool
+        111 +is-not-id e = case e of
+        112 +  Id _ -> False
+        113 +  _ -> True
+        114 +
+        115 +would-damage: String -> [IO] Bool
+        116 +would-damage path = do
+        117 +  _ <- say (string-concat-all
+        118 +    ["ldoc: this is a bug in ldoc: formatting ", path,
+        119 +        " would change its meaning, so it is left alone\n"])
+        120 +  False
+        121 +
+        122 +not-formatted: String -> [IO] Bool
+        123 +not-formatted path = do
+        124 +  _ <- say (string-concat path " is not formatted\n")
+        125 +  False
+        126 +
+        127 +fresh-ids: Nat -> List String -> [IO] List String
+        128 +fresh-ids n acc =
+        129 +  if n == 0 then acc
+        130 +  else do
+        131 +    id <- new-id
+        132 +    fresh-ids (nat-sub n 1) (Cons id acc)
+        133 +
+        134 +write-file: String -> Bytes -> [IO] Bool
+        135 +write-file path bs =
+        136 +  case fs-canonicalize (path-from-string path) of
+        137 +    Err _ -> unwritable path
+        138 +    Ok target -> case fs-stat target of
+        139 +      Err _ -> unwritable path
+        140 +      Ok stat ->
+        141 +        let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
+        142 +        case replace-file temporary target bs (file-stat-mode stat) of
+        143 +          Err _ -> unwritable path
+        144 +          Ok _ -> do
+        145 +            _ <- say (string-concat-all ["formatted ", path, "\n"])
+        146 +            True
+        147 +
+        148 +replace-file: Path -> Path -> Bytes -> U32 -> [IO] Result FsError Unit
+        149 +replace-file temporary target bs mode = case fs-write temporary bs of
+        150 +  Err e -> Err e
+        151 +  Ok _ -> case fs-chmod temporary mode of
+        152 +    Err e -> Err e
+        153 +    Ok _ -> fs-rename temporary target
+        154 +
+        155 +unwritable: String -> [IO] Bool
+        156 +unwritable path = do
+        157 +  _ <- say (string-concat-all ["ldoc: can't write ", path, "\n"])
+        158 +  False
+   24   159  
+   25   160  #[diverges]
+   26   161  outlines: List String -> [IO] Int
+
+@@ src/main.cinch @@
+   33   168      Ok bs -> do
+   34   169        _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
+   35   170        outlines rest
+   36       -
+   37       -unreadable: String -> [IO] Bool
+   38       -unreadable path = do
+   39       -  _ <- say (string-concat-all ["ldoc: can't read ", path, "\n"])
+   40       -  False
+
+@@ tests/cli_test.bb @@
+   21    21    (check "without a command, the exit status is 2" 2 exit)
+   22    22    (check "without a command, it shows the usage" true (str/starts-with? out "usage: ldoc")))
+   23    23  
+         24 +(def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+         25 +
+         26 +(def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+         27 +
+         28 +(defn write-file [name text]
+         29 +  (spit (str workspace "/" name) text))
+         30 +
+         31 +(defn read-file [name]
+         32 +  (slurp (str workspace "/" name)))
+         33 +
+         34 +(write-file "a.ldoc" untidy)
+         35 +(fs/set-posix-file-permissions (str workspace "/a.ldoc") "rw-------")
+         36 +(fs/create-sym-link (str workspace "/link.ldoc") "a.ldoc")
+         37 +
+         38 +(check "fmt --check finds an untidy file"
+         39 +       {:exit 1 :out "a.ldoc is not formatted\n"}
+         40 +       (select-keys (ldoc "fmt" "--check" "a.ldoc") [:exit :out]))
+         41 +(check "fmt --check changes nothing" untidy (read-file "a.ldoc"))
+         42 +(check "fmt formats a file through a link"
+         43 +       {:exit 0 :out "formatted link.ldoc\n"}
+         44 +       (select-keys (ldoc "fmt" "link.ldoc") [:exit :out]))
+         45 +(check "the file is tidy" true (some? (re-matches tidy (read-file "a.ldoc"))))
+         46 +(check "the link is still a link" true (fs/sym-link? (str workspace "/link.ldoc")))
+         47 +(check "the permissions are the same" "rw-------"
+         48 +       (fs/posix->str (fs/posix-file-permissions (str workspace "/a.ldoc"))))
+         49 +(check "formatting again does nothing"
+         50 +       {:exit 0 :out ""}
+         51 +       (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+         52 +
+         53 +(write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+         54 +(check "a file with errors is left alone"
+         55 +       [1 "= Title\n\n\n<#b open\n"]
+         56 +       [(:exit (ldoc "fmt" "bad.ldoc")) (read-file "bad.ldoc")])
+         57 +(check "a misspelled option stops the command" 2 (:exit (ldoc "fmt" "--chekc" "a.ldoc")))
+         58 +
+         59 +(let [files (map (comp str fs/absolutize) (fs/glob "experiments/grammar" "*.ldoc"))]
+         60 +  (check "the rewritten documents are formatted"
+         61 +         {:exit 0 :out ""}
+         62 +         (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
+         63 +
+   24    64  (fs/delete-tree workspace)
+   25    65  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+   26    66  (System/exit (if (zero? @failures) 0 1))
