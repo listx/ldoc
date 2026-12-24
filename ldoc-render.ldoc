@@ -211,13 +211,24 @@ The last case is for comments, which don't show up on the page.
 .code cinch name=f:around
 #[diverges]
 around: Context -> String -> List (String, String) -> List Event -> State -> (State, List Event)
-around c tag given rest st = case enclosed rest 0 Nil of
-  (inside, after) -> (within tag given (all-of c inside) st, after)
+around c tag given rest st = around-after c tag given (\x -> x) rest st
+
+#[diverges]
+around-after: Context -> String -> List (String, String) -> (State -> State) -> List Event -> State -> (State, List Event)
+around-after c tag given first rest st = case nodes c rest (first (write (open-tag tag given) st)) of
+  (after, more) -> (write (close-tag tag) after, more)
 
 #[diverges]
 all-of: Context -> List Event -> State -> State
 all-of c es st = case nodes c es st of (after, _) -> after
 .end code
+
+An element is closed when <# ::f:nodes #> gives us the events that are left.
+So we go through the events once, no matter how deep the elements are inside of each other.
+`around-after` can write something in front of the inside, such as a label.
+
+If something needs all the events of a node before it writes anything, it can take them out with <# ldoc-page::f:enclosed #>.
+But this makes a copy of them, so we only do it where we must.
 
 == Headings and lists
 .id 22lIkSs4NNoOTHigNKcb3T
@@ -225,17 +236,15 @@ all-of c es st = case nodes c es st of (after, _) -> after
 .code cinch name=f:heading
 #[diverges]
 heading: Context -> I64 -> I64 -> List Event -> State -> (State, List Event)
-heading c level _ rest st = case enclosed rest 0 Nil of
-  (inside, after) -> case st.sections of
-    Nil -> (st, after)
-    Cons (s, number) more ->
-      let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
-          anchor = section-anchor s
-          top = anchor == ""
-          self = if top then \b -> b
-            else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
-          title = \x -> all-of c inside (write self x)
-      in (within tag [("id", if top then "top" else anchor)] title (State { ..st, sections = more }), after)
+heading c level _ rest st = case st.sections of
+  Nil -> case enclosed rest 0 Nil of (_, after) -> (st, after)
+  Cons (s, number) more ->
+    let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
+        anchor = section-anchor s
+        top = anchor == ""
+        self = if top then \b -> b
+          else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
+    in around-after c tag [("id", if top then "top" else anchor)] (write self) rest (State { ..st, sections = more })
 .end code
 
 The number of a heading is also a link to the heading.
@@ -284,14 +293,14 @@ The headings and chunks have such a link already, because their number or their 
 .code cinch name=f:link
 #[diverges]
 link: Context -> String -> List Event -> State -> (State, List Event)
-link c written rest st = case enclosed rest 0 Nil of
-  (inside, after) ->
-    let to = target-in c.page c.document written
-        counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
-        anchor = if c.counting then link-anchor counted.links else ""
-        text = if is-empty inside then write (link-text to) else all-of c inside
-        (tag, given) = link-parts to anchor
-    in (within tag given text counted, after)
+link c written rest st =
+  let to = target-in c.page c.document written
+      counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
+      anchor = if c.counting then link-anchor counted.links else ""
+      (tag, given) = link-parts to anchor
+  in case rest of
+    Cons Close after -> (write (element tag given (link-text to)) counted, after)
+    _ -> around c tag given rest counted
 .end code
 
 .code cinch name=f:link-parts
@@ -395,33 +404,36 @@ foreign-note c n st =
 .code cinch name=f:environment
 #[diverges]
 environment: Context -> String -> Span -> List Event -> State -> (State, List Event)
-environment c kind at rest st = case enclosed rest 0 Nil of
-  (all, after) -> case settings c.document.source all Nil of
-    (given, inside) ->
-      let done = case kind of
-            "quote" -> within "blockquote" [] (all-of c inside) st
-            "aside" -> within "aside" [] (all-of c inside) st
-            "note" -> admonition c kind "Note" inside st
-            "tip" -> admonition c kind "Tip" inside st
-            "important" -> admonition c kind "Important" inside st
-            "warning" -> admonition c kind "Warning" inside st
-            "caution" -> admonition c kind "Caution" inside st
-            "tabs" -> tabs c inside st
-            "tab" -> one-tab (from-option "" (map-option (\g -> g.value) (setting-of "label" given)))
-              (all-of c inside) st
-            "caption" -> caption c inside st
-            "code" -> chunk c at given inside st
-            "figure" -> figure c given st
-            "table" -> table c given inside st
-            "math" -> math c given inside st
-            "footnote" -> case argument-in given of
-              Some g -> case captured (all-of c inside) st of
-                (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
-              None -> st
-            "use" -> use c given inside st
-            "print" -> print c given st
-            _ -> st
-      in (done, after)
+environment c kind at rest st = case settings c.document.source rest Nil of
+  (given, inside) -> case kind of
+    "quote" -> around c "blockquote" [] inside st
+    "aside" -> around c "aside" [] inside st
+    "note" -> admonition c kind "Note" inside st
+    "tip" -> admonition c kind "Tip" inside st
+    "important" -> admonition c kind "Important" inside st
+    "warning" -> admonition c kind "Warning" inside st
+    "caution" -> admonition c kind "Caution" inside st
+    "tab" -> around-after c "section" [("class", "tab")] (write (wrapped "p" [("class", "label")]
+      (from-option "" (map-option (\g -> g.value) (setting-of "label" given))))) inside st
+    _ -> case enclosed inside 0 Nil of
+      (body, after) -> (whole-environment c kind at given body st, after)
+
+#[diverges]
+whole-environment: Context -> String -> Span -> List Given -> List Event -> State -> State
+whole-environment c kind at given inside st = case kind of
+  "tabs" -> tabs c inside st
+  "caption" -> caption c inside st
+  "code" -> chunk c at given inside st
+  "figure" -> figure c given st
+  "table" -> table c given inside st
+  "math" -> math c given inside st
+  "footnote" -> case argument-in given of
+    Some g -> case captured (all-of c inside) st of
+      (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
+    None -> st
+  "use" -> use c given inside st
+  "print" -> print c given st
+  _ -> st
 .end code
 
 The last case is for `fragment` and `contents`.
@@ -429,9 +441,9 @@ A fragment only shows up where it is used, and the contents of an index are in t
 
 .code cinch name=f:admonition
 #[diverges]
-admonition: Context -> String -> String -> List Event -> State -> State
-admonition c kind title inside st = within "div" [("class", string-concat "admonition " kind)] (\x ->
-  all-of c inside (write (wrapped "p" [("class", "label")] title) x)) st
+admonition: Context -> String -> String -> List Event -> State -> (State, List Event)
+admonition c kind title inside st = around-after c "div" [("class", string-concat "admonition " kind)]
+  (write (wrapped "p" [("class", "label")] title)) inside st
 .end code
 
 === Tabs
