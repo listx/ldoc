@@ -5,7 +5,6 @@ use crate::event::{Event, Node, enclosed};
 use crate::index::{Index, folded};
 use crate::model::*;
 use crate::numbers::{Backlink, Backlinks, Key, Note, Numbers, backlinks, section_key};
-use crate::parser::parse;
 use crate::path::{beside, directory};
 use crate::project::Settings;
 use crate::references::entry_file;
@@ -36,7 +35,7 @@ struct Caller<'a> {
 pub struct Passage<'a> {
     pub document: &'a Document<'a>,
     pub title: &'a str,
-    pub events: Vec<Event>,
+    pub events: &'a [Event],
 }
 
 #[derive(Clone)]
@@ -80,7 +79,7 @@ pub struct Page<'s, 'a> {
     pub path: String,
     pub title: &'a str,
     pub numbers: &'s Numbers<'a>,
-    pub events: Vec<Event>,
+    pub events: &'a [Event],
     targets: FxHashMap<(usize, &'a str), Address<'a>>,
     /// The chunks of the document, and then those of other documents that are shown on the page.
     views: Vec<ChunkView<'a>>,
@@ -101,10 +100,6 @@ pub fn shown_documents<'a>(published: bool, index: &Index<'a>) -> Vec<&'a Docume
 
 fn title_of<'a>(d: &'a Document<'a>) -> &'a str {
     d.sections().next().map_or(d.home, |s| &s.title)
-}
-
-fn events_of(d: &Document) -> Vec<Event> {
-    parse(d.source).events
 }
 
 impl<'a> Site<'a> {
@@ -337,18 +332,19 @@ fn calls_in<'a>(index: &Index<'a>, d: &'a Document<'a>, chunk: &Chunk, anchor: &
     }).collect()
 }
 
-fn environment_at(d: &Document, kind: &str, at: usize, es: &[Event]) -> Vec<Event> {
+fn environment_at<'a>(d: &'a Document<'a>, kind: &str, at: usize) -> &'a [Event] {
+    let es = &d.events;
     for (i, e) in es.iter().enumerate() {
         if let Event::Open(Node::Environment(s)) = e
             && slice(d.source, *s) == kind
         {
             let (given, inside) = settings(d.source, &es[i + 1..]);
             if given.iter().any(|g| g.at.start == at) {
-                return enclosed(inside).0.to_vec();
+                return enclosed(inside).0;
             }
         }
     }
-    Vec::new()
+    &[]
 }
 
 fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a>],
@@ -356,7 +352,7 @@ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a
     for m in marks {
         let Mark::Used(written, _, given) = m else { continue };
         if let Target::ToName(e, n) = index.resolve_name(d, written) {
-            let events = environment_at(e, "fragment", n.at.start, &events_of(e));
+            let events = environment_at(e, "fragment", n.at.start);
             found.push((written, Passage { document: e, title: &n.name, events }));
         }
         for g in given {
@@ -368,11 +364,11 @@ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a
 fn view_note<'a>(d: &Document, n: &Note<'a>) -> NoteView<'a> {
     let ours = n.from.number == d.number;
     let mut anchor = name_anchor(Kind::Footnote, 0, n.name);
-    let mut events = Vec::new();
+    let mut events = &[][..];
     if !ours {
         anchor += &format!("~{}", n.number);
         if let Some(named) = n.from.find_name(n.name) {
-            events = environment_at(n.from, "footnote", named.at.start, &events_of(n.from));
+            events = environment_at(n.from, "footnote", named.at.start);
         }
     }
     NoteView { number: n.number, name: n.name, anchor, ours, passage: Passage { document: n.from, title: n.name, events } }
@@ -383,8 +379,7 @@ fn terms_in<'a>(d: &'a Document<'a>) -> Vec<Passage<'a>> {
     if !d.names.iter().any(|n| n.kind == Kind::Term) {
         return found;
     }
-    let events = events_of(d);
-    let mut es = &events[..];
+    let mut es = &d.events[..];
     while let [e, rest @ ..] = es {
         es = rest;
         if let (Event::Open(Node::Item), [Event::Open(Node::TermName), name @ ..]) = (e, rest) {
@@ -392,7 +387,7 @@ fn terms_in<'a>(d: &'a Document<'a>) -> Vec<Passage<'a>> {
             let (item, after) = enclosed(rest);
             es = after;
             if let Some(n) = d.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at) {
-                found.push(Passage { document: d, title: &n.name, events: item.to_vec() });
+                found.push(Passage { document: d, title: &n.name, events: item });
             }
         }
     }
@@ -421,7 +416,7 @@ impl<'s, 'a> Page<'s, 'a> {
             document: d,
             title: title_of(d),
             numbers,
-            events: events_of(d),
+            events: &d.events,
             targets: FxHashMap::default(),
             views: Vec::new(),
             places: FxHashMap::default(),
@@ -436,9 +431,7 @@ impl<'s, 'a> Page<'s, 'a> {
             path,
         };
         page.add_views(d);
-        let events = std::mem::take(&mut page.events);
-        page.add_targets(d, &events);
-        page.events = events;
+        page.add_targets(d, &d.events);
         for (_, p) in &fragments {
             page.add_passage(p);
         }
@@ -453,7 +446,7 @@ impl<'s, 'a> Page<'s, 'a> {
     }
 
     fn add_passage(&mut self, p: &Passage<'a>) {
-        self.add_targets(p.document, &p.events);
+        self.add_targets(p.document, p.events);
         let is_code = |e: &Event| {
             matches!(e, Event::Open(Node::Environment(s)) if slice(p.document.source, *s) == "code")
         };

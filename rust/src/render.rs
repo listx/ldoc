@@ -43,7 +43,7 @@ struct Renderer<'p, 's, 'a> {
 pub fn render(page: &Page, out: &mut String) {
     let mut r = Renderer { page, out: std::mem::take(out), st: State::default() };
     let c = Context { document: page.document, foreign: false, counting: true, given: &[], reader: None };
-    r.nodes(c, &page.events);
+    r.nodes(c, page.events);
     r.notes_list();
     *out = r.out;
 }
@@ -263,7 +263,7 @@ impl<'a> Renderer<'_, '_, 'a> {
         let before = self.st.clone();
         let inner = shown_again(&n.passage);
         let text = self.captured(|r| {
-            r.nodes(inner, &n.passage.events);
+            r.nodes(inner, n.passage.events);
         });
         self.st = before;
         text
@@ -331,7 +331,7 @@ impl<'a> Renderer<'_, '_, 'a> {
                     for p in terms {
                         let there = relative(&page.path, &page_path(p.document.home));
                         let back = format!("{there}#{}", name_anchor(Kind::Term, 0, p.title));
-                        r.definition(shown_again(p), Some(&back), &p.events);
+                        r.definition(shown_again(p), Some(&back), p.events);
                     }
                 });
             }
@@ -503,7 +503,7 @@ impl<'a> Renderer<'_, '_, 'a> {
         let inner = Context {
             document: p.document, foreign: true, reader: Some(c.document), given: &arguments, ..c
         };
-        self.nodes(inner, &p.events);
+        self.nodes(inner, p.events);
     }
 
     fn table(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) {
