@@ -11,6 +11,7 @@ import ldoc/chunks
 import ldoc/diagnostic
 import ldoc/dump
 import ldoc/event
+import ldoc/expand
 import ldoc/format
 import ldoc/id
 import ldoc/index
@@ -183,26 +184,27 @@ with-index files run = case find-workspace files of
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
-  failed <- check-each json root index graph chosen 0
+  let plans = make-plans index graph
+  failed <- check-each json root index graph plans chosen 0
   failed == 0)
 
 #[diverges]
-check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
-check-each json root index graph ds failed = case ds of
+check-each: Bool -> Option String -> Index -> Graph -> Plans -> List Document -> Nat -> [IO] Nat
+check-each json root index graph plans ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
     files <- if d.usable then missing-files root (files-of d) else Nil
-    let found = append-list files (problems-in index graph d)
+    let found = append-list files (problems-in index graph plans d)
     ok <- show-problems say json d.path d.original found
-    check-each json root index graph rest (if ok then failed else failed + 1)
+    check-each json root index graph plans rest (if ok then failed else failed + 1)
 
 #[diverges]
-problems-in: Index -> Graph -> Document -> List Diagnostic
-problems-in index graph d =
+problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
+problems-in index graph plans d =
   if not d.usable then d.problems
   else concat
     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
-    , link-problems index d, reference-problems index d ]
+    , size-problems plans d, link-problems index d, reference-problems index d ]
 
 #[diverges]
 dump-all: List String -> [IO] Int

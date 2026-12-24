@@ -1,0 +1,127 @@
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-expansion, t-labels, t-other, t-wrong])
+
+#[diverges]
+plans-of: List Document -> (Index, Plans)
+plans-of ds = let index = make-index True ds in (index, make-plans index (make-graph index))
+
+#[diverges]
+files: List Document -> List String
+files ds = case plans-of ds of
+  (index, plans) -> map (\f -> from-option "not UTF-8" (string-from-bytes (file-bytes f.rows)))
+    (expand-all plans index)
+
+#[diverges]
+file-check: (String, String, String) -> Check
+file-check c = case c of
+  (what, body, want) ->
+    let all = string-concat-all ["\n.code c file=x\n", body, ".end code\n", chunks] in
+    expect what (string-join (files [sample "a.ldoc" id-a all]) "|") want
+
+chunks: String
+chunks = string-concat-all
+  [ ".code c name=one\n1\n.end code\n"
+  , ".code c name=two\nx\ny\n.end code\n"
+  , ".code c name=empty\n.end code\n"
+  , ".code c name=gap\nx\n\ny\n.end code\n"
+  , ".code c name=open\n\nx\n\n.end code\n"
+  , ".code c name=pair\n<<one>>\n<<one>>\n.end code\n"
+  , ".code c name=deep\n> <<gap>>\n.end code\n" ]
+
+#[diverges]
+t-expansion: List Check
+t-expansion = map file-check
+  [ ("text stays as it is", "a  \n\n\tb\n\n", "a  \n\n\tb\n\n")
+  , ("an empty chunk makes an empty file", "", "")
+  , ("a reference", "a\n<<one>>\nb\n", "a\n1\nb\n")
+  , ("a reference in a line", "f(<<one>>, <<one>>);\n", "f(1, 1);\n")
+  , ("the prefix is on every line", "  # <<two>>\n", "  # x\n  # y\n")
+  , ("text after several lines", "  <<two>>;\n", "  x\n  y;\n")
+  , ("prefixes add up", "  <<deep>>\n", "  > x\n  >\n  > y\n")
+  , ("an empty line gets no spaces", "  <<gap>>\n", "  x\n\n  y\n")
+  , ("empty lines at both ends", "  <<open>>\n", "\n  x\n\n")
+  , ("an empty chunk in a line", "f( <<empty>>)\n", "f( )\n")
+  , ("an empty chunk on its own line", "a\n  <<empty>>\nb\n", "a\n\nb\n")
+  , ("a blank line between references", "<<one>>\n  <<one>>\n", "1\n\n  1\n")
+  , ("no blank line if there is one", "<<one>>\n\n<<one>>\n", "1\n\n1\n")
+  , ("no blank line inside of code", "<<one>>,\n<<one>>\n", "1,\n1\n")
+  , ("the blank line has a prefix, too", "# <<pair>>\n", "# 1\n#\n# 1\n")
+  , ("two references on each line", "<<one>> <<one>>\n<<one>> <<one>>\n", "1 1\n\n1 1\n")
+  ]
+
+#[diverges]
+t-labels: List Check
+t-labels = map file-check
+  [ ("a label in its own comment", "f(); // (ref:a)\ng();\n", "f();\ng();\n")
+  , ("a comment with text", "f(); // wait (ref:a)\n", "f(); // wait\n")
+  , ("a comment with an end", "f(); /* (ref:a) */\n", "f();\n")
+  , ("another comment with an end", "<p> <!-- (ref:a) -->\n", "<p>\n")
+  , ("text in a comment with an end", "f(); /* wait (ref:a) */\n", "f(); /* wait  */\n")
+  , ("nothing else on the line", "  # (ref:a)\nx\n", "\nx\n")
+  , ("this isn't a comment", "x = a$ (ref:a)\n", "x = a$\n")
+  , ("a part of a word isn't a comment", "http:// (ref:a)\n", "http://\n")
+  , ("references with a label", "<<one>>(ref:a)\n<<one>>\n", "1\n\n1\n")
+  , ("references with a comment", "<<one>> -- (ref:a)\n<<one>>\n", "1\n1\n")
+  ]
+
+#[diverges]
+t-other: List Check
+t-other =
+  let one = sample "a.ldoc" id-a (string-concat-all
+        [".pad off\n.alias b ", id-b, "\n\n.code c file=x\n  <<b::two>>\n  <<b::two>>\n.end code\n"])
+      two = sample "b.ldoc" id-b "\n.code c name=two\n<<n>>\n<<n>>\n.end code\n.code c name=n\nn\n.end code\n"
+  in [ expect "a chunk of another document, and padding for one of them"
+      (string-concat-all (files [one, two])) "  n\n\n  n\n  n\n\n  n\n" ]
+
+#[diverges]
+wrong-check: (String, String, String) -> Check
+wrong-check c = case c of
+  (what, body, want) ->
+    let d = sample "a.ldoc" id-a (string-concat "\n" body) in
+    case plans-of [d] of
+      (_, plans) -> expect what (codes d (size-problems plans d)) want
+
+#[diverges]
+t-wrong: List Check
+t-wrong = append-list (map wrong-check
+  [ ("several lines in the middle",
+      string-concat ".code c file=x\nf(<<one>>, <<two>>, <<two>>)\n.end code\n" chunks,
+      "5 bad-reference, 5 bad-reference")
+  , ("several lines at the start",
+      string-concat ".code c file=x\nf(<<two>>, <<one>>, <<one>>)\n.end code\n" chunks, "")
+  , ("a file that is too large", string-concat ".code c file=x\n<<c30>>\n.end code\n" (doubled 30), "4 too-large")
+  , ("many empty chunks", string-concat ".code c file=x\n<<e30>>\n.end code\n" (doubled-empty 30), "4 too-large")
+  , ("a file that is just large", string-concat ".code c file=x\n<<c20>>\n.end code\n" (doubled 20), "")
+  ])
+  (let d = sample "a.ldoc" id-a (string-concat "\n.code c name=top file=x\n<<c30>>\n.end code\n" (doubled 30)) in
+    case plans-of [d] of
+      (_, plans) -> [expect "the message shows the way to the largest part"
+        (string-join (map (\p -> p.message) (size-problems plans d)) "\n")
+        "this file would be larger than 256 MB, and most of it comes from the chunks top -> c30 -> c29 -> c28 -> c27 -> c26 -> ..."])
+
+doubled: Nat -> String
+doubled n =
+  if n == 0 then ".code c name=c0\nx\n.end code\n"
+  else
+    let below = string-from-nat (nat-sub n 1) in
+    string-concat-all [".code c name=c", string-from-nat n, "\n<<c", below, ">>\n<<c", below
+      , ">>\n.end code\n", doubled (nat-sub n 1)]
+
+doubled-empty: Nat -> String
+doubled-empty n =
+  if n == 0 then ".code c name=e0\n.end code\n"
+  else
+    let below = string-from-nat (nat-sub n 1) in
+    string-concat-all [".code c name=e", string-from-nat n, "\n<<e", below, ">><<e", below
+      , ">>\n.end code\n", doubled-empty (nat-sub n 1)]

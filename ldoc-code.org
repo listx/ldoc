@@ -53,6 +53,7 @@ modules = [
   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+  { name = "ldoc/expand", path = "src/ldoc/expand.cinch" },
   { name = "ldoc/format", path = "src/ldoc/format.cinch" },
   { name = "ldoc/id", path = "src/ldoc/id.cinch" },
   { name = "ldoc/inline", path = "src/ldoc/inline.cinch" },
@@ -96,6 +97,7 @@ import ldoc/chunks
 import ldoc/diagnostic
 import ldoc/dump
 import ldoc/event
+import ldoc/expand
 import ldoc/format
 import ldoc/id
 import ldoc/index
@@ -445,32 +447,33 @@ that an ID doesn't exist, so the index is no longer ~whole~.
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\root index chosen -> do
   let graph = make-graph index
-  failed <- check-each json root index graph chosen 0
+  let plans = make-plans index graph
+  failed <- check-each json root index graph plans chosen 0
   failed == 0)
 #+end_src
 
 #+name: f:check-each
 #+begin_src haskell
 #[diverges]
-check-each: Bool -> Option String -> Index -> Graph -> List Document -> Nat -> [IO] Nat
-check-each json root index graph ds failed = case ds of
+check-each: Bool -> Option String -> Index -> Graph -> Plans -> List Document -> Nat -> [IO] Nat
+check-each json root index graph plans ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
     files <- if d.usable then missing-files root (files-of d) else Nil
-    let found = append-list files (problems-in index graph d)
+    let found = append-list files (problems-in index graph plans d)
     ok <- show-problems say json d.path d.original found
-    check-each json root index graph rest (if ok then failed else failed + 1)
+    check-each json root index graph plans rest (if ok then failed else failed + 1)
 #+end_src
 
 #+name: f:problems-in
 #+begin_src haskell
 #[diverges]
-problems-in: Index -> Graph -> Document -> List Diagnostic
-problems-in index graph d =
+problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
+problems-in index graph plans d =
   if not d.usable then d.problems
   else concat
     [ d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d
-    , link-problems index d, reference-problems index d ]
+    , size-problems plans d, link-problems index d, reference-problems index d ]
 #+end_src
 
 If a file breaks one of the [[id:400cd34e-e6ad-4585-a3eb-1e06a58eb382][input rules]], we
