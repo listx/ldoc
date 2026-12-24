@@ -27,7 +27,7 @@ Most of what the Rust design takes from crates is in Cinch's standard library.
 |-
 | Read, write, stat, atomic rename | `effect/fs`, `effect/file` (mtime in ns) |
 | Walk a source tree | `effect/find` |
-| Parallel passes | `effect/concurrent` (`par-map-scope`, OS threads) |
+| Parallel passes | `parMap` for pure functions, `effect/concurrent` for the others |
 | Bump allocation for a pass | `effect/arena` |
 | Hashing for the cache and manifest | `text/xx-hash`, `text/sha256`, `text/fnv` |
 | UTF-8 checks, Unicode tables | `text/utf8`, `data/unicode` (Unicode 17) |
@@ -668,3 +668,33 @@ It makes no difference whether the pages have changed, because we make all of th
 
 The design wants less than 200 ms for a cold build and less than 20 ms for a warm one.
 The next phase is about speed.
+
+== Phase 5 in Cinch
+.id 0hY38olkfLeOGyPrCAd8jL
+
+ldoc should become faster in this phase, on one thread and on several.
+<# 4LWdlJOrUgOroW9fqisDVd The design's Phase 5 #> says how to go about it: measure every pass, fix what takes the most time, and measure again.
+This is the order in which we do it:
+
+  + <#b Text as `String`. #> Threads in Cinch can't share a `Bytes`, so the text of a document has to become a `String`.
+
+  + <#b Faster on one thread. #> We fix whatever the profiler shows at the top.
+
+  + <#b A timer for every pass. #> An environment variable makes ldoc print the times.
+
+  + <#b Threads. #> Every pass with a loop over documents or files can share it among threads, if this makes ldoc faster.
+
+  + <#b Workloads and tests. #> A script makes the synthetic sites of <# 6lAKMAO64PTqcmY1Qq5kNb the budget #>, and a test compares the results of one thread with those of many.
+
+These are the points where we do something else than the design:
+
+  - We use Cinch's `parMap`, and not the tasks of `effect/concurrent`.
+    A task can't call a function that may run forever, and to Cinch, our parser is such a function.
+    `parMap` has no such limit.
+
+  - Threads only share work inside of a pass, and never between two passes.
+    So the passes are still easy to follow, and a timer can tell what each of them costs.
+
+  - There is still no cache, so a warm build does all of the work again, apart from writing files.
+    The design wants 20 ms and 100 ms for warm builds, and we can't get there without a cache or a process that keeps running.
+    We leave both to a later phase.
