@@ -1,0 +1,518 @@
+:PROPERTIES:
+:ID:       5a003889-460f-45c7-8937-d700401f6bdf
+:END:
+#+title: From the tangled files back to the documents
+
+A compiler only sees the tangled files. So its messages talk about lines in
+~src/main.cinch~, but we want to fix the mistake in a document. This document is about
+finding the way back.
+
+* The source map
+:PROPERTIES:
+:ID:       5898e5ba-0724-4c06-8ee5-c11f4f5bcbcd
+:END:
+
+~ldoc tangle~ writes where each line came from into ~.ldoc/tangle.map~. It's a text file
+with tabs between the fields, so that even a small script can read it. Here is an example of
+a document:
+
+#+header: :noweb off
+#+begin_src txt
+.code c file=src/x.c
+int x;
+  <<greet>>
+
+call(<<args>>, 3);
+.end code
+#+end_src
+
+If ~greet~ has two lines, and ~args~ is ~1 + 2~, then the map could look like this:
+
+#+name: ex:map
+#+begin_src txt
+ldoc-map 1
+F  src/x.c  (the SHA-256 of the file)
+R  1  1  a.ldoc  5   0   src/x.c  1
+R  2  2  a.ldoc  14  2   greet    1
+C  5  6  a.ldoc  19  5   args     1
+C  5  11 a.ldoc  8   -3  src/x.c  4
+R  4  2  a.ldoc  7   0   src/x.c  3
+#+end_src
+
+An ~F~ line starts a file. An ~R~ line stands for a /run/: some lines in a row that come
+from lines in a row of the same chunk. Its fields are the first line, the number of lines,
+the document, the line in the document, the shift, the name of the chunk, and the line in
+the chunk. The /shift/ is the number of columns that the text moved to the right.
+
+That's enough as long as every line comes from a single chunk. But line 5 is made of three
+pieces. Its run describes the first piece, and each ~C~ line describes one more. Its fields
+are the same, but the second one is the column at which the piece starts. The ~C~ lines come
+before the run that they belong to.
+
+[[id:406a4e4a-f48d-410e-b797-e453a10c60c0][The design]] doesn't have ~C~ lines. We added
+them, because an error in the middle of such a line would otherwise point to the wrong
+chunk.
+
+#+name: module:source-map
+#+header: :tangle src/ldoc/source-map.cinch
+#+begin_src haskell
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/expand
+import ldoc/model
+import ldoc/text
+import text/scan (string-split-on)
+
+export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
+export Mapped (..), Origin (..), read-map, find-origin
+
+<<data:Spot>>
+<<data:Measure>>
+<<f:spots>>
+<<f:main-spot>>
+<<f:is-same>>
+<<f:same-use>>
+<<f:is-blank-piece>>
+<<f:measure>>
+<<f:line-start>>
+<<f:spot-line>>
+<<f:spot-at>>
+<<data:Run>>
+<<data:Drawing>>
+<<f:map-file>>
+<<f:map-header>>
+<<f:draw>>
+<<f:continues>>
+<<f:show-run>>
+<<f:show-cell>>
+<<f:fields>>
+<<f:plain>>
+<<f:chunk-title>>
+<<data:Origin>>
+<<data:Record>>
+<<data:Mapped>>
+<<data:Reading>>
+<<f:read-map>>
+<<f:finished>>
+<<f:read-line>>
+<<f:read-shift>>
+<<f:is-cell>>
+<<f:find-origin>>
+#+end_src
+
+#+name: data:Spot
+#+begin_src haskell
+data Spot = { use: Use, number: I64, column: I64, shift: I64 }
+#+end_src
+
+#+name: f:spots
+#+begin_src haskell
+spots: FileLine -> List Spot
+spots row =
+  let measured = (foldl measure (Measure { column = 1, spots = Nil }) row.pieces).spots
+      pairs = filter (\pair -> case pair of (p, _) -> not (is-blank-piece p)) (zip row.pieces (reverse measured))
+      first = main-spot row pairs
+      others = map (\pair -> case pair of (_, s) -> s) pairs
+      after = filter (\s -> first.column < s.column) others
+      before = any (\s -> s.column < first.column) others
+  in if all (is-same first) others then [first]
+    else Cons first (if before || not (any (is-same first) others) then others else after)
+#+end_src
+
+#+name: f:main-spot
+#+begin_src haskell
+main-spot: FileLine -> List (Piece, Spot) -> Spot
+main-spot row pairs = case find (\pair -> case pair of (p, _) -> not p.copied) pairs of
+  Some (_, s) -> s
+  None -> Spot { use = row.use, number = row.number, column = 1, shift = 0 }
+#+end_src
+
+#+name: f:is-same
+#+begin_src haskell
+is-same: Spot -> Spot -> Bool
+is-same a b = same-use a.use b.use && eq-i64 a.number b.number && eq-i64 a.shift b.shift
+#+end_src
+
+#+name: f:same-use
+#+begin_src haskell
+same-use: Use -> Use -> Bool
+same-use a b = a.document.home == b.document.home && eq-i64 a.row b.row
+#+end_src
+
+#+name: f:is-blank-piece
+#+begin_src haskell
+is-blank-piece: Piece -> Bool
+is-blank-piece p = is-blank p.use.document.source p.at.start p.at.end
+#+end_src
+
+The [[id:09fc31a3-58c8-4a34-9270-3f09a6c23ae4][expansion]] keeps the pieces of each line. Here, we turn them into
+~Spot~ values. A line that comes from one chunk gets a single one, even if the text before a
+line label and after it are two pieces.
+
+The first spot is the one that stands for the whole line. It has to be text of the chunk
+itself. The first piece of a line is often a copy of the spaces in front of a reference, and
+it would be of no help to point there. An empty line has no pieces at all, but it still
+knows its line in the document.
+
+The prefix isn't always blank. In ~foo(<<args>>~, it is a piece of code that is copied to
+every line. A mistake can be in there, too. So the copy gets a spot that leads back to the
+reference's line.
+
+#+name: data:Measure
+#+begin_src haskell
+data Measure = { column: I64, spots: List Spot }
+#+end_src
+
+#+name: f:measure
+#+begin_src haskell
+measure: Measure -> Piece -> Measure
+measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let bs = p.use.document.source
+      column = characters bs (line-start bs p.at.start) p.at.start 1
+      spot = Spot { use = p.use, number = p.number, column = m.column, shift = m.column - column }
+  in Measure { column = characters bs p.at.start p.at.end m.column, spots = Cons spot m.spots }
+#+end_src
+
+#+name: f:line-start
+#+begin_src haskell
+line-start: Bytes -> I64 -> I64
+line-start bs pos =
+  if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
+  else line-start bs (wrapping-sub-i64 pos 1)
+#+end_src
+
+#+name: f:spot-line
+#+begin_src haskell
+spot-line: Spot -> I64
+spot-line s = wrapping-add-i64 s.use.row s.number
+#+end_src
+
+#+name: f:spot-at
+#+begin_src haskell
+spot-at: Option I64 -> List Spot -> Option Spot
+spot-at column all = case (column, all) of
+  (_, Nil) -> None
+  (Some c, Cons s rest) -> Some (foldl (\best o -> if o.column <= c then o else best) s rest)
+  (None, Cons s _) -> Some s
+#+end_src
+
+A column counts characters, as in all other messages of ldoc.
+
+** Writing it
+
+#+name: data:Run
+#+begin_src haskell
+data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+#+end_src
+
+#+name: f:map-file
+#+begin_src haskell
+#[diverges]
+map-file: List (Tangled, String) -> String
+map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
+  (t, digest) ->
+    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+        done = foldl draw start t.rows
+    in reverse (append-list (show-run done.run) done.out)) files))
+#+end_src
+
+#+name: f:map-header
+#+begin_src haskell
+map-header: String
+map-header = "ldoc-map 1"
+#+end_src
+
+#+name: data:Drawing
+#+begin_src haskell
+data Drawing = { line: I64, run: Option Run, out: List String }
+#+end_src
+
+#+name: f:draw
+#+begin_src haskell
+draw: Drawing -> FileLine -> Drawing
+draw d row = with (add = WrappingAddI64) in
+  let here = spots row
+      empty = is-empty row.pieces
+      line = d.line
+      start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
+  in case here of
+    Nil -> d
+    Cons s rest -> case d.run of
+      Some r | continues r s empty -> Drawing
+        { line = line + 1, out = cells rest d.out
+        , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+            , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+      _ -> Drawing
+        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
+#+end_src
+
+#+name: f:continues
+#+begin_src haskell
+continues: Run -> Spot -> Bool -> Bool
+continues r s empty = with (add = WrappingAddI64) in
+  same-use r.spot.use s.use && eq-i64 (r.spot.number + r.count) s.number
+    && (empty || r.empty || eq-i64 r.spot.shift s.shift)
+#+end_src
+
+An empty line has no shift of its own. So it can be a part of any run, and an empty line in
+the middle of an indented chunk doesn't split it. If a run starts with an empty line, it
+takes its shift from the next one.
+
+#+name: f:show-run
+#+begin_src haskell
+show-run: Option Run -> List String
+show-run run = case run of
+  None -> Nil
+  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
+    , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
+#+end_src
+
+#+name: f:show-cell
+#+begin_src haskell
+show-cell: I64 -> Spot -> String
+show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
+  , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
+#+end_src
+
+#+name: f:fields
+#+begin_src haskell
+fields: List String -> String
+fields parts = string-concat (string-join parts "\t") "\n"
+#+end_src
+
+#+name: f:plain
+#+begin_src haskell
+plain: String -> String
+plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+#+end_src
+
+#+name: f:chunk-title
+#+begin_src haskell
+chunk-title: Chunk -> String
+chunk-title c = case (c.name, c.file) of
+  (Some name, _) -> name
+  (None, Some (path, _)) -> path
+  _ -> ""
+#+end_src
+
+A path with a tab in it would break the format. We write a space instead. Such a file can't
+be found in the map then, which is fine.
+
+** Reading it
+
+#+name: data:Mapped
+#+begin_src haskell
+data Mapped = { path: String, digest: String, records: List Record }
+#+end_src
+
+#+name: data:Record
+#+begin_src haskell
+data Record = { cell: Bool, first: I64, extent: I64, document: String, line: I64, shift: I64 }
+#+end_src
+
+#+name: f:read-map
+#+begin_src haskell
+#[diverges]
+read-map: String -> HashMap String Mapped
+read-map text = case string-split-on "\n" text of
+  Cons header rest | header == map-header ->
+    let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
+  _ -> hash-map-empty
+#+end_src
+
+#+name: data:Reading
+#+begin_src haskell
+data Reading = { done: List Mapped, current: Option Mapped }
+#+end_src
+
+#+name: f:finished
+#+begin_src haskell
+finished: Reading -> List Mapped
+finished r = case r.current of
+  Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+  None -> r.done
+#+end_src
+
+#+name: f:read-line
+#+begin_src haskell
+#[diverges]
+read-line: Reading -> String -> Reading
+read-line r line = case (string-split-on "\t" line, r.current) of
+  (Cons "F" (Cons path (Cons digest _)), _) ->
+    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+  (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+    case (read-number first, read-number extent, read-number at, read-shift shift) of
+      (Some a, Some b, Some n, Some s) ->
+        let record = Record
+              { cell = kind == "C", first = a, extent = b, document = document, line = n, shift = s }
+        in Reading { ..r, current = Some (Mapped { ..f, records = Cons record f.records }) }
+      _ -> r
+  _ -> r
+#+end_src
+
+#+name: f:read-shift
+#+begin_src haskell
+read-shift: String -> Option I64
+read-shift text =
+  if string-has-prefix "-" text
+    then map-option (wrapping-sub-i64 0) (read-number (string-slice text 1 (string-length text)))
+    else read-number text
+#+end_src
+
+Lines that make no sense are skipped. The worst that can happen is that a position isn't
+found.
+
+#+name: data:Origin
+#+begin_src haskell
+data Origin = { document: String, line: I64, column: Option I64 }
+#+end_src
+
+#+name: f:find-origin
+#+begin_src haskell
+find-origin: Mapped -> I64 -> Option I64 -> Option Origin
+find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let best = foldl (\found r ->
+        if r.cell then (case column of
+          Some c | eq-i64 r.first line && r.extent <= c -> Some r
+          _ -> found)
+        else if r.first <= line && line < r.first + r.extent && not (is-cell found) then Some r
+        else found) None f.records
+  in map-option (\r -> Origin
+    { document = r.document, line = if r.cell then r.line else r.line + (line - r.first)
+    , column = map-option (\c -> if c <= r.shift then 1 else c - r.shift) column }) best
+#+end_src
+
+#+name: f:is-cell
+#+begin_src haskell
+is-cell: Option Record -> Bool
+is-cell found = case found of
+  Some r -> r.cell
+  None -> False
+#+end_src
+
+If there is no column, we take the run. Otherwise, the last ~C~ line that starts at the
+column or before it wins.
+
+** Tests
+
+#+name: module:map_test
+#+header: :tangle tests/map_test.cinch
+#+begin_src haskell
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/source-map
+import ldoc/testing
+
+<<t:map-tests>>
+<<f:example>>
+<<f:shown-map>>
+<<t:map>>
+<<f:place>>
+<<f:shown>>
+<<t:places>>
+<<t:damaged>>
+#+end_src
+
+#+name: t:map-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-map, t-places, t-damaged])
+#+end_src
+
+#+name: f:example
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+example: String
+example = string-concat-all
+  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  , "\nMore.\n\n.code c name=greet\nif (y)\n  z();\n.end code\n"
+  , "\n.code c name=args\n1 + 2\n.end code\n"
+  , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
+#+end_src
+
+#+name: f:shown-map
+#+begin_src haskell
+#[diverges]
+shown-map: String
+shown-map =
+  let index = make-index True [sample "a.ldoc" id-a example]
+      files = expand-all (make-plans index (make-graph index)) index
+  in map-file (map (\t -> (t, "abc")) files)
+#+end_src
+
+#+name: t:map
+#+begin_src haskell
+#[diverges]
+t-map: List Check
+t-map =
+  [ expect "the map" shown-map (string-concat-all
+      [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+      , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n", "C\t5\t6\ta.ldoc\t19\t5\targs\t1\n", "C\t5\t11\ta.ldoc\t8\t-3\tsrc/x.c\t4\n"
+      , "R\t4\t2\ta.ldoc\t7\t0\tsrc/x.c\t3\n"
+      , "F\tsrc/y.c\tabc\n", "C\t1\t3\ta.ldoc\t14\t2\tgreet\t1\n"
+      , "R\t1\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n", "C\t2\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n"
+      , "C\t2\t3\ta.ldoc\t15\t2\tgreet\t2\n", "C\t2\t9\ta.ldoc\t23\t-3\tsrc/y.c\t1\n"
+      , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
+#+end_src
+
+#+name: f:place
+#+begin_src haskell
+#[diverges]
+place: I64 -> I64 -> String
+place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
+  None -> "no file"
+  Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
+#+end_src
+
+#+name: f:shown
+#+begin_src haskell
+shown: Option Origin -> String
+shown p = case p of
+  None -> "nothing"
+  Some p -> string-join
+    [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
+#+end_src
+
+#+name: t:places
+#+begin_src haskell
+#[diverges]
+t-places: List Check
+t-places =
+  [ expect "a line" (place 3 0) "a.ldoc:15:-"
+  , expect "a column" (place 1 4) "a.ldoc:5:4"
+  , expect "a column behind a prefix" (place 3 5) "a.ldoc:15:3"
+  , expect "a column in the prefix" (place 3 1) "a.ldoc:15:1"
+  , expect "before the text of another chunk" (place 5 2) "a.ldoc:8:2"
+  , expect "in the text of another chunk" (place 5 8) "a.ldoc:19:3"
+  , expect "after the text of another chunk" (place 5 13) "a.ldoc:8:16"
+  , expect "an empty line" (place 4 0) "a.ldoc:7:-"
+  , expect "after the end" (place 6 1) "nothing" ]
+#+end_src
+
+#+name: t:damaged
+#+begin_src haskell
+#[diverges]
+t-damaged: List Check
+t-damaged =
+  [ expect "another version" (string-from-nat (hash-map-size (read-map "ldoc-map 2\nF\tx\ty\n"))) "0"
+  , expect "lines that make no sense" (string-from-nat (hash-map-size
+      (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]
+#+end_src

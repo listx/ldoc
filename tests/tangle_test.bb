@@ -46,6 +46,9 @@
 (check "the mode" "rwxr-xr-x" (fs/posix->str (fs/posix-file-permissions (at "p/bin/run"))))
 (check "nothing is left over" #{"main.c"} (set (map fs/file-name (fs/list-dir (at "p/src")))))
 
+(check "the map knows where the text is from" ["R\t1\t1\tdoc/a.ldoc\t5\t0\tsrc/main.c\t1"]
+       (filter #(str/starts-with? % "R\t1\t1\t") (str/split-lines (slurp (at "p/.ldoc/tangle.map")))))
+
 (defn times []
   (mapv #(fs/last-modified-time (at %)) ["p/src/main.c" "p/bin/run" "p/.ldoc/manifest"]))
 

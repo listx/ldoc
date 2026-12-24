@@ -27,7 +27,7 @@ import ldoc/ascii
 
 export Span (..), span-of, span-length, read-number, byte-at, slice, slice-string
 export starts-with, find-byte, find-text, skip-byte, skip-while
-export line-of, count-lines, line-end, trimmed-end, is-blank
+export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
 <<data:Span>>
@@ -44,6 +44,8 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:skip-while>>
 <<f:line-of>>
 <<f:count-lines>>
+<<f:characters>>
+<<f:is-continuation>>
 <<f:line-end>>
 <<f:trimmed-end>>
 <<f:is-blank-byte>>
@@ -231,6 +233,24 @@ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos 
 time, so it is only for the rare case. That is a message that names a second place,
 such as "already the name of a chunk in line 12".
 
+#+name: f:characters
+#+begin_src haskell
+characters: Bytes -> I64 -> I64 -> I64 -> I64
+characters bs pos end n =
+  if end <= pos then n
+  else characters bs (wrapping-add-i64 pos 1) end
+    (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+#+end_src
+
+#+name: f:is-continuation
+#+begin_src haskell
+is-continuation: U8 -> Bool
+is-continuation b = 128 <= b && b < 192
+#+end_src
+
+A column counts characters, not bytes. In UTF-8, the first byte of a character is
+the only one that isn't a continuation byte, so we count those.
+
 ** Kinds of bytes
 :PROPERTIES:
 :ID:       0cc83004-0589-4225-a3de-f98586f112d3
@@ -297,7 +317,7 @@ import data/machine
 
 export ascii-tab, ascii-newline, ascii-carriage-return, ascii-space, ascii-double-quote
 export ascii-hash, ascii-open-paren, ascii-close-paren, ascii-plus, ascii-dash
-export ascii-dot, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
+export ascii-dot, ascii-colon, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
 export ascii-backslash, ascii-backtick, ascii-open-brace, ascii-bar, ascii-close-brace
 
 ascii-tab: U8
@@ -332,6 +352,9 @@ ascii-dash = 45
 
 ascii-dot: U8
 ascii-dot = 46
+
+ascii-colon: U8
+ascii-colon = 58
 
 ascii-semicolon: U8
 ascii-semicolon = 59
@@ -588,8 +611,6 @@ export terminal-report, json-report
 <<f:by-place>>
 <<data:Place>>
 <<f:place-of>>
-<<f:characters>>
-<<f:is-continuation>>
 <<f:each-place>>
 <<f:placed>>
 <<f:terminal-report>>
@@ -657,24 +678,6 @@ by-place a b =
 
 Two messages can be about the same span. We go by the code then, so that the
 output never depends on the order in which the parser found them.
-
-#+name: f:characters
-#+begin_src haskell
-characters: Bytes -> I64 -> I64 -> I64 -> I64
-characters bs pos end n =
-  if end <= pos then n
-  else characters bs (wrapping-add-i64 pos 1) end
-    (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
-#+end_src
-
-#+name: f:is-continuation
-#+begin_src haskell
-is-continuation: U8 -> Bool
-is-continuation b = 128 <= b && b < 192
-#+end_src
-
-A column counts characters, not bytes. In UTF-8, the first byte of a character is
-the only one that isn't a continuation byte, so we count those.
 
 ** In the terminal
 :PROPERTIES:

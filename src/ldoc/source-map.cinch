@@ -1,0 +1,183 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/expand
+import ldoc/model
+import ldoc/text
+import text/scan (string-split-on)
+
+export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
+export Mapped (..), Origin (..), read-map, find-origin
+
+data Spot = { use: Use, number: I64, column: I64, shift: I64 }
+
+data Measure = { column: I64, spots: List Spot }
+
+spots: FileLine -> List Spot
+spots row =
+  let measured = (foldl measure (Measure { column = 1, spots = Nil }) row.pieces).spots
+      pairs = filter (\pair -> case pair of (p, _) -> not (is-blank-piece p)) (zip row.pieces (reverse measured))
+      first = main-spot row pairs
+      others = map (\pair -> case pair of (_, s) -> s) pairs
+      after = filter (\s -> first.column < s.column) others
+      before = any (\s -> s.column < first.column) others
+  in if all (is-same first) others then [first]
+    else Cons first (if before || not (any (is-same first) others) then others else after)
+
+main-spot: FileLine -> List (Piece, Spot) -> Spot
+main-spot row pairs = case find (\pair -> case pair of (p, _) -> not p.copied) pairs of
+  Some (_, s) -> s
+  None -> Spot { use = row.use, number = row.number, column = 1, shift = 0 }
+
+is-same: Spot -> Spot -> Bool
+is-same a b = same-use a.use b.use && eq-i64 a.number b.number && eq-i64 a.shift b.shift
+
+same-use: Use -> Use -> Bool
+same-use a b = a.document.home == b.document.home && eq-i64 a.row b.row
+
+is-blank-piece: Piece -> Bool
+is-blank-piece p = is-blank p.use.document.source p.at.start p.at.end
+
+measure: Measure -> Piece -> Measure
+measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let bs = p.use.document.source
+      column = characters bs (line-start bs p.at.start) p.at.start 1
+      spot = Spot { use = p.use, number = p.number, column = m.column, shift = m.column - column }
+  in Measure { column = characters bs p.at.start p.at.end m.column, spots = Cons spot m.spots }
+
+line-start: Bytes -> I64 -> I64
+line-start bs pos =
+  if pos <= 0 || eq-u8 (byte-at bs (wrapping-sub-i64 pos 1)) ascii-newline then pos
+  else line-start bs (wrapping-sub-i64 pos 1)
+
+spot-line: Spot -> I64
+spot-line s = wrapping-add-i64 s.use.row s.number
+
+spot-at: Option I64 -> List Spot -> Option Spot
+spot-at column all = case (column, all) of
+  (_, Nil) -> None
+  (Some c, Cons s rest) -> Some (foldl (\best o -> if o.column <= c then o else best) s rest)
+  (None, Cons s _) -> Some s
+
+data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+
+data Drawing = { line: I64, run: Option Run, out: List String }
+
+#[diverges]
+map-file: List (Tangled, String) -> String
+map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
+  (t, digest) ->
+    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+        done = foldl draw start t.rows
+    in reverse (append-list (show-run done.run) done.out)) files))
+
+map-header: String
+map-header = "ldoc-map 1"
+
+draw: Drawing -> FileLine -> Drawing
+draw d row = with (add = WrappingAddI64) in
+  let here = spots row
+      empty = is-empty row.pieces
+      line = d.line
+      start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
+  in case here of
+    Nil -> d
+    Cons s rest -> case d.run of
+      Some r | continues r s empty -> Drawing
+        { line = line + 1, out = cells rest d.out
+        , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+            , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+      _ -> Drawing
+        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
+
+continues: Run -> Spot -> Bool -> Bool
+continues r s empty = with (add = WrappingAddI64) in
+  same-use r.spot.use s.use && eq-i64 (r.spot.number + r.count) s.number
+    && (empty || r.empty || eq-i64 r.spot.shift s.shift)
+
+show-run: Option Run -> List String
+show-run run = case run of
+  None -> Nil
+  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
+    , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
+
+show-cell: I64 -> Spot -> String
+show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
+  , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
+
+fields: List String -> String
+fields parts = string-concat (string-join parts "\t") "\n"
+
+plain: String -> String
+plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+
+chunk-title: Chunk -> String
+chunk-title c = case (c.name, c.file) of
+  (Some name, _) -> name
+  (None, Some (path, _)) -> path
+  _ -> ""
+
+data Origin = { document: String, line: I64, column: Option I64 }
+
+data Record = { cell: Bool, first: I64, extent: I64, document: String, line: I64, shift: I64 }
+
+data Mapped = { path: String, digest: String, records: List Record }
+
+data Reading = { done: List Mapped, current: Option Mapped }
+
+#[diverges]
+read-map: String -> HashMap String Mapped
+read-map text = case string-split-on "\n" text of
+  Cons header rest | header == map-header ->
+    let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
+  _ -> hash-map-empty
+
+finished: Reading -> List Mapped
+finished r = case r.current of
+  Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+  None -> r.done
+
+#[diverges]
+read-line: Reading -> String -> Reading
+read-line r line = case (string-split-on "\t" line, r.current) of
+  (Cons "F" (Cons path (Cons digest _)), _) ->
+    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+  (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+    case (read-number first, read-number extent, read-number at, read-shift shift) of
+      (Some a, Some b, Some n, Some s) ->
+        let record = Record
+              { cell = kind == "C", first = a, extent = b, document = document, line = n, shift = s }
+        in Reading { ..r, current = Some (Mapped { ..f, records = Cons record f.records }) }
+      _ -> r
+  _ -> r
+
+read-shift: String -> Option I64
+read-shift text =
+  if string-has-prefix "-" text
+    then map-option (wrapping-sub-i64 0) (read-number (string-slice text 1 (string-length text)))
+    else read-number text
+
+is-cell: Option Record -> Bool
+is-cell found = case found of
+  Some r -> r.cell
+  None -> False
+
+find-origin: Mapped -> I64 -> Option I64 -> Option Origin
+find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  let best = foldl (\found r ->
+        if r.cell then (case column of
+          Some c | eq-i64 r.first line && r.extent <= c -> Some r
+          _ -> found)
+        else if r.first <= line && line < r.first + r.extent && not (is-cell found) then Some r
+        else found) None f.records
+  in map-option (\r -> Origin
+    { document = r.document, line = if r.cell then r.line else r.line + (line - r.first)
+    , column = map-option (\c -> if c <= r.shift then 1 else c - r.shift) column }) best

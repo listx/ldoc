@@ -15,6 +15,7 @@ org_files = \
 	ldoc-chunks.org \
 	ldoc-expand.org \
 	ldoc-store.org \
+	ldoc-map.org \
 	ldoc-numbers.org \
 	ldoc-dump.org \
 	ldoc-random.org
