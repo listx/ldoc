@@ -7,7 +7,7 @@
 
 (def compiler (or (System/getenv "CINCH") "cinch"))
 
-(def jobs (max 1 (quot (.availableProcessors (Runtime/getRuntime)) 3)))
+(def jobs (max 1 (quot (* 2 (.availableProcessors (Runtime/getRuntime))) 3)))
 
 (defn sources []
   (concat ["package.toml"] (fs/glob "src" "**.cinch") (fs/glob "tests" "**.cinch")))
