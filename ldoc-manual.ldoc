@@ -1,0 +1,237 @@
+= User manual
+.id 6INakPbFXvl02m9Q4LlKAS
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+
+With ldoc you write a program and its explanation in the same documents.
+From them, ldoc makes two things: the source files for the compiler, and a website for people.
+Making the source files is called <#i tangling #>, and making the website is called <#i weaving #>.
+
+This manual is for people who want to use ldoc.
+For now it only has <# 5afzTRxmycuRweJYIyaSYm a small project #>, which shows most of what ldoc does.
+
+If you want to know how ldoc itself works, start with <# ldoc-code The ldoc program #> instead.
+
+== Installing ldoc
+.id 2aDF6CTlKqU528sHC8K5NG
+
+ldoc is a single program without any other files.
+There are no releases to download yet, so you have to build it.
+For this you need Git and the Cinch compiler.
+Run this in a checkout of ldoc:
+
+.code sh
+make build/ldoc
+.end code
+
+Then copy `build/ldoc` into any directory of your `PATH`.
+
+== A first project
+.id 5afzTRxmycuRweJYIyaSYm
+
+We'll write a shell script that greets people.
+
+A project is a directory with a file named `ldoc.toml`.
+Make a new directory, and write <# {::write ldoc.toml} this file #> in it:
+
+.code toml name="write ldoc.toml"
+name = "Greeter"
+.end code
+
+The file may also be empty, but the name looks good at the top of the site.
+
+=== The first document
+.id 3tdyyC7Ujj7iBP0nnlIGPd
+
+Documents are text files that end in `.ldoc`.
+Write this one, and call it `index.ldoc`:
+
+.code txt name="write index.ldoc" refs=off end=SAMPLE
+= A greeter
+
+This program greets people.
+
+.code sh name=main file=greet.sh mode=755
+#!/bin/sh
+<<name>>
+echo "Hello, $name!"
+.end code
+
+If you don't say who you are, <# ::name #> greets the whole world.
+
+.code sh name=name
+name=${1:-world}
+.end code
+.end SAMPLE
+
+The first line is the title.
+Between `.code` and `.end code` is a <#i chunk #>, which is a piece of code.
+This document has two of them:
+
+  - The first one is called `main`.
+    Because of `file=greet.sh`, ldoc writes it to a file.
+
+  - The second one is called `name`.
+    It has no file of its own.
+    The line `<<name>>` in the first chunk says where its code goes.
+
+So we can explain the pieces of a program in the order that is best for the reader, and not in the order that the computer needs.
+
+=== IDs
+.id 25jBv0n24ioCZgMQRzXN3K
+
+Let's ask ldoc whether everything is fine:
+
+.code console
+$ ldoc check
+index.ldoc:1:1: error[missing-id]: this heading has no ID (run "ldoc fmt" to add one)
+  |
+1 | = A greeter
+  | ^^^^^^^^^^^
+
+.end code
+
+Every heading needs an ID.
+Links use it, so that they still work when you change the heading or move it to another document.
+You never have to make up an ID, because ldoc does it for you:
+
+.code console
+$ ldoc fmt
+formatted index.ldoc
+.end code
+
+Look at the document again.
+There is a new line under the title.
+Only the ID in it is different on your computer:
+
+.code txt name="write index.ldoc with an ID" refs=off end=SAMPLE
+= A greeter
+.id 15FwATEH9KgY3hyNEw7jmt
+
+This program greets people.
+
+.code sh name=main file=greet.sh mode=755
+#!/bin/sh
+<<name>>
+echo "Hello, $name!"
+.end code
+
+If you don't say who you are, <# ::name #> greets the whole world.
+
+.code sh name=name
+name=${1:-world}
+.end code
+.end SAMPLE
+
+Now `ldoc check` prints nothing, which means that there are no mistakes.
+
+=== Tangling
+.id 67TgGhHL8NSxP3HwR809N3
+
+This writes the script:
+
+.code console
+$ ldoc tangle
+wrote greet.sh
+$ cat greet.sh
+#!/bin/sh
+name=${1:-world}
+echo "Hello, $name!"
+$ ./greet.sh
+Hello, world!
+$ ./greet.sh Ada
+Hello, Ada!
+.end code
+
+The code of `name` is where the reference to it was.
+The setting `mode=755` made the file executable.
+
+If you run `ldoc tangle` again, it doesn't write anything, because nothing has changed.
+This is good for tools like Make, which look at the time of a file to find out what they have to build again.
+
+=== Don't edit the tangled files
+.id 3RHmSxEhQpvhCQE14AzYPs
+
+It's easy to forget that `greet.sh` comes from a document, and to edit it directly.
+ldoc notices that, and doesn't overwrite your changes:
+
+.code console
+$ echo '# A change' >> greet.sh
+$ ldoc tangle
+ldoc: nothing was written, because these are in the way:
+  greet.sh: it was changed after ldoc wrote it
+If you don't need what is in them, "ldoc tangle --force" replaces them.
+.end code
+
+Copy what you want to keep into the document.
+Then you can replace the file:
+
+.code console
+$ ldoc tangle --force
+wrote greet.sh
+.end code
+
+To find the right place in the document, give `ldoc where` a line of the tangled file:
+
+.code console
+$ ldoc where greet.sh:2
+index.ldoc:15: line 1 of "name"
+  used in index.ldoc:8:3: line 2 of "main"
+.end code
+
+=== Weaving
+.id 1L5rMjJBZP8RBE1klsSx93
+
+This makes the website:
+
+.code console
+$ ldoc weave
+wrote site/style-825b5e969004.css
+wrote site/index.html
+.end code
+
+Open `site/index.html` in a browser.
+The reference in `main` is a link that leads to the other chunk, and so is the link in the text.
+
+While you write, it's easier to let ldoc do this for you:
+
+.code sh
+ldoc serve
+.end code
+
+Open http://127.0.0.1:8080/ and change something in the document.
+As soon as you save it, the page in the browser changes too.
+Press Ctrl-C to stop the server.
+
+=== Mistakes
+.id 5iCCN7GZUBiKr74MdCG8HH
+
+ldoc checks all links and references.
+Let's break the link to `name`:
+
+.code console
+$ sed -i 's/<# ::name #>/<# ::nam #>/' index.ldoc
+$ ldoc weave
+index.ldoc:12:34: error[unknown-name]: there is nothing with the name "nam" in this document
+   |
+12 | If you don't say who you are, <# ::nam #> greets the whole world.
+   |                                  ^^^^^
+
+$ sed -i 's/<# ::nam #>/<# ::name #>/' index.ldoc
+.end code
+
+If there is any mistake, ldoc writes no files at all.
+So the source files and the site always belong to a version of the documents that was correct.
+
+=== What to put under version control
+.id 4rXoM9o5behcaRtBtJv5QW
+
+ldoc keeps its notes in a directory named `.ldoc`.
+Leave it out of version control, and the site as well:
+
+.code txt name="write .gitignore"
+.ldoc/
+site/
+.end code
+
+We recommend to add the tangled files.
+Then other people can build your program without ldoc, and you can see in a diff what a change in a document does to the code.
