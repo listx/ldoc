@@ -653,7 +653,25 @@ The project is in the directory ~p~, so that there is room for things outside of
   (check "not even from another directory" [0 "" ""] (tangle-in "p/doc"))
   (check "the files are untouched" before (times)))
 
+(defn where [dir position]
+  (let [{:keys [exit out err]} (p/sh ["timeout" "20" program "where" position] {:dir (at dir)})]
+    [exit out err]))
+
+(check "where a line is from" [0 "doc/a.ldoc:5:3: line 1 of \"src/main.c\"\n" ""]
+       (where "p" "src/main.c:1:3"))
+(check "from another directory" [0 "../doc/a.ldoc:5: line 1 of \"src/main.c\"\n" ""]
+       (where "p/src" "main.c:1"))
+(check "with a full path" [0 "doc/a.ldoc:5: line 1 of \"src/main.c\"\n" ""]
+       (where "p" (str (fs/canonicalize (at "p/src/main.c")) ":1")))
+(check "where a line went" [0 "../src/main.c:1:3\n" ""] (where "p/doc" "a.ldoc:5:3"))
+(check "text isn't tangled" [1 "" "ldoc: nothing is tangled from doc/a.ldoc:1\n"] (where "p" "doc/a.ldoc:1"))
+(check "a line that isn't there" [1 "" "ldoc: there is no line 9 in src/main.c\n"] (where "p" "src/main.c:9"))
+(check "an unknown file" [1 "" "ldoc: no chunk is tangled to x.c\n"] (where "p" "x.c:9"))
+(check "no position" 2 (first (where "p" "src/main.c")))
+
 (write-document (chunk "file=src/main.c" "other();") run-chunk)
+(check "a file that is too old" [0 true]
+       (let [[exit _ err] (where "p" "src/main.c:1")] [exit (str/includes? err "Run \"ldoc tangle\" first")]))
 (let [before (times)]
   (check "only the file that changed is written" [0 "wrote src/main.c\n" ""] (tangle))
   (check "the other file is untouched" (nth before 1) (nth (times) 1)))
@@ -724,8 +742,8 @@ Files that ldoc didn't write, and a manifest that is gone:
 (check "there is no way to tangle a single file" 2 (first (tangle "doc/a.ldoc")))
 #+end_src
 
-Links and directories are the most dangerous part, because a mistake here could change files outside of
-the project:
+Links and directories are the most dangerous part, because a mistake here could change files
+outside of the project:
 
 #+name: t:tangle-links
 #+begin_src clojure

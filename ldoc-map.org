@@ -516,3 +516,327 @@ t-damaged =
   , expect "lines that make no sense" (string-from-nat (hash-map-size
       (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]
 #+end_src
+
+* Looking up a position
+:PROPERTIES:
+:ID:       3c903127-db8f-4c4b-9a3b-32b33a64217c
+:END:
+
+~ldoc where~ answers two questions. Given a position in a tangled file, it says where in the
+documents the text is. Given a position in a document, it says where the text went. A line
+like ~src/main.cinch:12:5~ is what editors and compilers print, so this is also what we
+read.
+
+#+name: module:locate
+#+header: :tangle src/ldoc/locate.cinch
+#+begin_src haskell
+import data/bytes
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/model
+import ldoc/source-map
+import ldoc/text
+import text/scan (string-split-on)
+
+export Position (..), read-position, show-position, origins-of, tangled-from
+
+<<data:Position>>
+<<f:read-position>>
+<<f:position>>
+<<f:show-position>>
+<<f:origins-of>>
+<<f:source-column>>
+<<f:users>>
+<<data:Search>>
+<<f:tangled-from>>
+<<f:line-span>>
+<<f:nth-line>>
+<<f:visit>>
+<<f:tangled-column>>
+<<f:is-used-from>>
+#+end_src
+
+#+name: data:Position
+#+begin_src haskell
+data Position = { path: String, line: I64, column: Option I64 }
+#+end_src
+
+#+name: f:read-position
+#+begin_src haskell
+#[diverges]
+read-position: String -> Option Position
+read-position text = case reverse (string-split-on ":" text) of
+  Cons last (Cons before rest) -> case (read-number last, read-number before) of
+    (Some c, Some n) | not (is-empty rest) -> position rest n (Some c)
+    (Some n, _) -> position (Cons before rest) n None
+    _ -> None
+  _ -> None
+#+end_src
+
+#+name: f:position
+#+begin_src haskell
+position: List String -> I64 -> Option I64 -> Option Position
+position backwards line column =
+  let path = string-join (reverse backwards) ":" in
+  if path == "" || line <= 0 then None
+    else Some (Position { path = path, line = line, column = column })
+#+end_src
+
+#+name: f:show-position
+#+begin_src haskell
+show-position: Position -> String
+show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
+  Some c -> string-concat ":" (string-from-i64 c)
+  None -> ""]
+#+end_src
+
+The colon at the end is allowed, because it often gets copied along with the rest.
+
+This doesn't use the map, but the documents themselves. So it also works before the first
+~ldoc tangle~, and it knows more than the map does: which chunk used which.
+
+** From a tangled file
+:PROPERTIES:
+:ID:       5e761922-589d-47e4-bfe9-a70ef5e11fde
+:END:
+
+#+name: f:origins-of
+#+begin_src haskell
+#[diverges]
+origins-of: Position -> Tangled -> List (Position, String, I64)
+origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
+  Nil -> Nil
+  Cons row _ -> case spot-at p.column (spots row) of
+    None -> Nil
+    Some s ->
+      let here = Position { path = s.use.document.home, line = spot-line s
+            , column = map-option (source-column s) p.column }
+      in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
+#+end_src
+
+#+name: f:source-column
+#+begin_src haskell
+source-column: Spot -> I64 -> I64
+source-column s c = if c <= s.shift then 1 else wrapping-sub-i64 c s.shift
+#+end_src
+
+#+name: f:users
+#+begin_src haskell
+#[diverges]
+users: Use -> List (Position, String, I64)
+users use = case use.from of
+  None -> Nil
+  Some (outer, at) ->
+    let bs = outer.document.source
+        line = line-of bs at.start
+        here = Position { path = outer.document.home, line = line
+          , column = Some (characters bs (line-start bs at.start) at.start 1) }
+    in Cons (here, chunk-title outer.chunk, wrapping-sub-i64 line outer.row) (users outer)
+#+end_src
+
+The first result is the text itself. The others are the references that lead there, from the
+innermost to the outermost.
+
+** From a document
+:PROPERTIES:
+:ID:       976164f9-a1cd-432b-a96a-a744f8a696e2
+:END:
+
+#+name: f:tangled-from
+#+begin_src haskell
+#[diverges]
+tangled-from: Position -> Document -> List Tangled -> List Position
+tangled-from p d files =
+  let whole = line-span d p.line in
+  concat-map (\t -> reverse (foldl (visit p d whole t.path)
+    (Search { line = 1, inside = False, found = Nil }) t.rows).found) files
+#+end_src
+
+#+name: data:Search
+#+begin_src haskell
+data Search = { line: I64, inside: Bool, found: List Position }
+#+end_src
+
+#+name: f:visit
+#+begin_src haskell
+#[diverges]
+visit: Position -> Document -> Span -> String -> Search -> FileLine -> Search
+visit p d whole path s row =
+  let next = wrapping-add-i64 s.line 1
+      direct = filter (\o -> o.use.document.home == d.home && eq-i64 (spot-line o) p.line) (spots row)
+      called = is-used-from d whole (Some (row.use, span-of 0 0))
+      at = \column -> Position { path = path, line = s.line, column = column }
+  in case direct of
+    Cons o rest ->
+      let best = foldl (\b x -> case p.column of
+            Some c | wrapping-sub-i64 x.column x.shift <= c -> x
+            _ -> b) o rest
+          place = at (map-option (tangled-column best) p.column)
+      in Search { line = next, inside = called, found = Cons place s.found }
+    Nil -> Search { line = next, inside = called
+        , found = if called && not s.inside then Cons (at None) s.found else s.found }
+#+end_src
+
+#+name: f:tangled-column
+#+begin_src haskell
+tangled-column: Spot -> I64 -> I64
+tangled-column s c =
+  let column = wrapping-add-i64 c s.shift in if column < s.column then s.column else column
+#+end_src
+
+A chunk can be used many times, so there can be many results. We look at every line of every
+file, but this only takes a moment, even in a large project.
+
+#+name: f:line-span
+#+begin_src haskell
+line-span: Document -> I64 -> Span
+line-span d line =
+  let start = nth-line d.source 0 line in span-of start (line-end d.source start (bytes-len-i64 d.source))
+#+end_src
+
+#+name: f:nth-line
+#+begin_src haskell
+nth-line: Bytes -> I64 -> I64 -> I64
+nth-line bs pos n =
+  let end = bytes-len-i64 bs in
+  if n <= 1 || end <= pos then pos else nth-line bs (wrapping-add-i64 (line-end bs pos end) 1) (wrapping-sub-i64 n 1)
+#+end_src
+
+#+name: f:is-used-from
+#+begin_src haskell
+is-used-from: Document -> Span -> Option (Use, Span) -> Bool
+is-used-from d whole from = case from of
+  None -> False
+  Some (use, at) ->
+    (0 < at.end && use.document.home == d.home && whole.start <= at.start && at.start < whole.end)
+      || is-used-from d whole use.from
+#+end_src
+
+A line that has only a reference puts no text of its own into the file. For such a line, we
+show where the text of the other chunk starts.
+
+** Tests
+
+#+name: module:locate_test
+#+header: :tangle tests/locate_test.cinch
+#+begin_src haskell
+import data/list
+import data/option
+import data/string
+import ldoc/chunks
+import ldoc/expand
+import ldoc/index
+import ldoc/locate
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+<<t:locate-tests>>
+<<t:read-position>>
+<<f:map-or-none>>
+<<f:documents>>
+<<f:files>>
+<<f:origins>>
+<<t:origins>>
+<<f:tangled>>
+<<t:tangled>>
+#+end_src
+
+#+name: t:locate-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (concat [t-read-position, t-origins, t-tangled])
+#+end_src
+
+#+name: f:map-or-none
+#+begin_src haskell
+map-or-none: forall a. (a -> String) -> Option a -> String
+map-or-none f x = case x of
+  Some y -> f y
+  None -> "none"
+#+end_src
+
+#+name: t:read-position
+#+begin_src haskell
+#[diverges]
+t-read-position: List Check
+t-read-position = map (\c -> case c of
+    (text, want) -> expect text (map-or-none show-position (read-position text)) want)
+  [ ("a.c:3", "a.c:3"), ("a.c:3:4", "a.c:3:4"), ("a.c:3:4:", "a.c:3:4"), ("a:b.c:3", "a:b.c:3")
+  , ("a.c", "none"), ("a.c:", "none"), (":3", "none"), ("3", "none"), ("a.c:0", "none"), ("a.c:x:3", "a.c:x:3") ]
+#+end_src
+
+#+name: f:documents
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+documents: String
+documents = string-concat-all
+  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  , "\nMore.\n\n.code c name=greet\nif (y)\n  z(<<args>>);\n.end code\n"
+  , "\n.code c name=args\n1 + 2\n.end code\n"
+  , "\n.code c file=src/y.c\nf(<<args>>);\n.end code\n" ]
+#+end_src
+
+#+name: f:files
+#+begin_src haskell
+#[diverges]
+files: Document -> List Tangled
+files d = let index = make-index True [d] in expand-all (make-plans index (make-graph index)) index
+#+end_src
+
+#+name: f:origins
+#+begin_src haskell
+#[diverges]
+origins: String -> String
+origins text =
+  let all = files (sample "a.ldoc" id-a documents) in
+  case read-position text of
+    None -> "no position"
+    Some p -> string-join (map (\o -> case o of
+      (at, chunk, line) -> string-concat-all [show-position at, " ", chunk, " ", string-from-i64 line])
+      (concat-map (origins-of p) (filter (\t -> t.path == p.path) all))) ", "
+#+end_src
+
+#+name: t:origins
+#+begin_src haskell
+#[diverges]
+t-origins: List Check
+t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want)
+  [ ("src/x.c:1", "a.ldoc:5 src/x.c 1")
+  , ("src/x.c:3:5", "a.ldoc:15:3 greet 2, a.ldoc:6:5 src/x.c 2")
+  , ("src/x.c:3:7", "a.ldoc:19:1 args 1, a.ldoc:15:7 greet 2, a.ldoc:6:5 src/x.c 2")
+  , ("src/x.c:5:13", "a.ldoc:8:16 src/x.c 4")
+  , ("src/x.c:6", "") ]
+#+end_src
+
+#+name: f:tangled
+#+begin_src haskell
+#[diverges]
+tangled: String -> String
+tangled text =
+  let d = sample "a.ldoc" id-a documents in
+  case read-position text of
+    None -> "no position"
+    Some p -> string-join (map show-position (tangled-from p d (files d))) ", "
+#+end_src
+
+#+name: t:tangled
+#+begin_src haskell
+#[diverges]
+t-tangled: List Check
+t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want)
+  [ ("a.ldoc:5:4", "src/x.c:1:4")
+  , ("a.ldoc:19", "src/x.c:3, src/x.c:5, src/y.c:1")
+  , ("a.ldoc:19:3", "src/x.c:3:9, src/x.c:5:8, src/y.c:1:5")
+  , ("a.ldoc:8:16", "src/x.c:5:13")
+  , ("a.ldoc:6", "src/x.c:2")
+  , ("a.ldoc:7", "src/x.c:4")
+  , ("a.ldoc:11", "")
+  , ("a.ldoc:4", "") ]
+#+end_src

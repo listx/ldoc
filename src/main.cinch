@@ -17,6 +17,7 @@ import ldoc/id
 import ldoc/index
 import ldoc/input
 import ldoc/links
+import ldoc/locate
 import ldoc/model
 import ldoc/outline
 import ldoc/parser
@@ -46,12 +47,13 @@ main = case process-args of
     Cons "fmt" rest -> with-options "--check" rest format-all
     Cons "outline" files -> outlines files
     Cons "tangle" rest -> with-flag "--force" rest tangle
+    Cons "where" rest -> where-is rest
     _ -> do
       _ <- warn usage
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n       ldoc tangle [--force]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n"
 
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -268,6 +270,77 @@ report-stored root s = do
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
     , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
   is-empty s.failed && is-empty s.refused
+
+#[diverges]
+where-is: List String -> [IO] Int
+where-is args = case map read-position args of
+  Cons (Some p) Nil -> with-index Nil (\root index _ -> where-in (from-option "." root) index p)
+  _ -> do
+    _ <- warn usage
+    2
+
+#[diverges]
+where-in: String -> Index -> Position -> [IO] Bool
+where-in root index p = do
+  expanded <- expand-project index
+  base <- base-of root
+  let home = from-option p.path (home-of base p.path)
+  let here = Position { ..p, path = home }
+  case (expanded, find (\d -> d.home == home) index.documents) of
+    (None, _) -> False
+    (Some files, Some d) -> from-document root p (tangled-from here d files)
+    (Some files, None) -> case find (\t -> t.path == home) files of
+      None -> do
+        _ <- warn (string-concat-all ["ldoc: no chunk is tangled to ", p.path, "\n"])
+        False
+      Some t -> from-tangled root p here t
+
+from-document: String -> Position -> List Position -> [IO] Bool
+from-document root p found = case found of
+  Nil -> do
+    _ <- warn (string-concat-all ["ldoc: nothing is tangled from ", show-position p, "\n"])
+    False
+  _ -> do
+    _ <- say (string-concat-all (map (\q ->
+      string-concat (show-position (Position { ..q, path = join root q.path })) "\n") found))
+    True
+
+#[diverges]
+from-tangled: String -> Position -> Position -> Tangled -> [IO] Bool
+from-tangled root p here t = do
+  current <- fs-read (path-from-string (join root t.path))
+  _ <- case current of
+    Ok bs | bs == file-bytes t.rows -> ()
+    _ -> warn (string-concat-all
+      ["ldoc: ", p.path, " isn't up to date, so its lines may have moved. Run \"ldoc tangle\" first.\n"])
+  case origins-of here t of
+    Nil -> do
+      _ <- warn (string-concat-all ["ldoc: there is no line ", string-from-i64 p.line, " in ", p.path, "\n"])
+      False
+    Cons first rest -> do
+      let show-origin = \before o -> case o of
+            (at, chunk, line) -> string-concat-all
+              [ before, show-position (Position { ..at, path = join root at.path }), ": line "
+              , string-from-i64 line, " of \"", chunk, "\"\n" ]
+      _ <- say (string-concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
+      True
+
+data Base = { top: String, here: String }
+
+base-of: String -> [IO] Base
+base-of root = do
+  here <- real-home root "."
+  case fs-canonicalize (path-from-string root) of
+    Ok top -> Base { top = path-to-string top, here = here }
+    Err _ -> Base { top = root, here = here }
+
+home-of: Base -> String -> Option String
+home-of base path =
+  let inside = string-concat base.top "/" in
+  if string-has-prefix inside path
+    then normal-path (string-slice path (string-length inside) (string-length path))
+    else if path-is-absolute (path-from-string path) then None
+    else normal-path (join base.here path)
 
 missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
 missing-files root index uses = case (root, uses) of
