@@ -1,0 +1,410 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/ascii
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/input
+import ldoc/parser
+import ldoc/text
+
+export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Chunk (..), Fragment (..)
+export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
+export all-marks
+
+data Kind
+  | ChunkName
+  | FigureName
+  | TableName
+  | EquationName
+  | TermEntry
+  | FootnoteName
+  | FragmentName
+  | LineLabel
+
+kind-name: Kind -> String
+kind-name kind = case kind of
+  ChunkName -> "chunk"
+  FigureName -> "figure"
+  TableName -> "table"
+  EquationName -> "equation"
+  TermEntry -> "term"
+  FootnoteName -> "footnote"
+  FragmentName -> "fragment"
+  LineLabel -> "line label"
+
+is-kind: Kind -> Kind -> Bool
+is-kind a b = kind-name a == kind-name b
+
+data Named = { name: String, kind: Kind, at: Span }
+
+data Section = { level: I64, at: Span, id: Option String, title: String }
+
+data Mark
+  | Titled Section
+  | Counted Kind (Option String) Span
+  | NoteRef String Span
+  | LinkTo String Span
+  | Used String Span (List (String, Span, List Mark))
+  | Hole String Span
+
+data Chunk =
+  { name: Option String, at: Span, language: String, file: Option (String, Span)
+  , refs: List (String, Span) }
+
+data Fragment = { at: Span, parameters: List String, marks: List Mark }
+
+data Alias = { name: String, id: String, at: Span }
+
+data Source = { path: String, home: String }
+
+data Document =
+  { path: String, home: String, original: Bytes, source: Bytes, usable: Bool, broken: Bool
+  , names: List Named, table: HashMap String Named, chunks: List Chunk
+  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64)
+  , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+  , contents: List Span, entries: List (String, Span), marks: List Mark
+  , problems: List Diagnostic }
+
+data Frame
+  | Plain
+  | InList
+  | InTitle I64 Span
+  | InTerm I64
+  | InChunk Chunk
+  | InFragment Span (List String)
+  | InUse String Span
+  | InArgument String Span
+
+data Draft =
+  { document: Document, frames: List Frame, outer: List (List Mark), words: Option (List String)
+  , given: List (String, Span, List Mark), refs: List (String, Span) }
+
+#[diverges]
+read-document: Source -> Bytes -> Document
+read-document from bs =
+  let wrong = input-problems bs
+      fixed = case wrong of
+        Nil -> bs
+        _ -> repaired bs
+      log = parse-document fixed
+      other = any (\d -> not (d.code == "missing-id")) log.problems
+      empty = Document
+        { path = from.path, home = from.home, original = bs, source = fixed
+        , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+        , fragments = Nil, aliases = Nil, limits = Nil, lists = Nil, images = Nil, prints = Nil
+        , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+      draft = fill fixed (reverse log.events)
+        (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, refs = Nil })
+      full = in-order draft.document
+      (table, repeats) = name-table full
+      problems = case wrong of
+        Nil -> concat [log.problems, full.problems, concat-map bad-name full.names, repeats]
+        _ -> wrong
+  in Document { ..full, table = table, problems = problems }
+
+repaired: Bytes -> Bytes
+repaired bs =
+  let unix = unix-line-endings bs
+      n = bytes-len-i64 unix
+  in if starts-with unix 0 n (bytes-from-u8s [239, 187, 191]) then slice unix (span-of 3 n) else unix
+
+in-order: Document -> Document
+in-order d = Document
+  { ..d, names = reverse d.names, chunks = reverse d.chunks, fragments = reverse d.fragments
+  , aliases = reverse d.aliases, lists = reverse d.lists, images = reverse d.images
+  , contents = reverse d.contents, entries = reverse d.entries, marks = reverse d.marks }
+
+update: (Document -> Document) -> Draft -> Draft
+update f draft = Draft { ..draft, document = f draft.document }
+
+add-mark: Mark -> Draft -> Draft
+add-mark m draft = update (\d -> Document { ..d, marks = Cons m d.marks }) draft
+
+add-name: Kind -> String -> Span -> Draft -> Draft
+add-name kind name at draft =
+  let named = Named { name = name, kind = kind, at = at }
+      trapped = any is-fragment draft.frames
+      p = problem "bad-fragment" at.start at.end
+          (string-concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
+  in update (\d -> Document { ..d, names = Cons named d.names
+      , problems = if trapped then Cons p d.problems else d.problems }) draft
+
+is-fragment: Frame -> Bool
+is-fragment frame = case frame of
+  InFragment _ _ -> True
+  _ -> False
+
+push: Frame -> Draft -> Draft
+push frame draft = Draft { ..draft, frames = Cons frame draft.frames }
+
+#[diverges]
+fill: Bytes -> List Event -> Draft -> Draft
+fill bs es draft = case es of
+  Nil -> draft
+  Cons e rest -> case e of
+    Open Paragraph -> fill bs rest (push Plain draft)
+    Open node -> open-node bs node rest draft
+    Close -> fill bs rest (close-frame draft)
+    Id s -> fill bs rest (give-id (slice-string bs s) draft)
+    Ref s -> fill bs rest (Draft { ..draft, refs = Cons (slice-string bs s, s) draft.refs })
+    Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s draft)
+    FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
+    Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
+    Entry s -> fill bs rest (update
+        (\d -> Document { ..d, entries = Cons (slice-string bs s, s) d.entries }) draft)
+    Meta key value -> fill bs rest (update (metadata bs (slice-string bs key) value) draft)
+    _ -> case draft.words of
+      None -> fill bs rest draft
+      Some words -> fill bs rest (Draft { ..draft, words = Some (Cons (word-of bs e) words) })
+
+word-of: Bytes -> Event -> String
+word-of bs e = case e of
+  Text s -> slice-string bs s
+  Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
+  Break -> " "
+  Code s -> slice-string bs s
+  Math s -> slice-string bs s
+  Equation s -> slice-string bs s
+  _ -> ""
+
+give-id: String -> Draft -> Draft
+give-id id draft = update (\d -> case d.marks of
+  Cons (Titled s) rest ->
+      Document { ..d, marks = Cons (Titled (Section { ..s, id = Some id })) rest }
+  _ -> d) draft
+
+metadata: Bytes -> String -> Span -> Document -> Document
+metadata bs key value d = case key of
+  "alias" ->
+    let eol = value.end
+        name-end = skip-while (\b -> not (is-blank-byte b)) bs value.start eol
+        id = skip-while is-blank-byte bs name-end eol
+        alias = Alias { name = slice-string bs (span-of value.start name-end)
+            , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
+    in Document { ..d, aliases = Cons alias d.aliases }
+  "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+  "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+  _ -> d
+
+digits: Bytes -> I64 -> I64 -> I64 -> I64
+digits bs pos end n = with (add = WrappingAddI64) in
+  if end <= pos || 1000000 < n then n
+  else digits bs (pos + 1) end
+    (wrapping-mul-i64 n 10 + (u8-to-i64 (byte-at bs pos) + -48))
+
+#[diverges]
+open-node: Bytes -> Node -> List Event -> Draft -> Draft
+open-node bs node rest draft = case node of
+  Heading level pos ->
+    let eol = line-end bs pos (bytes-len-i64 bs) in
+    fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
+  TermName ->
+    fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
+  Link target -> fill bs rest (push Plain (add-mark (LinkTo (slice-string bs target) target) draft))
+  Argument name ->
+    fill bs rest (push (InArgument (slice-string bs name) name) (enter draft))
+  UnorderedList -> fill bs rest (open-list rest draft)
+  OrderedList -> fill bs rest (open-list rest draft)
+  Glossary -> fill bs rest (open-list rest draft)
+  Environment name -> case settings bs rest Nil of
+    (given, after) -> fill bs after (open-environment (slice-string bs name) name given draft)
+  _ -> fill bs rest (push Plain draft)
+
+open-list: List Event -> Draft -> Draft
+open-list rest draft =
+  let depth = depth-of draft.frames 1
+      at = first-place rest
+      place = span-of at (wrapping-add-i64 at 1)
+  in push InList (update (\d -> Document { ..d, lists = Cons (depth, place) d.lists }) draft)
+
+depth-of: List Frame -> I64 -> I64
+depth-of frames n = case frames of
+  Nil -> n
+  Cons InList rest -> depth-of rest (wrapping-add-i64 n 1)
+  Cons _ rest -> depth-of rest n
+
+first-place: List Event -> I64
+first-place es = case es of
+  Nil -> 0
+  Cons e rest -> case e of
+    Text s -> s.start
+    Escaped at -> at
+    Code s -> s.start
+    Math s -> s.start
+    Equation s -> s.start
+    FootnoteRef s -> s.start
+    Parameter s -> s.start
+    Open (Link s) -> s.start
+    _ -> first-place rest
+
+data Given = { key: String, value: String, at: Span }
+
+#[diverges]
+settings: Bytes -> List Event -> List Given -> (List Given, List Event)
+settings bs es acc = case es of
+  Cons (Setting s) rest -> settings bs rest (Cons (given-in bs s) acc)
+  _ -> (reverse acc, es)
+
+given-in: Bytes -> Span -> Given
+given-in bs s = with (add = WrappingAddI64) in
+  let key-end = skip-while is-name-byte bs s.start s.end
+      has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
+      start = if has-key then key-end + 1 else s.start
+      key = if has-key then slice-string bs (span-of s.start key-end) else ""
+      quoted = eq-u8 (byte-at bs start) ascii-double-quote
+      at = if quoted then span-of (start + 1) (wrapping-sub-i64 s.end 1) else span-of start s.end
+      raw = slice-string bs at
+  in Given { key = key, value = if quoted then unescaped raw else raw, at = at }
+
+unescaped: String -> String
+unescaped s = if string-has-substring "\\" s then pack (without-backslashes (unpack s)) else s
+
+without-backslashes: List Char -> List Char
+without-backslashes cs = case cs of
+  Cons c rest | char-code c == 92 -> case rest of
+    Cons d more -> Cons d (without-backslashes more)
+    Nil -> Nil
+  Cons c rest -> Cons c (without-backslashes rest)
+  Nil -> Nil
+
+setting-of: String -> List Given -> Option Given
+setting-of key given = find (\g -> g.key == key) given
+
+argument-in: List Given -> Option Given
+argument-in given = case given of
+  Cons g _ | g.key == "" -> Some g
+  _ -> None
+
+open-environment: String -> Span -> List Given -> Draft -> Draft
+open-environment kind at given draft =
+  let argument = argument-in given
+      named = \k d -> case setting-of "name" given of
+        Some g -> add-name k g.value g.at d
+        None -> d
+      counted = \k d -> add-mark (Counted k (map-option (\g -> g.value) (setting-of "name" given)) at) d
+  in case kind of
+    "code" -> push (InChunk (Chunk
+          { name = map-option (\g -> g.value) (setting-of "name" given), at = at
+          , language = from-option "" (map-option (\g -> g.value) argument)
+          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given), refs = Nil }))
+        (named ChunkName (Draft { ..draft, refs = Nil }))
+    "figure" -> push Plain (counted FigureName (named FigureName (case argument of
+      Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft
+      None -> draft)))
+    "table" -> push Plain (counted TableName (named TableName draft))
+    "math" -> push Plain (case setting-of "name" given of
+      Some _ -> counted EquationName (named EquationName draft)
+      None -> draft)
+    "footnote" -> push Plain (case argument of
+      Some g -> add-name FootnoteName g.value g.at draft
+      None -> draft)
+    "fragment" ->
+      let parameters = case setting-of "params" given of
+            Some g -> words-in g.value
+            None -> Nil
+          where-at = case setting-of "name" given of
+            Some g -> g.at
+            None -> at
+      in push (InFragment where-at parameters) (enter (named FragmentName draft))
+    "use" -> push (case argument of
+      Some g -> InUse g.value g.at
+      None -> Plain) (Draft { ..draft, given = Nil })
+    "contents" -> push Plain (update (\d -> Document { ..d, contents = Cons at d.contents }) draft)
+    "print" -> push Plain (case argument of
+      Some g -> update (\d -> Document { ..d, prints = Cons (g.value, g.at) d.prints }) draft
+      None -> draft)
+    _ -> push Plain draft
+
+words-in: String -> List String
+words-in s = map pack (filter (\w -> not (is-empty w)) (split-blanks (unpack s) Nil))
+
+split-blanks: List Char -> List Char -> List (List Char)
+split-blanks cs word = case cs of
+  Nil -> [reverse word]
+  Cons c rest ->
+    if char-code c == 32 then Cons (reverse word) (split-blanks rest Nil)
+    else split-blanks rest (Cons c word)
+
+enter: Draft -> Draft
+enter draft =
+  let inner = update (\d -> Document { ..d, marks = Nil }) draft
+      doc = draft.document
+  in Draft { ..inner, outer = Cons doc.marks draft.outer }
+
+leave: Draft -> (List Mark, Draft)
+leave draft =
+  let doc = draft.document in case draft.outer of
+    Nil -> (Nil, draft)
+    Cons marks rest ->
+      let back = update (\d -> Document { ..d, marks = marks }) draft in
+      (reverse doc.marks, Draft { ..back, outer = rest })
+
+close-frame: Draft -> Draft
+close-frame draft = case draft.frames of
+  Nil -> draft
+  Cons frame rest ->
+    let popped = Draft { ..draft, frames = rest }
+        words = string-concat-all (reverse (from-option Nil draft.words))
+        quiet = Draft { ..popped, words = None }
+    in case frame of
+      Plain -> popped
+      InList -> popped
+      InTitle level at -> add-mark
+          (Titled (Section { level = level, at = at, id = None, title = words })) quiet
+      InTerm start -> add-name TermEntry words (span-of start (wrapping-add-i64 start 1)) quiet
+      InChunk chunk -> update (\d -> Document
+          { ..d, chunks = Cons (Chunk { ..chunk, refs = reverse draft.refs }) d.chunks }) popped
+      InFragment at parameters -> case leave popped of
+        (marks, back) -> update (\d -> Document { ..d, fragments =
+            Cons (Fragment { at = at, parameters = parameters, marks = marks }) d.fragments }) back
+      InUse name at -> add-mark (Used name at (reverse draft.given)) popped
+      InArgument name at -> case leave popped of
+        (marks, back) -> Draft { ..back, given = Cons (name, at, marks) back.given }
+
+sections-of: Document -> List Section
+sections-of d = filter-map (\m -> case m of
+  Titled s -> Some s
+  _ -> None) d.marks
+
+find-name: String -> Document -> Option Named
+find-name name d = hash-map-lookup-str name d.table
+
+fragment-named: Document -> Named -> Option Fragment
+fragment-named d n = find (\f -> eq-i64 f.at.start n.at.start) d.fragments
+
+name-table: Document -> (HashMap String Named, List Diagnostic)
+name-table d = foldl (\acc n -> case acc of
+  (table, ps) -> case hash-map-lookup-str n.name table of
+    None -> (hash-map-insert-str n.name n table, ps)
+    Some first -> (table, Cons (problem "duplicate-name" n.at.start n.at.end
+        (string-concat-all
+            ["\"", n.name, "\" is already the name of a ", kind-name first.kind, " in line "
+            , string-from-i64 (line-of d.source first.at.start)])) ps)) (hash-map-empty, Nil) d.names
+
+bad-name: Named -> List Diagnostic
+bad-name n =
+  let bad = \why -> [problem "bad-name" n.at.start n.at.end why] in
+  if n.name == "" then bad "a name holds at least one character"
+  else if string-has-prefix " " n.name || string-has-suffix " " n.name
+      then bad "a name can't start or end with a space"
+  else case find (\s -> string-has-substring s n.name) ["::", "<<", ">>", "{", "}"] of
+    Some s -> bad (string-concat-all ["a name can't hold \"", s, "\""])
+    None -> Nil
+
+name-key: Document -> String -> String
+name-key d name = string-concat-all [d.home, "::", name]
+
+all-marks: Document -> List Mark
+all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
+
+flat: List Mark -> List Mark
+flat marks = concat-map (\m -> case m of
+  Used _ _ given -> Cons m (concat-map (\g -> case g of (_, _, inner) -> flat inner) given)
+  _ -> [m]) marks
+
+place-text: Document -> I64 -> String
+place-text d at = string-concat-all [d.path, ":", string-from-i64 (line-of d.source at)]
