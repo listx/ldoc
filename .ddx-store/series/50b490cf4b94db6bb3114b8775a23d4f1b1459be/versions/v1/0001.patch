@@ -1,0 +1,572 @@
+From 80a9579bb045d7a8dbac250667b5923173085780 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Thu, 24 Dec 2026 01:37:22 +1100
+Subject: [PATCH] ldoc-random: test with made-up documents
+
+Our tests only cover cases that we thought of. The design asks for a
+fuzzer, but Cinch has none.
+
+Add a test that makes up 600 documents and checks what must hold for any
+of them, such as that formatting twice is the same as formatting once.
+It takes about two seconds, so it runs with all the other tests. With
+other seeds it can look for new problems for as long as you like.
+
+So far it found nothing new in some 5,000 documents. To see that it can
+find something, I planted two bugs in the formatter: elements that got
+too few "#" signs, and paragraphs without a blank line in front. It
+caught both.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile             |   3 +-
+ index.org            |   4 +-
+ ldoc-random.org      | 308 +++++++++++++++++++++++++++++++++++++++++++
+ tests/random_test.bb | 170 ++++++++++++++++++++++++
+ 4 files changed, 483 insertions(+), 2 deletions(-)
+ create mode 100644 ldoc-random.org
+ create mode 100755 tests/random_test.bb
+
+diff --git a/Makefile b/Makefile
+index a8facd0..eff20ee 100644
+--- a/Makefile
++++ b/Makefile
+@@ -6,11 +6,12 @@ org_files = \
+ 	ldoc-grammar.org \
+ 	ldoc-code.org \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+-	ldoc-project.org
++	ldoc-project.org \
++	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/index.org b/index.org
+index 990eb85..fb81be2 100644
+--- a/index.org
++++ b/index.org
+@@ -14,10 +14,11 @@ ldoc-grammar.org
+ ldoc-code.org
+ ldoc-source.org
+ ldoc-parser.org
+ ldoc-format.org
+ ldoc-project.org
++ldoc-random.org
+ #+end_src
+ 
+ * Lilac configuration
+ 
+ #+header: :tangle Lilac.toml
+@@ -63,11 +64,12 @@ org_files = \
+ 	ldoc-grammar.org \
+ 	ldoc-code.org \
+ 	ldoc-source.org \
+ 	ldoc-parser.org \
+ 	ldoc-format.org \
+-	ldoc-project.org
++	ldoc-project.org \
++	ldoc-random.org
+ 
+ obj_files = $(org_files:%.org=%.lobj)
+ 
+ archive_file = hello-world.larc
+ 
+diff --git a/ldoc-random.org b/ldoc-random.org
+new file mode 100644
+index 0000000..069df30
+--- /dev/null
++++ b/ldoc-random.org
+@@ -0,0 +1,308 @@
++:PROPERTIES:
++:ID:       90c9a173-b05d-4d06-ba85-e46317b3fff6
++:END:
++#+title: Random tests
++
++The other tests check cases that we thought of. This one looks for those that we didn't
++think of. It makes up documents, and checks what must be true for /any/ document:
++
++  - ldoc doesn't crash, and always finishes.
++
++  - Formatting a document twice gives the same result as formatting it once.
++
++  - Formatting doesn't change what a document says. In other words, the outline stays the same,
++    apart from the new IDs.
++
++  - ~ldoc check --json~ prints valid JSON, whatever is in the file.
++
++* The test program
++:PROPERTIES:
++:ID:       29b5ce5c-7e4b-4334-93e8-fa0e918d9260
++:END:
++
++#+name: t:random
++#+header: :tangle tests/random_test.bb
++#+header: :shebang #!/usr/bin/env bb
++#+begin_src clojure
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[cheshire.core :as json]
++         '[clojure.string :as str])
++
++<<random:arguments>>
++<<random:pick>>
++<<random:chance>>
++<<random:some-of>>
++<<random:prose>>
++<<random:line>>
++<<random:soup>>
++<<random:environment>>
++<<random:proper>>
++<<random:samples>>
++<<random:damage>>
++<<random:document>>
++<<random:run>>
++<<random:outlines>>
++<<random:json-problems>>
++<<random:contents>>
++<<random:main>>
++#+end_src
++
++#+name: random:arguments
++#+begin_src clojure
++(def seed (parse-long (or (first *command-line-args*) "1")))
++(def total (parse-long (or (second *command-line-args*) "600")))
++(def random (java.util.Random. seed))
++#+end_src
++
++The seed decides all the documents. ~make test~ always uses the same one, because a test that
++fails only now and then is hard to work with. To look for new problems, run the program with
++other seeds and more documents:
++
++#+name: example:random-test
++#+begin_src sh
++bb tests/random_test.bb 7 5000
++#+end_src
++
++* Making up documents
++:PROPERTIES:
++:ID:       fed31e3c-dcf8-4a7e-9a03-07f9ee8a3997
++:END:
++
++#+name: random:pick
++#+begin_src clojure
++(defn pick [xs] (nth xs (.nextInt random (count xs))))
++#+end_src
++
++#+name: random:chance
++#+begin_src clojure
++(defn chance [x] (< (.nextDouble random) x))
++#+end_src
++
++#+name: random:some-of
++#+begin_src clojure
++(defn some-of [most f] (vec (repeatedly (inc (.nextInt random most)) f)))
++#+end_src
++
++#+name: random:prose
++#+header: :noweb off
++#+header: :line-label off
++#+begin_src clojure
++(def odd-words
++  ["." ".." "=" "==" ";" "|" "\\|" "\\\\" "\\" "`" "`c`" "`a b`" "::" "\\::" "<#" "#>" "<##"
++   "##>" "<#b" "<##b" "<#i" "<# " "<#code" "<#fn" "{" "}" "{a b}" "::greet" "https://e.org"
++   "-" "+" "\u00e9" "\u2192" "(ref:a)" "<<b>>" "<<" ">>" "\t" "~" "\"" "#"])
++
++(defn prose [depth]
++  (str/join " "
++    (some-of 5
++      #(cond (and (< depth 3) (chance 0.3))
++             (let [signs (apply str (repeat (inc (.nextInt random 3)) "#"))
++                   tag (pick ["" "b" "i" "code" "eq" "fn" "param" "zz"])]
++               (str "<" signs tag " " (prose (inc depth)) " " signs ">"))
++             (chance 0.6) (pick ["a" "word" "it" "is" "`c`" "x,"])
++             :else (pick odd-words)))))
++#+end_src
++
++The words are those that mean something in ldoc, mixed with some that don't. Random letters
++would nearly always be plain prose.
++
++#+name: random:line
++#+header: :line-label off
++#+begin_src clojure
++(def directives
++  ["quote" "aside" "note" "tabs" "tab" "tab label=a" "caption" "table" "table name=t"
++   "fragment name=f" "footnote a" "contents" "code c" "code c name=x" "code c end=E"
++   "code c refs=off" "math" "math name=m" "zz" "code" "date 2026-01-02" "tags a" "draft"
++   "figure a.svg" "use f a=\"<#b x #>\"" "use f a=b" "print glossary" "print glossary site"])
++
++(def closers
++  ["quote" "aside" "note" "tabs" "tab" "caption" "table" "fragment" "footnote" "contents"
++   "code" "math" "E" "code  "])
++
++(defn line []
++  (let [some-prose (prose 0)]
++    (case (.nextInt random 20)
++      (0 1 2) some-prose
++      (3 4 5) ""
++      6 (str (apply str (repeat (inc (.nextInt random 4)) "=")) " " some-prose)
++      7 ".id 3fK9aLm2QxZ8vR1tB7nYc0"
++      8 (str "  - " some-prose)
++      9 (str "    " some-prose)
++      10 (str "      - " some-prose)
++      11 (str "  + " some-prose)
++      12 (str "  - " some-prose " :: " (prose 0))
++      13 (str "; " some-prose)
++      (14 15) (str "." (pick directives))
++      (16 17) (str ".end " (pick closers))
++      18 (str "| " some-prose " | " (prose 0) " |")
++      19 (str (apply str (repeat (.nextInt random 8) " ")) (pick ["- " "+ " ""]) some-prose))))
++#+end_src
++
++We make documents in three ways. The first is a soup of random lines. Nearly all such documents
++have errors, so it is good at finding crashes. But the formatter leaves a file with
++errors alone. So we need a second kind, which is mostly correct:
++
++#+name: random:soup
++#+begin_src clojure
++(def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
++
++(defn soup []
++  (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
++#+end_src
++
++#+name: random:environment
++#+header: :line-label off
++#+begin_src clojure
++(defn environment [depth]
++  (let [inside #(if (and (< depth 3) (chance 0.4))
++                  (environment (inc depth))
++                  (pick ["Some words here.\nMore words." "\nText with `code`.  \n" ""
++                         "  - an item\n\n  -  another" "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
++        body #(str/join (pick ["\n\n" "\n\n\n"]) (some-of 3 inside))]
++    (case (.nextInt random 7)
++      0 (str ".quote\n" (body) "\n.end quote")
++      1 (str ".aside\n\n" (body) "\n\n\n.end aside")
++      2 ".caption\nWords.\n.end caption\n\n\n.table\n|a| b |\n|--|\n| c |  |\n.end table"
++      3 (str ".code c\n" (prose 0) "\n\n  x  \n.end code  ")
++      4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
++      5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
++      6 (str "== Heading\n\n" (body)))))
++#+end_src
++
++#+name: random:proper
++#+begin_src clojure
++(defn proper []
++  (str top (when (chance 0.3) ".draft\n") (pick ["" "\n" "\n\n"])
++       (str/join "\n\n\n" (some-of 5 #(environment 0)))
++       (pick ["\n" "" "\n\n"])))
++#+end_src
++
++The third kind is a piece of a real document that we damage in a few places. It can hold bytes that
++aren't valid UTF-8, so we work on bytes here:
++
++#+name: random:samples
++#+begin_src clojure
++(def samples
++  (mapv #(fs/read-all-bytes %) (sort (map str (fs/glob "experiments/grammar" "*.ldoc")))))
++#+end_src
++
++#+name: random:damage
++#+begin_src clojure
++(defn slice [^bytes bs from to]
++  (java.util.Arrays/copyOfRange bs (int from) (int (min to (count bs)))))
++
++(defn glue [& parts] (byte-array (mapcat seq parts)))
++
++(defn damage [bs]
++  (let [at (.nextInt random (count bs))
++        [before after] [(slice bs 0 at) (slice bs at (count bs))]
++        some-bytes (inc (.nextInt random 30))]
++    (case (.nextInt random 4)
++      0 (glue before (slice after (min some-bytes (count after)) (count after)))
++      1 (glue before (slice after 0 some-bytes) after)
++      2 (glue before (byte-array [(unchecked-byte (.nextInt random 256))]) after)
++      3 (glue before (.getBytes (str (pick odd-words) (pick ["" "\n" " "])) "UTF-8") after))))
++
++(defn damaged []
++  (let [sample (pick samples)
++        from (.nextInt random (count sample))
++        piece (glue (.getBytes (str top "\n") "UTF-8") (slice sample from (+ from 1500)))]
++    (nth (iterate damage piece) (inc (.nextInt random 4)))))
++#+end_src
++
++#+name: random:document
++#+begin_src clojure
++(defn document [i]
++  (case (mod i 3) 0 (.getBytes (soup) "UTF-8") 1 (.getBytes (proper) "UTF-8") 2 (damaged)))
++#+end_src
++
++* Checking them
++:PROPERTIES:
++:ID:       dca7e482-f871-410e-8d10-2c1657daf533
++:END:
++
++#+name: random:run
++#+begin_src clojure
++(def program (str (fs/absolutize "build/ldoc")))
++
++(def program-bugs (atom []))
++
++(defn ldoc [dir & args]
++  (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
++    (when-not (#{0 1} exit)
++      (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
++    (when (= "fmt" (first args))
++      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
++    out))
++#+end_src
++
++A run gets many files at once, because starting a program thousands of times would be slow.
++If ldoc crashes, it ends with a status other than 0 and 1, and a run that takes longer than
++a minute ends with 124. ~ldoc fmt~ also checks its own work, and has a message of its own for the
++case that it would change what a document says. That message counts as a failure, too.
++
++#+name: random:outlines
++#+begin_src clojure
++(defn without-ids [outline]
++  (->> (str/split-lines outline)
++       (remove #(re-find #"^error .*has no ID" %))
++       (map #(str/replace % #" id=\w+$" ""))))
++
++(defn outlines [dir files]
++  (into {} (for [part (rest (str/split (apply ldoc dir "outline" files) #"(?m)^=== "))
++                 :let [[file outline] (str/split part #"\n" 2)]]
++             [file (without-ids outline)])))
++#+end_src
++
++#+name: random:json-problems
++#+begin_src clojure
++(defn json-problems [dir files]
++  (for [line (str/split-lines (apply ldoc dir "check" "--json" files))
++        :when (not= line "")
++        :when (not (try (map? (json/parse-string line)) (catch Exception _ false)))]
++    (str "not JSON: " line)))
++#+end_src
++
++#+name: random:contents
++#+begin_src clojure
++(defn contents [dir files]
++  (mapv #(vec (fs/read-all-bytes (str dir "/" %))) files))
++#+end_src
++
++#+name: random:main
++#+begin_src clojure
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-random-"}))
++      files (mapv #(format "%05d.ldoc" %) (range total))]
++  (doseq [[i file] (map-indexed vector files)]
++    (fs/write-bytes (str dir "/" file) (document i)))
++  (let [batches (partition-all 200 files)
++        in-batches (fn [f] (doall (pmap #(f dir %) batches)))
++        json (apply concat (in-batches json-problems))
++        original (contents dir files)
++        before (into {} (in-batches outlines))
++        _ (in-batches #(apply ldoc %1 "fmt" %2))
++        once (contents dir files)
++        after (into {} (in-batches outlines))
++        _ (in-batches #(apply ldoc %1 "fmt" %2))
++        twice (contents dir files)
++        problems (concat @program-bugs json
++                   (for [[i file] (map-indexed vector files)
++                         :let [problem (cond (nil? (before file)) "has no outline"
++                                             (not= (before file) (after file)) "changed its outline"
++                                             (not= (once i) (twice i)) "changes when formatted again")]
++                         :when problem]
++                     (str dir "/" file " " problem)))
++        failed (count problems)]
++    (run! println (take 20 problems))
++    (println total "documents," (count (filter true? (map not= original once))) "of them formatted,"
++             failed "failed")
++    (when (zero? failed) (fs/delete-tree dir))
++    (shutdown-agents)
++    (System/exit (if (zero? failed) 0 1))))
++#+end_src
++
++The last line says how many of the documents the formatter changed. If this number was close to
++zero, the test would be worthless, because it would only show that ldoc does nothing.
++
++If something fails, the documents stay on the disk, so that you can look at them.
+diff --git a/tests/random_test.bb b/tests/random_test.bb
+new file mode 100755
+index 0000000..4ad47b6
+--- /dev/null
++++ b/tests/random_test.bb
+@@ -0,0 +1,170 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[cheshire.core :as json]
++         '[clojure.string :as str])
++
++(def seed (parse-long (or (first *command-line-args*) "1")))
++(def total (parse-long (or (second *command-line-args*) "600")))
++(def random (java.util.Random. seed))
++
++(defn pick [xs] (nth xs (.nextInt random (count xs))))
++
++(defn chance [x] (< (.nextDouble random) x))
++
++(defn some-of [most f] (vec (repeatedly (inc (.nextInt random most)) f)))
++
++(def odd-words
++  ["." ".." "=" "==" ";" "|" "\\|" "\\\\" "\\" "`" "`c`" "`a b`" "::" "\\::" "<#" "#>" "<##"
++   "##>" "<#b" "<##b" "<#i" "<# " "<#code" "<#fn" "{" "}" "{a b}" "::greet" "https://e.org"
++   "-" "+" "\u00e9" "\u2192" "(ref:a)" "<<b>>" "<<" ">>" "\t" "~" "\"" "#"])
++
++(defn prose [depth]
++  (str/join " "
++    (some-of 5
++      #(cond (and (< depth 3) (chance 0.3))
++             (let [signs (apply str (repeat (inc (.nextInt random 3)) "#"))
++                   tag (pick ["" "b" "i" "code" "eq" "fn" "param" "zz"])]
++               (str "<" signs tag " " (prose (inc depth)) " " signs ">"))
++             (chance 0.6) (pick ["a" "word" "it" "is" "`c`" "x,"])
++             :else (pick odd-words)))))
++
++(def directives
++  ["quote" "aside" "note" "tabs" "tab" "tab label=a" "caption" "table" "table name=t"
++   "fragment name=f" "footnote a" "contents" "code c" "code c name=x" "code c end=E"
++   "code c refs=off" "math" "math name=m" "zz" "code" "date 2026-01-02" "tags a" "draft"
++   "figure a.svg" "use f a=\"<#b x #>\"" "use f a=b" "print glossary" "print glossary site"])
++
++(def closers
++  ["quote" "aside" "note" "tabs" "tab" "caption" "table" "fragment" "footnote" "contents"
++   "code" "math" "E" "code  "])
++
++(defn line []
++  (let [some-prose (prose 0)]
++    (case (.nextInt random 20)
++      (0 1 2) some-prose
++      (3 4 5) ""
++      6 (str (apply str (repeat (inc (.nextInt random 4)) "=")) " " some-prose)
++      7 ".id 3fK9aLm2QxZ8vR1tB7nYc0"
++      8 (str "  - " some-prose)
++      9 (str "    " some-prose)
++      10 (str "      - " some-prose)
++      11 (str "  + " some-prose)
++      12 (str "  - " some-prose " :: " (prose 0))
++      13 (str "; " some-prose)
++      (14 15) (str "." (pick directives))
++      (16 17) (str ".end " (pick closers))
++      18 (str "| " some-prose " | " (prose 0) " |")
++      19 (str (apply str (repeat (.nextInt random 8) " ")) (pick ["- " "+ " ""]) some-prose))))
++
++(def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
++
++(defn soup []
++  (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
++
++(defn environment [depth]
++  (let [inside #(if (and (< depth 3) (chance 0.4))
++                  (environment (inc depth))
++                  (pick ["Some words here.\nMore words." "\nText with `code`.  \n" ""
++                         "  - an item\n\n  -  another" "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
++        body #(str/join (pick ["\n\n" "\n\n\n"]) (some-of 3 inside))]
++    (case (.nextInt random 7)
++      0 (str ".quote\n" (body) "\n.end quote")
++      1 (str ".aside\n\n" (body) "\n\n\n.end aside")
++      2 ".caption\nWords.\n.end caption\n\n\n.table\n|a| b |\n|--|\n| c |  |\n.end table"
++      3 (str ".code c\n" (prose 0) "\n\n  x  \n.end code  ")
++      4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
++      5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
++      6 (str "== Heading\n\n" (body)))))
++
++(defn proper []
++  (str top (when (chance 0.3) ".draft\n") (pick ["" "\n" "\n\n"])
++       (str/join "\n\n\n" (some-of 5 #(environment 0)))
++       (pick ["\n" "" "\n\n"])))
++
++(def samples
++  (mapv #(fs/read-all-bytes %) (sort (map str (fs/glob "experiments/grammar" "*.ldoc")))))
++
++(defn slice [^bytes bs from to]
++  (java.util.Arrays/copyOfRange bs (int from) (int (min to (count bs)))))
++
++(defn glue [& parts] (byte-array (mapcat seq parts)))
++
++(defn damage [bs]
++  (let [at (.nextInt random (count bs))
++        [before after] [(slice bs 0 at) (slice bs at (count bs))]
++        some-bytes (inc (.nextInt random 30))]
++    (case (.nextInt random 4)
++      0 (glue before (slice after (min some-bytes (count after)) (count after)))
++      1 (glue before (slice after 0 some-bytes) after)
++      2 (glue before (byte-array [(unchecked-byte (.nextInt random 256))]) after)
++      3 (glue before (.getBytes (str (pick odd-words) (pick ["" "\n" " "])) "UTF-8") after))))
++
++(defn damaged []
++  (let [sample (pick samples)
++        from (.nextInt random (count sample))
++        piece (glue (.getBytes (str top "\n") "UTF-8") (slice sample from (+ from 1500)))]
++    (nth (iterate damage piece) (inc (.nextInt random 4)))))
++
++(defn document [i]
++  (case (mod i 3) 0 (.getBytes (soup) "UTF-8") 1 (.getBytes (proper) "UTF-8") 2 (damaged)))
++
++(def program (str (fs/absolutize "build/ldoc")))
++
++(def program-bugs (atom []))
++
++(defn ldoc [dir & args]
++  (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
++    (when-not (#{0 1} exit)
++      (swap! program-bugs conj (str "ldoc " (first args) " ended with " exit " " err)))
++    (when (= "fmt" (first args))
++      (swap! program-bugs into (re-seq #".*this is a bug in ldoc.*" out)))
++    out))
++
++(defn without-ids [outline]
++  (->> (str/split-lines outline)
++       (remove #(re-find #"^error .*has no ID" %))
++       (map #(str/replace % #" id=\w+$" ""))))
++
++(defn outlines [dir files]
++  (into {} (for [part (rest (str/split (apply ldoc dir "outline" files) #"(?m)^=== "))
++                 :let [[file outline] (str/split part #"\n" 2)]]
++             [file (without-ids outline)])))
++
++(defn json-problems [dir files]
++  (for [line (str/split-lines (apply ldoc dir "check" "--json" files))
++        :when (not= line "")
++        :when (not (try (map? (json/parse-string line)) (catch Exception _ false)))]
++    (str "not JSON: " line)))
++
++(defn contents [dir files]
++  (mapv #(vec (fs/read-all-bytes (str dir "/" %))) files))
++
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-random-"}))
++      files (mapv #(format "%05d.ldoc" %) (range total))]
++  (doseq [[i file] (map-indexed vector files)]
++    (fs/write-bytes (str dir "/" file) (document i)))
++  (let [batches (partition-all 200 files)
++        in-batches (fn [f] (doall (pmap #(f dir %) batches)))
++        json (apply concat (in-batches json-problems))
++        original (contents dir files)
++        before (into {} (in-batches outlines))
++        _ (in-batches #(apply ldoc %1 "fmt" %2))
++        once (contents dir files)
++        after (into {} (in-batches outlines))
++        _ (in-batches #(apply ldoc %1 "fmt" %2))
++        twice (contents dir files)
++        problems (concat @program-bugs json
++                   (for [[i file] (map-indexed vector files)
++                         :let [problem (cond (nil? (before file)) "has no outline"
++                                             (not= (before file) (after file)) "changed its outline"
++                                             (not= (once i) (twice i)) "changes when formatted again")]
++                         :when problem]
++                     (str dir "/" file " " problem)))
++        failed (count problems)]
++    (run! println (take 20 problems))
++    (println total "documents," (count (filter true? (map not= original once))) "of them formatted,"
++             failed "failed")
++    (when (zero? failed) (fs/delete-tree dir))
++    (shutdown-agents)
++    (System/exit (if (zero? failed) 0 1))))
+
+base-commit: 93cb5632d9d5629d4003758adcbed5c95ed20d6a
+-- 
+2.56.1
+
