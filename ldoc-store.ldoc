@@ -148,15 +148,14 @@ export Wanted (..), wanted, Stored (..), store-files, replace-file, own-file, sa
 <<f:save-wanted>>
 <<f:replace-file>>
 <<f:set-mode>>
-<<f:save-manifest>>
 <<f:save-own>>
 .end code
 
 .code cinch name=f:store-files
 #[diverges]
-store-files: String -> Bool -> List Wanted -> [IO] Stored
-store-files root force files = do
-  old <- old-manifest root
+store-files: String -> String -> Bool -> List Wanted -> [IO] Stored
+store-files root name force files = do
+  old <- old-manifest root name
   let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
   let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
   let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
@@ -164,7 +163,7 @@ store-files root force files = do
   fresh <- each-action (look-at root force table) files Nil
   let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
   let refused = filter-map refusal (append-list fresh stale)
-  if is-empty refused then carry-out root table stale fresh nothing
+  if is-empty refused then carry-out root name table stale fresh nothing
     else Stored { ..nothing, refused = refused }
 .end code
 
@@ -222,8 +221,8 @@ each-action f xs acc = case xs of
 
 .code cinch name=f:old-manifest
 #[diverges]
-old-manifest: String -> [IO] List Entry
-old-manifest root = case read-file (own-file root "manifest") of
+old-manifest: String -> String -> [IO] List Entry
+old-manifest root name = case read-file (own-file root name) of
   Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
   Err _ -> Nil
 .end code
@@ -373,7 +372,7 @@ look-at-stale root force e = do
         Err _ -> Refuse e.path "it can't be read"
         Ok bs ->
           if force || fingerprint bs == e.digest then Delete e.path
-          else Refuse e.path "no chunk is tangled to it any more, but it was changed after ldoc wrote it"
+          else Refuse e.path "ldoc doesn't need it any more, but it was changed after ldoc wrote it"
       _ -> Forget
 .end code
 
@@ -389,14 +388,14 @@ A file outside of the project isn't ours any more, so we only forget about it.
 
 .code cinch name=f:carry-out
 #[diverges]
-carry-out: String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
-carry-out root table stale fresh nothing = do
+carry-out: String -> String -> HashMap String Entry -> List Action -> List Action -> Stored -> [IO] Stored
+carry-out root name table stale fresh nothing = do
   (kept, first) <- act root table stale Nil nothing
   (entries, done) <- act root table fresh kept first
-  saved <- save-manifest root (show-manifest (reverse entries))
+  saved <- save-own root name (string-to-bytes (show-manifest (reverse entries)))
   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
   if saved then result
-    else Stored { ..result, failed = Cons (own-file root "manifest") result.failed }
+    else Stored { ..result, failed = Cons (own-file root name) result.failed }
 .end code
 
 .code cinch name=f:act
@@ -463,12 +462,6 @@ set-mode path mode = case mode of
 
 We write the text into a new file next to the old one, and then move it over the old one.
 This way, nobody ever sees half a file, even if ldoc is stopped at the wrong moment.
-
-.code cinch name=f:save-manifest
-#[diverges]
-save-manifest: String -> String -> [IO] Bool
-save-manifest root text = save-own root "manifest" (string-to-bytes text)
-.end code
 
 .code cinch name=f:save-own
 #[diverges]
