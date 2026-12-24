@@ -13,7 +13,7 @@ import ldoc/text
 
 export Kind (..), kind-name, is-kind, Named (..), Section (..), Mark (..), Part (..), Chunk (..), refs-of, Fragment (..)
 export Alias (..), Source (..), Document (..), read-document, sections-of, find-name, fragment-named, place-text, name-key
-export all-marks
+export all-marks, Given (..), settings, setting-of, switched, argument-in, first-place
 
 data Kind
   | ChunkName
@@ -58,7 +58,7 @@ data Part
 
 data Chunk =
   { name: Option String, at: Span, language: String, file: Option (String, Span)
-  , mode: Option String, pad: Bool, parts: List Part }
+  , mode: Option String, pad: Bool, is-hidden: Bool, parts: List Part }
 
 refs-of: Chunk -> List (String, Span)
 refs-of c = filter-map (\p -> case p of
@@ -289,6 +289,9 @@ without-backslashes cs = case cs of
 setting-of: String -> List Given -> Option Given
 setting-of key given = find (\g -> g.key == key) given
 
+switched: String -> List Given -> Bool
+switched name given = any (\g -> g.key == "" && g.value == name) given
+
 argument-in: List Given -> Option Given
 argument-in given = case given of
   Cons g _ | g.key == "" -> Some g
@@ -308,7 +311,8 @@ open-environment kind at given draft =
           , language = from-option "" (map-option (\g -> g.value) argument)
           , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given)
           , mode = map-option (\g -> g.value) (setting-of "mode" given)
-          , pad = doc.pad && is-none (setting-of "pad" given), parts = Nil }))
+          , pad = doc.pad && is-none (setting-of "pad" given), is-hidden = switched "hidden" given
+          , parts = Nil }))
         (named ChunkName (Draft { ..draft, parts = Nil }))
     "figure" -> push Plain (counted FigureName (named FigureName (case argument of
       Some g -> update (\d -> Document { ..d, images = Cons (g.value, g.at) d.images }) draft

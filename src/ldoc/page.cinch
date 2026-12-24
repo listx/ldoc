@@ -1,0 +1,399 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/string
+import data/unicode/kernel (unicode-to-lower)
+import ldoc/address
+import ldoc/event
+import ldoc/index
+import ldoc/links
+import ldoc/model
+import ldoc/numbers
+import ldoc/parser
+import ldoc/target
+import ldoc/text
+
+export Site (..), make-site, Page (..), make-page
+export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+
+data Site =
+  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+  , things: HashMap String I64, labels: HashMap String (String, I64)
+  , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+  , parents: HashMap String Document, glossary: List Passage }
+
+data Caller = { document: Document, chunk: Chunk, anchor: String }
+
+#[diverges]
+make-site: String -> Index -> HashMap String Bool -> Site
+make-site name index files =
+  let numbered = map (\d -> (d, numbers-of index d)) index.documents
+      wants-all = any (\d -> not (is-empty d.prints)) index.documents
+  in Site
+    { name = name, index = index, files = files
+    , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+    , things = foldl add-numbers hash-map-empty numbered
+    , labels = foldl add-labels hash-map-empty index.documents
+    , links = backlinks index numbered
+    , callers = foldl (add-callers index) hash-map-empty index.documents
+    , parents = foldl (add-parents index) hash-map-empty index.documents
+    , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+
+add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
+add-numbers m p = case p of
+  (d, n) -> foldl (\acc t -> case t.name of
+    Some name | t.from.home == d.home -> hash-map-insert-str (name-key d name) t.number acc
+    _ -> acc) m n.things
+
+add-labels: HashMap String (String, I64) -> Document -> HashMap String (String, I64)
+add-labels m d = case foldl (\acc c -> case acc of
+  (seen, n) -> labels-in d c.parts (from-option "" c.name) seen n) (m, 1) d.chunks of
+    (done, _) -> done
+
+labels-in: Document -> List Part -> String -> HashMap String (String, I64) -> I64 ->
+    (HashMap String (String, I64), I64)
+labels-in d parts chunk m n = case parts of
+  Nil -> (m, n)
+  Cons (Labeled s) rest -> labels-in d rest chunk
+    (hash-map-insert-str (name-key d (slice-string d.source s)) (chunk, n) m) (wrapping-add-i64 n 1)
+  Cons _ rest -> labels-in d rest chunk m n
+
+add-parents: Index -> HashMap String Document -> Document -> HashMap String Document
+add-parents index m d = foldl (\acc child -> case hash-map-lookup-str child.home acc of
+  Some _ -> acc
+  None -> hash-map-insert-str child.home d acc) m (children-of index d)
+
+children-of: Index -> Document -> List Document
+children-of index d = filter-map (\e -> case e of
+  (written, _) ->
+    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written in
+    case beside d.home file of
+      Some home -> hash-map-lookup-str home index.homes
+      None -> None) d.entries
+
+data Address = { shown: String, is-code: Bool, href: String, outside: Bool }
+
+address-of: Site -> String -> Document -> String -> Address
+address-of site path d written = case resolve site.index d written of
+  Outside -> outside-address site path d written
+  ToSection e s -> section-address path e s
+  ToName e n -> name-address site path d e n
+  _ -> Address { shown = written, is-code = True, href = "", outside = False }
+
+outside-address: Site -> String -> Document -> String -> Address
+outside-address site path d written = case file-target written of
+  Some file ->
+    let href = case beside d.home file of
+          Some there | is-some (hash-map-lookup-str there site.files) -> relative path there
+          _ -> ""
+    in Address { shown = file, is-code = True, href = href, outside = False }
+  None ->
+    if string-has-prefix "commit:" written
+      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
+    else if string-has-prefix "mailto:" written
+      then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
+    else Address { shown = written, is-code = False, href = written, outside = True }
+
+section-address: String -> Document -> Section -> Address
+section-address path d s = Address
+  { shown = s.title, is-code = False, outside = False
+  , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
+
+name-address: Site -> String -> Document -> Document -> Named -> Address
+name-address site path from d n =
+  let number = number-of site d n.name
+      counted = \what -> string-concat-all [what, " ", string-from-i64 number]
+      (shown, is-code) = case n.kind of
+        ChunkName -> (n.name, True)
+        FigureName -> (counted "Figure", False)
+        TableName -> (counted "Table", False)
+        EquationName -> (counted "Equation", False)
+        LineLabel -> (label-text site from d n.name, True)
+        _ -> (n.name, False)
+  in Address { shown = shown, is-code = is-code, outside = False
+      , href = with-anchor (relative path (page-path d.home)) (name-anchor n.kind number n.name) }
+
+label-text: Site -> Document -> Document -> String -> String
+label-text site from d name = case hash-map-lookup-str (name-key d name) site.labels of
+  Some (chunk, n) ->
+    if from.home == d.home || chunk == "" then string-from-i64 n
+    else string-concat-all [chunk, " ", string-from-i64 n]
+  None -> name
+
+number-of: Site -> Document -> String -> I64
+number-of site d name = from-option 0 (hash-map-lookup-str (name-key d name) site.things)
+
+with-anchor: String -> String -> String
+with-anchor page anchor =
+  if anchor == "" then (if page == "" then "#top" else page)
+  else string-concat-all [page, "#", anchor]
+
+data ChunkView = { chunk: Chunk, anchor: String, callers: List Address, calls: List (String, Address) }
+
+chunk-anchors: List Chunk -> I64 -> List (Chunk, String)
+chunk-anchors chunks n = case chunks of
+  Nil -> Nil
+  Cons c rest -> Cons (c, chunk-anchor c.name n)
+    (chunk-anchors rest (if is-some c.name then n else wrapping-add-i64 n 1))
+
+#[diverges]
+calls-in: Index -> Document -> String -> List (String, Span) -> List String ->
+    List (Document, Named, String)
+calls-in index d anchor refs seen = case refs of
+  Nil -> Nil
+  Cons (written, _) rest -> case resolve-name index d written of
+    ToName e n ->
+      let used = name-anchor ChunkName 0 n.name
+          times = foldl (\k s -> if s == used then wrapping-add-i64 k 1 else k) 1 seen
+      in Cons (e, n, use-anchor anchor used times) (calls-in index d anchor rest (Cons used seen))
+    _ -> calls-in index d anchor rest seen
+
+#[diverges]
+add-callers: Index -> HashMap String (List Caller) -> Document -> HashMap String (List Caller)
+add-callers index m d = foldl (\acc p -> case p of
+  (c, anchor) -> foldl (\inner call -> case call of
+    (e, n, place) ->
+      let key = name-key e n.name
+          before = from-option Nil (hash-map-lookup-str key inner)
+      in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
+          acc (calls-in index d anchor (refs-of c) Nil)) m (chunk-anchors d.chunks 1)
+
+#[diverges]
+view-chunk: Site -> String -> Document -> (Chunk, String) -> ChunkView
+view-chunk site path d p = case p of
+  (c, anchor) ->
+    let callers = case c.name of
+          None -> Nil
+          Some name -> from-option Nil (hash-map-lookup-str (name-key d name) site.callers)
+    in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
+        , calls = map (\call -> case call of
+            (e, n, place) -> (place, name-address site path d e n))
+                (calls-in site.index d anchor (refs-of c) Nil) }
+
+caller-address: String -> Caller -> Address
+caller-address path c =
+  let file = from-option "" (map-option (\f -> case f of (written, _) -> written) c.chunk.file) in
+  Address { shown = from-option file c.chunk.name, is-code = True, outside = False
+      , href = with-anchor (relative path (page-path c.document.home)) c.anchor }
+
+data Passage = { document: Document, title: String, events: List Event }
+
+#[diverges]
+events-of: Document -> List Event
+events-of d = case parse d.source of
+  log -> reverse log.events
+
+enclosed: List Event -> I64 -> List Event -> (List Event, List Event)
+enclosed es depth acc = case es of
+  Nil -> (reverse acc, Nil)
+  Cons Close rest ->
+    if depth <= 0 then (reverse acc, rest) else enclosed rest (wrapping-sub-i64 depth 1) (Cons Close acc)
+  Cons (Open node) rest -> enclosed rest (wrapping-add-i64 depth 1) (Cons (Open node) acc)
+  Cons e rest -> enclosed rest depth (Cons e acc)
+
+#[diverges]
+environment-at: Document -> String -> Span -> List Event -> List Event
+environment-at d kind at es = case es of
+  Nil -> Nil
+  Cons (Open (Environment s)) rest ->
+    let (given, inside) = settings d.source rest Nil in
+    if slice-string d.source s == kind && any (\g -> eq-i64 g.at.start at.start) given
+      then case enclosed inside 0 Nil of (body, _) -> body
+    else environment-at d kind at inside
+  Cons _ rest -> environment-at d kind at rest
+
+used-in: Document -> List Event -> List String
+used-in d es = filter-map (\p -> case p of
+  (Open (Environment s), Setting name) | slice-string d.source s == "use" ->
+    Some (slice-string d.source name)
+  _ -> None) (zip es (drop 1 es))
+
+#[diverges]
+fragment-passage: Index -> Document -> Mark -> List (String, Passage)
+fragment-passage index d m = case m of
+  Used written _ given -> append-list (case resolve-name index d written of
+      ToName e n -> [(target-key-in d written, Passage
+        { document = e, title = n.name, events = environment-at e "fragment" n.at (events-of e) })]
+      _ -> Nil)
+    (concat-map (\g -> case g of (_, _, marks) -> concat-map (fragment-passage index d) marks) given)
+  _ -> Nil
+
+data NoteView = { number: I64, name: String, anchor: String, ours: Bool, passage: Passage }
+
+#[diverges]
+view-note: Document -> Note -> NoteView
+view-note d n =
+  let ours = n.from.home == d.home
+      anchor = name-anchor FootnoteName 0 n.name
+      at = from-option (span-of -1 -1) (map-option (\t -> t.at) (find-name n.name n.from))
+  in NoteView { number = n.number, name = n.name, ours = ours
+      , anchor = if ours then anchor else string-concat-all [anchor, "~", string-from-i64 n.number]
+      , passage = Passage { document = n.from, title = n.name
+        , events = if ours then Nil else environment-at n.from "footnote" at (events-of n.from) } }
+
+#[diverges]
+glossary-of: Document -> List Event -> List Passage
+glossary-of d es = case es of
+  Nil -> Nil
+  Cons (Open Item) (Cons (Open TermName) rest) ->
+    let at = first-place rest in
+    case enclosed (Cons (Open TermName) rest) 0 Nil of
+      (item, after) -> case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+        Some n -> Cons (Passage { document = d, title = n.name, events = item }) (glossary-of d after)
+        None -> glossary-of d after
+  Cons _ rest -> glossary-of d rest
+
+#[diverges]
+terms-in: Document -> List Passage
+terms-in d =
+  if not (any (\n -> is-kind TermEntry n.kind) d.names) then Nil else glossary-of d (events-of d)
+
+folded-title: Passage -> Passage -> Ordering
+folded-title a b =
+  let lower = \p -> pack (map unicode-to-lower (unpack p.title))
+      c = string-compare (lower a) (lower b)
+      same = string-compare a.title b.title
+  in if c < 0 then LT else if 0 < c then GT else if same < 0 then LT else if 0 < same then GT else EQ
+
+data PageLink = { title: String, href: String, here: Bool, inside: List PageLink }
+
+#[diverges]
+ancestors: Site -> Document -> List Document -> List Document
+ancestors site d below = case hash-map-lookup-str d.home site.parents of
+  Some up | not (any (\x -> x.home == up.home) (Cons d below)) -> ancestors site up (Cons d below)
+  _ -> Cons d below
+
+#[diverges]
+tree-of: Site -> String -> List Document -> Option PageLink
+tree-of site path chain = case chain of
+  Nil -> None
+  Cons d rest ->
+    let below = children-of site.index d
+        next = from-option "" (map-option (\x -> x.home) (head rest))
+        inside = map (\c ->
+          if c.home == next then from-option (entry-of path c Nil) (tree-of site path rest)
+          else entry-of path c Nil) below
+    in Some (entry-of path d inside)
+
+entry-of: String -> Document -> List PageLink -> PageLink
+entry-of path d inside =
+  let title = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+      there = page-path d.home
+  in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
+
+data Below = { from: PageLink, places: List (Address, Address) }
+
+data Group = { title: String, items: List Address }
+
+#[diverges]
+backlink-groups: Site -> String -> Document -> List Below
+backlink-groups site path d =
+  let of-section = \s -> map (\b -> (section-address path d s, b))
+          (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+      of-name = \n -> map (\b -> (name-address site path d d n, b))
+          (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+      all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
+        (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+  in groups-from site path all site.index.documents
+
+#[diverges]
+groups-from: Site -> String -> List (Address, Backlink) -> List Document -> List Below
+groups-from site path all ds = case all of
+  Nil -> Nil
+  _ -> case ds of
+    Nil -> Nil
+    Cons e rest ->
+      let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
+          more = groups-from site path others rest
+      in case ours of
+        Nil -> more
+        _ -> Cons (Below { from = entry-of path e Nil
+            , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
+
+#[diverges]
+place-in: Site -> String -> Backlink -> Address
+place-in site path b =
+  let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+      shown = case hash-map-lookup-str b.from.home site.numbers of
+        None -> ""
+        Some n -> case find (\l -> eq-i64 l.number b.number) n.links of
+          Some l | l.from.home == b.from.home -> section-before n.sections l.at.start ""
+          _ -> ""
+  in Address { shown = if shown == "" then "at the top" else shown, is-code = False, href = there, outside = False }
+
+section-before: List (Section, String) -> I64 -> String -> String
+section-before sections at found = case sections of
+  Cons (s, number) rest | s.at.start <= at -> section-before rest at
+    (if number == "" then "" else string-concat-all [number, " ", s.title])
+  _ -> found
+
+data Page =
+  { site: String, document: Document, path: String, title: String, numbers: Numbers
+  , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+  , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+  , chain: List PageLink, tree: Option PageLink, below: List Below }
+
+#[diverges]
+make-page: Site -> Document -> Page
+make-page site d =
+  let path = page-path d.home
+      events = events-of d
+      numbers = from-option (numbers-of site.index d) (hash-map-lookup-str d.home site.numbers)
+      fragments = concat-map (fragment-passage site.index d) d.marks
+      notes = map (view-note d) numbers.notes
+      prints = not (is-empty d.prints)
+      glossary = if prints then sort-by folded-title (terms-in d) else Nil
+      glossary-all = if prints then sort-by folded-title site.glossary else Nil
+      passages = concat [ [Passage { document = d, title = "", events = events }]
+        , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+      chain = ancestors site d Nil
+      entry = entry-of path d Nil
+  in Page
+    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+    , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+    , chunks = foldl (add-views site path) hash-map-empty passages
+    , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+    , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+    , chain = map (\a -> entry-of path a Nil) chain, tree = tree-of site path chain
+    , below = backlink-groups site path d }
+
+#[diverges]
+add-targets: Site -> String -> HashMap String Address -> Passage -> HashMap String Address
+add-targets site path m p = foldl (\acc e -> case e of
+  Open (Link s) ->
+    let written = slice-string p.document.source s
+        key = target-key-in p.document written
+    in case hash-map-lookup-str key acc of
+      Some _ -> acc
+      None -> hash-map-insert-str key (address-of site path p.document written) acc
+  _ -> acc) m p.events
+
+#[diverges]
+add-views: Site -> String -> HashMap String ChunkView -> Passage -> HashMap String ChunkView
+add-views site path m p =
+  if not (any (\e -> case e of
+    Open (Environment s) -> slice-string p.document.source s == "code"
+    _ -> False) p.events) then m
+  else foldl (\acc c -> case c of
+    (k, _) -> hash-map-insert-str (chunk-place p.document k.at.start) (view-chunk site path p.document c) acc)
+      m (chunk-anchors p.document.chunks 1)
+
+chunk-place: Document -> I64 -> String
+chunk-place d at = string-concat-all [d.home, "#", string-from-i64 at]
+
+target-key-in: Document -> String -> String
+target-key-in d written = string-concat-all [d.home, "\n", written]
+
+target-in: Page -> Document -> String -> Address
+target-in page d written = from-option
+  (Address { shown = written, is-code = True, href = "", outside = False })
+  (hash-map-lookup-str (target-key-in d written) page.targets)
+
+chunk-at: Page -> Document -> I64 -> Option ChunkView
+chunk-at page d at = hash-map-lookup-str (chunk-place d at) page.chunks
+
+fragment-in: Page -> Document -> String -> Option Passage
+fragment-in page d written = hash-map-lookup-str (target-key-in d written) page.fragments
