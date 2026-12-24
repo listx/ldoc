@@ -115,15 +115,18 @@ impl Sources {
         let (mut whole, mut complete) = (project.is_some(), true);
         let mut inputs = Vec::with_capacity(choices.len());
         passes.timed("read", || {
-            for c in choices {
-                let Ok(bs) = fs::read(&c.path) else {
+            let texts = passes.map("read", &choices, |c| {
+                let (original, problems) = read_text(fs::read(&c.path).ok()?);
+                let repaired = (!problems.is_empty()).then(|| repaired(&original));
+                Some((original, problems, repaired))
+            });
+            for (c, text) in choices.into_iter().zip(texts) {
+                let Some((original, problems, repaired)) = text else {
                     can_not_read(&c.path);
                     whole = false;
                     complete &= !c.chosen;
                     continue;
                 };
-                let (original, problems) = read_text(bs);
-                let repaired = (!problems.is_empty()).then(|| repaired(&original));
                 inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
             }
         });
@@ -155,7 +158,7 @@ impl Sources {
     pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
         documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
         let mut found: Vec<_> = self.passes.timed("check", || {
-            documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
+            self.passes.map("check", documents, |d| problems_in(index, graph, plans, d))
         });
         self.passes.timed("files", || {
             let Some(root) = root else { return };

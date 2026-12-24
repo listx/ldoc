@@ -6,6 +6,7 @@ use std::path::Path;
 use rustc_hash::{FxHashMap, FxHashSet};
 use ring::digest::{SHA256, digest};
 
+use crate::world::Passes;
 use crate::path::{join, normal_path};
 
 #[derive(Clone)]
@@ -97,13 +98,13 @@ struct Store<'s> {
     old: FxHashMap<String, Entry>,
 }
 
-pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
     let old = old_manifest(root, name);
     let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
     let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
     let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
     let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
-    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
+    let fresh: Vec<_> = passes.map("write", files, |w| store.look_at(w));
     let mut done = Stored::default();
     for action in fresh.iter().chain(&stale) {
         if let Action::Refuse(path, why) = action {
