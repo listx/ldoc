@@ -1,0 +1,47 @@
+import data/bytes
+import data/hash-map
+import data/list
+import data/option
+import data/string
+import data/unicode/kernel (unicode-to-lower)
+import ldoc/address
+import ldoc/index
+import ldoc/layout
+import ldoc/links
+import ldoc/manifest (fingerprint)
+import ldoc/model
+import ldoc/page
+import ldoc/theme
+
+export site-files, linked-files, clash-in
+
+#[diverges]
+site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
+site-files name index linked =
+  let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+      site = make-site name index present
+      css = string-to-bytes stylesheet
+      style = style-path css
+      page = \d -> (page-path d.home, layout style (make-page site d))
+  in Cons (style, css) (append-list (map page index.documents) linked)
+
+style-path: Bytes -> String
+style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+
+#[diverges]
+linked-files: Index -> List String
+linked-files index =
+  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
+      distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
+  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+
+by-text: String -> String -> Ordering
+by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+
+clash-in: List (String, Bytes) -> Option (String, String)
+clash-in files =
+  let lower = \s -> pack (map unicode-to-lower (unpack s))
+      sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
+        (map (\p -> case p of (path, _) -> (lower path, path)) files)
+  in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
+    (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))

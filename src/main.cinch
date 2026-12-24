@@ -33,6 +33,7 @@ import ldoc/source-map
 import ldoc/store
 import ldoc/text
 import ldoc/translate
+import ldoc/weave
 import text/scan (string-split-on)
 import text/string-builder (fd-write-all-span)
 
@@ -57,13 +58,14 @@ main = case process-args of
     Cons "map" Nil -> map-input
     Cons "outline" files -> outlines files
     Cons "tangle" rest -> with-flag "--force" rest tangle
+    Cons "weave" rest -> with-flag "--force" rest weave
     Cons "where" rest -> where-is rest
     _ -> do
       _ <- warn usage
       2
 
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 
 #[diverges]
 with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
@@ -119,7 +121,7 @@ show-problems print json path bs ps = case ps of
 
 data Choice = { source: Source, chosen: Bool }
 
-data Workspace = { root: Option String, choices: List Choice }
+data Workspace = { project: Option Project, choices: List Choice }
 
 #[diverges]
 find-workspace: List String -> [IO] Result String Workspace
@@ -129,7 +131,7 @@ find-workspace files = case find-project "." of
     Nil -> Err no-project
     _ ->
       let choices = map (\f -> Choice { source = Source { path = f, home = f }, chosen = True }) files
-      in Ok (Workspace { root = None, choices = choices })
+      in Ok (Workspace { project = None, choices = choices })
   Ok (Some project) -> case find-documents project of
     Err e -> Err e
     Ok found -> do
@@ -138,7 +140,7 @@ find-workspace files = case find-project "." of
       let known = map (choose files given) (zip found homes)
       let others = filter (\s -> not (elem s.home homes)) given
       let extra = map (\s -> Choice { source = s, chosen = True }) others
-      Ok (Workspace { root = Some project.root, choices = append-list known extra })
+      Ok (Workspace { project = Some project, choices = append-list known extra })
 
 home-in: String -> String -> String
 home-in root path =
@@ -185,14 +187,19 @@ read-choices choices r = case choices of
 
 #[diverges]
 with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-index files run = case find-workspace files of
+with-index files run = with-workspace files (\project index chosen ->
+  run (map-option (\p -> p.root) project) index chosen)
+
+#[diverges]
+with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
+with-workspace files run = case find-workspace files of
   Err e -> do
     _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
     2
   Ok w -> do
     r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
-    let index = make-index (is-some w.root && is-empty r.unread) r.documents
-    ok <- run w.root index r.chosen
+    let index = make-index (is-some w.project && is-empty r.unread) r.documents
+    ok <- run w.project index r.chosen
     if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
 
 #[diverges]
@@ -246,7 +253,7 @@ tangle-project force root index = do
       let all = map to-wanted files
       stored <- store-files root "manifest" force all
       mapped <- if is-empty stored.refused then save-map root files all else True
-      report-stored root (if mapped then stored
+      report-stored "tangle" root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 
 #[diverges]
@@ -269,8 +276,8 @@ save-map: String -> List Tangled -> List Wanted -> [IO] Bool
 save-map root files all =
   save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
 
-report-stored: String -> Stored -> [IO] Bool
-report-stored root s = do
+report-stored: String -> String -> Stored -> [IO] Bool
+report-stored command root s = do
   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
   _ <- warn (string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed))
@@ -278,7 +285,7 @@ report-stored root s = do
     [ "ldoc: nothing was written, because these are in the way:\n"
     , string-concat-all (map (\r -> case r of
         (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
-    , "If you don't need what is in them, \"ldoc tangle --force\" replaces them.\n" ])
+    , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ])
   is-empty s.failed && is-empty s.refused
 
 #[diverges]
@@ -620,3 +627,46 @@ outlines files = case files of
     Ok bs -> do
       _ <- say (string-concat-all ["=== ", path, "\n", outline bs (parse bs)])
       outlines rest
+
+#[diverges]
+weave: Bool -> List String -> [IO] Int
+weave force files = case files of
+  Nil -> with-workspace Nil (\project index _ -> case project of
+    Some p -> weave-project force p index
+    None -> False)
+  _ -> do
+    _ <- warn "ldoc: weaving always works on the whole project\n"
+    2
+
+#[diverges]
+weave-project: Bool -> Project -> Index -> [IO] Bool
+weave-project force project index = do
+  let graph = make-graph index
+  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
+  if not (index.whole && failed == 0) then False
+    else do
+      linked <- read-linked project.root (linked-files index) Nil
+      case linked of
+        None -> False
+        Some found -> do
+          let files = site-files project.settings.name index found
+          case clash-in files of
+            Some (a, b) -> do
+              _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+              False
+            None -> do
+              stored <- store-files project.root "site-manifest" force
+                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              report-stored "weave" project.root stored
+
+#[diverges]
+read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
+read-linked root paths acc = case paths of
+  Nil -> Some (reverse acc)
+  Cons path rest ->
+    if is-directory (join root path) then read-linked root rest acc
+    else case read-file (join root path) of
+      Ok bs -> read-linked root rest (Cons (path, bs) acc)
+      Err _ -> do
+        _ <- unreadable (join root path)
+        None
