@@ -53,16 +53,15 @@ toml-problem e = case e of
   TomlNotRepresentable what -> what
 
 #[diverges]
-find-project: String -> [IO] Result String Project
+find-project: String -> [IO] Result String (Option Project)
 find-project dir = case fs-read (path-from-string (join dir settings-file)) of
   Ok bs -> case string-from-bytes bs of
     None -> Err (string-concat (join dir settings-file) " is not valid UTF-8")
     Some text -> case read-settings text of
       Err e -> Err (string-concat-all [join dir settings-file, ": ", e])
-      Ok sources -> Ok (Project { root = dir, sources = sources })
+      Ok sources -> Ok (Some (Project { root = dir, sources = sources }))
   Err NotFound -> case fs-canonicalize (path-from-string dir) of
-    Ok here | path-to-string here == "/" ->
-        Err "there is no ldoc.toml in this directory or in one above it"
+    Ok here | path-to-string here == "/" -> Ok None
     Ok _ -> find-project (if dir == "." then ".." else string-concat "../" dir)
     Err _ -> Err (string-concat "can't read the directory " dir)
   Err _ -> Err (string-concat "can't read " (join dir settings-file))
