@@ -233,6 +233,15 @@
                     (do (when-not refs? (note "a reference in a block without references:" nm))
                         (str "<<" (doc-prefix (get heading-doc oid oid)) (when (not= (get heading-doc oid oid) (:oid *doc*)) "::") nm ">>"))))))))
 
+;; the names of all blocks that some other block uses, as [document name]
+(def used
+  (set (for [{:keys [cells]} (vals docs) {:strs [tag contents]} cells
+             :when (= tag "CBlock")
+             {:strs [tag contents]} (get contents "body")
+             :when (and (= tag "BTokenLinkTarget") (= "LinkTargetOid" (get contents "tag")))
+             :let [[oid nm] (split-target (get contents "contents"))]]
+         [(get heading-doc oid oid) nm])))
+
 (defn code-block [{:strs [body meta]} lang]
   (let [strings (str/join "\n" (keep #(when (= "BTokenString" (get % "tag")) (get % "contents")) body))
         tokens? (some #(= "BTokenLinkTarget" (get % "tag")) body)
@@ -245,16 +254,24 @@
                (map (fn [t] (if (= "BTokenString" (get t "tag")) (update t "contents" str/replace #"<<[^<>\s](?:[^<>\n]*[^<>\s])?>>" literal-reference) t)) body)
                body)
         text (body-text body true)
-        text (if-let [s (get meta "shebang")] (str s "\n" text) text)
+        ;; Lilac drops an empty line at the end of a file, and ldoc doesn't
+        text (if (get meta "tangle") (str/replace text #"\n\z" "") text)
+        shebang (get meta "shebang")
+        ;; Lilac adds the shebang to the file only, and not where another block uses this one
+        apart? (and shebang (used [(:oid *doc*) (get meta "name")]))
+        text (if (and shebang (not apart?)) (str shebang "\n" text) text)
         ends (first (remove (fn [e] (some #(= (str/trimr %) (str ".end " (or e "code"))) (str/split-lines text)))
                             [nil "SAMPLE" "OUTER"]))]
     (when (and tokens? (re-find #"\(ref:[^)\n]+\)" strings)) (note "text that looks like a label:" (get meta "name")))
     (when (< before (count @literals)) (note "a literal reference went into a chunk of its own:" (str/join " " (drop before @literals))))
     (when (= "tangle" (get meta "line-label")) (note "\":line-label tangle\" is lost:" (get meta "name")))
-    (concat [(directive "code" lang (setting "name" (get meta "name")) (setting "file" (get meta "tangle"))
-                        (when (get meta "shebang") "mode=755") (when (get meta "collapsed") "collapsed")
+    (concat [(directive "code" lang (setting "name" (get meta "name")) (when-not apart? (setting "file" (get meta "tangle")))
+                        (when (and shebang (not apart?)) "mode=755") (when (get meta "collapsed") "collapsed")
                         (when (get meta "hidden") "hidden") (when off? "refs=off") (setting "end" ends))
              text (str ".end " (or ends "code"))]
+            (when apart?
+              ["" (directive "code" lang (setting "file" (get meta "tangle")) "mode=755 collapsed")
+               shebang (str "<<" (get meta "name") ">>") ".end code"])
             (literal-chunks before))))
 
 (defn index-paths [{:strs [body]}]
