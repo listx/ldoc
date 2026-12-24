@@ -1,0 +1,366 @@
+:PROPERTIES:
+:ID:       5dc087e8-068f-40b2-aad6-30f54744e078
+:END:
+#+title: Chunks
+
+A chunk can use other chunks, and those can be in other documents. So the chunks of a
+project form a graph. Tangling walks through it, and three things can go wrong on the way:
+
+  - A reference leads nowhere.
+
+  - Some chunks use each other in a circle, so that tangling would never end.
+
+  - A chunk is never reached. That isn't an error, but often a mistake.
+
+#+name: module:chunks
+#+header: :tangle src/ldoc/chunks.cinch
+#+begin_src haskell
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/text
+
+export Graph (..), make-graph, chunk-problems, chunk-key
+
+<<data:Step>>
+<<data:Graph>>
+<<data:Walk>>
+<<f:chunk-key>>
+<<f:is-first>>
+<<f:make-graph>>
+<<f:linked-names>>
+<<f:steps-in>>
+<<f:edge>>
+<<f:visit>>
+<<f:enter-step>>
+<<f:walk>>
+<<f:add-cycle>>
+<<f:until-key>>
+<<f:step-name>>
+<<f:chunk-problems>>
+<<f:bad-reference>>
+<<f:unused>>
+#+end_src
+
+* The graph
+:PROPERTIES:
+:ID:       04d6e62f-d8b9-4fe9-958c-7f2c590c8bcb
+:END:
+
+#+name: data:Graph
+#+begin_src haskell
+data Graph = { steps: HashMap String Step, reached: HashMap String Bool
+  , cycles: HashMap String (List Diagnostic) }
+#+end_src
+
+#+name: data:Step
+#+begin_src haskell
+data Step = { document: Document, chunk: Chunk, edges: List (String, Span) }
+#+end_src
+
+#+name: f:make-graph
+#+begin_src haskell
+make-graph: Index -> Graph
+make-graph index =
+  let all-steps = concat-map (steps-in index) index.documents
+      steps = hash-map-from-pairs all-steps
+      linked = linked-names index
+      is-root = \p -> case p of
+        (key, s) -> is-some s.chunk.file || is-some (hash-map-lookup-str key linked)
+      start = Walk { seen = hash-map-empty, stack = Nil, cycles = hash-map-empty }
+      from-roots = foldl (\w p -> visit steps p w) start (filter is-root all-steps)
+      done = foldl (\w p -> visit steps p w) from-roots all-steps
+  in Graph { steps = steps, reached = from-roots.seen, cycles = done.cycles }
+#+end_src
+
+#+name: f:linked-names
+#+begin_src haskell
+linked-names: Index -> HashMap String Bool
+linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
+  LinkTo written _ -> case resolve index d written of
+    ToName e n -> hash-map-insert-str (name-key e n.name) True acc
+    _ -> acc
+  _ -> acc) m (all-marks d)) hash-map-empty index.documents
+#+end_src
+
+#+name: f:steps-in
+#+begin_src haskell
+steps-in: Index -> Document -> List (String, Step)
+steps-in index d = map (\c ->
+  (chunk-key d c, Step { document = d, chunk = c, edges = filter-map (edge index d) c.refs })) d.chunks
+#+end_src
+
+#+name: f:edge
+#+begin_src haskell
+edge: Index -> Document -> (String, Span) -> Option (String, Span)
+edge index d ref = case ref of
+  (written, at) -> case resolve-name index d written of
+    ToName e n -> Some (name-key e n.name, at)
+    _ -> None
+#+end_src
+
+There is one ~Step~ for each chunk. Its edges are the chunks that it uses, each with the
+place of the reference. An edge that leads nowhere is left out here, and [[f:bad-reference]]
+reports it.
+
+We start with the chunks that have a ~file=~, and with those that a link leads to. All that
+we have seen after this are the chunks that somebody needs. This is what ~reached~ holds.
+Then we go on with all the others, because there can be a cycle among them, too.
+
+#+name: f:chunk-key
+#+begin_src haskell
+chunk-key: Document -> Chunk -> String
+chunk-key d c = case c.name of
+  Some name | is-first d c name -> name-key d name
+  _ -> string-concat-all [d.home, "#", string-from-i64 c.at.start]
+#+end_src
+
+#+name: f:is-first
+#+begin_src haskell
+is-first: Document -> Chunk -> String -> Bool
+is-first d c name = case find-name name d of
+  Some n -> c.at.start < n.at.start && n.at.start < line-end d.source c.at.start 9000000000000000000
+  None -> False
+#+end_src
+
+Most chunks have a name, and then the key is the one that references use. A chunk without a
+name, or with a name that is taken already, gets its position as the key. It can't be used,
+but it can use others.
+
+* The walk
+:PROPERTIES:
+:ID:       9d013fa2-cbca-4d19-a41f-548b9aa07e0e
+:END:
+
+This is a depth-first search. A recursive function would be the usual way to write it. But
+then a long chain of chunks would need a deep stack, and a big enough project could crash
+ldoc. So we keep the stack in a list:
+
+#+name: data:Walk
+#+begin_src haskell
+data Walk = { seen: HashMap String Bool, stack: List (String, Step)
+  , cycles: HashMap String (List Diagnostic) }
+#+end_src
+
+#+name: f:visit
+#+begin_src haskell
+#[diverges]
+visit: HashMap String Step -> (String, Step) -> Walk -> Walk
+visit steps step w = case step of
+  (key, _) -> case hash-map-lookup-str key w.seen of
+    Some _ -> w
+    None -> walk steps (enter-step step w)
+#+end_src
+
+#+name: f:enter-step
+#+begin_src haskell
+enter-step: (String, Step) -> Walk -> Walk
+enter-step step w = case step of
+  (key, _) -> Walk { ..w, seen = hash-map-insert-str key False w.seen, stack = Cons step w.stack }
+#+end_src
+
+#+name: f:walk
+#+begin_src haskell
+#[diverges]
+walk: HashMap String Step -> Walk -> Walk
+walk steps w = case w.stack of
+  Nil -> w
+  Cons (key, s) below -> case s.edges of
+    Nil -> walk steps (Walk { ..w, seen = hash-map-insert-str key True w.seen, stack = below })
+    Cons (to, at) more ->
+      let next = Walk { ..w, stack = Cons (key, Step { ..s, edges = more }) below } in
+      case hash-map-lookup-str to w.seen of
+        Some True -> walk steps next
+        Some False -> walk steps (add-cycle s.document to at next)
+        None -> case hash-map-lookup-str to steps of
+          Some target -> walk steps (enter-step (to, target) next)
+          None -> walk steps next
+#+end_src
+
+The ~seen~ table has three states for a chunk. If it's missing from the table, we haven't
+been there. If it's ~False~, we are still inside of it, which means that it's on the stack.
+If it's ~True~, we are done with it.
+
+An edge to a chunk that we are still inside of closes a circle. Each chunk is entered once,
+and each edge is followed once. So each such edge gives one message, no matter how many
+files lead to the circle.
+
+#+name: f:add-cycle
+#+begin_src haskell
+add-cycle: Document -> String -> Span -> Walk -> Walk
+add-cycle d to at w =
+  let names = map (step-name d) (reverse (until-key to w.stack))
+      first = from-option "" (head names)
+      message = string-concat "these chunks use each other in a circle: "
+          (string-join (append-list names [first]) " -> ")
+      before = from-option Nil (hash-map-lookup-str d.home w.cycles)
+      p = problem "chunk-cycle" at.start at.end message
+  in Walk { ..w, cycles = hash-map-insert-str d.home (Cons p before) w.cycles }
+#+end_src
+
+#+name: f:until-key
+#+begin_src haskell
+until-key: String -> List (String, Step) -> List Step
+until-key to stack = case stack of
+  Nil -> Nil
+  Cons (key, s) below -> if key == to then [s] else Cons s (until-key to below)
+#+end_src
+
+#+name: f:step-name
+#+begin_src haskell
+step-name: Document -> Step -> String
+step-name d s =
+  let name = from-option "" s.chunk.name in
+  if s.document.home == d.home then name
+  else string-concat-all [name, " (", s.document.path, ")"]
+#+end_src
+
+The message names all the chunks of the circle, in the order in which they use each other.
+For a chunk of another document, it also names the document. It stands at the reference that
+closes the circle.
+
+* Messages
+:PROPERTIES:
+:ID:       3dbe4784-597b-4f01-bf8e-0030a6f3e0cf
+:END:
+
+#+name: f:chunk-problems
+#+begin_src haskell
+chunk-problems: Index -> Graph -> Document -> List Diagnostic
+chunk-problems index graph d = concat
+  [ concat-map (\c -> filter-map (bad-reference index d) c.refs) d.chunks
+  , from-option Nil (hash-map-lookup-str d.home graph.cycles)
+  , if index.whole && not index.broken then filter-map (unused graph d) d.chunks else Nil
+  ]
+#+end_src
+
+#+name: f:bad-reference
+#+begin_src haskell
+bad-reference: Index -> Document -> (String, Span) -> Option Diagnostic
+bad-reference index d ref = case ref of
+  (written, at) -> case resolve-name index d written of
+    Broken code message -> Some (problem code at.start at.end message)
+    ToName _ n | not (is-kind ChunkName n.kind) -> Some (problem "wrong-kind" at.start at.end
+      (string-concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
+    _ -> None
+#+end_src
+
+#+name: f:unused
+#+begin_src haskell
+unused: Graph -> Document -> Chunk -> Option Diagnostic
+unused graph d c = case c.name of
+  Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+    Some (warning "unused-chunk" c.at.start c.at.end
+      (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
+  _ -> None
+#+end_src
+
+We can only say that nothing uses a chunk if we know all the references. So this check needs
+the whole project, without any syntax errors.
+
+An example in the prose isn't tangled either. If it has a name, there is usually a link to
+it, and so such a chunk is fine. All that is left is a chunk with a name that nothing needs.
+This is still only a [[id:3c428fac-a2e3-4796-80e7-9682ae201b72][warning]], because it does
+no harm.
+
+* Tests
+:PROPERTIES:
+:ID:       68fd8695-7e4e-4106-bfbb-ca70b51d138b
+:END:
+
+#+name: module:chunks_test
+#+header: :tangle tests/chunks_test.cinch
+#+begin_src haskell
+import data/list
+import data/string
+import ldoc/chunks
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/samples
+import ldoc/testing
+
+<<t:chunks-tests>>
+<<f:problems-of>>
+<<t:chunks>>
+<<f:chunk-check>>
+<<t:messages>>
+#+end_src
+
+#+name: t:chunks-tests
+#+begin_src haskell
+#[diverges]
+main: [IO] Int
+main = run-checks (append-list t-chunks t-messages)
+#+end_src
+
+#+name: f:problems-of
+#+begin_src haskell
+#[diverges]
+problems-of: List Document -> List Diagnostic
+problems-of ds =
+  let index = make-index True ds
+      graph = make-graph index
+  in concat-map (chunk-problems index graph) ds
+#+end_src
+
+#+name: t:chunks
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+#[diverges]
+t-chunks: List Check
+t-chunks = map chunk-check
+  [ ("a chunk that is used", ".code c file=x\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
+  , ("a chunk that isn't there", ".code c file=x\n<<a>>\n.end code\n", "5 unknown-name")
+  , ("a name that isn't a chunk",
+      ".code c file=x\n<<a>>\n.end code\n.table name=a\n.end table\n", "5 wrong-kind")
+  , ("a chunk that uses itself", ".code c name=a file=x\n<<a>>\n.end code\n", "5 chunk-cycle")
+  , ("a chunk that is used twice",
+      ".code c file=x\n<<a>>\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
+  , ("two cycles through one chunk",
+      ".code c name=a file=x\n<<b>>\n<<c>>\n.end code\n.code c name=b\n<<a>>\n.end code\n.code c name=c\n<<a>>\n.end code\n"
+      , "12 chunk-cycle, 9 chunk-cycle")
+  , ("a cycle that no file uses",
+      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n<<a>>\n.end code\n",
+          "8 chunk-cycle, 4 unused-chunk, 7 unused-chunk")
+  , ("a chunk that only an unused one uses",
+      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "4 unused-chunk, 7 unused-chunk")
+  , ("an example that a link leads to",
+      "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
+  , ("a chunk without a name", ".code c\n.end code\n", "")
+  , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
+  ]
+#+end_src
+
+#+name: f:chunk-check
+#+begin_src haskell
+#[diverges]
+chunk-check: (String, String, String) -> Check
+chunk-check c = case c of
+  (what, body, want) ->
+    let d = sample "a.ldoc" id-a (string-concat "\n" body) in
+    expect what (codes d (problems-of [d])) want
+#+end_src
+
+#+name: t:messages
+#+header: :noweb off
+#+header: :line-label off
+#+begin_src haskell
+#[diverges]
+t-messages: List Check
+t-messages =
+  let one = sample "a.ldoc" id-a (string-concat-all
+        [".alias b ", id-b, "\n\n.code c name=one file=x\n<<b::two>>\n.end code\n"])
+      two = sample "b.ldoc" id-b (string-concat-all
+        [".alias a ", id-a, "\n\n.code c name=two\n<<a::one>>\n.end code\n"])
+  in [ expect "a cycle over two documents"
+      (string-join (map (\p -> p.message) (problems-of [one, two])) "\n")
+      "these chunks use each other in a circle: one (a.ldoc) -> two -> one (a.ldoc)" ]
+#+end_src

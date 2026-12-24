@@ -1,0 +1,128 @@
+import data/hash-map
+import data/list
+import data/machine
+import data/option
+import data/string
+import ldoc/diagnostic
+import ldoc/index
+import ldoc/model
+import ldoc/target
+import ldoc/text
+
+export Graph (..), make-graph, chunk-problems, chunk-key
+
+data Step = { document: Document, chunk: Chunk, edges: List (String, Span) }
+
+data Graph = { steps: HashMap String Step, reached: HashMap String Bool
+  , cycles: HashMap String (List Diagnostic) }
+
+data Walk = { seen: HashMap String Bool, stack: List (String, Step)
+  , cycles: HashMap String (List Diagnostic) }
+
+chunk-key: Document -> Chunk -> String
+chunk-key d c = case c.name of
+  Some name | is-first d c name -> name-key d name
+  _ -> string-concat-all [d.home, "#", string-from-i64 c.at.start]
+
+is-first: Document -> Chunk -> String -> Bool
+is-first d c name = case find-name name d of
+  Some n -> c.at.start < n.at.start && n.at.start < line-end d.source c.at.start 9000000000000000000
+  None -> False
+
+make-graph: Index -> Graph
+make-graph index =
+  let all-steps = concat-map (steps-in index) index.documents
+      steps = hash-map-from-pairs all-steps
+      linked = linked-names index
+      is-root = \p -> case p of
+        (key, s) -> is-some s.chunk.file || is-some (hash-map-lookup-str key linked)
+      start = Walk { seen = hash-map-empty, stack = Nil, cycles = hash-map-empty }
+      from-roots = foldl (\w p -> visit steps p w) start (filter is-root all-steps)
+      done = foldl (\w p -> visit steps p w) from-roots all-steps
+  in Graph { steps = steps, reached = from-roots.seen, cycles = done.cycles }
+
+linked-names: Index -> HashMap String Bool
+linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
+  LinkTo written _ -> case resolve index d written of
+    ToName e n -> hash-map-insert-str (name-key e n.name) True acc
+    _ -> acc
+  _ -> acc) m (all-marks d)) hash-map-empty index.documents
+
+steps-in: Index -> Document -> List (String, Step)
+steps-in index d = map (\c ->
+  (chunk-key d c, Step { document = d, chunk = c, edges = filter-map (edge index d) c.refs })) d.chunks
+
+edge: Index -> Document -> (String, Span) -> Option (String, Span)
+edge index d ref = case ref of
+  (written, at) -> case resolve-name index d written of
+    ToName e n -> Some (name-key e n.name, at)
+    _ -> None
+
+#[diverges]
+visit: HashMap String Step -> (String, Step) -> Walk -> Walk
+visit steps step w = case step of
+  (key, _) -> case hash-map-lookup-str key w.seen of
+    Some _ -> w
+    None -> walk steps (enter-step step w)
+
+enter-step: (String, Step) -> Walk -> Walk
+enter-step step w = case step of
+  (key, _) -> Walk { ..w, seen = hash-map-insert-str key False w.seen, stack = Cons step w.stack }
+
+#[diverges]
+walk: HashMap String Step -> Walk -> Walk
+walk steps w = case w.stack of
+  Nil -> w
+  Cons (key, s) below -> case s.edges of
+    Nil -> walk steps (Walk { ..w, seen = hash-map-insert-str key True w.seen, stack = below })
+    Cons (to, at) more ->
+      let next = Walk { ..w, stack = Cons (key, Step { ..s, edges = more }) below } in
+      case hash-map-lookup-str to w.seen of
+        Some True -> walk steps next
+        Some False -> walk steps (add-cycle s.document to at next)
+        None -> case hash-map-lookup-str to steps of
+          Some target -> walk steps (enter-step (to, target) next)
+          None -> walk steps next
+
+add-cycle: Document -> String -> Span -> Walk -> Walk
+add-cycle d to at w =
+  let names = map (step-name d) (reverse (until-key to w.stack))
+      first = from-option "" (head names)
+      message = string-concat "these chunks use each other in a circle: "
+          (string-join (append-list names [first]) " -> ")
+      before = from-option Nil (hash-map-lookup-str d.home w.cycles)
+      p = problem "chunk-cycle" at.start at.end message
+  in Walk { ..w, cycles = hash-map-insert-str d.home (Cons p before) w.cycles }
+
+until-key: String -> List (String, Step) -> List Step
+until-key to stack = case stack of
+  Nil -> Nil
+  Cons (key, s) below -> if key == to then [s] else Cons s (until-key to below)
+
+step-name: Document -> Step -> String
+step-name d s =
+  let name = from-option "" s.chunk.name in
+  if s.document.home == d.home then name
+  else string-concat-all [name, " (", s.document.path, ")"]
+
+chunk-problems: Index -> Graph -> Document -> List Diagnostic
+chunk-problems index graph d = concat
+  [ concat-map (\c -> filter-map (bad-reference index d) c.refs) d.chunks
+  , from-option Nil (hash-map-lookup-str d.home graph.cycles)
+  , if index.whole && not index.broken then filter-map (unused graph d) d.chunks else Nil
+  ]
+
+bad-reference: Index -> Document -> (String, Span) -> Option Diagnostic
+bad-reference index d ref = case ref of
+  (written, at) -> case resolve-name index d written of
+    Broken code message -> Some (problem code at.start at.end message)
+    ToName _ n | not (is-kind ChunkName n.kind) -> Some (problem "wrong-kind" at.start at.end
+      (string-concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
+    _ -> None
+
+unused: Graph -> Document -> Chunk -> Option Diagnostic
+unused graph d c = case c.name of
+  Some name | is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+    Some (warning "unused-chunk" c.at.start c.at.end
+      (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
+  _ -> None

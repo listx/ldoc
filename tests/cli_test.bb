@@ -114,7 +114,13 @@
          ["doc/b.ldoc:6:1: error[unknown-tag]" "doc/b.ldoc:8:1: error[unclosed-environment]"
           "doc/z.ldoc:6:1: error[unclosed-element]"]
          (re-seq #"(?m)^\S+: error\[[^\]]+\]" out)))
-(check "check --json prints one object for each error" 3
+(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+(fs/delete (str workspace "/doc/b.ldoc"))
+(check "a warning is shown, but it isn't a failure"
+       [0 true]
+       (let [{:keys [exit out]} (ldoc "check")]
+         [exit (str/starts-with? out "doc/z.ldoc:4:2: warning[unused-chunk]")]))
+(check "check --json prints one object for each problem" 1
        (count (re-seq #"(?m)^\{\"path\":.*\}$" (:out (ldoc "check" "--json")))))
 (check "check of one file" 1 (:exit (ldoc "check" "other/bad.ldoc")))
 (check "check of a file that isn't there"

@@ -7,6 +7,7 @@ import data/string
 import effect/file
 import effect/fs
 import effect/process
+import ldoc/chunks
 import ldoc/diagnostic
 import ldoc/event
 import ldoc/format
@@ -177,22 +178,24 @@ with-index files run = case find-workspace files of
 #[diverges]
 check: Bool -> List String -> [IO] Int
 check json files = with-index files (\index chosen -> do
-  failed <- check-each json index chosen 0
+  let graph = make-graph index
+  failed <- check-each json index graph chosen 0
   failed == 0)
 
 #[diverges]
-check-each: Bool -> Index -> List Document -> Nat -> [IO] Nat
-check-each json index ds failed = case ds of
+check-each: Bool -> Index -> Graph -> List Document -> Nat -> [IO] Nat
+check-each json index graph ds failed = case ds of
   Nil -> failed
   Cons d rest -> do
-    ok <- show-problems say json d.path d.original (problems-in index d)
-    check-each json index rest (if ok then failed else failed + 1)
+    ok <- show-problems say json d.path d.original (problems-in index graph d)
+    check-each json index graph rest (if ok then failed else failed + 1)
 
 #[diverges]
-problems-in: Index -> Document -> List Diagnostic
-problems-in index d =
+problems-in: Index -> Graph -> Document -> List Diagnostic
+problems-in index graph d =
   if not d.usable then d.problems
-  else concat [d.problems, repeated-ids index d, repeated-outputs index d]
+  else concat
+    [d.problems, repeated-ids index d, repeated-outputs index d, chunk-problems index graph d]
 
 #[diverges]
 format-all: Bool -> List String -> [IO] Int
