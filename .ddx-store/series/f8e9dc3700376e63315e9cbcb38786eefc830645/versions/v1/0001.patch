@@ -1,0 +1,73 @@
+From b58cd90075c136400b0fa661f7eefd92c8a268a5 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:10 +1100
+Subject: [PATCH] ldoc-design-cinch: plan Phase 5
+
+Weaving works, but a warm build of our own documents takes about ten
+times as long as the design wants. Before we make it faster, write down
+the steps, and where we don't follow the design.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-design-cinch.ldoc | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/ldoc-design-cinch.ldoc b/ldoc-design-cinch.ldoc
+index b3f62d7..8e0e579 100644
+--- a/ldoc-design-cinch.ldoc
++++ b/ldoc-design-cinch.ldoc
+@@ -25,11 +25,11 @@ Most of what the Rust design takes from crates is in Cinch's standard library.
+ .table
+ | ldoc needs | Cinch module |
+ |-
+ | Read, write, stat, atomic rename | `effect/fs`, `effect/file` (mtime in ns) |
+ | Walk a source tree | `effect/find` |
+-| Parallel passes | `effect/concurrent` (`par-map-scope`, OS threads) |
++| Parallel passes | `parMap` for pure functions, `effect/concurrent` for the others |
+ | Bump allocation for a pass | `effect/arena` |
+ | Hashing for the cache and manifest | `text/xx-hash`, `text/sha256`, `text/fnv` |
+ | UTF-8 checks, Unicode tables | `text/utf8`, `data/unicode` (Unicode 17) |
+ | Searching bytes, splitting lines | `data/bytes` (SIMD byte search), `text/scan` |
+ | Parsers for small grammars | `text/parse` (combinators over `text/lex` tokens) |
+@@ -666,5 +666,35 @@ They have 760 kB, and the site has 1.5 MB.
+ `ldoc check` takes 47 ms for the same documents, so two thirds of the time go into writing HTML.
+ It makes no difference whether the pages have changed, because we make all of them to find out.
+ 
+ The design wants less than 200 ms for a cold build and less than 20 ms for a warm one.
+ The next phase is about speed.
++
++== Phase 5 in Cinch
++.id 0hY38olkfLeOGyPrCAd8jL
++
++ldoc should become faster in this phase, on one thread and on several.
++<# 4LWdlJOrUgOroW9fqisDVd The design's Phase 5 #> says how to go about it: measure every pass, fix what takes the most time, and measure again.
++This is the order in which we do it:
++
++  + <#b Text as `String`. #> Threads in Cinch can't share a `Bytes`, so the text of a document has to become a `String`.
++
++  + <#b Faster on one thread. #> We fix whatever the profiler shows at the top.
++
++  + <#b A timer for every pass. #> An environment variable makes ldoc print the times.
++
++  + <#b Threads. #> Every pass with a loop over documents or files can share it among threads, if this makes ldoc faster.
++
++  + <#b Workloads and tests. #> A script makes the synthetic sites of <# 6lAKMAO64PTqcmY1Qq5kNb the budget #>, and a test compares the results of one thread with those of many.
++
++These are the points where we do something else than the design:
++
++  - We use Cinch's `parMap`, and not the tasks of `effect/concurrent`.
++    A task can't call a function that may run forever, and to Cinch, our parser is such a function.
++    `parMap` has no such limit.
++
++  - Threads only share work inside of a pass, and never between two passes.
++    So the passes are still easy to follow, and a timer can tell what each of them costs.
++
++  - There is still no cache, so a warm build does all of the work again, apart from writing files.
++    The design wants 20 ms and 100 ms for warm builds, and we can't get there without a cache or a process that keeps running.
++    We leave both to a later phase.
+
+base-commit: f8e5f4da779a6d8596039cb504b3f018e828aebc
+-- 
+2.56.1
+

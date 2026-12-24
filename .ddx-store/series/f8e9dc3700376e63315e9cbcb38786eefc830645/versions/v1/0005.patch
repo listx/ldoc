@@ -1,0 +1,183 @@
+From 62b3afdc436beeab699e7582417e8dfb50eaf78e Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:11 +1100
+Subject: [PATCH] page: sort backlinks instead of looking for them
+
+To group the backlinks of a page by document, we went through all the
+documents of the site, and picked the links of each. So each page took
+longer with every document that we added.
+
+Sort the backlinks by the position of their document instead, and split
+the result into runs. The pages don't change.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-page.ldoc      | 34 +++++++++++++++++++++-------------
+ src/ldoc/page.cinch | 28 +++++++++++++++-------------
+ 2 files changed, 36 insertions(+), 26 deletions(-)
+
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index dee7b44..e925153 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -70,10 +70,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ <<f:tree-of>>
+ <<f:entry-of>>
+ <<data:Below>>
+ <<f:backlink-groups>>
+ <<f:groups-from>>
++<<f:by-number>>
+ <<f:place-in>>
+ <<f:section-before>>
+ <<data:Page>>
+ <<f:make-page>>
+ <<f:add-targets>>
+@@ -89,11 +90,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ .code cinch name=data:Site
+ data Site =
+   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+-  , titles: HashMap String String, children: HashMap String (List Document)
++  , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ .end code
+ 
+ .code cinch name=f:make-site
+ #[diverges]
+@@ -108,10 +109,11 @@ make-site name index files =
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
++    , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
+     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+     , parents = foldl add-parents hash-map-empty with-children
+     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+ .end code
+ 
+@@ -534,33 +536,39 @@ backlink-groups site path d =
+           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+       of-name = \n -> map (\b -> (name-address site path d d n, b))
+           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
+         (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+-  in groups-from site path all site.index.documents
++      place = \b -> from-option 0 (hash-map-lookup-str b.from.home site.order)
++      before = \x y -> case (x, y) of ((_, a), (_, b)) -> by-number (place a) (place b)
++  in groups-from site path (sort-by before all)
+ .end code
+ 
+ Links from the page to itself are left out.
+ There are many of those, and they don't tell a reader anything new.
+ 
+ .code cinch name=f:groups-from
+ #[diverges]
+-groups-from: Site -> String -> List (Address, Backlink) -> List Document -> List Below
+-groups-from site path all ds = case all of
++groups-from: Site -> String -> List (Address, Backlink) -> List Below
++groups-from site path all = case all of
+   Nil -> Nil
+-  _ -> case ds of
+-    Nil -> Nil
+-    Cons e rest ->
+-      let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
+-          more = groups-from site path others rest
+-      in case ours of
+-        Nil -> more
+-        _ -> Cons (Below { from = entry-of site path e Nil
+-            , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
++  Cons (_, first) _ ->
++    let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
++    in Cons (Below { from = entry-of site path first.from Nil
++        , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours })
++      (groups-from site path others)
+ .end code
+ 
+ The groups come in the order of the documents, so the result doesn't depend on the order in which we found the links.
++We sort the links by the `order` of their documents, and then each group is a run of neighbors.
++Going through all documents and picking the links of each would be simpler.
++But then every page would take longer with every document that the site has.
++
++.code cinch name=f:by-number
++by-number: I64 -> I64 -> Ordering
++by-number a b = if a < b then LT else if b < a then GT else EQ
++.end code
+ 
+ .code cinch name=f:place-in
+ #[diverges]
+ place-in: Site -> String -> Backlink -> Address
+ place-in site path b =
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 7aa197a..c721d57 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -20,11 +20,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ 
+ data Site =
+   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+-  , titles: HashMap String String, children: HashMap String (List Document)
++  , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ 
+ data Caller = { document: Document, chunk: Chunk, anchor: String }
+ 
+ #[diverges]
+@@ -39,10 +39,11 @@ make-site name index files =
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
++    , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
+     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+     , parents = foldl add-parents hash-map-empty with-children
+     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+ 
+ add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
+@@ -302,25 +303,26 @@ backlink-groups site path d =
+           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+       of-name = \n -> map (\b -> (name-address site path d d n, b))
+           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
+         (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+-  in groups-from site path all site.index.documents
++      place = \b -> from-option 0 (hash-map-lookup-str b.from.home site.order)
++      before = \x y -> case (x, y) of ((_, a), (_, b)) -> by-number (place a) (place b)
++  in groups-from site path (sort-by before all)
+ 
+ #[diverges]
+-groups-from: Site -> String -> List (Address, Backlink) -> List Document -> List Below
+-groups-from site path all ds = case all of
++groups-from: Site -> String -> List (Address, Backlink) -> List Below
++groups-from site path all = case all of
+   Nil -> Nil
+-  _ -> case ds of
+-    Nil -> Nil
+-    Cons e rest ->
+-      let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
+-          more = groups-from site path others rest
+-      in case ours of
+-        Nil -> more
+-        _ -> Cons (Below { from = entry-of site path e Nil
+-            , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
++  Cons (_, first) _ ->
++    let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
++    in Cons (Below { from = entry-of site path first.from Nil
++        , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours })
++      (groups-from site path others)
++
++by-number: I64 -> I64 -> Ordering
++by-number a b = if a < b then LT else if b < a then GT else EQ
+ 
+ #[diverges]
+ place-in: Site -> String -> Backlink -> Address
+ place-in site path b =
+   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+-- 
+2.56.1
+

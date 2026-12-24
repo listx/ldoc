@@ -1,0 +1,391 @@
+From 4e2c878308d9fc199397bfb53ea954395a1107b2 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:11 +1100
+Subject: [PATCH] page: fix two searches that got slow in long pages
+
+The worst-shaped workload of the design has ten documents of 5 MB each.
+Weaving it took 31 seconds on one thread, although the same amount of
+text in 10000 documents only took 18.
+
+There were two reasons:
+
+  1) For each backlink, we searched through all links of the page that
+     it comes from, and then through its sections, to say in which
+     section the link is.
+
+  2) For each reference in a chunk, we went through all references
+     before it, to give every one its own anchor.
+
+Find the sections of all links in one go when we collect the backlinks,
+and count the references with a table. This workload now takes 7.5
+seconds. The pages don't change.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-numbers.ldoc      | 39 +++++++++++++++++++++++++++++----------
+ ldoc-page.ldoc         | 39 ++++++++++++---------------------------
+ src/ldoc/numbers.cinch | 31 +++++++++++++++++++++----------
+ src/ldoc/page.cinch    | 33 ++++++++++++---------------------
+ 4 files changed, 74 insertions(+), 68 deletions(-)
+
+diff --git a/ldoc-numbers.ldoc b/ldoc-numbers.ldoc
+index 581bb27..c78b76e 100644
+--- a/ldoc-numbers.ldoc
++++ b/ldoc-numbers.ldoc
+@@ -37,10 +37,11 @@ export Backlink (..), backlinks, target-key, section-key
+ <<f:section-key>>
+ <<f:target-key>>
+ <<f:backlinks>>
+ <<f:links-from>>
+ <<f:first-uses>>
++<<f:with-sections>>
+ .end code
+ 
+ == The result
+ .id 3gzDjE1YBVdYjZ6xbqSARg
+ 
+@@ -197,37 +198,55 @@ So the numbers go up in the text, in whatever order the footnotes are written.
+ 
+ == Backlinks
+ .id 64nHmkNNkeKeXiHJDSCgUn
+ 
+ .code cinch name=data:Backlink
+-data Backlink = { from: Document, number: I64 }
++data Backlink = { from: Document, number: I64, section: String }
+ .end code
+ 
+ .code cinch name=f:backlinks
+ #[diverges]
+ backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
+-backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
++backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n m) hash-map-empty
+     (reverse all)
+ .end code
+ 
+ .code cinch name=f:links-from
+ #[diverges]
+-links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
++links-from: Index -> Document -> Numbers -> HashMap String (List Backlink) ->
+     HashMap String (List Backlink)
+-links-from index d links m =
+-  let once = first-uses links hash-map-empty in
+-  foldl (\acc l -> case target-key (resolve index l.from l.written) of
+-    None -> acc
+-    Some key ->
+-      let before = from-option Nil (hash-map-lookup-str key acc) in
+-      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
++links-from index d n m =
++  let once = with-sections d (first-uses n.links hash-map-empty) n.sections "" in
++  foldl (\acc p -> case p of
++    (l, section) -> case target-key (resolve index l.from l.written) of
++      None -> acc
++      Some key ->
++        let before = from-option Nil (hash-map-lookup-str key acc) in
++        hash-map-insert-str key (Cons (Backlink { from = d, number = l.number, section = section }) before) acc)
+           m (reverse once)
+ .end code
+ 
+ A backlink leads from a thing to one of the links that lead there.
+ The table has a list of them for each thing.
+ 
++.code cinch name=f:with-sections
++with-sections: Document -> List NumberedLink -> List (Section, String) -> String ->
++    List (NumberedLink, String)
++with-sections d links sections here = case links of
++  Nil -> Nil
++  Cons l rest | not (l.from.home == d.home) -> Cons (l, "") (with-sections d rest sections here)
++  Cons l rest -> case sections of
++    Cons (s, number) more | s.at.start <= l.at.start -> with-sections d links more
++      (if number == "" then "" else string-concat-all [number, " ", s.title])
++    _ -> Cons (l, here) (with-sections d rest sections here)
++.end code
++
++A backlink also says in which section the link stands.
++The links and the sections both come in the order of the text, so we find this in a single pass over the two lists.
++The section is empty for a link before the first numbered section.
++It is also empty for a link in a fragment, because the fragment is written somewhere else.
++
+ .code cinch name=f:first-uses
+ first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
+ first-uses links seen = case links of
+   Nil -> Nil
+   Cons l rest ->
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index ca8f192..3a1a15d 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -72,11 +72,10 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ <<data:Below>>
+ <<f:backlink-groups>>
+ <<f:groups-from>>
+ <<f:by-number>>
+ <<f:place-in>>
+-<<f:section-before>>
+ <<data:Page>>
+ <<f:make-page>>
+ <<f:add-targets>>
+ <<f:add-views>>
+ <<f:target-in>>
+@@ -264,19 +263,20 @@ chunk-anchors chunks n = case chunks of
+     (chunk-anchors rest (if is-some c.name then n else wrapping-add-i64 n 1))
+ .end code
+ 
+ .code cinch name=f:calls-in
+ #[diverges]
+-calls-in: Index -> Document -> String -> List (String, Span) -> List String ->
+-    List (Document, Named, String)
++calls-in: Index -> Document -> String -> List (String, Span) ->
++    HashMap String I64 -> List (Document, Named, String)
+ calls-in index d anchor refs seen = case refs of
+   Nil -> Nil
+   Cons (written, _) rest -> case resolve-name index d written of
+     ToName e n ->
+       let used = name-anchor ChunkName 0 n.name
+-          times = foldl (\k s -> if s == used then wrapping-add-i64 k 1 else k) 1 seen
+-      in Cons (e, n, use-anchor anchor used times) (calls-in index d anchor rest (Cons used seen))
++          times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str used seen)) 1
++      in Cons (e, n, use-anchor anchor used times)
++        (calls-in index d anchor rest (hash-map-insert-str used times seen))
+     _ -> calls-in index d anchor rest seen
+ .end code
+ 
+ Two documents can each have a chunk with the same name, and a third chunk can use both.
+ So we count how often the same anchor comes up, not how often the same chunk does.
+@@ -288,11 +288,11 @@ add-callers index m d = foldl (\acc p -> case p of
+   (c, anchor) -> foldl (\inner call -> case call of
+     (e, n, place) ->
+       let key = name-key e n.name
+           before = from-option Nil (hash-map-lookup-str key inner)
+       in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
+-          acc (calls-in index d anchor (refs-of c) Nil)) m (chunk-anchors d.chunks 1)
++          acc (calls-in index d anchor (refs-of c) hash-map-empty)) m (chunk-anchors d.chunks 1)
+ .end code
+ 
+ .code cinch name=f:view-chunk
+ #[diverges]
+ view-chunk: Site -> String -> Document -> (Chunk, String) -> ChunkView
+@@ -302,11 +302,11 @@ view-chunk site path d p = case p of
+           None -> Nil
+           Some name -> from-option Nil (hash-map-lookup-str (name-key d name) site.callers)
+     in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
+         , calls = map (\call -> case call of
+             (e, n, place) -> (place, name-address site path d e n))
+-                (calls-in site.index d anchor (refs-of c) Nil) }
++                (calls-in site.index d anchor (refs-of c) hash-map-empty) }
+ .end code
+ 
+ .code cinch name=f:caller-address
+ caller-address: String -> Caller -> Address
+ caller-address path c =
+@@ -552,11 +552,11 @@ groups-from: Site -> String -> List (Address, Backlink) -> List Below
+ groups-from site path all = case all of
+   Nil -> Nil
+   Cons (_, first) _ ->
+     let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
+     in Cons (Below { from = entry-of site path first.from Nil
+-        , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours })
++        , places = map (\p -> case p of (to, b) -> (to, place-in path b)) ours })
+       (groups-from site path others)
+ .end code
+ 
+ The groups come in the order of the documents, so the result doesn't depend on the order in which we found the links.
+ We sort the links by the `order` of their documents, and then each group is a run of neighbors.
+@@ -568,32 +568,17 @@ by-number: I64 -> I64 -> Ordering
+ by-number a b = if a < b then LT else if b < a then GT else EQ
+ .end code
+ 
+ .code cinch name=f:place-in
+ #[diverges]
+-place-in: Site -> String -> Backlink -> Address
+-place-in site path b =
++place-in: String -> Backlink -> Address
++place-in path b =
+   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+-      shown = case hash-map-lookup-str b.from.home site.numbers of
+-        None -> ""
+-        Some n -> case find (\l -> eq-i64 l.number b.number) n.links of
+-          Some l | l.from.home == b.from.home -> section-before n.sections l.at.start ""
+-          _ -> ""
+-  in Address { shown = if shown == "" then "at the top" else shown, is-code = False, href = there, outside = False }
++      shown = if b.section == "" then "at the top" else b.section
++  in Address { shown = shown, is-code = False, href = there, outside = False }
+ .end code
+ 
+-.code cinch name=f:section-before
+-section-before: List (Section, String) -> I64 -> String -> String
+-section-before sections at found = case sections of
+-  Cons (s, number) rest | s.at.start <= at -> section-before rest at
+-    (if number == "" then "" else string-concat-all [number, " ", s.title])
+-  _ -> found
+-.end code
+-
+-A backlink says in which section it stands.
+-A link in a fragment can't say that, because the fragment is somewhere else.
+-
+ == The page
+ .id 74pj8jGJF2fwJUKnSWWCml
+ 
+ .code cinch name=data:Page
+ data Page =
+diff --git a/src/ldoc/numbers.cinch b/src/ldoc/numbers.cinch
+index 92d6bd1..bfe0dd5 100644
+--- a/src/ldoc/numbers.cinch
++++ b/src/ldoc/numbers.cinch
+@@ -93,11 +93,11 @@ count-note d name n =
+     let number = case n.notes of
+           Cons t _ -> wrapping-add-i64 t.number 1
+           Nil -> 1
+     in Numbers { ..n, notes = Cons (Note { number = number, name = name, from = d }) n.notes }
+ 
+-data Backlink = { from: Document, number: I64 }
++data Backlink = { from: Document, number: I64, section: String }
+ 
+ section-key: Document -> Section -> String
+ section-key d s = string-concat-all [d.home, "#", string-from-i64 s.at.start]
+ 
+ target-key: Target -> Option String
+@@ -106,28 +106,39 @@ target-key target = case target of
+   ToName d n -> Some (name-key d n.name)
+   _ -> None
+ 
+ #[diverges]
+ backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
+-backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n.links m) hash-map-empty
++backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n m) hash-map-empty
+     (reverse all)
+ 
+ #[diverges]
+-links-from: Index -> Document -> List NumberedLink -> HashMap String (List Backlink) ->
++links-from: Index -> Document -> Numbers -> HashMap String (List Backlink) ->
+     HashMap String (List Backlink)
+-links-from index d links m =
+-  let once = first-uses links hash-map-empty in
+-  foldl (\acc l -> case target-key (resolve index l.from l.written) of
+-    None -> acc
+-    Some key ->
+-      let before = from-option Nil (hash-map-lookup-str key acc) in
+-      hash-map-insert-str key (Cons (Backlink { from = d, number = l.number }) before) acc)
++links-from index d n m =
++  let once = with-sections d (first-uses n.links hash-map-empty) n.sections "" in
++  foldl (\acc p -> case p of
++    (l, section) -> case target-key (resolve index l.from l.written) of
++      None -> acc
++      Some key ->
++        let before = from-option Nil (hash-map-lookup-str key acc) in
++        hash-map-insert-str key (Cons (Backlink { from = d, number = l.number, section = section }) before) acc)
+           m (reverse once)
+ 
+ first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
+ first-uses links seen = case links of
+   Nil -> Nil
+   Cons l rest ->
+     let key = string-concat-all [l.from.home, "#", string-from-i64 l.at.start] in
+     case hash-map-lookup-str key seen of
+       Some _ -> first-uses rest seen
+       None -> Cons l (first-uses rest (hash-map-insert-str key True seen))
++
++with-sections: Document -> List NumberedLink -> List (Section, String) -> String ->
++    List (NumberedLink, String)
++with-sections d links sections here = case links of
++  Nil -> Nil
++  Cons l rest | not (l.from.home == d.home) -> Cons (l, "") (with-sections d rest sections here)
++  Cons l rest -> case sections of
++    Cons (s, number) more | s.at.start <= l.at.start -> with-sections d links more
++      (if number == "" then "" else string-concat-all [number, " ", s.title])
++    _ -> Cons (l, here) (with-sections d rest sections here)
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index b99e2d6..ee99346 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -146,30 +146,31 @@ chunk-anchors chunks n = case chunks of
+   Nil -> Nil
+   Cons c rest -> Cons (c, chunk-anchor c.name n)
+     (chunk-anchors rest (if is-some c.name then n else wrapping-add-i64 n 1))
+ 
+ #[diverges]
+-calls-in: Index -> Document -> String -> List (String, Span) -> List String ->
+-    List (Document, Named, String)
++calls-in: Index -> Document -> String -> List (String, Span) ->
++    HashMap String I64 -> List (Document, Named, String)
+ calls-in index d anchor refs seen = case refs of
+   Nil -> Nil
+   Cons (written, _) rest -> case resolve-name index d written of
+     ToName e n ->
+       let used = name-anchor ChunkName 0 n.name
+-          times = foldl (\k s -> if s == used then wrapping-add-i64 k 1 else k) 1 seen
+-      in Cons (e, n, use-anchor anchor used times) (calls-in index d anchor rest (Cons used seen))
++          times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str used seen)) 1
++      in Cons (e, n, use-anchor anchor used times)
++        (calls-in index d anchor rest (hash-map-insert-str used times seen))
+     _ -> calls-in index d anchor rest seen
+ 
+ #[diverges]
+ add-callers: Index -> HashMap String (List Caller) -> Document -> HashMap String (List Caller)
+ add-callers index m d = foldl (\acc p -> case p of
+   (c, anchor) -> foldl (\inner call -> case call of
+     (e, n, place) ->
+       let key = name-key e n.name
+           before = from-option Nil (hash-map-lookup-str key inner)
+       in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
+-          acc (calls-in index d anchor (refs-of c) Nil)) m (chunk-anchors d.chunks 1)
++          acc (calls-in index d anchor (refs-of c) hash-map-empty)) m (chunk-anchors d.chunks 1)
+ 
+ #[diverges]
+ view-chunk: Site -> String -> Document -> (Chunk, String) -> ChunkView
+ view-chunk site path d p = case p of
+   (c, anchor) ->
+@@ -177,11 +178,11 @@ view-chunk site path d p = case p of
+           None -> Nil
+           Some name -> from-option Nil (hash-map-lookup-str (name-key d name) site.callers)
+     in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
+         , calls = map (\call -> case call of
+             (e, n, place) -> (place, name-address site path d e n))
+-                (calls-in site.index d anchor (refs-of c) Nil) }
++                (calls-in site.index d anchor (refs-of c) hash-map-empty) }
+ 
+ caller-address: String -> Caller -> Address
+ caller-address path c =
+   let file = from-option "" (map-option (\f -> case f of (written, _) -> written) c.chunk.file) in
+   Address { shown = from-option file c.chunk.name, is-code = True, outside = False
+@@ -314,32 +315,22 @@ groups-from: Site -> String -> List (Address, Backlink) -> List Below
+ groups-from site path all = case all of
+   Nil -> Nil
+   Cons (_, first) _ ->
+     let (ours, others) = span (\p -> case p of (_, b) -> b.from.home == first.from.home) all
+     in Cons (Below { from = entry-of site path first.from Nil
+-        , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours })
++        , places = map (\p -> case p of (to, b) -> (to, place-in path b)) ours })
+       (groups-from site path others)
+ 
+ by-number: I64 -> I64 -> Ordering
+ by-number a b = if a < b then LT else if b < a then GT else EQ
+ 
+ #[diverges]
+-place-in: Site -> String -> Backlink -> Address
+-place-in site path b =
++place-in: String -> Backlink -> Address
++place-in path b =
+   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+-      shown = case hash-map-lookup-str b.from.home site.numbers of
+-        None -> ""
+-        Some n -> case find (\l -> eq-i64 l.number b.number) n.links of
+-          Some l | l.from.home == b.from.home -> section-before n.sections l.at.start ""
+-          _ -> ""
+-  in Address { shown = if shown == "" then "at the top" else shown, is-code = False, href = there, outside = False }
+-
+-section-before: List (Section, String) -> I64 -> String -> String
+-section-before sections at found = case sections of
+-  Cons (s, number) rest | s.at.start <= at -> section-before rest at
+-    (if number == "" then "" else string-concat-all [number, " ", s.title])
+-  _ -> found
++      shown = if b.section == "" then "at the top" else b.section
++  in Address { shown = shown, is-code = False, href = there, outside = False }
+ 
+ data Page =
+   { site: String, document: Document, path: String, title: String, numbers: Numbers
+   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+-- 
+2.56.1
+

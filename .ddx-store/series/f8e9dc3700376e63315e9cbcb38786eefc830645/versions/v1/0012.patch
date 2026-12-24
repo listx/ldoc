@@ -1,0 +1,114 @@
+From f59040ab3c399c34f6d3e61a6284923cc5225f0d Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:12 +1100
+Subject: [PATCH] ldoc-design-cinch: write down how fast Phase 5 is
+
+Weaving our own documents takes 66 ms now, down from 151 ms. The worst
+case was a site with ten very long documents, where weaving went from 31
+seconds down to 4.
+
+We still miss three of the five budgets in the design. A warm build does
+all of the work again, because we have neither a cache nor a process
+that keeps running. So write down the reasons too, next to the numbers.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-design-cinch.ldoc | 71 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 71 insertions(+)
+
+diff --git a/ldoc-design-cinch.ldoc b/ldoc-design-cinch.ldoc
+index 8e0e579..2e235d9 100644
+--- a/ldoc-design-cinch.ldoc
++++ b/ldoc-design-cinch.ldoc
+@@ -3,10 +3,11 @@
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+ .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+ .alias ldoc-parser 789DCWk68KggJekYaV3fmX
+ .alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
++.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
+ .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ ldoc is written in Cinch.
+ This is an experiment.
+ The Rust design (<# ldoc-design ldoc: design notes #>) stays as a separate, parallel design, on hiatus while we try Cinch.
+@@ -696,5 +697,75 @@ These are the points where we do something else than the design:
+     So the passes are still easy to follow, and a timer can tell what each of them costs.
+ 
+   - There is still no cache, so a warm build does all of the work again, apart from writing files.
+     The design wants 20 ms and 100 ms for warm builds, and we can't get there without a cache or a process that keeps running.
+     We leave both to a later phase.
++
++=== How fast it is after Phase 5
++.id 251C22gCcNkTVrv0TUbJtA
++
++All of these numbers are the median of several runs, on the computer from <# 6R4pXZMJ7jAXTjQyqsOQ8t Phase 0 #>, which has six cores and twelve threads.
++The scripts are in <# ldoc-speed #>.
++A cold build starts without any output, and a warm one finds everything up to date.
++
++.caption
++Tangling and then weaving, in milliseconds, with the most memory that one of the two needs.
++.end caption
++.table name=tbl:phase5-speed
++| Workload | Threads | Cold | Warm | Memory |
++|-
++| Our own documents, 0.8 MB | 1 | 207 | 202 | 14 MB |
++|  | 12 | 125 | 120 | 21 MB |
++| 10000 documents, 47 MB | 1 | 23200 | 22200 | 395 MB |
++|  | 12 | 9350 | 8750 | 397 MB |
++| 10 documents, 49 MB | 1 | 11400 | 11400 | 323 MB |
++|  | 12 | 7200 | 7100 | 553 MB |
++.end table
++
++Before this phase, weaving our own documents took 151 ms, and now it takes 66 ms.
++For the 10 long documents, weaving took more than 31 seconds on one thread until we removed two loops that searched the same lists again and again.
++
++.caption
++The time in milliseconds for our own documents, by the number of threads.
++.end caption
++.table name=tbl:phase5-threads
++| Command | 1 | 2 | 4 | 6 | 8 | 12 |
++|-
++| `ldoc tangle` | 69 | 74 | 57 | 55 | 52 | 50 |
++| `ldoc weave` | 132 | 112 | 82 | 75 | 72 | 66 |
++.end table
++
++With two threads, there is hardly any gain.
++As soon as threads share something, Cinch has to count the references to it with atomic operations, and these are slower.
++But they don't cost anything if there is only one document: such a project takes 2.6 ms with one thread, and 2.7 ms with twelve.
++So we don't choose the number of threads by the size of the input, as the design wanted.
++
++.caption
++How many milliseconds each parallel loop saves on twelve threads.
++We measured this by turning off one loop at a time.
++.end caption
++.table name=tbl:phase5-loops
++| Loop | Our own documents | 10000 documents | 10 documents |
++|-
++| `parse`, in `ldoc tangle` | 8 | 840 | 820 |
++| `tangle` | 23 | 1120 | 920 |
++| `pages` | 75 | 12700 | 3700 |
++.end table
++
++Two of the design's <# 6lAKMAO64PTqcmY1Qq5kNb five budgets #> are met.
++A cold build of our own documents has to take less than 200 ms, and it takes 125 ms.
++The long documents may take 1.5 times as long as the short ones, and they take less.
++
++The other three are out of reach for now: a warm build of our own documents in less than 20 ms, and a build of the large site in less than 1 second, or 100 ms when it's warm.
++There are three reasons:
++
++  - Every build does all of the work.
++    A cache, or a process that remembers the parsed documents, is the only way to a warm build in 20 ms, because parsing alone takes 20 ms on one thread.
++
++  - More than a third of the time goes into making and freeing small objects.
++    They are the events, the lists that they are in, and the strings of a page.
++    We saw the same in <# 4d8v1w0JwZTdLUXQdKQBsl Phase 1 #>, and an answer to it would change how all the passes pass on their data.
++
++  - For the large site, passes that run on one thread take about 1.6 of the 2.8 seconds of `ldoc tangle`.
++    They find and read the files, make the index and the graph of the chunks, and look for mistakes.
++    We tried to cut the chunks into lines on several threads, but the pass after it lost as much time as we had won.
++    `check` got slower too.
+-- 
+2.56.1
+

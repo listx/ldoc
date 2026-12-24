@@ -1,0 +1,963 @@
+From 57fb2b79035797fdd64a3330aa060eb8e843db95 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:11 +1100
+Subject: [PATCH] ldoc: parse, tangle and weave on several threads
+
+Share three passes among threads: parsing the documents, making the
+tangled files, and making the pages. Making a file now includes its
+SHA-256 and its part of the tangle map, because those only depend on
+that file.
+
+On our own documents, `ldoc weave` goes from 137 ms on one thread to 67
+ms on twelve (the computer has six cores), and `ldoc tangle` from 69 ms
+to 52 ms.
+
+We also tried this for `check`, but it got slower. All threads read the
+same index there, and they have to count their references to it with
+atomic operations.
+
+LDOC_ONE_THREAD turns the loops off again, one by one or all at once.
+This is for finding bugs that need several threads, and for measuring
+what each loop is worth.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc            | 143 +++++++++++++++++++++++++++++---------
+ ldoc-expand.ldoc          |  10 ++-
+ ldoc-map.ldoc             |  25 ++++---
+ ldoc-weave.ldoc           |  29 +++++---
+ src/ldoc/expand.cinch     |   7 +-
+ src/ldoc/source-map.cinch |  16 +++--
+ src/ldoc/weave.cinch      |  19 +++--
+ src/main.cinch            |  95 ++++++++++++++++---------
+ tests/map_test.cinch      |   2 +-
+ 9 files changed, 243 insertions(+), 103 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 4c800ad..dc61259 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -86,10 +86,11 @@ modules = [
+ .id 4weMU8GYdlOMSIMt8eCqIP
+ 
+ The program looks at its first argument, and calls the function for that command.
+ 
+ .code cinch name=module:main file=src/main.cinch
++import data/array
+ import data/bytes
+ import data/bytes/build (bytes-concat)
+ import data/hash-map
+ import data/list
+ import data/path
+@@ -147,16 +148,19 @@ import text/string-builder (fd-write-all-span)
+ <<f:choose>>
+ <<f:with-homes>>
+ <<f:real-home>>
+ <<data:Reading>>
+ <<f:read-choices>>
++<<f:parse-all>>
++<<f:parse-input>>
+ <<f:with-world>>
+ <<data:World>>
+ <<f:root-of>>
+ <<data:Passes>>
+ <<f:read-passes>>
+ <<f:is-set>>
++<<f:is-alone>>
+ <<f:timed>>
+ <<f:microseconds>>
+ <<f:planned>>
+ <<f:check>>
+ <<f:check-each>>
+@@ -164,13 +168,15 @@ import text/string-builder (fd-write-all-span)
+ <<data:Planned>>
+ <<f:problems-in>>
+ <<f:dump-all>>
+ <<f:tangle>>
+ <<f:tangle-project>>
+-<<f:expand-project>>
++<<f:checked-plans>>
+ <<f:show-errors>>
+-<<f:to-wanted>>
++<<data:TangledFile>>
++<<f:tangle-all>>
++<<f:tangle-one>>
+ <<f:save-map>>
+ <<f:report-stored>>
+ <<f:lint>>
+ <<f:lint-list>>
+ <<f:is-known>>
+@@ -357,16 +363,20 @@ unreadable path = do
+ 
+ ldoc does its work in steps that we call <#i passes #>, as the design's <# 2LD31y9Tqx1gZn5Aa5LhOk invariants #> ask for.
+ Each pass only starts when the one before it is done.
+ 
+ .code cinch name=data:Passes
+-data Passes = { timings: Bool }
++data Passes = { timings: Bool, alone: List String }
+ .end code
+ 
+ .code cinch name=f:read-passes
+ read-passes: [IO] Passes
+-read-passes = Passes { timings = is-set "LDOC_TIMINGS" }
++read-passes = Passes
++  { timings = is-set "LDOC_TIMINGS"
++  , alone = case env-lookup "LDOC_ONE_THREAD" of
++      Ok (Some names) -> string-split-on " " names
++      _ -> Nil }
+ .end code
+ 
+ .code cinch name=f:is-set
+ is-set: String -> [IO] Bool
+ is-set name = case env-lookup name of
+@@ -392,10 +402,37 @@ microseconds before after = from-option 0
+ .end code
+ 
+ If the variable `LDOC_TIMINGS` is set, ldoc writes the time of each pass to the standard error stream.
+ This is for people who work on ldoc, so it isn't an option of the command line.
+ 
++==== Threads
++.id 2ciL9mhpFY7wU1rOu31hHt
++
++Three passes share their work among several threads: `parse`, `tangle` and `pages`.
++They all have the same shape.
++There is a list of things that don't depend on each other, and we need the result of one pure function for each of them.
++
++Cinch has `parMap` for this.
++It is `map`, except that several threads take their share of the list.
++The results come back in the order of the list, so <# 28PVCVxj82UfCVqKJ1o6so the output can't depend on the threads #>.
++A thread hands out work only when another one has nothing to do.
++
++The environment variable `CINCH_THREADS` sets the number of threads.
++Without it, there are as many as the computer can run at the same time.
++
++.code cinch name=f:is-alone
++is-alone: Passes -> String -> Bool
++is-alone passes name = elem name passes.alone || elem "all" passes.alone
++.end code
++
++A pass that is named in `LDOC_ONE_THREAD` uses a plain `map`.
++This shows what a parallel loop is worth, and if a bug comes from one.
++The names are separated by spaces, and `all` stands for all of them.
++
++Cinch doesn't let us write a function that takes the function for `parMap` as a parameter, because it has to see that threads can share everything the function uses.
++So each of the three passes has an `if` of its own.
++
+ .code cinch name=data:Planned
+ data Planned = { graph: Graph, plans: Plans }
+ .end code
+ 
+ .code cinch name=f:planned
+@@ -424,14 +461,15 @@ with-world files run = do
+   case timed passes "find" (\u -> find-workspace files) of
+     Err e -> do
+       _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+       2
+     Ok w -> do
+-      r <- timed passes "read" (\u ->
+-        read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil }))
+-      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) r.documents)
+-      ok <- run (World { passes = passes, project = w.project, index = index, chosen = r.chosen })
++      r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
++      documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
++      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
++      let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
++      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
+       if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ .end code
+ 
+ A command such as `ldoc check` passes in the function that does its work.
+ That function gets everything that we know at this point, in one record:
+@@ -520,31 +558,48 @@ There are many ways to write the path of a file, such as `a.ldoc` and `../doc/a.
+ We ask the operating system for the real path of each given file, and take the part inside of the project.
+ This is how we recognize it among the documents that we found.
+ In the messages, we use the path that was given.
+ 
+ .code cinch name=data:Reading
+-data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
++data Reading = { inputs: List Input, unread: List Choice }
++
++data Input = { source: Source, chosen: Bool, text: String, problems: List Diagnostic }
+ .end code
+ 
+ .code cinch name=f:read-choices
+ #[diverges]
+ read-choices: List Choice -> Reading -> [IO] Reading
+ read-choices choices r = case choices of
+-  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
++  Nil -> Reading { ..r, inputs = reverse r.inputs }
+   Cons c rest -> case read-file c.source.path of
+     Ok bs ->
+-      let d = read-document c.source (read-text bs) in
+-      read-choices rest (Reading { ..r, documents = Cons d r.documents
+-          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
++      let (text, problems) = read-text bs
++          input = Input { source = c.source, chosen = c.chosen, text = text, problems = problems }
++      in read-choices rest (Reading { ..r, inputs = Cons input r.inputs })
+     Err _ -> do
+       _ <- unreadable c.source.path
+       read-choices rest (Reading { ..r, unread = Cons c r.unread })
+ .end code
+ 
+ If one of the project's files can't be read, we say so and go on.
+ But then we can't claim that an ID doesn't exist, so the index is no longer `whole`.
+ 
++.code cinch name=f:parse-all
++#[diverges]
++parse-all: Bool -> List Input -> List Document
++parse-all alone inputs =
++  if alone then map parse-input inputs else parMap (\i -> parse-input i) inputs
++.end code
++
++.code cinch name=f:parse-input
++#[diverges]
++parse-input: Input -> Document
++parse-input i = read-document i.source (i.text, i.problems)
++.end code
++
++What a file parses to <# 2LD31y9Tqx1gZn5Aa5LhOk depends only on its own bytes #>, so the files can be parsed in any order, and on several threads at once.
++
+ === `ldoc check`
+ .id 5ERnpgcJUKaZWApdC2t9LM
+ 
+ .code cinch name=f:check
+ #[diverges]
+@@ -558,11 +613,11 @@ check json files = with-world files (\w -> do
+ .code cinch name=f:check-each
+ #[diverges]
+ check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
+     List Document -> [IO] Nat
+ check-each show root w p ds = do
+-  found <- timed w.passes "check" (\u -> map (\d -> problems-in w.index p.graph p.plans d) ds)
++  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+   timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
+ .end code
+ 
+ .code cinch name=f:report-each
+ #[diverges]
+@@ -578,10 +633,15 @@ report-each show root index ds failed = case ds of
+ 
+ First we find the mistakes in all the documents, which needs nothing from outside.
+ Then we go through them again, look for the files on the disk, and show everything in order.
+ The result is the number of documents that have a problem.
+ 
++The first step looks like work for several threads, but it isn't.
++Checking a link takes less time than finding out where it leads.
++So all threads would read the same index almost all of the time, and count how many of them use each part of it.
++We tried it, and it was slower than a single thread.
++
+ .code cinch name=f:problems-in
+ #[diverges]
+ problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
+ problems-in index graph plans d =
+   if not d.usable then d.problems
+@@ -659,43 +719,61 @@ tangle force files = case files of
+ 
+ .code cinch name=f:tangle-project
+ #[diverges]
+ tangle-project: Bool -> World -> [IO] Bool
+ tangle-project force w = do
+-  expanded <- expand-project w
++  checked <- checked-plans w
+   let root = root-of w
+-  case expanded of
++  case checked of
+     None -> False
+-    Some files -> do
+-      all <- timed w.passes "tangle" (\u -> map to-wanted files)
+-      stored <- timed w.passes "write" (\u -> store-files root "manifest" force all)
+-      mapped <- timed w.passes "map" (\u ->
+-        if is-empty stored.refused then save-map root files all else True)
++    Some plans -> do
++      files <- timed w.passes "tangle" (\u -> tangle-all (is-alone w.passes "tangle") plans (roots w.index))
++      stored <- timed w.passes "write" (\u ->
++        store-files root "manifest" force (map (\f -> f.wanted) files))
++      mapped <- if is-empty stored.refused then save-map root files else True
+       report-stored "tangle" root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ .end code
+ 
+-.code cinch name=f:expand-project
++.code cinch name=f:checked-plans
+ #[diverges]
+-expand-project: World -> [IO] Option (List Tangled)
+-expand-project w = do
++checked-plans: World -> [IO] Option Plans
++checked-plans w = do
+   p <- planned w
+   failed <- check-each show-errors None w p w.index.documents
+-  if w.index.whole && failed == 0 then timed w.passes "expand" (\u -> Some (expand-all p.plans w.index)) else None
++  if w.index.whole && failed == 0 then Some p.plans else None
+ .end code
+ 
+ .code cinch name=f:show-errors
+ #[diverges]
+ show-errors: String -> String -> List Diagnostic -> [IO] Bool
+ show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+ .end code
+ 
+-.code cinch name=f:to-wanted
+-to-wanted: Tangled -> Wanted
+-to-wanted t = wanted t.path t.mode (file-bytes t.rows)
++.code cinch name=data:TangledFile
++data TangledFile = { wanted: Wanted, map: String }
+ .end code
+ 
++.code cinch name=f:tangle-all
++#[diverges]
++tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
++tangle-all alone plans all = filter-map (\f -> f)
++  (if alone then map (tangle-one plans) all else parMap (\r -> tangle-one plans r) all)
++.end code
++
++.code cinch name=f:tangle-one
++#[diverges]
++tangle-one: Plans -> (Document, Chunk) -> Option TangledFile
++tangle-one plans root = case root of
++  (d, c) -> map-option (\t ->
++    let w = wanted t.path t.mode (file-bytes t.rows)
++    in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
++.end code
++
++For each chunk with a `file`, we expand it, put the lines together, take the <# ldoc-store fingerprint #> of the result, and write the part of <# ldoc-map the map #> that belongs to it.
++All of this only needs the plans, and nothing from the other files.
++
+ If there is an error anywhere in the project, we write nothing at all.
+ Otherwise a compiler could run on a mixture of old and new files.
+ The warnings are left to `ldoc check`, because it would be tiresome to see the same ones before every build.
+ 
+ The files that the links lead to don't matter here, so we don't look for them.
+@@ -705,13 +783,13 @@ Such a file could even be made by a later step of the build.
+ There is no way to tangle a single document.
+ The files of the others would look as if no chunk produced them any more, and ldoc would delete them.
+ 
+ .code cinch name=f:save-map
+ #[diverges]
+-save-map: String -> List Tangled -> List Wanted -> [IO] Bool
+-save-map root files all =
+-  save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
++save-map: String -> List TangledFile -> [IO] Bool
++save-map root files =
++  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
+ .end code
+ 
+ The <# ldoc-map source map #> goes next to the manifest.
+ 
+ .code cinch name=f:report-stored
+@@ -745,12 +823,13 @@ where-is args = case map read-position args of
+ #[diverges]
+ where-in: World -> Position -> [IO] Bool
+ where-in w p = do
+   let root = root-of w
+   let index = w.index
+-  expanded <- expand-project w
++  checked <- checked-plans w
+   base <- base-of root
++  let expanded = map-option (\plans -> expand-all plans index) checked
+   let home = from-option p.path (home-of base p.path)
+   let here = Position { ..p, path = home }
+   case (expanded, find (\d -> d.home == home) index.documents) of
+     (None, _) -> False
+     (Some files, Some d) -> from-document root p (tangled-from here d files)
+diff --git a/ldoc-expand.ldoc b/ldoc-expand.ldoc
+index 379aa54..8e09acc 100644
+--- a/ldoc-expand.ldoc
++++ b/ldoc-expand.ldoc
+@@ -31,11 +31,11 @@ import ldoc/model
+ import ldoc/target
+ import ldoc/text
+ import text/builder
+ 
+ export Plans (..), make-plans, size-problems
+-export Use (..), Piece (..), FileLine (..), Tangled (..), expand-all, file-bytes
++export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
+ 
+ <<data:Token>>
+ <<data:Line>>
+ <<data:Plan>>
+ <<data:Size>>
+@@ -70,10 +70,11 @@ export Use (..), Piece (..), FileLine (..), Tangled (..), expand-all, file-bytes
+ <<f:add-token>>
+ <<f:misplaced>>
+ <<f:too-large>>
+ <<f:largest>>
+ <<f:size-problems>>
++<<f:roots>>
+ <<f:expand-all>>
+ <<f:expand-root>>
+ <<f:expand>>
+ <<f:run>>
+ <<f:enter-chunk>>
+@@ -497,14 +498,19 @@ So it leads all the way back to the chunk with the `file=`.
+ If a chunk is used in three places, it has three uses.
+ 
+ A `FileLine` has a use and a number as well, because a line can be empty.
+ Then it has no pieces, and we still want to know where it comes from.
+ 
++.code cinch name=f:roots
++roots: Index -> List (Document, Chunk)
++roots index = concat-map (\d -> filter-map (\c -> if is-some c.file then Some (d, c) else None) d.chunks) index.documents
++.end code
++
+ .code cinch name=f:expand-all
+ #[diverges]
+ expand-all: Plans -> Index -> List Tangled
+-expand-all ps index = concat-map (\d -> filter-map (expand-root ps d) d.chunks) index.documents
++expand-all ps index = filter-map (\r -> case r of (d, c) -> expand-root ps d c) (roots index)
+ .end code
+ 
+ .code cinch name=f:expand-root
+ #[diverges]
+ expand-root: Plans -> Document -> Chunk -> Option Tangled
+diff --git a/ldoc-map.ldoc b/ldoc-map.ldoc
+index 5af0da4..cd202eb 100644
+--- a/ldoc-map.ldoc
++++ b/ldoc-map.ldoc
+@@ -58,11 +58,11 @@ import ldoc/ascii
+ import ldoc/expand
+ import ldoc/model
+ import ldoc/text
+ import text/scan (string-split-on)
+ 
+-export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
++export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-part, map-file
+ export Mapped (..), Origin (..), read-map, find-origin
+ 
+ <<data:Spot>>
+ <<data:Measure>>
+ <<f:spots>>
+@@ -74,10 +74,11 @@ export Mapped (..), Origin (..), read-map, find-origin
+ <<f:line-start>>
+ <<f:spot-line>>
+ <<f:spot-at>>
+ <<data:Run>>
+ <<data:Drawing>>
++<<f:map-part>>
+ <<f:map-file>>
+ <<f:map-header>>
+ <<f:draw>>
+ <<f:continues>>
+ <<f:show-run>>
+@@ -190,20 +191,26 @@ A column counts characters, as in all other messages of ldoc.
+ 
+ .code cinch name=data:Run
+ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+ .end code
+ 
+-.code cinch name=f:map-file
++.code cinch name=f:map-part
+ #[diverges]
+-map-file: List (Tangled, String) -> String
+-map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
+-  (t, digest) ->
+-    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+-        done = foldl draw start t.rows
+-    in reverse (append-list (show-run done.run) done.out)) files))
++map-part: Tangled -> String -> String
++map-part t digest =
++  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
++      done = foldl draw start t.rows
++  in string-concat-all (reverse (append-list (show-run done.run) done.out))
+ .end code
+ 
++.code cinch name=f:map-file
++map-file: List String -> String
++map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
++.end code
++
++The parts of the map don't depend on each other, so each of them can be made together with the file that it describes.
++
+ .code cinch name=f:map-header
+ map-header: String
+ map-header = "ldoc-map 1"
+ .end code
+ 
+@@ -411,11 +418,11 @@ example = string-concat-all
+ #[diverges]
+ shown-map: String
+ shown-map =
+   let index = make-index True [sample "a.ldoc" id-a example]
+       files = expand-all (make-plans index (make-graph index)) index
+-  in map-file (map (\t -> (t, "abc")) files)
++  in map-file (map (\t -> map-part t "abc") files)
+ .end code
+ 
+ .code cinch name=t:map
+ #[diverges]
+ t-map: List Check
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+index 8e1e7d5..d96040f 100644
+--- a/ldoc-weave.ldoc
++++ b/ldoc-weave.ldoc
+@@ -11,10 +11,11 @@ Here we put them together, and add the command.
+ 
+ == The files of a site
+ .id 42Hsh7jOGdoeWD5UzMM59v
+ 
+ .code cinch name=module:weave file=src/ldoc/weave.cinch
++import data/array
+ import data/bytes
+ import data/hash-map
+ import data/list
+ import data/option
+ import data/string
+@@ -24,10 +25,12 @@ import ldoc/index
+ import ldoc/layout
+ import ldoc/links
+ import ldoc/manifest (fingerprint)
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
++import ldoc/store
+ import ldoc/theme
+ 
+ export site-files, linked-files, clash-in
+ 
+ <<f:site-files>>
+@@ -37,23 +40,28 @@ export site-files, linked-files, clash-in
+ <<f:clash-in>>
+ .end code
+ 
+ .code cinch name=f:site-files
+ #[diverges]
+-site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
+-site-files name index linked =
++site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
++site-files alone settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site name index present
++      site = make-site settings.name index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+-      page = \d -> (page-path d.home, layout style (make-page site d))
+-  in Cons (style, css) (append-list (map page index.documents) linked)
++      file = \path bs -> wanted (join settings.site path) None bs
++      page = \d -> file (page-path d.home) (layout style (make-page site d))
++      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
++  in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+ .end code
+ 
+ This is a pure function from the documents to the files of the site.
+ `linked` has the images and all the other files that the documents link to, together with what is in them.
+ 
++Every thread that makes pages reads the same `site`, and nobody changes it.
++The <# ldoc-store fingerprint #> of a page is made together with the page, because that is also work for one page alone.
++
+ .code cinch name=f:style-path
+ style-path: Bytes -> String
+ style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+ .end code
+ 
+@@ -73,15 +81,15 @@ linked-files index =
+ by-text: String -> String -> Ordering
+ by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+ .end code
+ 
+ .code cinch name=f:clash-in
+-clash-in: List (String, Bytes) -> Option (String, String)
++clash-in: List Wanted -> Option (String, String)
+ clash-in files =
+   let lower = \s -> pack (map unicode-to-lower (unpack s))
+       sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
+-        (map (\p -> case p of (path, _) -> (lower path, path)) files)
++        (map (\w -> (lower w.path, w.path)) files)
+   in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
+     (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))
+ .end code
+ 
+ Two files of the site can't have the same path.
+@@ -114,19 +122,18 @@ weave-project force project w = do
+     else do
+       linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
+       case linked of
+         None -> False
+         Some found -> do
+-          files <- timed w.passes "pages" (\u -> site-files project.settings.name index found)
++          files <- timed w.passes "pages" (\u ->
++            site-files (is-alone w.passes "pages") project.settings index found)
+           case clash-in files of
+             Some (a, b) -> do
+               _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+               False
+             None -> do
+-              all <- timed w.passes "fingerprints" (\u ->
+-                map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+-              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force all)
++              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
+               report-stored "weave" project.root stored
+ .end code
+ 
+ As with tangling, one error anywhere means that nothing is written.
+ Unlike tangling, this includes links to files that don't exist.
+diff --git a/src/ldoc/expand.cinch b/src/ldoc/expand.cinch
+index ef94539..c3361e9 100644
+--- a/src/ldoc/expand.cinch
++++ b/src/ldoc/expand.cinch
+@@ -12,11 +12,11 @@ import ldoc/model
+ import ldoc/target
+ import ldoc/text
+ import text/builder
+ 
+ export Plans (..), make-plans, size-problems
+-export Use (..), Piece (..), FileLine (..), Tangled (..), expand-all, file-bytes
++export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
+ 
+ data Token
+   | Words Span
+   | Call String Span (List Span) Bool
+   | Gap
+@@ -230,13 +230,16 @@ largest ps plan left =
+     None -> [name]
+ 
+ size-problems: Plans -> Document -> List Diagnostic
+ size-problems ps d = from-option Nil (hash-map-lookup-str d.home ps.problems)
+ 
++roots: Index -> List (Document, Chunk)
++roots index = concat-map (\d -> filter-map (\c -> if is-some c.file then Some (d, c) else None) d.chunks) index.documents
++
+ #[diverges]
+ expand-all: Plans -> Index -> List Tangled
+-expand-all ps index = concat-map (\d -> filter-map (expand-root ps d) d.chunks) index.documents
++expand-all ps index = filter-map (\r -> case r of (d, c) -> expand-root ps d c) (roots index)
+ 
+ #[diverges]
+ expand-root: Plans -> Document -> Chunk -> Option Tangled
+ expand-root ps d c = case (c.file, hash-map-lookup-str (chunk-key d c) ps.plans) of
+   (Some (written, _), Some plan) -> case output-path written of
+diff --git a/src/ldoc/source-map.cinch b/src/ldoc/source-map.cinch
+index a82f155..0e52fb5 100644
+--- a/src/ldoc/source-map.cinch
++++ b/src/ldoc/source-map.cinch
+@@ -7,11 +7,11 @@ import ldoc/ascii
+ import ldoc/expand
+ import ldoc/model
+ import ldoc/text
+ import text/scan (string-split-on)
+ 
+-export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-file
++export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-part, map-file
+ export Mapped (..), Origin (..), read-map, find-origin
+ 
+ data Spot = { use: Use, number: I64, column: I64, shift: I64 }
+ 
+ data Measure = { column: I64, spots: List Spot }
+@@ -65,16 +65,18 @@ spot-at column all = case (column, all) of
+ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+ 
+ data Drawing = { line: I64, run: Option Run, out: List String }
+ 
+ #[diverges]
+-map-file: List (Tangled, String) -> String
+-map-file files = string-concat-all (Cons (string-concat map-header "\n") (concat-map (\f -> case f of
+-  (t, digest) ->
+-    let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+-        done = foldl draw start t.rows
+-    in reverse (append-list (show-run done.run) done.out)) files))
++map-part: Tangled -> String -> String
++map-part t digest =
++  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
++      done = foldl draw start t.rows
++  in string-concat-all (reverse (append-list (show-run done.run) done.out))
++
++map-file: List String -> String
++map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
+ 
+ map-header: String
+ map-header = "ldoc-map 1"
+ 
+ draw: Drawing -> FileLine -> Drawing
+diff --git a/src/ldoc/weave.cinch b/src/ldoc/weave.cinch
+index 1403a2f..71fa9cb 100644
+--- a/src/ldoc/weave.cinch
++++ b/src/ldoc/weave.cinch
+@@ -1,5 +1,6 @@
++import data/array
+ import data/bytes
+ import data/hash-map
+ import data/list
+ import data/option
+ import data/string
+@@ -9,23 +10,27 @@ import ldoc/index
+ import ldoc/layout
+ import ldoc/links
+ import ldoc/manifest (fingerprint)
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
++import ldoc/store
+ import ldoc/theme
+ 
+ export site-files, linked-files, clash-in
+ 
+ #[diverges]
+-site-files: String -> Index -> List (String, Bytes) -> List (String, Bytes)
+-site-files name index linked =
++site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
++site-files alone settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site name index present
++      site = make-site settings.name index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+-      page = \d -> (page-path d.home, layout style (make-page site d))
+-  in Cons (style, css) (append-list (map page index.documents) linked)
++      file = \path bs -> wanted (join settings.site path) None bs
++      page = \d -> file (page-path d.home) (layout style (make-page site d))
++      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
++  in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+ 
+ style-path: Bytes -> String
+ style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+ 
+ #[diverges]
+@@ -36,12 +41,12 @@ linked-files index =
+   in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+ 
+ by-text: String -> String -> Ordering
+ by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+ 
+-clash-in: List (String, Bytes) -> Option (String, String)
++clash-in: List Wanted -> Option (String, String)
+ clash-in files =
+   let lower = \s -> pack (map unicode-to-lower (unpack s))
+       sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
+-        (map (\p -> case p of (path, _) -> (lower path, path)) files)
++        (map (\w -> (lower w.path, w.path)) files)
+   in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
+     (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))
+diff --git a/src/main.cinch b/src/main.cinch
+index e607c17..d3da988 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -1,5 +1,6 @@
++import data/array
+ import data/bytes
+ import data/bytes/build (bytes-concat)
+ import data/hash-map
+ import data/list
+ import data/path
+@@ -170,55 +171,74 @@ real-home root path =
+           real = path-to-string file
+       in if string-has-prefix inside real
+         then string-slice real (string-length inside) (string-length real) else path
+     _ -> path
+ 
+-data Reading = { documents: List Document, chosen: List Document, unread: List Choice }
++data Reading = { inputs: List Input, unread: List Choice }
++
++data Input = { source: Source, chosen: Bool, text: String, problems: List Diagnostic }
+ 
+ #[diverges]
+ read-choices: List Choice -> Reading -> [IO] Reading
+ read-choices choices r = case choices of
+-  Nil -> Reading { ..r, documents = reverse r.documents, chosen = reverse r.chosen }
++  Nil -> Reading { ..r, inputs = reverse r.inputs }
+   Cons c rest -> case read-file c.source.path of
+     Ok bs ->
+-      let d = read-document c.source (read-text bs) in
+-      read-choices rest (Reading { ..r, documents = Cons d r.documents
+-          , chosen = if c.chosen then Cons d r.chosen else r.chosen })
++      let (text, problems) = read-text bs
++          input = Input { source = c.source, chosen = c.chosen, text = text, problems = problems }
++      in read-choices rest (Reading { ..r, inputs = Cons input r.inputs })
+     Err _ -> do
+       _ <- unreadable c.source.path
+       read-choices rest (Reading { ..r, unread = Cons c r.unread })
+ 
++#[diverges]
++parse-all: Bool -> List Input -> List Document
++parse-all alone inputs =
++  if alone then map parse-input inputs else parMap (\i -> parse-input i) inputs
++
++#[diverges]
++parse-input: Input -> Document
++parse-input i = read-document i.source (i.text, i.problems)
++
+ #[diverges]
+ with-world: List String -> (World -> [IO] Bool) -> [IO] Int
+ with-world files run = do
+   passes <- read-passes
+   case timed passes "find" (\u -> find-workspace files) of
+     Err e -> do
+       _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+       2
+     Ok w -> do
+-      r <- timed passes "read" (\u ->
+-        read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil }))
+-      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) r.documents)
+-      ok <- run (World { passes = passes, project = w.project, index = index, chosen = r.chosen })
++      r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
++      documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
++      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) documents)
++      let chosen = filter-map (\p -> case p of (i, d) -> if i.chosen then Some d else None) (zip r.inputs documents)
++      ok <- run (World { passes = passes, project = w.project, index = index, chosen = chosen })
+       if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+ 
+ data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
+ 
+ root-of: World -> String
+ root-of w = from-option "." (map-option (\p -> p.root) w.project)
+ 
+-data Passes = { timings: Bool }
++data Passes = { timings: Bool, alone: List String }
+ 
+ read-passes: [IO] Passes
+-read-passes = Passes { timings = is-set "LDOC_TIMINGS" }
++read-passes = Passes
++  { timings = is-set "LDOC_TIMINGS"
++  , alone = case env-lookup "LDOC_ONE_THREAD" of
++      Ok (Some names) -> string-split-on " " names
++      _ -> Nil }
+ 
+ is-set: String -> [IO] Bool
+ is-set name = case env-lookup name of
+   Ok (Some value) -> not (value == "")
+   _ -> False
+ 
++is-alone: Passes -> String -> Bool
++is-alone passes name = elem name passes.alone || elem "all" passes.alone
++
+ timed: Passes -> String -> (Unit -> [IO] a) -> [IO] a
+ timed passes name work = do
+   before <- clock-monotonic-ns
+   result <- work ()
+   after <- clock-monotonic-ns
+@@ -246,11 +266,11 @@ check json files = with-world files (\w -> do
+ 
+ #[diverges]
+ check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
+     List Document -> [IO] Nat
+ check-each show root w p ds = do
+-  found <- timed w.passes "check" (\u -> map (\d -> problems-in w.index p.graph p.plans d) ds)
++  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+   timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
+ 
+ #[diverges]
+ report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index ->
+     List (Document, List Diagnostic) -> Nat -> [IO] Nat
+@@ -286,40 +306,51 @@ tangle force files = case files of
+     2
+ 
+ #[diverges]
+ tangle-project: Bool -> World -> [IO] Bool
+ tangle-project force w = do
+-  expanded <- expand-project w
++  checked <- checked-plans w
+   let root = root-of w
+-  case expanded of
++  case checked of
+     None -> False
+-    Some files -> do
+-      all <- timed w.passes "tangle" (\u -> map to-wanted files)
+-      stored <- timed w.passes "write" (\u -> store-files root "manifest" force all)
+-      mapped <- timed w.passes "map" (\u ->
+-        if is-empty stored.refused then save-map root files all else True)
++    Some plans -> do
++      files <- timed w.passes "tangle" (\u -> tangle-all (is-alone w.passes "tangle") plans (roots w.index))
++      stored <- timed w.passes "write" (\u ->
++        store-files root "manifest" force (map (\f -> f.wanted) files))
++      mapped <- if is-empty stored.refused then save-map root files else True
+       report-stored "tangle" root (if mapped then stored
+         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
+ 
+ #[diverges]
+-expand-project: World -> [IO] Option (List Tangled)
+-expand-project w = do
++checked-plans: World -> [IO] Option Plans
++checked-plans w = do
+   p <- planned w
+   failed <- check-each show-errors None w p w.index.documents
+-  if w.index.whole && failed == 0 then timed w.passes "expand" (\u -> Some (expand-all p.plans w.index)) else None
++  if w.index.whole && failed == 0 then Some p.plans else None
+ 
+ #[diverges]
+ show-errors: String -> String -> List Diagnostic -> [IO] Bool
+ show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+ 
+-to-wanted: Tangled -> Wanted
+-to-wanted t = wanted t.path t.mode (file-bytes t.rows)
++data TangledFile = { wanted: Wanted, map: String }
+ 
+ #[diverges]
+-save-map: String -> List Tangled -> List Wanted -> [IO] Bool
+-save-map root files all =
+-  save-own root "tangle.map" (string-to-bytes (map-file (zip files (map (\w -> w.digest) all))))
++tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
++tangle-all alone plans all = filter-map (\f -> f)
++  (if alone then map (tangle-one plans) all else parMap (\r -> tangle-one plans r) all)
++
++#[diverges]
++tangle-one: Plans -> (Document, Chunk) -> Option TangledFile
++tangle-one plans root = case root of
++  (d, c) -> map-option (\t ->
++    let w = wanted t.path t.mode (file-bytes t.rows)
++    in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
++
++#[diverges]
++save-map: String -> List TangledFile -> [IO] Bool
++save-map root files =
++  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
+ 
+ report-stored: String -> String -> Stored -> [IO] Bool
+ report-stored command root s = do
+   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+     (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+@@ -466,12 +497,13 @@ check-mapped atlas f = do
+ #[diverges]
+ where-in: World -> Position -> [IO] Bool
+ where-in w p = do
+   let root = root-of w
+   let index = w.index
+-  expanded <- expand-project w
++  checked <- checked-plans w
+   base <- base-of root
++  let expanded = map-option (\plans -> expand-all plans index) checked
+   let home = from-option p.path (home-of base p.path)
+   let here = Position { ..p, path = home }
+   case (expanded, find (\d -> d.home == home) index.documents) of
+     (None, _) -> False
+     (Some files, Some d) -> from-document root p (tangled-from here d files)
+@@ -694,19 +726,18 @@ weave-project force project w = do
+     else do
+       linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
+       case linked of
+         None -> False
+         Some found -> do
+-          files <- timed w.passes "pages" (\u -> site-files project.settings.name index found)
++          files <- timed w.passes "pages" (\u ->
++            site-files (is-alone w.passes "pages") project.settings index found)
+           case clash-in files of
+             Some (a, b) -> do
+               _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+               False
+             None -> do
+-              all <- timed w.passes "fingerprints" (\u ->
+-                map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+-              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force all)
++              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
+               report-stored "weave" project.root stored
+ 
+ #[diverges]
+ read-linked: String -> List String -> List (String, Bytes) -> [IO] Option (List (String, Bytes))
+ read-linked root paths acc = case paths of
+diff --git a/tests/map_test.cinch b/tests/map_test.cinch
+index bb8aaec..1e0e02d 100644
+--- a/tests/map_test.cinch
++++ b/tests/map_test.cinch
+@@ -24,11 +24,11 @@ example = string-concat-all
+ #[diverges]
+ shown-map: String
+ shown-map =
+   let index = make-index True [sample "a.ldoc" id-a example]
+       files = expand-all (make-plans index (make-graph index)) index
+-  in map-file (map (\t -> (t, "abc")) files)
++  in map-file (map (\t -> map-part t "abc") files)
+ 
+ #[diverges]
+ t-map: List Check
+ t-map =
+   [ expect "the map" shown-map (string-concat-all
+-- 
+2.56.1
+

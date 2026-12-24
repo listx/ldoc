@@ -1,0 +1,81 @@
+From 102e9b0b3239519c24a7faa137f17c2adbf7ba19 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:11 +1100
+Subject: [PATCH] page: collect the chunks of a page once
+
+We looked up who uses the chunks of a page, and what they use, twice:
+once for the chunks in the text, and once for the lists at the bottom.
+
+Do it once. Together with the change to how we write elements, the pages
+of our own documents take 87 ms on one thread now, instead of 93 ms.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-page.ldoc      | 7 +++++--
+ src/ldoc/page.cinch | 6 ++++--
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index e925153..ca8f192 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -617,15 +617,17 @@ make-page site d =
+       glossary-all = if prints then sort-by folded-title site.glossary else Nil
+       passages = concat [ [Passage { document = d, title = "", events = events }]
+         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
++      views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
++      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+-    , chunks = foldl (add-views site path) hash-map-empty passages
+-    , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
++    , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
++    , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+     , below = backlink-groups site path d }
+ .end code
+ 
+@@ -657,10 +659,11 @@ chunk-place: Document -> I64 -> String
+ chunk-place d at = string-concat-all [d.home, "#", string-from-i64 at]
+ .end code
+ 
+ A fragment can have a chunk in it, and this chunk can use others.
+ So we need the chunks of every document that a passage comes from.
++Those of the page's own document are there already, because the lists at the bottom of the page need all of them.
+ 
+ .code cinch name=f:target-in
+ target-key-in: Document -> String -> String
+ target-key-in d written = string-concat-all [d.home, "\n", written]
+ 
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index c721d57..b99e2d6 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -358,15 +358,17 @@ make-page site d =
+       glossary-all = if prints then sort-by folded-title site.glossary else Nil
+       passages = concat [ [Passage { document = d, title = "", events = events }]
+         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
++      views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
++      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+-    , chunks = foldl (add-views site path) hash-map-empty passages
+-    , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
++    , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
++    , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+     , below = backlink-groups site path d }
+ 
+ #[diverges]
+-- 
+2.56.1
+

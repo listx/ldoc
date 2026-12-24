@@ -1,0 +1,457 @@
+From 05821ca5e232ec68733236ba611806a73d7485ea Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:11 +1100
+Subject: [PATCH] ldoc-speed: add workloads and a test for threads
+
+The design has a budget for three workloads. The first one is our own
+documents. Add a script that makes the other two, and one that prints
+the time of every pass for different numbers of threads.
+
+Also add a test that builds a site with one thread, with two, with many,
+and with the documents in another order. The results have to be the
+same, byte for byte.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ bench/passes.bb       |  27 +++++
+ bench/workload.bb     |  65 ++++++++++++
+ index.ldoc            |   2 +
+ ldoc-speed.ldoc       | 226 ++++++++++++++++++++++++++++++++++++++++++
+ ldoc.toml             |   1 +
+ tests/threads_test.bb |  43 ++++++++
+ 6 files changed, 364 insertions(+)
+ create mode 100755 bench/passes.bb
+ create mode 100755 bench/workload.bb
+ create mode 100644 ldoc-speed.ldoc
+ create mode 100755 tests/threads_test.bb
+
+diff --git a/bench/passes.bb b/bench/passes.bb
+new file mode 100755
+index 0000000..2d9710b
+--- /dev/null
++++ b/bench/passes.bb
+@@ -0,0 +1,27 @@
++#!/usr/bin/env bb
++;; Usage: bb bench/passes.bb LDOC DIR COMMAND [THREADS...]
++(require '[babashka.process :as p] '[clojure.string :as str])
++
++(defn run [program dir command threads]
++  (let [start (System/nanoTime)
++        env {"LDOC_TIMINGS" "1" "CINCH_THREADS" (str threads)}
++        {:keys [exit err]} (p/sh {:dir dir :extra-env env} program command)
++        total (/ (- (System/nanoTime) start) 1e6)
++        times (keep #(re-matches #"(.+) (\d+) us" %) (str/split-lines err))]
++    (when-not (zero? exit)
++      (println err)
++      (System/exit 1))
++    (conj (mapv (fn [[_ pass us]] [pass (/ (parse-long us) 1e3)]) times) ["total" total])))
++
++(defn median [xs] (nth (sort xs) (quot (count xs) 2)))
++
++(let [[program dir command & threads] *command-line-args*
++      threads (or threads ["1" "2" "4" "6" "8" "12"])
++      results (doall (for [n threads]
++                (do (run program dir command n)
++                    (doall (repeatedly 5 #(run program dir command n))))))
++      passes (map first (ffirst results))]
++  (println (format "%-14s" command) (str/join (map #(format "%9s" %) threads)))
++  (doseq [i (range (count passes))]
++    (println (format "%-14s" (nth passes i))
++      (str/join (map (fn [runs] (format "%9.1f" (median (map #(second (nth % i)) runs)))) results)))))
+diff --git a/bench/workload.bb b/bench/workload.bb
+new file mode 100755
+index 0000000..f1440e5
+--- /dev/null
++++ b/bench/workload.bb
+@@ -0,0 +1,65 @@
++#!/usr/bin/env bb
++;; Usage: bb bench/workload.bb DIR DOCUMENTS KILOBYTES
++(require '[babashka.fs :as fs] '[clojure.string :as str])
++
++(defn id
++  "An ID that only depends on the two numbers."
++  [document section]
++  (let [digits "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"]
++    (loop [n (+ (* 1000003 document) section 1), out ""]
++      (if (= 22 (count out)) out
++        (recur (quot n 62) (str (nth digits (mod n 62)) out))))))
++
++(def words
++  (str/split "the parser reads a document from its start to its end and hands the events that it finds to the next pass which turns them into a page with links and tables" #" "))
++
++(defn section [documents d s]
++  (let [other (mod (+ (* 7919 d) (* 31 s) 17) documents)
++        sentence (fn [k] (str "This is sentence " k ", and "
++                           (str/join " " (take 14 (drop (mod (+ d s k) 16) words))) ".\n"))
++        line (fn [k] (str "    n = n * " (+ 3 k) " + " (mod (+ d s) 97) " < 7 ? n : n - 1;\n"))]
++    (str "== Section " s " of document " d "\n.id " (id d s) "\n\n"
++         (str/join (map sentence (range 6)))
++         "\nWe explain the rest in <# " (id other 0) " document " other " #>, "
++         "where <#b the bold part #> and `some code` are.\n\n"
++         "  - an item about " (nth words (mod s 30)) "\n\n"
++         "  - another item with `f" s "`\n\n"
++         ".code c name=f:part" s "\nint part" s "(int n) {\n"
++         (str/join (map line (range 8)))
++         "    return n;\n}\n" ".end code\n\n")))
++
++(defn document [documents size d]
++  (let [sections (loop [s 1, out [], n 0]
++                   (if (and (seq out) (> n (- size 700))) out
++                     (let [text (section documents d s)]
++                       (recur (inc s) (conj out text) (+ n (count text))))))
++        uses (map #(str "<<f:part" % ">>\n") (range 1 (inc (count sections))))]
++    (str "= Document " d "\n.id " (id d 0) "\n\nAn introduction to document " d ".\n\n"
++         ".code c name=file file=src/" (quot d 100) "/doc" d ".c\n" (str/join uses)
++         ".end code\n\n"
++         (str/join sections))))
++
++(defn contents [title id files]
++  (str "= " title "\n.id " id "\n\n.contents\n" (str/join (map #(str % "\n") files)) ".end contents\n"))
++
++(defn write-project [dir documents size]
++  (when (and (fs/exists? dir) (seq (fs/list-dir dir)))
++    (println dir "is not empty")
++    (System/exit 1))
++  (let [parts (partition-all 100 (range documents))
++        name (fn [d] (format "doc%05d.ldoc" d))
++        part (fn [p] (format "part%02d" p))]
++    (fs/create-dirs dir)
++    (doseq [[p ds] (map-indexed vector parts)]
++      (fs/create-dirs (fs/path dir (part p)))
++      (spit (str (fs/path dir (part p) "index.ldoc"))
++        (contents (str "Part " p) (id (+ 1000000 p) 0) (map name ds)))
++      (doseq [d ds]
++        (spit (str (fs/path dir (part p) (name d))) (document documents size d))))
++    (spit (str (fs/path dir "index.ldoc"))
++      (contents "Synthetic site" (id 2000000 0) (map #(str (part %) "/index.ldoc") (range (count parts)))))
++    (spit (str (fs/path dir "ldoc.toml")) "name = \"Synthetic\"\n")))
++
++(when (= *file* (System/getProperty "babashka.file"))
++  (let [[dir documents kilobytes] *command-line-args*]
++    (write-project dir (parse-long documents) (* 1000 (parse-long kilobytes)))))
+diff --git a/index.ldoc b/index.ldoc
+index bc89d1f..ebd3ea4 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -31,10 +31,11 @@ ldoc-dump.ldoc
+ ldoc-html.ldoc
+ ldoc-page.ldoc
+ ldoc-render.ldoc
+ ldoc-layout.ldoc
+ ldoc-weave.ldoc
++ldoc-speed.ldoc
+ ldoc-random.ldoc
+ .end contents
+ 
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+@@ -67,10 +68,11 @@ sources = [
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
++  "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+diff --git a/ldoc-speed.ldoc b/ldoc-speed.ldoc
+new file mode 100644
+index 0000000..cffd9b4
+--- /dev/null
++++ b/ldoc-speed.ldoc
+@@ -0,0 +1,226 @@
++= Measuring
++.id 4jy3syqqsCa6dJhrQ4k5fw
++.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
++.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
++.alias ldoc-page 0VnS69chUdqWiZlPTcBSit
++
++ldoc should be fast enough that nobody has to think about it.
++The design has <# 6lAKMAO64PTqcmY1Qq5kNb a budget #> for that, with three workloads.
++This document has the scripts that make the workloads and measure ldoc, and a test that threads don't change the result.
++The numbers that we measured are in <# ldoc-design-cinch the Cinch design #>.
++
++== Workloads
++.id 2skLiVzNHF2JdghhkWOHV0
++
++The first workload is our own documents.
++The other two don't exist in the real world, so we have to make them up.
++
++.code clojure name=module:workload file=bench/workload.bb mode=755
++#!/usr/bin/env bb
++;; Usage: bb bench/workload.bb DIR DOCUMENTS KILOBYTES
++(require '[babashka.fs :as fs] '[clojure.string :as str])
++
++<<w:id>>
++<<w:words>>
++<<w:section>>
++<<w:document>>
++<<w:contents>>
++<<w:write>>
++
++(when (= *file* (System/getProperty "babashka.file"))
++  (let [[dir documents kilobytes] *command-line-args*]
++    (write-project dir (parse-long documents) (* 1000 (parse-long kilobytes)))))
++.end code
++
++This writes a project with the given number of documents, which are each about as long as the last argument says.
++For the large site of the design, that is 10000 documents of 5 kB, and for the worst-shaped one it is 10 documents of 5000 kB.
++The same arguments always give the same project, so that we can compare measurements from different days.
++
++.code clojure name=w:id
++(defn id
++  "An ID that only depends on the two numbers."
++  [document section]
++  (let [digits "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"]
++    (loop [n (+ (* 1000003 document) section 1), out ""]
++      (if (= 22 (count out)) out
++        (recur (quot n 62) (str (nth digits (mod n 62)) out))))))
++.end code
++
++.code clojure name=w:words
++(def words
++  (str/split "the parser reads a document from its start to its end and hands the events that it finds to the next pass which turns them into a page with links and tables" #" "))
++.end code
++
++.code clojure name=w:section refs=off
++(defn section [documents d s]
++  (let [other (mod (+ (* 7919 d) (* 31 s) 17) documents)
++        sentence (fn [k] (str "This is sentence " k ", and "
++                           (str/join " " (take 14 (drop (mod (+ d s k) 16) words))) ".\n"))
++        line (fn [k] (str "    n = n * " (+ 3 k) " + " (mod (+ d s) 97) " < 7 ? n : n - 1;\n"))]
++    (str "== Section " s " of document " d "\n.id " (id d s) "\n\n"
++         (str/join (map sentence (range 6)))
++         "\nWe explain the rest in <# " (id other 0) " document " other " #>, "
++         "where <#b the bold part #> and `some code` are.\n\n"
++         "  - an item about " (nth words (mod s 30)) "\n\n"
++         "  - another item with `f" s "`\n\n"
++         ".code c name=f:part" s "\nint part" s "(int n) {\n"
++         (str/join (map line (range 8)))
++         "    return n;\n}\n" ".end code\n\n")))
++.end code
++
++A section has some prose, a list, a chunk, and a link to another document.
++The numbers in the formula for `other` only make sure that the links go everywhere.
++
++.code clojure name=w:document refs=off
++(defn document [documents size d]
++  (let [sections (loop [s 1, out [], n 0]
++                   (if (and (seq out) (> n (- size 700))) out
++                     (let [text (section documents d s)]
++                       (recur (inc s) (conj out text) (+ n (count text))))))
++        uses (map #(str "<<f:part" % ">>\n") (range 1 (inc (count sections))))]
++    (str "= Document " d "\n.id " (id d 0) "\n\nAn introduction to document " d ".\n\n"
++         ".code c name=file file=src/" (quot d 100) "/doc" d ".c\n" (str/join uses)
++         ".end code\n\n"
++         (str/join sections))))
++.end code
++
++Each document is tangled to one file, which is made of the chunks in its sections.
++
++.code clojure name=w:contents
++(defn contents [title id files]
++  (str "= " title "\n.id " id "\n\n.contents\n" (str/join (map #(str % "\n") files)) ".end contents\n"))
++.end code
++
++.code clojure name=w:write
++(defn write-project [dir documents size]
++  (when (and (fs/exists? dir) (seq (fs/list-dir dir)))
++    (println dir "is not empty")
++    (System/exit 1))
++  (let [parts (partition-all 100 (range documents))
++        name (fn [d] (format "doc%05d.ldoc" d))
++        part (fn [p] (format "part%02d" p))]
++    (fs/create-dirs dir)
++    (doseq [[p ds] (map-indexed vector parts)]
++      (fs/create-dirs (fs/path dir (part p)))
++      (spit (str (fs/path dir (part p) "index.ldoc"))
++        (contents (str "Part " p) (id (+ 1000000 p) 0) (map name ds)))
++      (doseq [d ds]
++        (spit (str (fs/path dir (part p) (name d))) (document documents size d))))
++    (spit (str (fs/path dir "index.ldoc"))
++      (contents "Synthetic site" (id 2000000 0) (map #(str (part %) "/index.ldoc") (range (count parts)))))
++    (spit (str (fs/path dir "ldoc.toml")) "name = \"Synthetic\"\n")))
++.end code
++
++There are never more than 100 documents in a directory.
++This is about what people do, and it matters, because <# ldoc-page a page #> lists the documents next to it.
++
++== Timing the passes
++.id 4LRXtji0iadtBrK3ncFTCX
++
++.code clojure name=module:passes file=bench/passes.bb mode=755
++#!/usr/bin/env bb
++;; Usage: bb bench/passes.bb LDOC DIR COMMAND [THREADS...]
++(require '[babashka.process :as p] '[clojure.string :as str])
++
++<<p:run>>
++<<p:median>>
++<<p:main>>
++.end code
++
++This runs a command a few times for each number of threads, and prints how long each <# ldoc-code pass #> takes, in milliseconds.
++
++.code clojure name=p:run
++(defn run [program dir command threads]
++  (let [start (System/nanoTime)
++        env {"LDOC_TIMINGS" "1" "CINCH_THREADS" (str threads)}
++        {:keys [exit err]} (p/sh {:dir dir :extra-env env} program command)
++        total (/ (- (System/nanoTime) start) 1e6)
++        times (keep #(re-matches #"(.+) (\d+) us" %) (str/split-lines err))]
++    (when-not (zero? exit)
++      (println err)
++      (System/exit 1))
++    (conj (mapv (fn [[_ pass us]] [pass (/ (parse-long us) 1e3)]) times) ["total" total])))
++.end code
++
++.code clojure name=p:median
++(defn median [xs] (nth (sort xs) (quot (count xs) 2)))
++.end code
++
++.code clojure name=p:main
++(let [[program dir command & threads] *command-line-args*
++      threads (or threads ["1" "2" "4" "6" "8" "12"])
++      results (doall (for [n threads]
++                (do (run program dir command n)
++                    (doall (repeatedly 5 #(run program dir command n))))))
++      passes (map first (ffirst results))]
++  (println (format "%-14s" command) (str/join (map #(format "%9s" %) threads)))
++  (doseq [i (range (count passes))]
++    (println (format "%-14s" (nth passes i))
++      (str/join (map (fn [runs] (format "%9.1f" (median (map #(second (nth % i)) runs)))) results)))))
++.end code
++
++The design asks for the median of five runs after one for warming up.
++
++== The same result from any number of threads
++.id 2YkvOBfpInk7rEBdOeqkQ7
++
++.code clojure name=module:threads_test file=tests/threads_test.bb mode=755
++#!/usr/bin/env bb
++;; Runs ldoc on the same project with different numbers of threads, and compares everything it writes.
++(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
++(load-file (str (fs/path (fs/parent *file*) ".." "bench" "workload.bb")))
++
++<<th:outputs>>
++<<th:build>>
++<<th:ways>>
++<<th:main>>
++.end code
++
++The design asks for <# 28PVCVxj82UfCVqKJ1o6so a test #> that builds a project with one thread and with many, and that lists the input files in a different order.
++
++.code clojure name=th:outputs
++(defn outputs [dir]
++  (into (sorted-map)
++    (for [f (fs/glob dir "{src,site}/**") :when (fs/regular-file? f)]
++      [(str (fs/relativize dir f)) (slurp (fs/file f))])))
++.end code
++
++.code clojure name=th:build
++(defn build [program dir {:keys [env sources]}]
++  (doseq [old ["src" "site" ".ldoc"]] (fs/delete-tree (fs/path dir old)))
++  (spit (str (fs/path dir "ldoc.toml"))
++    (str "sources = [" (str/join ", " (map pr-str sources)) "]\n"))
++  (doseq [command ["tangle" "weave"]]
++    (let [{:keys [exit err]} (p/sh {:dir dir :extra-env env} program command)]
++      (when-not (zero? exit)
++        (println "ldoc" command "failed:" err)
++        (System/exit 1))))
++  (assoc (outputs dir) "the map" (slurp (str (fs/path dir ".ldoc" "tangle.map")))))
++.end code
++
++.code clojure name=th:ways
++(def ways
++  (let [parts ["index.ldoc" "part00" "part01" "part02"]]
++    [["one thread" {:sources parts :env {"CINCH_THREADS" "1"}}]
++     ["two threads" {:sources parts :env {"CINCH_THREADS" "2"}}]
++     ["many threads" {:sources parts :env {"CINCH_THREADS" "16"}}]
++     ["many threads, but no parallel loops" {:sources parts :env {"CINCH_THREADS" "16" "LDOC_ONE_THREAD" "all"}}]
++     ["the documents in another order" {:sources (reverse parts) :env {"CINCH_THREADS" "16"}}]]))
++.end code
++
++.code clojure name=th:main
++(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
++      dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
++  (try
++    (write-project dir 250 5000)
++    (let [results (doall (for [[what way] ways] [what (build program dir way)]))
++          [_ expected] (first results)
++          failed (remove (fn [[_ result]] (= result expected)) results)]
++      (doseq [[what result] failed
++              :let [paths (filter #(not= (get result %) (get expected %))
++                            (distinct (concat (keys expected) (keys result))))]]
++        (println "FAILED:" what "changes" (count paths) "files, such as" (first paths)))
++      (println (str "threads_test: " (count expected) " files, " (count ways) " ways, " (count failed) " failed"))
++      (when (or (seq failed) (< (count expected) 500)) (System/exit 1)))
++    (finally (fs/delete-tree dir))))
++.end code
+diff --git a/ldoc.toml b/ldoc.toml
+index e05f0fc..1044e30 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -23,7 +23,8 @@ sources = [
+   "ldoc-html.ldoc",
+   "ldoc-page.ldoc",
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
++  "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
+ ]
+diff --git a/tests/threads_test.bb b/tests/threads_test.bb
+new file mode 100755
+index 0000000..5358063
+--- /dev/null
++++ b/tests/threads_test.bb
+@@ -0,0 +1,43 @@
++#!/usr/bin/env bb
++;; Runs ldoc on the same project with different numbers of threads, and compares everything it writes.
++(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
++(load-file (str (fs/path (fs/parent *file*) ".." "bench" "workload.bb")))
++
++(defn outputs [dir]
++  (into (sorted-map)
++    (for [f (fs/glob dir "{src,site}/**") :when (fs/regular-file? f)]
++      [(str (fs/relativize dir f)) (slurp (fs/file f))])))
++
++(defn build [program dir {:keys [env sources]}]
++  (doseq [old ["src" "site" ".ldoc"]] (fs/delete-tree (fs/path dir old)))
++  (spit (str (fs/path dir "ldoc.toml"))
++    (str "sources = [" (str/join ", " (map pr-str sources)) "]\n"))
++  (doseq [command ["tangle" "weave"]]
++    (let [{:keys [exit err]} (p/sh {:dir dir :extra-env env} program command)]
++      (when-not (zero? exit)
++        (println "ldoc" command "failed:" err)
++        (System/exit 1))))
++  (assoc (outputs dir) "the map" (slurp (str (fs/path dir ".ldoc" "tangle.map")))))
++
++(def ways
++  (let [parts ["index.ldoc" "part00" "part01" "part02"]]
++    [["one thread" {:sources parts :env {"CINCH_THREADS" "1"}}]
++     ["two threads" {:sources parts :env {"CINCH_THREADS" "2"}}]
++     ["many threads" {:sources parts :env {"CINCH_THREADS" "16"}}]
++     ["many threads, but no parallel loops" {:sources parts :env {"CINCH_THREADS" "16" "LDOC_ONE_THREAD" "all"}}]
++     ["the documents in another order" {:sources (reverse parts) :env {"CINCH_THREADS" "16"}}]]))
++
++(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
++      dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
++  (try
++    (write-project dir 250 5000)
++    (let [results (doall (for [[what way] ways] [what (build program dir way)]))
++          [_ expected] (first results)
++          failed (remove (fn [[_ result]] (= result expected)) results)]
++      (doseq [[what result] failed
++              :let [paths (filter #(not= (get result %) (get expected %))
++                            (distinct (concat (keys expected) (keys result))))]]
++        (println "FAILED:" what "changes" (count paths) "files, such as" (first paths)))
++      (println (str "threads_test: " (count expected) " files, " (count ways) " ways, " (count failed) " failed"))
++      (when (or (seq failed) (< (count expected) 500)) (System/exit 1)))
++    (finally (fs/delete-tree dir))))
+-- 
+2.56.1
+

@@ -1,0 +1,713 @@
+From 9eadfe0788178774bddc5175c03ebcc4d2a8da43 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:10 +1100
+Subject: [PATCH] project: make fewer strings for paths
+
+For 1000 synthetic documents (4.7 MB), more than half of the time of
+`ldoc weave` went into file names. Every page has a list of the
+documents around it. For each entry, we split two paths into lists of
+names, compared them, and put them together again. We also looked for
+the title and the children of the same documents again on every page.
+
+Compare paths in place instead, and leave a path alone if there is
+nothing to tidy up in it. Also find the titles and the children only
+once for the whole site.
+
+Together with the last two commits, this halves the work: weaving that
+site takes 13.5 billion instructions now, down from 28.6 billion. The
+pages stay the same, byte for byte.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-html.ldoc           | 31 +++++++++++++++++++++---
+ ldoc-links.ldoc          |  4 ++--
+ ldoc-page.ldoc           | 44 ++++++++++++++++++++++------------
+ ldoc-project.ldoc        | 51 ++++++++++++++++++++++++++++++++++++----
+ ldoc-source.ldoc         |  5 +++-
+ src/ldoc/address.cinch   | 21 ++++++++++++++---
+ src/ldoc/ascii.cinch     |  5 +++-
+ src/ldoc/links.cinch     |  4 ++--
+ src/ldoc/page.cinch      | 38 ++++++++++++++++++------------
+ src/ldoc/project.cinch   | 31 ++++++++++++++++++++----
+ tests/project_test.cinch |  3 +++
+ 11 files changed, 187 insertions(+), 50 deletions(-)
+
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+index a35b7e5..5ee6c1b 100644
+--- a/ldoc-html.ldoc
++++ b/ldoc-html.ldoc
+@@ -92,19 +92,21 @@ html-of f = builder-bytes (f builder-new)
+ 
+ .code cinch name=module:address file=src/ldoc/address.cinch
+ import data/list
+ import data/machine
+ import data/option
+-import data/path
+ import data/string
++import ldoc/ascii
+ import ldoc/model
+ import ldoc/text
+ 
+ export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
+ 
+ <<f:page-path>>
+ <<f:relative>>
++<<f:shared-end>>
++<<f:slashes>>
+ <<f:anchor-part>>
+ <<f:encoded>>
+ <<f:encode>>
+ <<f:hex>>
+ <<f:section-anchor>>
+@@ -128,18 +130,41 @@ The 5 is the length of `.ldoc`.
+ .code cinch name=f:relative
+ relative: String -> String -> String
+ relative from to =
+   if from == to then ""
+   else
+-    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
+-    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
++    let shared = shared-end from to 0 0
++        up = string-repeat (slashes from shared 0) "../"
++        down = slice-string to (span-of shared (text-length to))
++    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (string-concat up down)
+ .end code
+ 
+ A link from one page to another says how to get there from the directory of the first page.
+ A link to something on the same page needs only the anchor.
+ In an address, a space and most other special characters have to be written as `%` and two hexadecimal digits.
+ 
++.code cinch name=f:shared-end
++#[diverges]
++shared-end: String -> String -> I64 -> I64 -> I64
++shared-end a b pos found =
++  let x = byte-at a pos in
++  if eq-u8 x 0 || not (eq-u8 x (byte-at b pos)) then found
++  else shared-end a b (wrapping-add-i64 pos 1) (if eq-u8 x ascii-slash then wrapping-add-i64 pos 1 else found)
++.end code
++
++.code cinch name=f:slashes
++#[diverges]
++slashes: String -> I64 -> Nat -> Nat
++slashes s pos n = case find-byte s pos (text-length s) ascii-slash of
++  None -> n
++  Some at -> slashes s (wrapping-add-i64 at 1) (n + 1)
++.end code
++
++`shared-end` finds where the directories that both paths go through end.
++For every directory of the first path after that place, we have to go up once.
++This only works for paths in their normal form, which all paths of a project are.
++
+ === Anchors
+ .id 31WuZmAfBo2MlJT2nEBDn4
+ 
+ An <#i anchor #> is the `id` of an HTML element, and stands behind the `#` in an address.
+ Anchors have to stay the same for as long as possible, because other sites link to them.
+diff --git a/ldoc-links.ldoc b/ldoc-links.ldoc
+index 2d0a387..8db1fd0 100644
+--- a/ldoc-links.ldoc
++++ b/ldoc-links.ldoc
+@@ -368,12 +368,12 @@ This only collects the files that a document mentions.
+ This module doesn't touch the disk, so <# 4jCms9vvLZ70jKVnXzyhuK the main program #> looks if they are there.
+ 
+ .code cinch name=f:beside
+ beside: String -> String -> Option String
+ beside home written =
+-  if written == "" || path-is-absolute (path-from-string written) then None
+-  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
++  if written == "" || string-has-prefix "/" written then None
++  else normal-path (string-concat (directory home) written)
+ .end code
+ 
+ The path of an image or of a `file:` link starts at the directory of the document, as in HTML and Markdown.
+ The `file=` of a chunk is different: it starts at the project's directory.
+ If a document moves, its images usually move with it, but the program that it describes stays where it is.
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index c675094..dee7b44 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -36,10 +36,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ <<f:make-site>>
+ <<f:add-numbers>>
+ <<f:add-labels>>
+ <<f:labels-in>>
+ <<f:add-parents>>
++<<f:title-of>>
+ <<f:children-of>>
+ <<data:Address>>
+ <<f:address-of>>
+ <<f:outside-address>>
+ <<f:section-address>>
+@@ -88,27 +89,31 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ .code cinch name=data:Site
+ data Site =
+   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
++  , titles: HashMap String String, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ .end code
+ 
+ .code cinch name=f:make-site
+ #[diverges]
+ make-site: String -> Index -> HashMap String Bool -> Site
+ make-site name index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
++      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+   in Site
+     { name = name, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+-    , parents = foldl (add-parents index) hash-map-empty index.documents
++    , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
++    , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
++    , parents = foldl add-parents hash-map-empty with-children
+     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+ .end code
+ 
+ `files` has the files that the documents link to.
+ Somebody else has to look for them on the disk, because everything in this module is a pure function.
+@@ -453,19 +458,25 @@ children-of index d = filter-map (\e -> case e of
+       Some home -> hash-map-lookup-str home index.homes
+       None -> None) d.entries
+ .end code
+ 
+ .code cinch name=f:add-parents
+-add-parents: Index -> HashMap String Document -> Document -> HashMap String Document
+-add-parents index m d = foldl (\acc child -> case hash-map-lookup-str child.home acc of
+-  Some _ -> acc
+-  None -> hash-map-insert-str child.home d acc) m (children-of index d)
++add-parents: HashMap String Document -> (Document, List Document) -> HashMap String Document
++add-parents m p = case p of
++  (d, below) -> foldl (\acc child -> case hash-map-lookup-str child.home acc of
++    Some _ -> acc
++    None -> hash-map-insert-str child.home d acc) m below
+ .end code
+ 
+ The `contents` of each `index.ldoc` say which documents belong to it.
+ Here we turn that around, so that a document can find its way up.
+ 
++.code cinch name=f:title-of
++title-of: Document -> String
++title-of d = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
++.end code
++
+ .code cinch name=f:ancestors
+ #[diverges]
+ ancestors: Site -> Document -> List Document -> List Document
+ ancestors site d below = case hash-map-lookup-str d.home site.parents of
+   Some up | not (any (\x -> x.home == up.home) (Cons d below)) -> ancestors site up (Cons d below)
+@@ -479,29 +490,32 @@ Nothing stops two documents from listing each other, so we stop when we see one
+ #[diverges]
+ tree-of: Site -> String -> List Document -> Option PageLink
+ tree-of site path chain = case chain of
+   Nil -> None
+   Cons d rest ->
+-    let below = children-of site.index d
++    let below = from-option Nil (hash-map-lookup-str d.home site.children)
+         next = from-option "" (map-option (\x -> x.home) (head rest))
+         inside = map (\c ->
+-          if c.home == next then from-option (entry-of path c Nil) (tree-of site path rest)
+-          else entry-of path c Nil) below
+-    in Some (entry-of path d inside)
++          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
++          else entry-of site path c Nil) below
++    in Some (entry-of site path d inside)
+ .end code
+ 
+ .code cinch name=f:entry-of
+-entry-of: String -> Document -> List PageLink -> PageLink
+-entry-of path d inside =
+-  let title = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
++entry-of: Site -> String -> Document -> List PageLink -> PageLink
++entry-of site path d inside =
++  let title = from-option d.home (hash-map-lookup-str d.home site.titles)
+       there = page-path d.home
+   in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
+ .end code
+ 
+ A page only shows the documents on the way from the top to itself, and what is directly below each of them.
+ <# 4MD2yCHhz0Z6clHkvdP1uI Otherwise #> every page would grow with the size of the site.
+ 
++Still, a directory with 100 documents has 100 pages that each show all 100 of them.
++So the titles and the lists of children are ready in the `Site`, and each entry only has to look them up.
++
+ == The bottom of the page
+ .id 7N4eI6OFivmk8IIyeh9XNr
+ 
+ .code cinch name=data:Below
+ data Below = { from: PageLink, places: List (Address, Address) }
+@@ -538,11 +552,11 @@ groups-from site path all ds = case all of
+     Cons e rest ->
+       let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
+           more = groups-from site path others rest
+       in case ours of
+         Nil -> more
+-        _ -> Cons (Below { from = entry-of path e Nil
++        _ -> Cons (Below { from = entry-of site path e Nil
+             , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
+ .end code
+ 
+ The groups come in the order of the documents, so the result doesn't depend on the order in which we found the links.
+ 
+@@ -594,18 +608,18 @@ make-page site d =
+       glossary = if prints then sort-by folded-title (terms-in d) else Nil
+       glossary-all = if prints then sort-by folded-title site.glossary else Nil
+       passages = concat [ [Passage { document = d, title = "", events = events }]
+         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+       chain = ancestors site d Nil
+-      entry = entry-of path d Nil
++      entry = entry-of site path d Nil
+   in Page
+     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) hash-map-empty passages
+     , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+-    , chain = map (\a -> entry-of path a Nil) chain, tree = tree-of site path chain
++    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+     , below = backlink-groups site path d }
+ .end code
+ 
+ .code cinch name=f:add-targets
+ #[diverges]
+diff --git a/ldoc-project.ldoc b/ldoc-project.ldoc
+index 3cfd956..9b57b64 100644
+--- a/ldoc-project.ldoc
++++ b/ldoc-project.ldoc
+@@ -5,27 +5,34 @@ A project is a directory with a file `ldoc.toml` in it.
+ The file says where the documents are, so that `ldoc check` and `ldoc fmt` can find all of them on their own.
+ 
+ .code cinch name=module:project file=src/ldoc/project.cinch
+ import data/bytes
+ import data/list
++import data/machine
++import data/option
+ import data/path
+ import data/result
+ import data/string
+ import effect/file
+ import effect/fs
++import ldoc/ascii
++import ldoc/text
+ import text/toml
+ 
+-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, join, read-file
++export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ <<data:Project>>
+ <<data:Settings>>
+ <<f:defaults>>
+ <<f:settings-file>>
+ <<f:read-settings>>
+ <<f:settings-in>>
+ <<f:source-paths>>
+ <<f:normal-path>>
++<<f:is-normal>>
++<<f:directory>>
++<<f:directory-end>>
+ <<f:toml-problem>>
+ <<f:read-file>>
+ <<f:find-project>>
+ <<f:join>>
+ <<data:Search>>
+@@ -115,19 +122,52 @@ source-paths values = case values of
+ .end code
+ 
+ .code cinch name=f:normal-path
+ normal-path: String -> Option String
+ normal-path s =
+-  let p = path-to-string (path-normalize (path-from-string s)) in
+-  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
+-  else Some p
++  if is-normal s 0 then Some s
++  else
++    let p = path-to-string (path-normalize (path-from-string s)) in
++    if string-has-prefix "/" s || p == ".." || string-has-prefix "../" p then None
++    else Some p
+ .end code
+ 
+ The sources and the site must be inside of the project.
+ This function removes every `.` and `..` that it can.
+ If there is still a `..` at the front, the path leads outside.
+ 
++.code cinch name=f:is-normal
++#[diverges]
++is-normal: String -> I64 -> Bool
++is-normal s pos =
++  let n = text-length s
++      stop = from-option n (find-byte s pos n ascii-slash)
++      part = slice-string s (span-of pos stop)
++  in if part == "" || part == "." || part == ".." then False
++    else stop == n || is-normal s (wrapping-add-i64 stop 1)
++.end code
++
++Almost every path is written in its shortest form already.
++`is-normal` finds that out from its parts, without making a new path.
++A big site asks for the normal form of hundreds of thousands of paths, and the function from the standard library takes each of them apart into single characters.
++
++.code cinch name=f:directory
++directory: String -> String
++directory path = slice-string path (span-of 0 (directory-end path (text-length path)))
++.end code
++
++.code cinch name=f:directory-end
++directory-end: String -> I64 -> I64
++directory-end path pos =
++  if pos <= 0 || eq-u8 (byte-at path (wrapping-sub-i64 pos 1)) ascii-slash then pos
++  else directory-end path (wrapping-sub-i64 pos 1)
++.end code
++
++`directory` gives the path up to the last slash, with the slash.
++So we can put the name of another file right behind it.
++For a file at the top of the project, it is empty.
++
+ .code cinch name=f:toml-problem
+ toml-problem: TomlError -> String
+ toml-problem e = case e of
+   TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
+   TomlDuplicateKey key -> string-concat-all ["\"", key, "\" is given twice"]
+@@ -327,10 +367,13 @@ t-settings =
+ 
+ .code cinch name=t:paths
+ t-paths: List Check
+ t-paths =
+   [ expect "a plain path" (path "a/./b/../c") "a/c"
++  , expect "paths that are normal already" (string-join (map path ["a", "a/b.c", "...", ".a/b.."]) " ") "a a/b.c ... .a/b.."
++  , expect "empty parts" (string-join (map path ["a//b", "a/", "", "/a"]) " ") "a/b a . none"
++  , expect "directories" (string-join (map directory ["a/b/c.x", "c.x", "/c"]) " ") "a/b/  /"
+   , expect "the project itself" (path ".") "."
+   , expect "an absolute path" (path "/etc") "none"
+   , expect "the parent directory" (path "..") "none"
+   , expect "a name that starts with dots" (path "..a") "..a"
+   ]
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 04b78ba..b58f966 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -366,11 +366,11 @@ They are all alike, so this is one block.
+ .code cinch name=module:ascii file=src/ldoc/ascii.cinch
+ import data/machine
+ 
+ export ascii-tab, ascii-newline, ascii-carriage-return, ascii-space, ascii-double-quote
+ export ascii-hash, ascii-open-paren, ascii-close-paren, ascii-plus, ascii-dash
+-export ascii-dot, ascii-colon, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
++export ascii-dot, ascii-slash, ascii-colon, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
+ export ascii-backslash, ascii-backtick, ascii-open-brace, ascii-bar, ascii-close-brace
+ 
+ ascii-tab: U8
+ ascii-tab = 9
+ 
+@@ -402,10 +402,13 @@ ascii-dash: U8
+ ascii-dash = 45
+ 
+ ascii-dot: U8
+ ascii-dot = 46
+ 
++ascii-slash: U8
++ascii-slash = 47
++
+ ascii-colon: U8
+ ascii-colon = 58
+ 
+ ascii-semicolon: U8
+ ascii-semicolon = 59
+diff --git a/src/ldoc/address.cinch b/src/ldoc/address.cinch
+index 1dd563f..ce0c93e 100644
+--- a/src/ldoc/address.cinch
++++ b/src/ldoc/address.cinch
+@@ -1,10 +1,10 @@
+ import data/list
+ import data/machine
+ import data/option
+-import data/path
+ import data/string
++import ldoc/ascii
+ import ldoc/model
+ import ldoc/text
+ 
+ export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anchor, use-anchor, link-anchor
+ 
+@@ -15,12 +15,27 @@ page-path home =
+ 
+ relative: String -> String -> String
+ relative from to =
+   if from == to then ""
+   else
+-    let there = path-relative-to (path-from-string to) (path-from-string (path-dirname (path-from-string from)))
+-    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (path-to-string there)
++    let shared = shared-end from to 0 0
++        up = string-repeat (slashes from shared 0) "../"
++        down = slice-string to (span-of shared (text-length to))
++    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (string-concat up down)
++
++#[diverges]
++shared-end: String -> String -> I64 -> I64 -> I64
++shared-end a b pos found =
++  let x = byte-at a pos in
++  if eq-u8 x 0 || not (eq-u8 x (byte-at b pos)) then found
++  else shared-end a b (wrapping-add-i64 pos 1) (if eq-u8 x ascii-slash then wrapping-add-i64 pos 1 else found)
++
++#[diverges]
++slashes: String -> I64 -> Nat -> Nat
++slashes s pos n = case find-byte s pos (text-length s) ascii-slash of
++  None -> n
++  Some at -> slashes s (wrapping-add-i64 at 1) (n + 1)
+ 
+ anchor-part: String -> String
+ anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
+ 
+ encoded: String -> (U8 -> Bool) -> String -> String
+diff --git a/src/ldoc/ascii.cinch b/src/ldoc/ascii.cinch
+index 420110a..11ad733 100644
+--- a/src/ldoc/ascii.cinch
++++ b/src/ldoc/ascii.cinch
+@@ -1,10 +1,10 @@
+ import data/machine
+ 
+ export ascii-tab, ascii-newline, ascii-carriage-return, ascii-space, ascii-double-quote
+ export ascii-hash, ascii-open-paren, ascii-close-paren, ascii-plus, ascii-dash
+-export ascii-dot, ascii-colon, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
++export ascii-dot, ascii-slash, ascii-colon, ascii-semicolon, ascii-less-than, ascii-equals-sign, ascii-greater-than
+ export ascii-backslash, ascii-backtick, ascii-open-brace, ascii-bar, ascii-close-brace
+ 
+ ascii-tab: U8
+ ascii-tab = 9
+ 
+@@ -36,10 +36,13 @@ ascii-dash: U8
+ ascii-dash = 45
+ 
+ ascii-dot: U8
+ ascii-dot = 46
+ 
++ascii-slash: U8
++ascii-slash = 47
++
+ ascii-colon: U8
+ ascii-colon = 58
+ 
+ ascii-semicolon: U8
+ ascii-semicolon = 59
+diff --git a/src/ldoc/links.cinch b/src/ldoc/links.cinch
+index 3e317d3..b95af57 100644
+--- a/src/ldoc/links.cinch
++++ b/src/ldoc/links.cinch
+@@ -60,7 +60,7 @@ linked-file d m = case m of
+     None -> None
+   _ -> None
+ 
+ beside: String -> String -> Option String
+ beside home written =
+-  if written == "" || path-is-absolute (path-from-string written) then None
+-  else normal-path (string-concat-all [path-dirname (path-from-string home), "/", written])
++  if written == "" || string-has-prefix "/" written then None
++  else normal-path (string-concat (directory home) written)
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 931ea90..7aa197a 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -20,27 +20,31 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ 
+ data Site =
+   { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
++  , titles: HashMap String String, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ 
+ data Caller = { document: Document, chunk: Chunk, anchor: String }
+ 
+ #[diverges]
+ make-site: String -> Index -> HashMap String Bool -> Site
+ make-site name index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
++      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+   in Site
+     { name = name, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+-    , parents = foldl (add-parents index) hash-map-empty index.documents
++    , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
++    , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
++    , parents = foldl add-parents hash-map-empty with-children
+     , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+ 
+ add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
+ add-numbers m p = case p of
+   (d, n) -> foldl (\acc t -> case t.name of
+@@ -58,14 +62,18 @@ labels-in d parts chunk m n = case parts of
+   Nil -> (m, n)
+   Cons (Labeled s) rest -> labels-in d rest chunk
+     (hash-map-insert-str (name-key d (slice-string d.source s)) (chunk, n) m) (wrapping-add-i64 n 1)
+   Cons _ rest -> labels-in d rest chunk m n
+ 
+-add-parents: Index -> HashMap String Document -> Document -> HashMap String Document
+-add-parents index m d = foldl (\acc child -> case hash-map-lookup-str child.home acc of
+-  Some _ -> acc
+-  None -> hash-map-insert-str child.home d acc) m (children-of index d)
++add-parents: HashMap String Document -> (Document, List Document) -> HashMap String Document
++add-parents m p = case p of
++  (d, below) -> foldl (\acc child -> case hash-map-lookup-str child.home acc of
++    Some _ -> acc
++    None -> hash-map-insert-str child.home d acc) m below
++
++title-of: Document -> String
++title-of d = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+ 
+ children-of: Index -> Document -> List Document
+ children-of index d = filter-map (\e -> case e of
+   (written, _) ->
+     let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written in
+@@ -268,20 +276,20 @@ ancestors site d below = case hash-map-lookup-str d.home site.parents of
+ #[diverges]
+ tree-of: Site -> String -> List Document -> Option PageLink
+ tree-of site path chain = case chain of
+   Nil -> None
+   Cons d rest ->
+-    let below = children-of site.index d
++    let below = from-option Nil (hash-map-lookup-str d.home site.children)
+         next = from-option "" (map-option (\x -> x.home) (head rest))
+         inside = map (\c ->
+-          if c.home == next then from-option (entry-of path c Nil) (tree-of site path rest)
+-          else entry-of path c Nil) below
+-    in Some (entry-of path d inside)
++          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
++          else entry-of site path c Nil) below
++    in Some (entry-of site path d inside)
+ 
+-entry-of: String -> Document -> List PageLink -> PageLink
+-entry-of path d inside =
+-  let title = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
++entry-of: Site -> String -> Document -> List PageLink -> PageLink
++entry-of site path d inside =
++  let title = from-option d.home (hash-map-lookup-str d.home site.titles)
+       there = page-path d.home
+   in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
+ 
+ data Below = { from: PageLink, places: List (Address, Address) }
+ 
+@@ -307,11 +315,11 @@ groups-from site path all ds = case all of
+     Cons e rest ->
+       let (ours, others) = partition (\p -> case p of (_, b) -> b.from.home == e.home) all
+           more = groups-from site path others rest
+       in case ours of
+         Nil -> more
+-        _ -> Cons (Below { from = entry-of path e Nil
++        _ -> Cons (Below { from = entry-of site path e Nil
+             , places = map (\p -> case p of (to, b) -> (to, place-in site path b)) ours }) more
+ 
+ #[diverges]
+ place-in: Site -> String -> Backlink -> Address
+ place-in site path b =
+@@ -347,18 +355,18 @@ make-page site d =
+       glossary = if prints then sort-by folded-title (terms-in d) else Nil
+       glossary-all = if prints then sort-by folded-title site.glossary else Nil
+       passages = concat [ [Passage { document = d, title = "", events = events }]
+         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+       chain = ancestors site d Nil
+-      entry = entry-of path d Nil
++      entry = entry-of site path d Nil
+   in Page
+     { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) hash-map-empty passages
+     , views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+-    , chain = map (\a -> entry-of path a Nil) chain, tree = tree-of site path chain
++    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+     , below = backlink-groups site path d }
+ 
+ #[diverges]
+ add-targets: Site -> String -> HashMap String Address -> Passage -> HashMap String Address
+ add-targets site path m p = foldl (\acc e -> case e of
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index 1b58752..d2a7904 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -1,15 +1,19 @@
+ import data/bytes
+ import data/list
++import data/machine
++import data/option
+ import data/path
+ import data/result
+ import data/string
+ import effect/file
+ import effect/fs
++import ldoc/ascii
++import ldoc/text
+ import text/toml
+ 
+-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, join, read-file
++export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ data Project = { root: String, settings: Settings }
+ 
+ data Settings = { sources: List String, name: String, site: String }
+ 
+@@ -50,13 +54,32 @@ source-paths values = case values of
+       Ok paths -> Ok (Cons path paths)
+   Cons _ _ -> Err "\"sources\" must hold only strings"
+ 
+ normal-path: String -> Option String
+ normal-path s =
+-  let p = path-to-string (path-normalize (path-from-string s)) in
+-  if path-is-absolute (path-from-string s) || p == ".." || string-has-prefix "../" p then None
+-  else Some p
++  if is-normal s 0 then Some s
++  else
++    let p = path-to-string (path-normalize (path-from-string s)) in
++    if string-has-prefix "/" s || p == ".." || string-has-prefix "../" p then None
++    else Some p
++
++#[diverges]
++is-normal: String -> I64 -> Bool
++is-normal s pos =
++  let n = text-length s
++      stop = from-option n (find-byte s pos n ascii-slash)
++      part = slice-string s (span-of pos stop)
++  in if part == "" || part == "." || part == ".." then False
++    else stop == n || is-normal s (wrapping-add-i64 stop 1)
++
++directory: String -> String
++directory path = slice-string path (span-of 0 (directory-end path (text-length path)))
++
++directory-end: String -> I64 -> I64
++directory-end path pos =
++  if pos <= 0 || eq-u8 (byte-at path (wrapping-sub-i64 pos 1)) ascii-slash then pos
++  else directory-end path (wrapping-sub-i64 pos 1)
+ 
+ toml-problem: TomlError -> String
+ toml-problem e = case e of
+   TomlSyntax line message -> string-concat-all ["line ", string-from-nat line, ": ", message]
+   TomlDuplicateKey key -> string-concat-all ["\"", key, "\" is given twice"]
+diff --git a/tests/project_test.cinch b/tests/project_test.cinch
+index f3c6ed7..67d0154 100644
+--- a/tests/project_test.cinch
++++ b/tests/project_test.cinch
+@@ -28,10 +28,13 @@ t-settings =
+   ]
+ 
+ t-paths: List Check
+ t-paths =
+   [ expect "a plain path" (path "a/./b/../c") "a/c"
++  , expect "paths that are normal already" (string-join (map path ["a", "a/b.c", "...", ".a/b.."]) " ") "a a/b.c ... .a/b.."
++  , expect "empty parts" (string-join (map path ["a//b", "a/", "", "/a"]) " ") "a/b a . none"
++  , expect "directories" (string-join (map directory ["a/b/c.x", "c.x", "/c"]) " ") "a/b/  /"
+   , expect "the project itself" (path ".") "."
+   , expect "an absolute path" (path "/etc") "none"
+   , expect "the parent directory" (path "..") "none"
+   , expect "a name that starts with dots" (path "..a") "..a"
+   ]
+-- 
+2.56.1
+

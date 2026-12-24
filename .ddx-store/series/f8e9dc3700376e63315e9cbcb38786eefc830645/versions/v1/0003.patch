@@ -1,0 +1,405 @@
+From 8719625c61856000df722c9c9fe28b137f25dd8b Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 04:15:10 +1100
+Subject: [PATCH] text: look at eight bytes at once
+
+The inline parser spends much of its time on finding the next character
+that could start some markup. It looked at one byte after the other,
+which became slow when we moved to String.
+
+Add find-any, which tests eight bytes with a few operations on one
+64-bit number. Use it for prose and for the bodies of chunks. Also skip
+the search for the "::" of a list item with a term if there is no colon
+in the line at all.
+
+For 3.8 MB of documents, the parser now takes 60 ms. It took about 88 ms
+after the last commit, and 55 ms when the text was still a Bytes.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-parser.ldoc      | 24 +++---------
+ ldoc-source.ldoc      | 86 ++++++++++++++++++++++++++++++++++++++++++-
+ src/ldoc/inline.cinch |  7 +---
+ src/ldoc/parser.cinch | 10 ++---
+ src/ldoc/text.cinch   | 34 ++++++++++++++++-
+ tests/text_test.cinch | 10 +++++
+ 6 files changed, 138 insertions(+), 33 deletions(-)
+
+diff --git a/ldoc-parser.ldoc b/ldoc-parser.ldoc
+index 9183843..7680fa2 100644
+--- a/ldoc-parser.ldoc
++++ b/ldoc-parser.ldoc
+@@ -559,21 +559,13 @@ After an error we carry on.
+ A wrong backslash counts as plain text.
+ If a code span or an element isn't closed, we can't know where it was meant to end, so we take the rest of the line as plain text and report nothing else on it.
+ 
+ .code cinch name=f:plain-end
+ plain-end: String -> I64 -> I64 -> I64
+-plain-end bs pos end =
+-  if 0 <= pos && pos < end && pos < text-length bs then
+-    let b = string-get-u8-at bs pos in
+-    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
+-    else plain-end bs (wrapping-add-i64 pos 1) end
+-  else end
++plain-end bs pos end = find-any bs pos end ascii-less-than ascii-backslash ascii-backtick
+ .end code
+ 
+-This loop looks at every byte of prose in the file.
+-That is why it is a function of its own that takes nothing but offsets, as <# 4tRb16jL2TpNBVtPXbMqfJ our coding rules #> say.
+-
+ .code cinch name=f:emit-text
+ emit-text: I64 -> I64 -> Log -> Log
+ emit-text from to log = if from < to then emit (Text (span-of from to)) log else log
+ .end code
+ 
+@@ -1699,11 +1691,12 @@ lost bs pos start eol stop column st =
+ #[diverges]
+ item: String -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
+ item bs start eol stop column marker st = with (add = WrappingAddI64) in
+   let end = trimmed-end bs start eol
+       text = skip-while is-blank-byte bs (start + 2) end
+-      split = if eq-u8 marker ascii-dash then find-outside bs text end " :: "
++      split = if eq-u8 marker ascii-dash && is-some (find-byte bs text end ascii-colon)
++        then find-outside bs text end " :: "
+           else None
+       glossary = is-some split
+       placed = enter-item bs start end column marker glossary st
+   in if end <= text then
+       let bare = complain "empty-item" start eol "this list item is empty" placed in
+@@ -2148,20 +2141,15 @@ code bs from at end log = with (add = WrappingAddI64) in
+     else code bs from (pos + 1) end log
+ .end code
+ 
+ .code cinch name=f:code-end
+ code-end: String -> I64 -> I64 -> I64
+-code-end bs pos end =
+-  if 0 <= pos && pos < end && pos < text-length bs then
+-    let b = string-get-u8-at bs pos in
+-    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
+-    else code-end bs (wrapping-add-i64 pos 1) end
+-  else end
++code-end bs pos end = find-any bs pos end ascii-less-than ascii-open-paren ascii-open-paren
+ .end code
+ 
+-This is the other loop that looks at every byte, next to <# ::f:plain-end #>.
+-It doesn't stop at line breaks.
++There are only two bytes to look for here, so we give one of them twice.
++The search doesn't stop at line breaks.
+ A reference and a label must each end on the line that they start on, but their own functions see to that.
+ 
+ .code cinch name=f:reference
+ #[diverges]
+ reference: String -> I64 -> I64 -> Option I64
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 60313c0..04b78ba 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -16,11 +16,11 @@ The Phase 0 <# 1bqxd4amGSEENqC3SH88jg scanning experiment #> showed that copying
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+-export starts-with, matches, find-byte, find-text, skip-byte, skip-while
++export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+ export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ <<data:Span>>
+ <<f:span-of>>
+@@ -31,10 +31,15 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
+ <<f:slice>>
+ <<f:cut>>
+ <<f:starts-with>>
+ <<f:matches>>
+ <<f:find-byte>>
++<<f:find-any>>
++<<f:next-any>>
++<<f:any-in-tail>>
++<<f:eight-of>>
++<<f:zero-bytes>>
+ <<f:find-text>>
+ <<f:skip-byte>>
+ <<f:skip-while>>
+ <<f:line-of>>
+ <<f:count-lines>>
+@@ -167,10 +172,71 @@ find-byte bs pos end b =
+ .end code
+ 
+ The function from the standard library compares many bytes at once, but it returns a negative number if there is no such byte.
+ An `Option` is harder to misuse.
+ 
++.code cinch name=f:find-any
++find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
++find-any bs pos end a b c =
++  let stop = if text-length bs < end then text-length bs else end in
++  if pos < 0 then end
++  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
++.end code
++
++Most of the text in a file is plain, and the parser only has to find the next byte that could start something.
++`find-any` gives the offset of the first byte that is one of three, or `end`.
++The parser spends much of its time here, so this function looks at eight bytes at once.
++
++.code cinch name=f:next-any
++#[diverges]
++next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
++next-any bs pos stop a b c =
++  if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
++  else
++    let eight = string-load-le64-at bs pos
++        found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
++          (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
++    in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
++      else Some (wrapping-add-i64 pos (wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3))
++.end code
++
++.code cinch name=f:eight-of
++eight-of: U8 -> U64
++eight-of b = wrapping-mul-u64 (u8-to-u64 b) 0x0101010101010101
++.end code
++
++.code cinch name=f:zero-bytes
++zero-bytes: U64 -> U64
++zero-bytes x = bit-and-u64 (wrapping-sub-u64 x 0x0101010101010101)
++  (bit-and-u64 (bit-not-u64 x) 0x8080808080808080)
++.end code
++
++`eight-of` fills a word with eight copies of one byte.
++If we combine it with eight bytes of the text by an exclusive or, then every byte that is equal becomes 0.
++So we only have to find a zero byte.
++
++`zero-bytes` does that with a well-known trick.
++Subtracting 1 from every byte sets the highest bit of a byte that was 0.
++It also does so for a byte of 129 or more, but there the highest bit was set before, and the `and` with the inverse removes it.
++The lowest bit that is left belongs to the first zero byte.
++A borrow can set wrong bits above it, but we never look at those.
++
++The word holds the first byte of the text in its lowest bits.
++So the number of zero bits below the first match, divided by 8, is its distance from `pos`.
++
++.code cinch name=f:any-in-tail
++any-in-tail: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
++any-in-tail bs pos stop a b c =
++  if stop <= pos then None
++  else
++    let here = eight-of (byte-at bs pos) in
++    if eq-u64 here a || eq-u64 here b || eq-u64 here c then Some pos
++    else any-in-tail bs (wrapping-add-i64 pos 1) stop a b c
++.end code
++
++The last few bytes are fewer than eight, so we compare them one by one.
++
+ .code cinch name=f:find-text
+ #[diverges]
+ find-text: String -> I64 -> I64 -> String -> Option I64
+ find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
+   None -> None
+@@ -418,10 +484,12 @@ import ldoc/text
+ <<ti:line>>
+ <<t:slices>>
+ <<t:numbers>>
+ <<t:searches>>
+ <<f:place>>
++<<f:padded>>
++<<f:many>>
+ <<t:classes>>
+ .end code
+ 
+ .code cinch name=t:text-tests
+ #[diverges]
+@@ -460,20 +528,36 @@ t-numbers =
+ .code cinch name=t:searches refs=off
+ t-searches: List Check
+ t-searches =
+   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
+   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
++  , expect "the first of three bytes" (many (\n -> find-any (padded n) 0 (text-length (padded n)) 60 40 92)) (many (\n -> n))
++  , expect "none of three bytes" (many (\n -> find-any (padded n) 0 n 60 40 92)) (many (\n -> n))
++  , expect "letters that aren't ASCII" (string-from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
+   , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
+   , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
+       "none"
+   , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
+   ]
+ .end code
+ 
+ A search must also stop at the end of its range when the text it looks for is only half inside.
+ The check for "a text cut off by the range" covers that.
+ 
++`find-any` takes a different path for the last few bytes, so we try it with a match at each of the first 20 places.
++
++.code cinch name=f:padded
++padded: I64 -> String
++padded n = string-concat (string-repeat (natural n) "x") "(<"
++.end code
++
++.code cinch name=f:many
++#[diverges]
++many: (I64 -> I64) -> String
++many f = string-join (map (\n -> string-from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
++.end code
++
+ .code cinch name=f:place
+ place: Option I64 -> String
+ place found = case found of
+   None -> "none"
+   Some at -> string-from-i64 at
+diff --git a/src/ldoc/inline.cinch b/src/ldoc/inline.cinch
+index 07ea8fb..e7a4fb1 100644
+--- a/src/ldoc/inline.cinch
++++ b/src/ldoc/inline.cinch
+@@ -37,16 +37,11 @@ walk bs outer from at end log = with (add = WrappingAddI64) in
+         (emit (Code (span-of (pos + 1) close)) (emit-text from pos log))
+     else if starts-element bs pos end then element bs outer from pos end log
+     else walk bs outer from (pos + 1) end log
+ 
+ plain-end: String -> I64 -> I64 -> I64
+-plain-end bs pos end =
+-  if 0 <= pos && pos < end && pos < text-length bs then
+-    let b = string-get-u8-at bs pos in
+-    if eq-u8 b ascii-less-than || eq-u8 b ascii-backslash || eq-u8 b ascii-backtick then pos
+-    else plain-end bs (wrapping-add-i64 pos 1) end
+-  else end
++plain-end bs pos end = find-any bs pos end ascii-less-than ascii-backslash ascii-backtick
+ 
+ starts-element: String -> I64 -> I64 -> Bool
+ starts-element bs pos end = with (add = WrappingAddI64) in
+   pos + 1 < end && eq-u8 (byte-at bs pos) ascii-less-than && eq-u8 (byte-at bs (pos + 1)) ascii-hash
+ 
+diff --git a/src/ldoc/parser.cinch b/src/ldoc/parser.cinch
+index fa766ba..580c110 100644
+--- a/src/ldoc/parser.cinch
++++ b/src/ldoc/parser.cinch
+@@ -340,11 +340,12 @@ lost bs pos start eol stop column st =
+ #[diverges]
+ item: String -> I64 -> I64 -> I64 -> I64 -> U8 -> State -> State
+ item bs start eol stop column marker st = with (add = WrappingAddI64) in
+   let end = trimmed-end bs start eol
+       text = skip-while is-blank-byte bs (start + 2) end
+-      split = if eq-u8 marker ascii-dash then find-outside bs text end " :: "
++      split = if eq-u8 marker ascii-dash && is-some (find-byte bs text end ascii-colon)
++        then find-outside bs text end " :: "
+           else None
+       glossary = is-some split
+       placed = enter-item bs start end column marker glossary st
+   in if end <= text then
+       let bare = complain "empty-item" start eol "this list item is empty" placed in
+@@ -671,16 +672,11 @@ code bs from at end log = with (add = WrappingAddI64) in
+         (emit (Label (span-of (pos + 5) close)) (raw from pos log))
+       None -> code bs from (pos + 1) end log
+     else code bs from (pos + 1) end log
+ 
+ code-end: String -> I64 -> I64 -> I64
+-code-end bs pos end =
+-  if 0 <= pos && pos < end && pos < text-length bs then
+-    let b = string-get-u8-at bs pos in
+-    if eq-u8 b ascii-less-than || eq-u8 b ascii-open-paren then pos
+-    else code-end bs (wrapping-add-i64 pos 1) end
+-  else end
++code-end bs pos end = find-any bs pos end ascii-less-than ascii-open-paren ascii-open-paren
+ 
+ #[diverges]
+ reference: String -> I64 -> I64 -> Option I64
+ reference bs start end = with (sub = WrappingSubI64) in
+   case find-text bs start (line-end bs start end) ">>" of
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index d09927b..3617543 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -1,11 +1,11 @@
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+-export starts-with, matches, find-byte, find-text, skip-byte, skip-while
++export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+ export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ data Span = { start: I64, end: I64 }
+ 
+@@ -53,10 +53,42 @@ matches a i b j n =
+ find-byte: String -> I64 -> I64 -> U8 -> Option I64
+ find-byte bs pos end b =
+   let at = string-find-byte-from bs pos end b in
+   if at < 0 || end <= at then None else Some at
+ 
++find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
++find-any bs pos end a b c =
++  let stop = if text-length bs < end then text-length bs else end in
++  if pos < 0 then end
++  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
++
++#[diverges]
++next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
++next-any bs pos stop a b c =
++  if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
++  else
++    let eight = string-load-le64-at bs pos
++        found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
++          (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
++    in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
++      else Some (wrapping-add-i64 pos (wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3))
++
++any-in-tail: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
++any-in-tail bs pos stop a b c =
++  if stop <= pos then None
++  else
++    let here = eight-of (byte-at bs pos) in
++    if eq-u64 here a || eq-u64 here b || eq-u64 here c then Some pos
++    else any-in-tail bs (wrapping-add-i64 pos 1) stop a b c
++
++eight-of: U8 -> U64
++eight-of b = wrapping-mul-u64 (u8-to-u64 b) 0x0101010101010101
++
++zero-bytes: U64 -> U64
++zero-bytes x = bit-and-u64 (wrapping-sub-u64 x 0x0101010101010101)
++  (bit-and-u64 (bit-not-u64 x) 0x8080808080808080)
++
+ #[diverges]
+ find-text: String -> I64 -> I64 -> String -> Option I64
+ find-text bs pos end needle = case find-byte bs pos end (byte-at needle 0) of
+   None -> None
+   Some at ->
+diff --git a/tests/text_test.cinch b/tests/text_test.cinch
+index d48297e..bd61100 100644
+--- a/tests/text_test.cinch
++++ b/tests/text_test.cinch
+@@ -33,10 +33,13 @@ t-numbers =
+ 
+ t-searches: List Check
+ t-searches =
+   [ expect "a byte" (place (find-byte ti-line 0 11 60)) "2"
+   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
++  , expect "the first of three bytes" (many (\n -> find-any (padded n) 0 (text-length (padded n)) 60 40 92)) (many (\n -> n))
++  , expect "none of three bytes" (many (\n -> find-any (padded n) 0 n 60 40 92)) (many (\n -> n))
++  , expect "letters that aren't ASCII" (string-from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
+   , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
+   , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
+       "none"
+   , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
+   ]
+@@ -44,10 +47,17 @@ t-searches =
+ place: Option I64 -> String
+ place found = case found of
+   None -> "none"
+   Some at -> string-from-i64 at
+ 
++padded: I64 -> String
++padded n = string-concat (string-repeat (natural n) "x") "(<"
++
++#[diverges]
++many: (I64 -> I64) -> String
++many f = string-join (map (\n -> string-from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
++
+ t-classes: List Check
+ t-classes =
+   [ expect-that "a dash belongs to a name" (is-name-byte 45)
+   , expect-that "a capital letter doesn't" (not (is-name-byte 65))
+   , expect-that "a dot is punctuation" (is-punctuation 46)
+-- 
+2.56.1
+
