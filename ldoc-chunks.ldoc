@@ -1,5 +1,6 @@
 = Chunks
 .id 2quGwRpcmtvwh3wVGEA40O
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
 
 A chunk can use other chunks, and those can be in other documents.
@@ -258,83 +259,4 @@ This is still only a <# 1phxPGPQt4wROvUrfrsPQ2 warning #>, because it does no ha
 == Tests
 .id 3C73wPo6YciCZgJo8hVh4l
 
-.code cinch name=module:chunks_test file=tests/chunks_test.cinch
-import data/list
-import data/string
-import ldoc/chunks
-import ldoc/diagnostic
-import ldoc/index
-import ldoc/model
-import ldoc/samples
-import ldoc/testing
-
-<<t:chunks-tests>>
-<<f:problems-of>>
-<<t:chunks>>
-<<f:chunk-check>>
-<<t:messages>>
-.end code
-
-.code cinch name=t:chunks-tests
-#[diverges]
-main: [IO] Int
-main = run-checks (append-list t-chunks t-messages)
-.end code
-
-.code cinch name=f:problems-of
-#[diverges]
-problems-of: List Document -> List Diagnostic
-problems-of ds =
-  let index = make-index True ds
-      graph = make-graph index
-  in concat-map (chunk-problems index graph) ds
-.end code
-
-.code cinch name=t:chunks refs=off
-#[diverges]
-t-chunks: List Check
-t-chunks = map chunk-check
-  [ ("a chunk that is used", ".code c file=x\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
-  , ("a chunk that isn't there", ".code c file=x\n<<a>>\n.end code\n", "5 unknown-name")
-  , ("a name that isn't a chunk",
-      ".code c file=x\n<<a>>\n.end code\n.table name=a\n.end table\n", "5 wrong-kind")
-  , ("a chunk that uses itself", ".code c name=a file=x\n<<a>>\n.end code\n", "5 chunk-cycle")
-  , ("a chunk that is used twice",
-      ".code c file=x\n<<a>>\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
-  , ("two cycles through one chunk",
-      ".code c name=a file=x\n<<b>>\n<<c>>\n.end code\n.code c name=b\n<<a>>\n.end code\n.code c name=c\n<<a>>\n.end code\n"
-      , "12 chunk-cycle, 9 chunk-cycle")
-  , ("a cycle that no file uses",
-      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n<<a>>\n.end code\n",
-          "8 chunk-cycle, 4 unused-chunk, 7 unused-chunk")
-  , ("a chunk that only an unused one uses",
-      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "4 unused-chunk, 7 unused-chunk")
-  , ("an example that a link leads to",
-      "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
-  , ("a chunk without a name", ".code c\n.end code\n", "")
-  , ("an example in plain text", ".code txt name=a\n.end code\n", "")
-  , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
-  ]
-.end code
-
-.code cinch name=f:chunk-check
-#[diverges]
-chunk-check: (String, String, String) -> Check
-chunk-check c = case c of
-  (what, body, want) ->
-    let d = sample "a.ldoc" id-a (string-concat "\n" body) in
-    expect what (codes d (problems-of [d])) want
-.end code
-
-.code cinch name=t:messages refs=off
-#[diverges]
-t-messages: List Check
-t-messages =
-  let one = sample "a.ldoc" id-a (string-concat-all
-        [".alias b ", id-b, "\n\n.code c name=one file=x\n<<b::two>>\n.end code\n"])
-      two = sample "b.ldoc" id-b (string-concat-all
-        [".alias a ", id-a, "\n\n.code c name=two\n<<a::one>>\n.end code\n"])
-  in [ expect "a cycle over two documents"
-      (string-join (map (\p -> p.message) (problems-of [one, two])) "\n")
-      "these chunks use each other in a circle: one (a.ldoc) -> two -> one (a.ldoc)" ]
-.end code
+What we expect here is in <# file:cases/chunks.txt #>, with the other <# ldoc-cases cases #>.

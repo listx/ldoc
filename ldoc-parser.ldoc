@@ -1,5 +1,6 @@
 = The parser
 .id 789DCWk68KggJekYaV3fmX
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
 
 The parser reads the bytes of a document and says what is in it, following <# ldoc-grammar the ldoc grammar #>.
@@ -432,58 +433,6 @@ escape-char: Char -> List Char
 escape-char c = if char-code c == 34 || char-code c == 92 then ['\\', c] else [c]
 .end code
 
-=== Test
-.id 0EJw8mWl99TABVQBJrmheG
-
-The grammar's examples test this module well, but they need the whole parser.
-This test only needs a list of events that we write by hand.
-
-.code cinch name=module:outline_test file=tests/outline_test.cinch
-import data/list
-import data/string
-import ldoc/diagnostic
-import ldoc/event
-import ldoc/outline
-import ldoc/testing
-import ldoc/text
-
-<<t:outline-tests>>
-<<ti:text>>
-<<ti:log>>
-<<t:outline>>
-.end code
-
-.code cinch name=t:outline-tests
-#[diverges]
-main: [IO] Int
-main = run-checks [t-outline]
-.end code
-
-.code cinch name=ti:text
-ti-text: String
-ti-text = "a \"b\" c"
-.end code
-
-.code cinch name=ti:log
-ti-log: Log
-ti-log = report (problem "x" 2 5 "a problem") (emit Close (emit Close (emit (Text (span-of 2 5))
-  (emit (Open Bold) (emit (Text (span-of 0 2)) (emit (Open Paragraph) empty-log))))))
-.end code
-
-.code cinch name=t:outline
-#[diverges]
-t-outline: Check
-t-outline = expect "a paragraph with bold text" (outline ti-text ti-log)
-  (string-join
-    [ "paragraph"
-    , "  text \"a \""
-    , "  bold"
-    , "    text \"\\\"b\\\"\""
-    , "error 1: a problem"
-    , ""
-    ] "\n")
-.end code
-
 == Inline markup
 .id 1vyULQHTt9MGvepQj1Gijc
 
@@ -770,77 +719,7 @@ This fits what `walk` does with the rest of such a line.
 === Tests
 .id 4xMAzXi14s69TVj68nbJ7O
 
-.code cinch name=module:inline_test file=tests/inline_test.cinch
-import data/list
-import data/string
-import ldoc/diagnostic
-import ldoc/event
-import ldoc/inline
-import ldoc/testing
-import ldoc/text
-
-<<t:inline-tests>>
-<<f:inline-codes>>
-<<t:inline-errors>>
-<<t:find-outside>>
-<<f:separator>>
-.end code
-
-.code cinch name=t:inline-tests
-main: [IO] Int
-main = run-checks (concat [t-inline-errors, t-find-outside])
-.end code
-
-.code cinch name=f:inline-codes
-inline-codes: String -> String
-inline-codes text =
-  let bs = text
-      log = inline bs 0 (text-length bs) empty-log
-  in string-join (map (\d -> d.code) (reverse log.problems)) ", "
-.end code
-
-The grammar's examples say which outline to expect.
-These tests are about the codes of the errors, which the outline doesn't show.
-
-.code cinch name=t:inline-errors
-t-inline-errors: List Check
-t-inline-errors = map (\c -> case c of (text, want) -> expect text (inline-codes text) want)
-  [ ("a <#b c #> `d` \\. e", "")
-  , ("a < b, a <b> and # c", "")
-  , ("a <#b c", "unclosed-element")
-  , ("a <#b #> c", "empty-element")
-  , ("a <#bold c #>", "unknown-tag")
-  , ("a <#b <#i c #> #>", "unclosed-element")
-  , ("a <##b <#i c #> ##>", "")
-  , ("a `b", "unclosed-code-span")
-  , ("a \\b", "backslash")
-  , ("a \\", "backslash")
-  , ("<# {a b #>", "bad-target")
-  , ("<# {a}b #>", "bad-target")
-  , ("<# {a b} c #>", "")
-  , ("<#cite knuth84 #>", "citation")
-  ]
-.end code
-
-.code cinch name=t:find-outside
-t-find-outside: List Check
-t-find-outside = map (\c -> case c of (text, want) -> expect text (separator text) want)
-  [ ("a :: b", "1")
-  , ("`a :: b` :: c", "8")
-  , ("<#b a :: b #> :: c", "13")
-  , ("a \\:: b", "none")
-  , ("a:: b", "none")
-  ]
-.end code
-
-.code cinch name=f:separator
-separator: String -> String
-separator text =
-  let bs = text in
-  case find-outside bs 0 (text-length bs) " :: " of
-    None -> "none"
-    Some at -> string-from-i64 at
-.end code
+What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
 
 == Directives
 .id 1ZWqapnoJnFhcLzAjtTSfP
@@ -1084,77 +963,7 @@ So `closes` compares bytes, and doesn't take the line apart like the other direc
 === Tests
 .id 5aerEKEMnCoV7GeEopRXHp
 
-.code cinch name=module:directive_test file=tests/directive_test.cinch
-import data/list
-import data/string
-import ldoc/diagnostic
-import ldoc/directive
-import ldoc/testing
-import ldoc/text
-
-<<t:directive-tests>>
-<<f:described>>
-<<t:directive-lines>>
-<<t:closing-lines>>
-<<f:closes-code>>
-<<f:length-of>>
-.end code
-
-.code cinch name=t:directive-tests
-main: [IO] Int
-main = run-checks (concat [t-directive-lines, t-closing-lines])
-.end code
-
-.code cinch name=f:described
-described: String -> String
-described text =
-  let bs = text
-      l = directive-line bs 0 (text-length bs)
-      word = \w -> string-concat-all
-        [ case w.key of
-            Some k -> string-concat (slice-string bs k) "="
-            None -> ""
-        , "[", slice-string bs w.value, "]" ]
-  in string-join (concat
-       [[slice-string bs l.name], map word l.words, map (\d -> d.message) l.problems]) " "
-.end code
-
-.code cinch name=t:directive-lines
-t-directive-lines: List Check
-t-directive-lines = map (\c -> case c of (text, want) -> expect text (described text) want)
-  [ (".end aside  ", "end [aside]")
-  , (".code c name=a::b file=\"x y.c\"", "code [c] name=[a::b] file=[x y.c]")
-  , (".heading-depth 3", "heading-depth [3]")
-  , (".use f a=\"say \\\"hi\\\"\"", "use [f] a=[say \\\"hi\\\"]")
-  , (".code c  name=a", "code [c] words are separated by a single space")
-  , (".code c name=", "code [c] expected a value here")
-  , (".code c Name=a"
-    , "code [c] a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")")
-  ]
-.end code
-
-.code cinch name=t:closing-lines
-t-closing-lines: List Check
-t-closing-lines =
-  [ expect-that "a closing line" (closes-code ".end code")
-  , expect-that "blanks after it" (closes-code ".end code \t")
-  , expect-that "a longer name" (not (closes-code ".end codes"))
-  , expect-that "a line cut short" (not (closes-code ".end cod"))
-  , expect-that "blanks before it" (not (closes-code " .end code"))
-  ]
-.end code
-
-.code cinch name=f:closes-code
-closes-code: String -> Bool
-closes-code text =
-  let bs = string-concat text "\ncode" in
-  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (text-length bs))
-.end code
-
-.code cinch name=f:length-of
-length-of: String -> I64
-length-of s = text-length s
-.end code
+What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
 
 == Blocks
 .id 6B0qVcBF9kA8rEhGeLkwS4
@@ -2262,104 +2071,7 @@ second-title bs hs seen log = case hs of
 === Tests
 .id 0NO1sO4wqjtXTUbuwjzZOy
 
-.code cinch name=module:parser_test file=tests/parser_test.cinch
-import data/list
-import data/string
-import ldoc/diagnostic
-import ldoc/event
-import ldoc/parser
-import ldoc/testing
-import ldoc/text
-
-<<t:parser-tests>>
-<<ti:title>>
-<<f:codes>>
-<<t:documents>>
-<<t:errors>>
-<<f:error-check>>
-<<t:sections>>
-<<f:starts>>
-<<t:snippets>>
-<<f:targets>>
-.end code
-
-.code cinch name=t:parser-tests
-#[diverges]
-main: [IO] Int
-main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
-.end code
-
-.code cinch name=ti:title
-ti-title: String
-ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
-.end code
-
-.code cinch name=f:codes
-#[diverges]
-codes: String -> String
-codes text =
-  let log = parse-document text in
-  string-join (map (\d -> d.code) (reverse log.problems)) ", "
-.end code
-
-.code cinch name=t:documents
-#[diverges]
-t-documents: List Check
-t-documents =
-  [ expect "a title alone" (codes ti-title) ""
-  , expect "a comment before the title" (codes (string-concat "; Copyright\n\n" ti-title)) ""
-  , expect "an empty file" (codes "") "missing-title"
-  , expect "text before the title" (codes (string-concat "Hello.\n\n" ti-title)) "missing-title"
-  , expect "a level-2 heading first" (codes "== Part\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n") "missing-title"
-  , expect "a second title" (codes (string-concat-all [ti-title, "\n", ti-title])) "second-title"
-  ]
-.end code
-
-.code cinch name=t:errors
-#[diverges]
-t-errors: List Check
-t-errors = map error-check
-  [ ("a missing argument", ".code\n.end code\n", "missing-argument")
-  , ("two spaces in a directive", ".code  c\n.end code\n", "malformed-directive")
-  , ("an open quote", ".tab label=\"a\n.end tab\n", "bad-tabs, malformed-directive")
-  , ("an unknown setting", ".quote by=me\n.end quote\n", "unknown-setting")
-  , ("a repeated setting", ".table name=a name=b\n.end table\n", "repeated-setting")
-  , ("a switch with a value", ".code c hidden=yes\n.end code\n", "bad-setting")
-  , ("a mode that chmod doesn't know", ".code c mode=788\n.end code\n", "bad-setting")
-  , ("a mode in words", ".code c mode=u+x\n.end code\n", "bad-setting")
-  , ("a good mode", ".code c mode=755\n.end code\n", "")
-  , ("a setting without its value", ".code c name\n.end code\n", "bad-setting")
-  , ("a caption without a figure", ".caption\nWords.\n.end caption\n\nMore.\n", "stray-caption")
-  , ("a table row without bars", ".table\na | b\n.end table\n", "bad-row")
-  , ("an ID in the middle", "Words.\n\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n", "unknown-directive")
-  , ("an ID that is too large", "== Part\n.id 7n42DGM5Tflk9n8mt7Fhc8\n", "bad-id")
-  ]
-.end code
-
-.code cinch name=f:error-check
-#[diverges]
-error-check: (String, String, String) -> Check
-error-check c = case c of
-  (name, body, want) -> expect name (codes (string-concat-all [ti-title, "\n", body])) want
-.end code
-
-.code cinch name=t:sections
-#[diverges]
-t-sections: List Check
-t-sections =
-  [ expect "headings split a file" (starts "= A\n\n== B\n\ntext\n\n== C\n") "0 5 17"
-  , expect "a heading inside a paragraph" (starts "= A\n\ntext\n== B\n") "0"
-  , expect "a heading inside code" (starts "= A\n\n.code c\n== B\n.end code\n== C\n") "0 28"
-  , expect "code that ends elsewhere"
-      (starts "= A\n\n.code c end=X\n.end code\n\n== B\n.end X\n\n== C\n") "0 43"
-  ]
-.end code
-
-.code cinch name=f:starts
-#[diverges]
-starts: String -> String
-starts text = string-join (map string-from-i64 (sections text)) " "
-.end code
+What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
 
 ==== The grammar's examples
 .id 2FWrXYAFragBWXMPOOBSIG
@@ -2469,6 +2181,26 @@ This test compares their outlines of those documents.
 Other programs can use the parser for ldoc syntax inside of their own text (see <# 5eIxRsa70uiMG6hXzaxAdx The parser stays a library #>).
 So a short piece of text must parse without a title, and a target that ldoc itself doesn't know is not the parser's business.
 These tests use nothing but the parser:
+
+.code cinch name=module:parser_test file=tests/parser_test.cinch
+import data/list
+import data/string
+import ldoc/diagnostic
+import ldoc/event
+import ldoc/parser
+import ldoc/testing
+import ldoc/text
+
+<<t:parser-tests>>
+<<t:snippets>>
+<<f:targets>>
+.end code
+
+.code cinch name=t:parser-tests
+#[diverges]
+main: [IO] Int
+main = run-checks t-snippets
+.end code
 
 .code cinch name=t:snippets
 #[diverges]
