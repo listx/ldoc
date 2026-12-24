@@ -8,6 +8,8 @@ import data/option
 import data/result
 import data/string
 import effect/file
+import effect/clock
+import effect/env
 import effect/fs
 import effect/process
 import ldoc/ascii
@@ -186,40 +188,80 @@ read-choices choices r = case choices of
       read-choices rest (Reading { ..r, unread = Cons c r.unread })
 
 #[diverges]
-with-index: List String -> (Option String -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-index files run = with-workspace files (\project index chosen ->
-  run (map-option (\p -> p.root) project) index chosen)
+with-world: List String -> (World -> [IO] Bool) -> [IO] Int
+with-world files run = do
+  passes <- read-passes
+  case timed passes "find" (\u -> find-workspace files) of
+    Err e -> do
+      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      2
+    Ok w -> do
+      r <- timed passes "read" (\u ->
+        read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil }))
+      index <- timed passes "index" (\u -> make-index (is-some w.project && is-empty r.unread) r.documents)
+      ok <- run (World { passes = passes, project = w.project, index = index, chosen = r.chosen })
+      if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+
+data World = { passes: Passes, project: Option Project, index: Index, chosen: List Document }
+
+root-of: World -> String
+root-of w = from-option "." (map-option (\p -> p.root) w.project)
+
+data Passes = { timings: Bool }
+
+read-passes: [IO] Passes
+read-passes = Passes { timings = is-set "LDOC_TIMINGS" }
+
+is-set: String -> [IO] Bool
+is-set name = case env-lookup name of
+  Ok (Some value) -> not (value == "")
+  _ -> False
+
+timed: Passes -> String -> (Unit -> [IO] a) -> [IO] a
+timed passes name work = do
+  before <- clock-monotonic-ns
+  result <- work ()
+  after <- clock-monotonic-ns
+  _ <- if passes.timings
+    then warn (string-concat-all [name, " ", string-from-i64 (microseconds before after), " us\n"]) else ()
+  result
+
+microseconds: U64 -> U64 -> I64
+microseconds before after = from-option 0
+  (checked-div-i64 (from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))) 1000)
 
 #[diverges]
-with-workspace: List String -> (Option Project -> Index -> List Document -> [IO] Bool) -> [IO] Int
-with-workspace files run = case find-workspace files of
-  Err e -> do
-    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
-    2
-  Ok w -> do
-    r <- read-choices w.choices (Reading { documents = Nil, chosen = Nil, unread = Nil })
-    let index = make-index (is-some w.project && is-empty r.unread) r.documents
-    ok <- run w.project index r.chosen
-    if ok && not (any (\c -> c.chosen) r.unread) then 0 else 1
+planned: World -> [IO] Planned
+planned w = do
+  graph <- timed w.passes "graph" (\u -> make-graph w.index)
+  plans <- timed w.passes "plans" (\u -> make-plans w.index graph)
+  Planned { graph = graph, plans = plans }
 
 #[diverges]
 check: Bool -> List String -> [IO] Int
-check json files = with-index files (\root index chosen -> do
-  let graph = make-graph index
-  let plans = make-plans index graph
-  failed <- check-each (show-problems say json) root index graph plans chosen 0
+check json files = with-world files (\w -> do
+  plans <- planned w
+  failed <- check-each (show-problems say json) (map-option (\p -> p.root) w.project) w plans w.chosen
   failed == 0)
 
 #[diverges]
-check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index -> Graph -> Plans ->
-    List Document -> Nat -> [IO] Nat
-check-each show root index graph plans ds failed = case ds of
+check-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> World -> Planned ->
+    List Document -> [IO] Nat
+check-each show root w p ds = do
+  found <- timed w.passes "check" (\u -> map (\d -> problems-in w.index p.graph p.plans d) ds)
+  timed w.passes "report" (\u -> report-each show root w.index (zip ds found) 0)
+
+#[diverges]
+report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> Option String -> Index ->
+    List (Document, List Diagnostic) -> Nat -> [IO] Nat
+report-each show root index ds failed = case ds of
   Nil -> failed
-  Cons d rest -> do
+  Cons (d, found) rest -> do
     files <- if d.usable then missing-files root index (files-of d) else Nil
-    let found = append-list files (problems-in index graph plans d)
-    ok <- show d.path d.original found
-    check-each show root index graph plans rest (if ok then failed else failed + 1)
+    ok <- show d.path d.original (append-list files found)
+    report-each show root index rest (if ok then failed else failed + 1)
+
+data Planned = { graph: Graph, plans: Plans }
 
 #[diverges]
 problems-in: Index -> Graph -> Plans -> Document -> List Diagnostic
@@ -231,38 +273,39 @@ problems-in index graph plans d =
 
 #[diverges]
 dump-all: List String -> [IO] Int
-dump-all files = with-index files (\root index chosen -> do
-  _ <- say (dump index chosen)
+dump-all files = with-world files (\w -> do
+  _ <- say (dump w.index w.chosen)
   True)
 
 #[diverges]
 tangle: Bool -> List String -> [IO] Int
 tangle force files = case files of
-  Nil -> with-index Nil (\root index _ -> tangle-project force (from-option "." root) index)
+  Nil -> with-world Nil (tangle-project force)
   _ -> do
     _ <- warn "ldoc: tangling always works on the whole project\n"
     2
 
 #[diverges]
-tangle-project: Bool -> String -> Index -> [IO] Bool
-tangle-project force root index = do
-  expanded <- expand-project index
+tangle-project: Bool -> World -> [IO] Bool
+tangle-project force w = do
+  expanded <- expand-project w
+  let root = root-of w
   case expanded of
     None -> False
     Some files -> do
-      let all = map to-wanted files
-      stored <- store-files root "manifest" force all
-      mapped <- if is-empty stored.refused then save-map root files all else True
+      all <- timed w.passes "tangle" (\u -> map to-wanted files)
+      stored <- timed w.passes "write" (\u -> store-files root "manifest" force all)
+      mapped <- timed w.passes "map" (\u ->
+        if is-empty stored.refused then save-map root files all else True)
       report-stored "tangle" root (if mapped then stored
         else Stored { ..stored, failed = Cons (own-file root "tangle.map") stored.failed })
 
 #[diverges]
-expand-project: Index -> [IO] Option (List Tangled)
-expand-project index = do
-  let graph = make-graph index
-  let plans = make-plans index graph
-  failed <- check-each show-errors None index graph plans index.documents 0
-  if index.whole && failed == 0 then Some (expand-all plans index) else None
+expand-project: World -> [IO] Option (List Tangled)
+expand-project w = do
+  p <- planned w
+  failed <- check-each show-errors None w p w.index.documents
+  if w.index.whole && failed == 0 then timed w.passes "expand" (\u -> Some (expand-all p.plans w.index)) else None
 
 #[diverges]
 show-errors: String -> String -> List Diagnostic -> [IO] Bool
@@ -290,13 +333,13 @@ report-stored command root s = do
 
 #[diverges]
 lint: [IO] Int
-lint = with-index Nil (\root index _ -> do
-  base <- base-of (from-option "." root)
+lint = with-world Nil (\w -> do
+  base <- base-of (root-of w)
   input <- read-all Nil
   let listed = lint-list (from-option "" (string-from-bytes input))
-  let unknown = filter (\f -> not (is-known base index f)) listed
+  let unknown = filter (\f -> not (is-known base w.index f)) listed
   _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
-  index.whole && is-empty unknown)
+  w.index.whole && is-empty unknown)
 
 #[diverges]
 lint-list: String -> List String
@@ -313,7 +356,7 @@ is-known base index path = case home-of base path of
 #[diverges]
 where-is: List String -> [IO] Int
 where-is args = case map read-position args of
-  Cons (Some p) Nil -> with-index Nil (\root index _ -> where-in (from-option "." root) index p)
+  Cons (Some p) Nil -> with-world Nil (\w -> where-in w p)
   _ -> do
     _ <- warn usage
     2
@@ -421,9 +464,11 @@ check-mapped atlas f = do
   good
 
 #[diverges]
-where-in: String -> Index -> Position -> [IO] Bool
-where-in root index p = do
-  expanded <- expand-project index
+where-in: World -> Position -> [IO] Bool
+where-in w p = do
+  let root = root-of w
+  let index = w.index
+  expanded <- expand-project w
   base <- base-of root
   let home = from-option p.path (home-of base p.path)
   let here = Position { ..p, path = home }
@@ -632,32 +677,34 @@ outlines files = case files of
 #[diverges]
 weave: Bool -> List String -> [IO] Int
 weave force files = case files of
-  Nil -> with-workspace Nil (\project index _ -> case project of
-    Some p -> weave-project force p index
+  Nil -> with-world Nil (\w -> case w.project of
+    Some p -> weave-project force p w
     None -> False)
   _ -> do
     _ <- warn "ldoc: weaving always works on the whole project\n"
     2
 
 #[diverges]
-weave-project: Bool -> Project -> Index -> [IO] Bool
-weave-project force project index = do
-  let graph = make-graph index
-  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
+weave-project: Bool -> Project -> World -> [IO] Bool
+weave-project force project w = do
+  let index = w.index
+  p <- planned w
+  failed <- check-each show-errors (Some project.root) w p index.documents
   if not (index.whole && failed == 0) then False
     else do
-      linked <- read-linked project.root (linked-files index) Nil
+      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
       case linked of
         None -> False
         Some found -> do
-          let files = site-files project.settings.name index found
+          files <- timed w.passes "pages" (\u -> site-files project.settings.name index found)
           case clash-in files of
             Some (a, b) -> do
               _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
               False
             None -> do
-              stored <- store-files project.root "site-manifest" force
-                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              all <- timed w.passes "fingerprints" (\u ->
+                map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force all)
               report-stored "weave" project.root stored
 
 #[diverges]

@@ -95,8 +95,8 @@ Upper and lower case count as the same here, because they are the same to some f
 #[diverges]
 weave: Bool -> List String -> [IO] Int
 weave force files = case files of
-  Nil -> with-workspace Nil (\project index _ -> case project of
-    Some p -> weave-project force p index
+  Nil -> with-world Nil (\w -> case w.project of
+    Some p -> weave-project force p w
     None -> False)
   _ -> do
     _ <- warn "ldoc: weaving always works on the whole project\n"
@@ -105,24 +105,26 @@ weave force files = case files of
 
 .code cinch name=f:weave-project
 #[diverges]
-weave-project: Bool -> Project -> Index -> [IO] Bool
-weave-project force project index = do
-  let graph = make-graph index
-  failed <- check-each show-errors (Some project.root) index graph (make-plans index graph) index.documents 0
+weave-project: Bool -> Project -> World -> [IO] Bool
+weave-project force project w = do
+  let index = w.index
+  p <- planned w
+  failed <- check-each show-errors (Some project.root) w p index.documents
   if not (index.whole && failed == 0) then False
     else do
-      linked <- read-linked project.root (linked-files index) Nil
+      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
       case linked of
         None -> False
         Some found -> do
-          let files = site-files project.settings.name index found
+          files <- timed w.passes "pages" (\u -> site-files project.settings.name index found)
           case clash-in files of
             Some (a, b) -> do
               _ <- warn (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
               False
             None -> do
-              stored <- store-files project.root "site-manifest" force
-                (map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              all <- timed w.passes "fingerprints" (\u ->
+                map (\p -> case p of (path, bs) -> wanted (join project.settings.site path) None bs) files)
+              stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force all)
               report-stored "weave" project.root stored
 .end code
 
