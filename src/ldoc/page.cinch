@@ -12,6 +12,7 @@ import ldoc/links
 import ldoc/model
 import ldoc/numbers
 import ldoc/parser
+import ldoc/project
 import ldoc/target
 import ldoc/text
 
@@ -19,7 +20,7 @@ export Site (..), make-site, Page (..), make-page
 export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
 
 data Site =
-  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
@@ -28,13 +29,13 @@ data Site =
 data Caller = { document: Document, chunk: Chunk, anchor: String }
 
 #[diverges]
-make-site: String -> Index -> HashMap String Bool -> Site
-make-site name index files =
+make-site: Settings -> Index -> HashMap String Bool -> Site
+make-site settings index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
       with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
   in Site
-    { name = name, index = index, files = files
+    { settings = settings, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
     , things = foldl add-numbers hash-map-empty numbered
     , labels = foldl add-labels hash-map-empty index.documents
@@ -100,10 +101,16 @@ outside-address site path d written = case file-target written of
     in Address { shown = file, is-code = True, href = href, outside = False }
   None ->
     if string-has-prefix "commit:" written
-      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
+      then commit-address site (string-slice written 7 (string-length written))
     else if string-has-prefix "mailto:" written
       then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
     else Address { shown = written, is-code = False, href = written, outside = True }
+
+commit-address: Site -> String -> Address
+commit-address site hash =
+  let start = site.settings.commits in
+  Address { shown = hash, is-code = True, outside = not (start == "")
+    , href = if start == "" then "" else string-concat start hash }
 
 section-address: String -> Document -> Section -> Address
 section-address path d s = Address
@@ -354,7 +361,7 @@ make-page site d =
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
   in Page
-    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views

@@ -1,5 +1,6 @@
 = The record of a page
 .id 0VnS69chUdqWiZlPTcBSit
+.alias ldoc-project 476PknRprEmB8HnaWAyHmW
 
 A page shows more than its own document.
 It has the titles of the documents that it links to, a list of the places that link to it, and a list of the other pages.
@@ -25,6 +26,7 @@ import ldoc/links
 import ldoc/model
 import ldoc/numbers
 import ldoc/parser
+import ldoc/project
 import ldoc/target
 import ldoc/text
 
@@ -43,6 +45,7 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 <<data:Address>>
 <<f:address-of>>
 <<f:outside-address>>
+<<f:commit-address>>
 <<f:section-address>>
 <<f:name-address>>
 <<f:label-text>>
@@ -88,7 +91,7 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
 
 .code cinch name=data:Site
 data Site =
-  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
@@ -97,13 +100,13 @@ data Site =
 
 .code cinch name=f:make-site
 #[diverges]
-make-site: String -> Index -> HashMap String Bool -> Site
-make-site name index files =
+make-site: Settings -> Index -> HashMap String Bool -> Site
+make-site settings index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
       with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
   in Site
-    { name = name, index = index, files = files
+    { settings = settings, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
     , things = foldl add-numbers hash-map-empty numbered
     , labels = foldl add-labels hash-map-empty index.documents
@@ -182,7 +185,7 @@ outside-address site path d written = case file-target written of
     in Address { shown = file, is-code = True, href = href, outside = False }
   None ->
     if string-has-prefix "commit:" written
-      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
+      then commit-address site (string-slice written 7 (string-length written))
     else if string-has-prefix "mailto:" written
       then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
     else Address { shown = written, is-code = False, href = written, outside = True }
@@ -191,7 +194,17 @@ outside-address site path d written = case file-target written of
 A file that a document links to is copied into the site, to the same place as in the project.
 A link can also lead to a directory.
 There is nothing that we could show for it, so such a link is only text.
-The same is true for a commit, as long as ldoc has no setting for the address of the repository.
+
+.code cinch name=f:commit-address
+commit-address: Site -> String -> Address
+commit-address site hash =
+  let start = site.settings.commits in
+  Address { shown = hash, is-code = True, outside = not (start == "")
+    , href = if start == "" then "" else string-concat start hash }
+.end code
+
+A link to a commit needs the <# ldoc-project setting #> `commits`.
+Without it, the link is only text, too.
 
 .code cinch name=f:section-address
 section-address: String -> Document -> Section -> Address
@@ -607,7 +620,7 @@ make-page site d =
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
   in Page
-    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views
@@ -679,6 +692,7 @@ import data/string
 import ldoc/index
 import ldoc/model
 import ldoc/page
+import ldoc/project
 import ldoc/samples
 import ldoc/testing
 
@@ -717,7 +731,7 @@ ti-site =
 .code cinch name=f:page-of
 #[diverges]
 page-of: String -> Option Page
-page-of home = map-option (make-page (make-site "" (make-index True ti-site) hash-map-empty))
+page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
   (find (\d -> d.home == home) ti-site)
 .end code
 

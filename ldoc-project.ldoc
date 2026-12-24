@@ -18,7 +18,7 @@ import ldoc/ascii
 import ldoc/text
 import text/toml
 
-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
+export Project (..), Settings (..), defaults, read-settings, find-project, find-documents, normal-path, directory, join, read-file
 
 <<data:Project>>
 <<data:Settings>>
@@ -26,6 +26,7 @@ export Project (..), Settings (..), read-settings, find-project, find-documents,
 <<f:settings-file>>
 <<f:read-settings>>
 <<f:settings-in>>
+<<f:is-web-address>>
 <<f:source-paths>>
 <<f:normal-path>>
 <<f:is-normal>>
@@ -57,7 +58,7 @@ It isn't an absolute path.
 This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
 
 .code cinch name=data:Settings
-data Settings = { sources: List String, name: String, site: String }
+data Settings = { sources: List String, name: String, site: String, commits: String }
 .end code
 
 These are all the settings that there are:
@@ -66,15 +67,18 @@ These are all the settings that there are:
 sources = ["doc", "README.ldoc"]
 name = "The name of the site"
 site = "public"
+commits = "https://example.org/project/commit/"
 .end code
 
 `sources` lists the directories or files to search for documents, seen from the project's directory.
 Without it, ldoc searches the whole project.
 `name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
+`commits` is the address of a commit on the web, without its hash.
+Links to commits lead there.
 
 .code cinch name=f:defaults
 defaults: Settings
-defaults = Settings { sources = ["."], name = "", site = "site" }
+defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
 .end code
 
 .code cinch name=f:settings-file
@@ -101,10 +105,19 @@ settings-in entries settings = case entries of
   Cons ("site", TString s) rest -> case normal-path s of
     None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
     Some path -> settings-in rest (Settings { ..settings, site = path })
+  Cons ("commits", TString s) rest ->
+    if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
+    else Err "\"commits\" must start with http:// or https://"
   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
   Cons ("name", _) _ -> Err "\"name\" must be a string"
   Cons ("site", _) _ -> Err "\"site\" must be a string"
+  Cons ("commits", _) _ -> Err "\"commits\" must be a string"
   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+.end code
+
+.code cinch name=f:is-web-address
+is-web-address: String -> Bool
+is-web-address s = string-has-prefix "http://" s || string-has-prefix "https://" s
 .end code
 
 An unknown setting is an error, as the <# 1amY4avNJws6k5vAyat9W7 input rules #> ask.
@@ -356,6 +369,11 @@ t-settings =
   , expect "a name and a site" (settings-of "name = \"N\"\nsite = \"./public/\"\n") ". N public"
   , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
       "error: the site \"/tmp\" is outside of the project"
+  , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
+      Ok s -> s.commits == "https://a.org/c/"
+      Err _ -> False)
+  , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
+      "error: \"commits\" must start with http:// or https://"
   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
       "error: unknown setting \"source\""
   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
