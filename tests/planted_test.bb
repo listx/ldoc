@@ -78,7 +78,7 @@
    "a chunk that is left open"
    (fn [i j] [#(update % i str/replace-first ".end code" "") i "skipped-level"])})
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (defn ldoc [docs & args]
   (let [dir (str (fs/create-temp-dir {:prefix "ldoc-planted-"}))]

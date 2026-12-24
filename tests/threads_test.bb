@@ -27,7 +27,7 @@
      ["many threads, but no parallel loops" {:sources parts :env {"CINCH_THREADS" "16" "LDOC_ONE_THREAD" "all"}}]
      ["the documents in another order" {:sources (reverse parts) :env {"CINCH_THREADS" "16"}}]]))
 
-(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
+(let [program (str (fs/absolutize (or (first *command-line-args*) (System/getenv "LDOC") "build/ldoc")))
       dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
   (try
     (write-project dir 250 5000)

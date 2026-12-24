@@ -3,7 +3,7 @@
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
 

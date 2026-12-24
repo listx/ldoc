@@ -2404,8 +2404,10 @@ The grammar says that the wording of the messages is only a suggestion, and does
 So we compare the lines of the errors, and not their texts.
 
 .code clojure name=grammar:outlines
+(def program (or (System/getenv "LDOC") "build/ldoc"))
+
 (defn outlines [files]
-  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
+  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" program "outline"] files))]
     (when-not (zero? exit)
       (println "ldoc outline: exit status" exit))
     (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))
@@ -2441,12 +2443,14 @@ This test compares their outlines of those documents.
 (require '[babashka.process :as p]
          '[clojure.string :as str])
 
+(def program (or (System/getenv "LDOC") "build/ldoc"))
+
 (defn command [& args]
   (:out (p/sh (into ["timeout" "60"] args))))
 
 (defn compare-outlines [file]
   (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
-        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
+        got (rest (str/split-lines (command program "outline" file)))
         lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
         [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
     (when (or wanted found)

@@ -17,7 +17,7 @@
        (= (fs/executable? a) (fs/executable? b))))
 
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
-      ldoc (str (fs/absolutize "build/ldoc"))]
+      ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
   (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
     (when (fs/regular-file? f) (fs/copy f dir)))
   (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")

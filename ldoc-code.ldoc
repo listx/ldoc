@@ -1506,7 +1506,7 @@ So the same program always gives the same archive.
 .id 4AfSHpKKF6oeIHD8MKLJpo
 
 There are two kinds of tests.
-A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs `build/ldoc` and looks at what it prints.
+A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs the finished program and looks at what it prints.
 Either kind passes if it exits with 0.
 The last line it prints should be a summary.
 
@@ -1616,6 +1616,13 @@ To run only some of them, call the runner yourself, with a part of the name of e
 test: build
 	CINCH=$(CINCH) bb tests/run.bb
 .PHONY: test
+.end code
+
+The scripts run `build/ldoc`, unless the variable `LDOC` names another program.
+This way they can test a release, or an ldoc that isn't written in Cinch:
+
+.code sh
+LDOC=build/release/ldoc bb tests/run.bb _test.bb
 .end code
 
 The runner is a Babashka script, like all of our scripts.
@@ -1752,7 +1759,7 @@ So the old and the new ldoc agree about ldoc's own source.
        (= (fs/executable? a) (fs/executable? b))))
 
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
-      ldoc (str (fs/absolutize "build/ldoc"))]
+      ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
   (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
     (when (fs/regular-file? f) (fs/copy f dir)))
   (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
@@ -1777,7 +1784,7 @@ It goes through the manual from top to bottom, in an empty directory.
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 <<manual:chunks>>
 <<manual:sessions>>
@@ -1859,7 +1866,7 @@ It checks the exit status and the output of each command.
 .end code
 
 .code clojure name=cli:helpers
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
 
