@@ -521,8 +521,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sha2::{Digest, Sha256};
+use ring::digest::{SHA256, digest};
 
+use crate::world::Passes;
 use crate::path::{join, normal_path};
 
 <<data:Entry>>
@@ -560,11 +561,13 @@ pub struct Entry {
 
 .code rust name=f:fingerprint
 pub fn fingerprint(bs: &[u8]) -> String {
-    Sha256::digest(bs).iter().map(|b| format!("{b:02x}")).collect()
+    digest(&SHA256, bs).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 .end code
 
-We use SHA-256, like the Cinch version, because the names of the files in `.ldoc` and in the site depend on it.
+We use SHA-256, like the Cinch version, because the manifest and the name of the stylesheet have to be the same.
+Every file that we make goes through this function, so it takes a large part of the time.
+The usual crate, `sha2`, needs almost twice as long as `ring` on a processor without special instructions for SHA-256.
 
 .code rust name=const:store.HEADER
 const HEADER: &str = "ldoc-manifest 1\n";
@@ -675,13 +678,13 @@ struct Store<'s> {
 .end code
 
 .code rust name=f:store_files
-pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
     let old = old_manifest(root, name);
     let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
     let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
     let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
     let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
-    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
+    let fresh: Vec<_> = passes.map("write", files, |w| store.look_at(w));
     let mut done = Stored::default();
     for action in fresh.iter().chain(&stale) {
         if let Action::Refuse(path, why) = action {
@@ -692,8 +695,12 @@ pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Sto
         return done;
     }
     let mut entries = Vec::new();
-    for action in stale.into_iter().chain(fresh) {
-        store.act(action, &mut entries, &mut done);
+    for action in &stale {
+        store.note(action, store.act(action), &mut entries, &mut done);
+    }
+    let results = passes.map("write", &fresh, |action| store.act(action));
+    for (action, result) in fresh.iter().zip(results) {
+        store.note(action, result, &mut entries, &mut done);
     }
     if !save_own(root, name, show_manifest(&entries).as_bytes()) {
         done.failed.push(own_file(root, name));
@@ -732,7 +739,7 @@ impl Store<'_> {
     <<f:Store.stays_inside>>
     <<f:Store.look_at_stale>>
     <<f:Store.act>>
-    <<f:Store.failed>>
+    <<f:Store.note>>
     <<f:Store.save>>
 }
 .end code
@@ -829,36 +836,41 @@ fn look_at_stale(&self, e: &Entry) -> Action<'static> {
 .end code
 
 .code rust name=f:Store.act
-fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
-    let (path, result) = match action {
-        Action::Keep(e) => return entries.push(e),
-        Action::Forget | Action::Refuse(..) => return,
+fn act(&self, action: &Action) -> io::Result<Option<Entry>> {
+    match action {
+        Action::Keep(e) => Ok(Some(e.clone())),
+        Action::Forget | Action::Refuse(..) => Ok(None),
         Action::Allow(w, e, mode) => {
-            (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
+            fs::set_permissions(self.full(&w.path), Permissions::from_mode(*mode))?;
+            Ok(Some(e.clone()))
         }
-        Action::Save(w, mode) => (&w.path, self.save(w, mode)),
-        Action::Delete(path) => {
-            match fs::remove_file(self.full(&path)) {
-                Ok(_) => done.deleted.push(path),
-                Err(_) => self.failed(&path, entries, done),
-            }
-            return;
-        }
-    };
-    match result {
-        Ok(entry) => {
-            entries.push(entry);
-            done.written.push(path.clone());
-        }
-        Err(_) => self.failed(path, entries, done),
+        Action::Save(w, mode) => self.save(w, *mode).map(Some),
+        Action::Delete(path) => fs::remove_file(self.full(path)).map(|_| None),
     }
 }
 .end code
 
-.code rust name=f:Store.failed
-fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
-    entries.extend(self.old.get(path).cloned());
-    done.failed.push(self.full(path));
+Does what we decided, and returns the new entry if there is one.
+We delete the old files first, because a new directory can have the name of an old file.
+After that, the order doesn't matter, so all threads write at the same time.
+
+.code rust name=f:Store.note
+fn note(&self, action: &Action, result: io::Result<Option<Entry>>, entries: &mut Vec<Entry>, done: &mut Stored) {
+    let (path, list) = match action {
+        Action::Allow(w, ..) | Action::Save(w, _) => (&w.path, &mut done.written),
+        Action::Delete(path) => (path, &mut done.deleted),
+        _ => return entries.extend(result.ok().flatten()),
+    };
+    match result {
+        Ok(entry) => {
+            list.push(path.clone());
+            entries.extend(entry);
+        }
+        Err(_) => {
+            entries.extend(self.old.get(path).cloned());
+            done.failed.push(self.full(path));
+        }
+    }
 }
 .end code
 
