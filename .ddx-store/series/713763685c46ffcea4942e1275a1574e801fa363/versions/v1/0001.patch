@@ -1,0 +1,624 @@
+From 6fb0c4f3a9ecb1259e6d0f8b1d41ea66478e466a Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 13:14:17 +1100
+Subject: [PATCH] tests: share the helpers of the scripts
+
+Six of our Babashka tests had their own copy of check(). When a text was
+wrong, every copy printed it on a single line with "\n" in it, and it
+was hard work to see the difference.
+
+Move check() into "tests/check.bb", and show a text line by line:
+
+    FAILED: messages, map
+    wanted:
+      | doc/a.ldoc:12:3: error: no z
+      |   --> doc/a.ldoc:16:3
+    got:
+      | doc/a.ldoc:12:4: error: no z
+      |   --> doc/a.ldoc:16:3
+
+This is also where we will put the function that lets us write such a
+text over several lines, in the next commit.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc              | 54 ++++++++++++++++++++++++++++++-------
+ ldoc-map.ldoc               | 12 ++-------
+ ldoc-random.ldoc            |  5 ++--
+ ldoc-serve.ldoc             | 11 ++------
+ ldoc-store.ldoc             | 11 ++------
+ ldoc-weave.ldoc             | 13 ++-------
+ tests/check.bb              | 21 +++++++++++++++
+ tests/cli_test.bb           | 11 ++------
+ tests/compare.bb            |  1 +
+ tests/map_command_test.bb   | 12 ++-------
+ tests/random_tangle_test.bb |  5 ++--
+ tests/serve_test.bb         | 11 ++------
+ tests/tangle_test.bb        | 11 ++------
+ tests/weave_test.bb         | 13 ++-------
+ 14 files changed, 89 insertions(+), 102 deletions(-)
+ create mode 100644 tests/check.bb
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 00a558a..5f78e76 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1606,10 +1606,53 @@ passes: Check -> Bool
+ passes c = case c.failure of
+   None -> True
+   Some _ -> False
+ .end code
+ 
++=== Checks in Babashka
++.id 5KVErJdZcxIo9tCscVkACo
++
++The scripts share a few functions as well.
++Each script loads this file, and calls `finish` at its end.
++
++.code clojure name=module:check file=tests/check.bb
++(require '[clojure.string :as str])
++
++(def failures (atom 0))
++
++<<c:show>>
++<<c:check>>
++<<c:finish>>
++.end code
++
++.code clojure name=c:check
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got)))))
++.end code
++
++What we compare is often a text with several lines, or a few of them together with an exit status.
++So we show every part on its own, and a text line by line.
++
++.code clojure name=c:show
++(defn show [value]
++  (cond
++    (and (string? value) (str/includes? value "\n"))
++    (let [lines (str/split (str/replace value "\r" "\\r") #"\n" -1)]
++      (str (str/join "\n" (map #(str "  | " %) (if (= "" (peek lines)) (pop lines) lines)))
++           (when-not (= "" (peek lines)) "\n  (without a newline at the end)")))
++    (coll? value) (if (empty? value) (str "  " (pr-str value)) (str/join "\n" (map show value)))
++    :else (str "  " (pr-str value))))
++.end code
++
++.code clojure name=c:finish
++(defn finish []
++  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
++  (System/exit (if (zero? @failures) 0 1)))
++.end code
++
+ === The test runner
+ .id 7TJeTT0hufdzuufZXYbc5N
+ 
+ `make test` builds the program and runs every test.
+ To run only some of them, call the runner yourself, with a part of the name of each one: `tests/run.bb parser format`.
+@@ -1856,10 +1899,11 @@ It checks the exit status and the output of each command.
+ .code clojure name=tests/cli_test.bb file=tests/cli_test.bb mode=755
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ <<cli:helpers>>
+ <<t:cli-usage>>
+ <<t:cli-version>>
+ <<t:cli-fmt>>
+@@ -1872,19 +1916,12 @@ It checks the exit status and the output of each command.
+ .code clojure name=cli:helpers
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 
+-(def failures (atom 0))
+-
+ (defn ldoc [& args]
+   (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+ .end code
+ 
+ The program runs in an empty temporary directory, so that a test can't touch the repository.
+ 
+ .code clojure name=t:cli-usage
+@@ -2058,12 +2095,11 @@ The three rewritten documents are formatted already, so formatting must not chan
+        (select-keys (ldoc "check") [:exit :out :err]))
+ .end code
+ 
+ .code clojure name=cli:summary
+ (fs/delete-tree workspace)
+-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+ .end code
+ 
+ == Measuring speed
+ .id 5fEy5pT6vionQRXAXPuRRR
+ 
+diff --git a/ldoc-map.ldoc b/ldoc-map.ldoc
+index 3709420..765e755 100644
+--- a/ldoc-map.ldoc
++++ b/ldoc-map.ldoc
+@@ -876,24 +876,18 @@ The next test runs both, and compares them.
+ 
+ .code clojure name=map-test:helpers
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def script (str (fs/absolutize "tools/ldoc-map.bb")))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn at [path] (str workspace "/" path))
+ 
+ (defn write-file [path text]
+   (fs/create-dirs (fs/parent (at path)))
+   (spit (at path) text))
+@@ -971,9 +965,7 @@ The next test runs both, and compares them.
+ (both "outside of a project" "." "p/src/y.c:1: y\n" "p/src/y.c:1: y\n" 1)
+ .end code
+ 
+ .code clojure name=map-test:summary
+ (fs/delete-tree workspace)
+-(when (pos? @failures)
+-  (println @failures "failed")
+-  (System/exit 1))
++(finish)
+ .end code
+diff --git a/ldoc-random.ldoc b/ldoc-random.ldoc
+index e956824..cc73b8f 100644
+--- a/ldoc-random.ldoc
++++ b/ldoc-random.ldoc
+@@ -512,10 +512,11 @@ It has a small tangler of its own, and both must give the same files.
+ 
+ .code clojure name=tangling:arguments
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def seed (parse-long (or (first *command-line-args*) "1")))
+ (def total (parse-long (or (second *command-line-args*) "12")))
+ (def random (java.util.Random. seed))
+ 
+@@ -629,17 +630,15 @@ If a chunk with several lines would end up in the wrong place, we try no further
+ .code clojure name=tangling:helpers
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+ 
+-(def failures (atom 0))
+-
+ (defn check [what want got]
+   (when-not (= want got)
+     (swap! failures inc)
+     (when (< @failures 6)
+-      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got)))))
++      (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got))))))
+ 
+ (defn ldoc [dir input & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir :in input} "timeout" "20" program args)]
+     [exit out err]))
+ 
+diff --git a/ldoc-serve.ldoc b/ldoc-serve.ldoc
+index b1ba3a6..7e4d549 100644
+--- a/ldoc-serve.ldoc
++++ b/ldoc-serve.ldoc
+@@ -524,15 +524,14 @@ This test starts a server for a small project, changes the project, and asks wha
+ (require '[babashka.fs :as fs]
+          '[babashka.http-client :as http]
+          '[babashka.process :as p]
+          '[cheshire.core :as json]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+-(def failures (atom 0))
+-
+ <<st:helpers>>
+ <<st:project>>
+ <<st:start>>
+ <<st:asking>>
+ 
+@@ -542,20 +541,14 @@ This test starts a server for a small project, changes the project, and asks wha
+   <<st:quiet>>
+   (finally
+     (p/destroy-tree server)
+     (fs/delete-tree workspace)))
+ 
+-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+ .end code
+ 
+ .code clojure name=st:helpers
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn write-file [name text]
+   (fs/create-dirs (fs/parent (fs/path workspace name)))
+   (spit (str workspace "/" name) text))
+ .end code
+ 
+diff --git a/ldoc-store.ldoc b/ldoc-store.ldoc
+index e68260c..6d38f89 100644
+--- a/ldoc-store.ldoc
++++ b/ldoc-store.ldoc
+@@ -510,22 +510,16 @@ The project is in the directory `p`, so that there is room for things outside of
+ 
+ .code clojure name=tangle:helpers
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn at [path] (str workspace "/" path))
+ 
+ (defn write-file [path text]
+   (fs/create-dirs (fs/parent (at path)))
+   (spit (at path) text))
+@@ -696,8 +690,7 @@ Links and directories are the most dangerous part, because a mistake here could
+ (check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
+ .end code
+ 
+ .code clojure name=tangle:summary
+ (fs/delete-tree workspace)
+-(println (if (zero? @failures) "all checks passed" (str @failures " failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+ .end code
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+index b6284ea..24143eb 100644
+--- a/ldoc-weave.ldoc
++++ b/ldoc-weave.ldoc
+@@ -198,11 +198,11 @@ These tests run the whole program on a small project.
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.set :as set]
+          '[clojure.string :as str])
+-
++(load-file "tests/check.bb")
+ (load-file "tests/site.bb")
+ 
+ <<t:weave-setup>>
+ <<t:weave-project>>
+ <<t:weave-pages>>
+@@ -217,17 +217,10 @@ These tests run the whole program on a small project.
+ .code clojure name=t:weave-setup
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn weave [& args]
+   (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
+ 
+ (defn write-file [name text]
+   (fs/create-dirs (fs/parent (fs/path workspace name)))
+@@ -361,13 +354,11 @@ The note.
+ 
+ The last one weaves these documents.
+ 
+ .code clojure name=t:weave-end
+ (fs/delete-tree workspace)
+-(if (zero? @failures)
+-  (println "weave_test: ok")
+-  (System/exit 1))
++(finish)
+ .end code
+ 
+ === Checking a site
+ .id 6saptBQiH0HI1GE4vYJbm0
+ 
+diff --git a/tests/check.bb b/tests/check.bb
+new file mode 100644
+index 0000000..9da7975
+--- /dev/null
++++ b/tests/check.bb
+@@ -0,0 +1,21 @@
++(require '[clojure.string :as str])
++
++(def failures (atom 0))
++
++(defn show [value]
++  (cond
++    (and (string? value) (str/includes? value "\n"))
++    (let [lines (str/split (str/replace value "\r" "\\r") #"\n" -1)]
++      (str (str/join "\n" (map #(str "  | " %) (if (= "" (peek lines)) (pop lines) lines)))
++           (when-not (= "" (peek lines)) "\n  (without a newline at the end)")))
++    (coll? value) (if (empty? value) (str "  " (pr-str value)) (str/join "\n" (map show value)))
++    :else (str "  " (pr-str value))))
++
++(defn check [what want got]
++  (when-not (= want got)
++    (swap! failures inc)
++    (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got)))))
++
++(defn finish []
++  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
++  (System/exit (if (zero? @failures) 0 1)))
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 0867644..49a1af8 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -1,24 +1,18 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 
+-(def failures (atom 0))
+-
+ (defn ldoc [& args]
+   (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
+ 
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (let [{:keys [exit out err]} (ldoc)]
+   (check "without a command, the exit status is 2" 2 exit)
+   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ 
+ (let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
+@@ -170,7 +164,6 @@
+ (check "a source that is a symbolic link is an error"
+        {:exit 2 :out "" :err "ldoc: can't read linked\n"}
+        (select-keys (ldoc "check") [:exit :out :err]))
+ 
+ (fs/delete-tree workspace)
+-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+diff --git a/tests/compare.bb b/tests/compare.bb
+index 559546f..5162fc9 100755
+--- a/tests/compare.bb
++++ b/tests/compare.bb
+@@ -184,10 +184,11 @@
+ 
+ (ns tangling)
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def seed (parse-long (or (first *command-line-args*) "1")))
+ (def total (parse-long (or (second *command-line-args*) "12")))
+ (def random (java.util.Random. seed))
+ 
+diff --git a/tests/map_command_test.bb b/tests/map_command_test.bb
+index f140b4b..b5575dc 100755
+--- a/tests/map_command_test.bb
++++ b/tests/map_command_test.bb
+@@ -1,23 +1,17 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def script (str (fs/absolutize "tools/ldoc-map.bb")))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn at [path] (str workspace "/" path))
+ 
+ (defn write-file [path text]
+   (fs/create-dirs (fs/parent (at path)))
+   (spit (at path) text))
+@@ -83,8 +77,6 @@
+          (first (run "p" input program "map"))))
+ 
+ (both "outside of a project" "." "p/src/y.c:1: y\n" "p/src/y.c:1: y\n" 1)
+ 
+ (fs/delete-tree workspace)
+-(when (pos? @failures)
+-  (println @failures "failed")
+-  (System/exit 1))
++(finish)
+diff --git a/tests/random_tangle_test.bb b/tests/random_tangle_test.bb
+index 3c884cc..e90f0f5 100755
+--- a/tests/random_tangle_test.bb
++++ b/tests/random_tangle_test.bb
+@@ -1,9 +1,10 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def seed (parse-long (or (first *command-line-args*) "1")))
+ (def total (parse-long (or (second *command-line-args*) "12")))
+ (def random (java.util.Random. seed))
+ 
+@@ -76,17 +77,15 @@
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+ 
+-(def failures (atom 0))
+-
+ (defn check [what want got]
+   (when-not (= want got)
+     (swap! failures inc)
+     (when (< @failures 6)
+-      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got)))))
++      (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got))))))
+ 
+ (defn ldoc [dir input & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir :in input} "timeout" "20" program args)]
+     [exit out err]))
+ 
+diff --git a/tests/serve_test.bb b/tests/serve_test.bb
+index 3f3f154..4d31893 100755
+--- a/tests/serve_test.bb
++++ b/tests/serve_test.bb
+@@ -2,20 +2,14 @@
+ (require '[babashka.fs :as fs]
+          '[babashka.http-client :as http]
+          '[babashka.process :as p]
+          '[cheshire.core :as json]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn write-file [name text]
+   (fs/create-dirs (fs/parent (fs/path workspace name)))
+   (spit (str workspace "/" name) text))
+ 
+ (defn start-page [text]
+@@ -93,7 +87,6 @@
+       (check "another name for this computer" true (str/starts-with? (slurp (.getInputStream s)) "HTTP/1.1 403"))))
+   (finally
+     (p/destroy-tree server)
+     (fs/delete-tree workspace)))
+ 
+-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+diff --git a/tests/tangle_test.bb b/tests/tangle_test.bb
+index 40a545d..2a50550 100755
+--- a/tests/tangle_test.bb
++++ b/tests/tangle_test.bb
+@@ -1,21 +1,15 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
++(load-file "tests/check.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn at [path] (str workspace "/" path))
+ 
+ (defn write-file [path text]
+   (fs/create-dirs (fs/parent (at path)))
+   (spit (at path) text))
+@@ -162,7 +156,6 @@
+ 
+ (write-document main-chunk run-chunk (chunk "file=x.c/y.c" "y"))
+ (check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
+ 
+ (fs/delete-tree workspace)
+-(println (if (zero? @failures) "all checks passed" (str @failures " failed")))
+-(System/exit (if (zero? @failures) 0 1))
++(finish)
+diff --git a/tests/weave_test.bb b/tests/weave_test.bb
+index c219f93..260a0b7 100755
+--- a/tests/weave_test.bb
++++ b/tests/weave_test.bb
+@@ -1,24 +1,17 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.set :as set]
+          '[clojure.string :as str])
+-
++(load-file "tests/check.bb")
+ (load-file "tests/site.bb")
+ 
+ (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+ 
+-(def failures (atom 0))
+-
+-(defn check [what want got]
+-  (when-not (= want got)
+-    (swap! failures inc)
+-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+-
+ (defn weave [& args]
+   (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
+ 
+ (defn write-file [name text]
+   (fs/create-dirs (fs/parent (fs/path workspace name)))
+@@ -134,8 +127,6 @@ The note.
+   (check "the links of ldoc's own site" []
+          (site-problems (str (first (filter fs/exists? [(fs/path here "build/site") (fs/path here "site")])))))
+   (fs/delete-tree here))
+ 
+ (fs/delete-tree workspace)
+-(if (zero? @failures)
+-  (println "weave_test: ok")
+-  (System/exit 1))
++(finish)
+
+base-commit: cb528aa6e7d9431b94b4fdef7a616ee0dee7f1f7
+-- 
+2.56.1
+

@@ -1,0 +1,1206 @@
+series 713763685c46ffcea4942e1275a1574e801fa363
+author noreply@anthropic.com
+
+v1 on cb528aa
+  cover letter:
+    tests: make the texts in tests readable
+    
+    The review of series d836b8f asked for this: a test must not have a text
+    with several lines squeezed into one string with "\n". Such a text is
+    now either a file in a case, or a string that goes over several lines.
+    
+    [patch 2] is what this series is for. It rewrites the texts, writes the
+    rule down, and adds a test that finds strings that break it, so nobody
+    has to remember it. [patch 1] is groundwork. It moves check() into a
+    shared file, and makes a failure show both texts line by line too.
+    
+    The rule is in "Texts in tests", next to the other things about tests,
+    and not in the invariants of the design. Those are about how ldoc works.
+    
+    This series doesn't depend on e05f244, the one with the benchmark. They
+    can be merged in any order.
+    
+      [patch 1] tests: share the helpers of the scripts
+      [patch 2] tests: write texts over several lines
+  1 6fb0c4f
+  2 a119030
+
+v1 of 7137636, by noreply@anthropic.com
+
+cover letter
+    1  tests: make the texts in tests readable
+    2  
+    3  The review of series d836b8f asked for this: a test must not have a text
+    4  with several lines squeezed into one string with "\n". Such a text is
+    5  now either a file in a case, or a string that goes over several lines.
+    6  
+    7  [patch 2] is what this series is for. It rewrites the texts, writes the
+    8  rule down, and adds a test that finds strings that break it, so nobody
+    9  has to remember it. [patch 1] is groundwork. It moves check() into a
+   10  shared file, and makes a failure show both texts line by line too.
+   11  
+   12  The rule is in "Texts in tests", next to the other things about tests,
+   13  and not in the invariants of the design. Those are about how ldoc works.
+   14  
+   15  This series doesn't depend on e05f244, the one with the benchmark. They
+   16  can be merged in any order.
+   17  
+   18    [patch 1] tests: share the helpers of the scripts
+   19    [patch 2] tests: write texts over several lines
+
+commit 1 of 2: 6fb0c4f
+    1  tests: share the helpers of the scripts
+    2  
+    3  Six of our Babashka tests had their own copy of check(). When a text was
+    4  wrong, every copy printed it on a single line with "\n" in it, and it
+    5  was hard work to see the difference.
+    6  
+    7  Move check() into "tests/check.bb", and show a text line by line:
+    8  
+    9      FAILED: messages, map
+   10      wanted:
+   11        | doc/a.ldoc:12:3: error: no z
+   12        |   --> doc/a.ldoc:16:3
+   13      got:
+   14        | doc/a.ldoc:12:4: error: no z
+   15        |   --> doc/a.ldoc:16:3
+   16  
+   17  This is also where we will put the function that lets us write such a
+   18  text over several lines, in the next commit.
+   19  
+   20  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   21  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.ldoc @@
+ 1608  1608    Some _ -> False
+ 1609  1609  .end code
+ 1610  1610  
+       1611 +=== Checks in Babashka
+       1612 +.id 5KVErJdZcxIo9tCscVkACo
+       1613 +
+       1614 +The scripts share a few functions as well.
+       1615 +Each script loads this file, and calls `finish` at its end.
+       1616 +
+       1617 +.code clojure name=module:check file=tests/check.bb
+       1618 +(require '[clojure.string :as str])
+       1619 +
+       1620 +(def failures (atom 0))
+       1621 +
+       1622 +<<c:show>>
+       1623 +<<c:check>>
+       1624 +<<c:finish>>
+       1625 +.end code
+       1626 +
+       1627 +.code clojure name=c:check
+       1628 +(defn check [what want got]
+       1629 +  (when-not (= want got)
+       1630 +    (swap! failures inc)
+       1631 +    (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got)))))
+       1632 +.end code
+       1633 +
+       1634 +What we compare is often a text with several lines, or a few of them together with an exit status.
+       1635 +So we show every part on its own, and a text line by line.
+       1636 +
+       1637 +.code clojure name=c:show
+       1638 +(defn show [value]
+       1639 +  (cond
+       1640 +    (and (string? value) (str/includes? value "\n"))
+       1641 +    (let [lines (str/split (str/replace value "\r" "\\r") #"\n" -1)]
+       1642 +      (str (str/join "\n" (map #(str "  | " %) (if (= "" (peek lines)) (pop lines) lines)))
+       1643 +           (when-not (= "" (peek lines)) "\n  (without a newline at the end)")))
+       1644 +    (coll? value) (if (empty? value) (str "  " (pr-str value)) (str/join "\n" (map show value)))
+       1645 +    :else (str "  " (pr-str value))))
+       1646 +.end code
+       1647 +
+       1648 +.code clojure name=c:finish
+       1649 +(defn finish []
+       1650 +  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+       1651 +  (System/exit (if (zero? @failures) 0 1)))
+       1652 +.end code
+       1653 +
+ 1611  1654  === The test runner
+ 1612  1655  .id 7TJeTT0hufdzuufZXYbc5N
+ 1613  1656  
+
+@@ ldoc-code.ldoc @@
+ 1858  1901  (require '[babashka.fs :as fs]
+ 1859  1902           '[babashka.process :as p]
+ 1860  1903           '[clojure.string :as str])
+       1904 +(load-file "tests/check.bb")
+ 1861  1905  
+ 1862  1906  <<cli:helpers>>
+ 1863  1907  <<t:cli-usage>>
+
+@@ ldoc-code.ldoc @@
+ 1874  1918  
+ 1875  1919  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 1876  1920  
+ 1877       -(def failures (atom 0))
+ 1878       -
+ 1879  1921  (defn ldoc [& args]
+ 1880  1922    (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
+ 1881       -
+ 1882       -(defn check [what want got]
+ 1883       -  (when-not (= want got)
+ 1884       -    (swap! failures inc)
+ 1885       -    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+ 1886  1923  .end code
+ 1887  1924  
+ 1888  1925  The program runs in an empty temporary directory, so that a test can't touch the repository.
+
+@@ ldoc-code.ldoc @@
+ 2060  2097  
+ 2061  2098  .code clojure name=cli:summary
+ 2062  2099  (fs/delete-tree workspace)
+ 2063       -(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+ 2064       -(System/exit (if (zero? @failures) 0 1))
+       2100 +(finish)
+ 2065  2101  .end code
+ 2066  2102  
+ 2067  2103  == Measuring speed
+
+@@ ldoc-map.ldoc @@
+  878   878  (require '[babashka.fs :as fs]
+  879   879           '[babashka.process :as p]
+  880   880           '[clojure.string :as str])
+        881 +(load-file "tests/check.bb")
+  881   882  
+  882   883  (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  883   884  
+
+@@ ldoc-map.ldoc @@
+  885   886  
+  886   887  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+  887   888  
+  888       -(def failures (atom 0))
+  889       -
+  890       -(defn check [what want got]
+  891       -  (when-not (= want got)
+  892       -    (swap! failures inc)
+  893       -    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+  894       -
+  895   889  (defn at [path] (str workspace "/" path))
+  896   890  
+  897   891  (defn write-file [path text]
+
+@@ ldoc-map.ldoc @@
+  973   967  
+  974   968  .code clojure name=map-test:summary
+  975   969  (fs/delete-tree workspace)
+  976       -(when (pos? @failures)
+  977       -  (println @failures "failed")
+  978       -  (System/exit 1))
+        970 +(finish)
+  979   971  .end code
+
+@@ ldoc-random.ldoc @@
+  514   514  (require '[babashka.fs :as fs]
+  515   515           '[babashka.process :as p]
+  516   516           '[clojure.string :as str])
+        517 +(load-file "tests/check.bb")
+  517   518  
+  518   519  (def seed (parse-long (or (first *command-line-args*) "1")))
+  519   520  (def total (parse-long (or (second *command-line-args*) "12")))
+
+@@ ldoc-random.ldoc @@
+  631   632  
+  632   633  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+  633   634  
+  634       -(def failures (atom 0))
+  635       -
+  636   635  (defn check [what want got]
+  637   636    (when-not (= want got)
+  638   637      (swap! failures inc)
+  639   638      (when (< @failures 6)
+  640       -      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got)))))
+        639 +      (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got))))))
+  641   640  
+  642   641  (defn ldoc [dir input & args]
+  643   642    (let [{:keys [exit out err]} (apply p/sh {:dir dir :in input} "timeout" "20" program args)]
+
+@@ ldoc-serve.ldoc @@
+  526   526           '[babashka.process :as p]
+  527   527           '[cheshire.core :as json]
+  528   528           '[clojure.string :as str])
+        529 +(load-file "tests/check.bb")
+  529   530  
+  530   531  (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  531   532  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+  532       -(def failures (atom 0))
+  533       -
+  534   533  <<st:helpers>>
+  535   534  <<st:project>>
+  536   535  <<st:start>>
+
+@@ ldoc-serve.ldoc @@
+  544   543      (p/destroy-tree server)
+  545   544      (fs/delete-tree workspace)))
+  546   545  
+  547       -(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+  548       -(System/exit (if (zero? @failures) 0 1))
+        546 +(finish)
+  549   547  .end code
+  550   548  
+  551   549  .code clojure name=st:helpers
+  552       -(defn check [what want got]
+  553       -  (when-not (= want got)
+  554       -    (swap! failures inc)
+  555       -    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+  556       -
+  557   550  (defn write-file [name text]
+  558   551    (fs/create-dirs (fs/parent (fs/path workspace name)))
+  559   552    (spit (str workspace "/" name) text))
+
+@@ ldoc-store.ldoc @@
+  512   512  (require '[babashka.fs :as fs]
+  513   513           '[babashka.process :as p]
+  514   514           '[clojure.string :as str])
+        515 +(load-file "tests/check.bb")
+  515   516  
+  516   517  (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  517   518  
+  518   519  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+  519   520  
+  520       -(def failures (atom 0))
+  521       -
+  522       -(defn check [what want got]
+  523       -  (when-not (= want got)
+  524       -    (swap! failures inc)
+  525       -    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+  526       -
+  527   521  (defn at [path] (str workspace "/" path))
+  528   522  
+  529   523  (defn write-file [path text]
+
+@@ ldoc-store.ldoc @@
+  698   692  
+  699   693  .code clojure name=tangle:summary
+  700   694  (fs/delete-tree workspace)
+  701       -(println (if (zero? @failures) "all checks passed" (str @failures " failed")))
+  702       -(System/exit (if (zero? @failures) 0 1))
+        695 +(finish)
+  703   696  .end code
+
+@@ ldoc-weave.ldoc @@
+  200   200           '[babashka.process :as p]
+  201   201           '[clojure.set :as set]
+  202   202           '[clojure.string :as str])
+  203       -
+        203 +(load-file "tests/check.bb")
+  204   204  (load-file "tests/site.bb")
+  205   205  
+  206   206  <<t:weave-setup>>
+
+@@ ldoc-weave.ldoc @@
+  219   219  
+  220   220  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+  221   221  
+  222       -(def failures (atom 0))
+  223       -
+  224       -(defn check [what want got]
+  225       -  (when-not (= want got)
+  226       -    (swap! failures inc)
+  227       -    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
+  228       -
+  229   222  (defn weave [& args]
+  230   223    (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
+  231   224  
+
+@@ ldoc-weave.ldoc @@
+  363   356  
+  364   357  .code clojure name=t:weave-end
+  365   358  (fs/delete-tree workspace)
+  366       -(if (zero? @failures)
+  367       -  (println "weave_test: ok")
+  368       -  (System/exit 1))
+        359 +(finish)
+  369   360  .end code
+  370   361  
+  371   362  === Checking a site
+
+@@ tests/cli_test.bb @@ 8 lines folded
+
+@@ tests/cli_test.bb @@ 3 lines folded
+
+@@ tests/compare.bb @@ 1 lines folded
+
+@@ tests/map_command_test.bb @@ 1 lines folded
+
+@@ tests/map_command_test.bb @@ 7 lines folded
+
+@@ tests/map_command_test.bb @@ 4 lines folded
+
+@@ tests/random_tangle_test.bb @@ 1 lines folded
+
+@@ tests/random_tangle_test.bb @@ 4 lines folded
+
+@@ tests/serve_test.bb @@ 8 lines folded
+
+@@ tests/serve_test.bb @@ 3 lines folded
+
+@@ tests/tangle_test.bb @@ 8 lines folded
+
+@@ tests/tangle_test.bb @@ 3 lines folded
+
+@@ tests/weave_test.bb @@ 9 lines folded
+
+@@ tests/weave_test.bb @@ 4 lines folded
+
+@@ tests/check.bb (new file) @@ 21 lines folded
+
+commit 2 of 2: a119030
+    1  tests: write texts over several lines
+    2  
+    3  Many of our tests had a whole document in one string, with "\n" between
+    4  the lines. That's hard to read:
+    5  
+    6      ".code c name=greet\nif (y)\n  z();\n.end code\n\n"
+    7  
+    8  Write them the way they look in a file instead:
+    9  
+   10      (text "
+   11          | .code c name=greet
+   12          | if (y)
+   13          |   z();
+   14          | .end code
+   15          |
+   16          ")
+   17  
+   18  The bars let us indent the text together with the code around it. We
+   19  could have used strings without bars, but then every text would have to
+   20  start in the first column. In Cinch we don't need them, because a string
+   21  between """ leaves out the indentation by itself.
+   22  
+   23  Also add the rule to the documentation, and a test that looks for
+   24  strings that break it. Strings with a carriage return or a zero byte are
+   25  exempt, because you couldn't see those in a text.
+   26  
+   27  The random tests still make the same documents as before for the same
+   28  seed.
+   29  
+   30  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   31  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-cases.ldoc @@
+  255   255  (ns soup
+  256   256    (:require [babashka.fs :as fs]
+  257   257              [clojure.string :as str]))
+        258 +(load-file "tests/check.bb")
+  258   259  
+  259   260  <<ldoc-random::random:arguments>>
+  260   261  <<ldoc-random::random:pick>>
+
+@@ ldoc-cases.ldoc @@
+  273   274  .code clojure name=compare:planted
+  274   275  (ns planted
+  275   276    (:require [clojure.string :as str]))
+        277 +(load-file "tests/check.bb")
+  276   278  
+  277   279  (def random (java.util.Random. soup/seed))
+  278   280  <<ldoc-random::planted:pick>>
+
+@@ ldoc-code.ldoc @@
+ 1622  1622  <<c:show>>
+ 1623  1623  <<c:check>>
+ 1624  1624  <<c:finish>>
+       1625 +<<c:text>>
+ 1625  1626  .end code
+ 1626  1627  
+ 1627  1628  .code clojure name=c:check
+
+@@ ldoc-code.ldoc @@
+ 1651  1652    (System/exit (if (zero? @failures) 0 1)))
+ 1652  1653  .end code
+ 1653  1654  
+       1655 +=== Texts in tests
+       1656 +.id 2pmg6UTU87urpYLSG01nlV
+       1657 +
+       1658 +<#b A test shows a text with several lines as several lines. #>
+       1659 +You should be able to see what a document looks like without translating `\n` in your head.
+       1660 +So such a text is either a file in <# ldoc-cases a case #>, or a string that goes over several lines.
+       1661 +Cinch has strings between `"""` for this, which leave out the indentation.
+       1662 +For the scripts, we write our own function.
+       1663 +
+       1664 +.code clojure name=c:text
+       1665 +(defn text
+       1666 +  "Takes the text to the right of the bars, and replaces each {name} in it."
+       1667 +  [written & [values]]
+       1668 +  (let [[start & lines] (str/split written #"\n" -1)
+       1669 +        line (fn [l] (cond (str/blank? l) ""
+       1670 +                           (re-find #"^ *\|" l) (str/replace l #"^ *\| ?" "")
+       1671 +                           :else (throw (ex-info (str "a line without a bar: " l) {}))))]
+       1672 +    (assert (= "" start) "the text starts on the line after the quote")
+       1673 +    (reduce-kv (fn [t k v] (str/replace t (str "{" (name k) "}") (str v)))
+       1674 +      (str/join "\n" (map line lines)) (or values {}))))
+       1675 +.end code
+       1676 +
+       1677 +If the closing quote is on a line of its own, the text ends with a newline.
+       1678 +Otherwise it doesn't.
+       1679 +Here are both ways, next to the same texts with `\n`:
+       1680 +
+       1681 +.code clojure name=t:text
+       1682 +(check "a text that ends with a newline" (str "= Title\n" "\n" "  - an item\n")
+       1683 +  (text "
+       1684 +    | = Title
+       1685 +    |
+       1686 +    |   - {what}
+       1687 +    " {:what "an item"}))
+       1688 +
+       1689 +(check "a text that doesn't" (str "| a |\n" "| b |")
+       1690 +  (text "
+       1691 +    | | a |
+       1692 +    | | b |"))
+       1693 +.end code
+       1694 +
+       1695 +It's easy to forget the rule, so a test looks for strings that have two lines in one.
+       1696 +
+       1697 +.code clojure name=t:readable file=tests/readable_test.bb mode=755
+       1698 +#!/usr/bin/env bb
+       1699 +(require '[babashka.fs :as fs]
+       1700 +         '[clojure.string :as str])
+       1701 +(load-file "tests/check.bb")
+       1702 +
+       1703 +<<t:text>>
+       1704 +
+       1705 +(def escaped-newline #"(?:\\r)?\\n")
+       1706 +
+       1707 +(defn squeezed? [string]
+       1708 +  (and (< 1 (count (remove str/blank? (str/split string escaped-newline))))
+       1709 +       (not (re-find #"\\r|\\u0000" string))))
+       1710 +
+       1711 +(doseq [file (sort (map str (fs/glob "tests" "*.{bb,cinch}")))]
+       1712 +  (check (str file " has no text with several lines on one line") []
+       1713 +    (for [[i line] (map-indexed vector (fs/read-all-lines file))
+       1714 +          [_ string] (re-seq #"(?<![#\\])\"((?:[^\"\\]|\\.)*)\"" line)
+       1715 +          :when (squeezed? string)]
+       1716 +      (str "line " (inc i) ": " string))))
+       1717 +
+       1718 +(finish)
+       1719 +.end code
+       1720 +
+       1721 +A carriage return and a zero byte are the exceptions.
+       1722 +You can't see them in a text, so a string that has one keeps its escapes.
+       1723 +
+ 1654  1724  === The test runner
+ 1655  1725  .id 7TJeTT0hufdzuufZXYbc5N
+ 1656  1726  
+
+@@ ldoc-code.ldoc @@
+ 1969  2039         {:exit 0 :out ""}
+ 1970  2040         (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
+ 1971  2041  
+ 1972       -(write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+       2042 +(write-file "bad.ldoc" (text "
+       2043 +    | = Title
+       2044 +    |
+       2045 +    |
+       2046 +    | <#b open
+       2047 +    "))
+ 1973  2048  (let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
+ 1974  2049    (check "a file with errors is left alone"
+ 1975       -         [1 "= Title\n\n\n<#b open\n"]
+       2050 +         [1 (text "
+       2051 +             | = Title
+       2052 +             |
+       2053 +             |
+       2054 +             | <#b open
+       2055 +             ")]
+ 1976  2056           [exit (read-file "bad.ldoc")])
+ 1977  2057    (check "fmt says why on the standard error stream"
+ 1978  2058           ["" true]
+
+@@ ldoc-code.ldoc @@
+ 1999  2079    (check "fmt --check - prints no text"
+ 2000  2080           [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
+ 2001  2081           [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
+ 2002       -(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+       2082 +(let [{:keys [exit out err]} (ldoc-on (text "
+       2083 +    | = Title
+       2084 +    |
+       2085 +    |
+       2086 +    | <#b open
+       2087 +    ") "fmt" "-")]
+ 2003  2088    (check "fmt - prints only errors for a text that has any"
+ 2004  2089           [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
+ 2005  2090  .end code
+
+@@ ldoc-code.ldoc @@
+ 2019  2104  (fs/create-dirs (str workspace "/other"))
+ 2020  2105  
+ 2021  2106  (defn document [digit body]
+ 2022       -  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+       2107 +  (text "
+       2108 +    | = Title
+       2109 +    | .id 3fK9aLm2QxZ8vR1tB7nYc{digit}
+       2110 +    |
+       2111 +    | {body}" {:digit digit :body body}))
+ 2023  2112  
+ 2024  2113  (def good (document 0 "Text.\n"))
+ 2025  2114  
+
+@@ ldoc-code.ldoc @@
+ 2039  2128  (check "check finds the project from a directory inside of it" 0
+ 2040  2129         (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
+ 2041  2130  
+ 2042       -(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
+ 2043       -(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
+       2131 +(write-file "doc/z.ldoc" (document 1 (text "
+       2132 +    | Text.
+       2133 +    |
+       2134 +    | <#b x
+       2135 +    ")))
+       2136 +(write-file "doc/b.ldoc" (document 2 (text "
+       2137 +    | Text.
+       2138 +    |
+       2139 +    | <#zz x #>
+       2140 +    |
+       2141 +    | .quote
+       2142 +    ")))
+ 2044  2143  (write-file "doc/part/.hidden.ldoc" "text\n")
+ 2045  2144  (let [{:keys [exit out]} (ldoc "check")]
+ 2046  2145    (check "check with errors" 1 exit)
+
+@@ ldoc-code.ldoc @@
+ 2052  2151  (write-file "secret" "")
+ 2053  2152  (fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
+ 2054  2153  (write-file "doc/z.ldoc"
+ 2055       -            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
+ 2056       -                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
+       2154 +            (document 1 (text "
+       2155 +              | .figure pic.svg
+       2156 +              | .figure part
+       2157 +              | .figure none.svg
+       2158 +              |
+       2159 +              | <# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>
+       2160 +              ")))
+ 2057  2161  (fs/delete (str workspace "/doc/b.ldoc"))
+ 2058  2162  (check "files that a document mentions"
+ 2059  2163         ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
+ 2060  2164          "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
+ 2061  2165         (codes "."))
+ 2062       -(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+       2166 +(write-file "doc/z.ldoc" (document 1 (text "
+       2167 +    | .code c name=x
+       2168 +    | .end code
+       2169 +    ")))
+ 2063  2170  (check "a warning is shown, but it isn't a failure"
+ 2064  2171         [0 true]
+ 2065  2172         (let [{:keys [exit out]} (ldoc "check")]
+
+@@ ldoc-map.ldoc @@
+  904   904  
+  905   905  .code clojure name=map-test:project refs=off
+  906   906  (write-file "p/ldoc.toml" "")
+  907       -(write-file "p/doc/a.ldoc" (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n"
+  908       -                                ".code c file=src/x.c\nint x;\n  <<greet>>\ncall(<<args>>, 3);\n.end code\n\n"
+  909       -                                ".code c name=greet\nif (y)\n  z();\n.end code\n\n"
+  910       -                                ".code c name=args\n1 + 2\n.end code\n\n"
+  911       -                                ".code c file=src/y.c\nint y;\n.end code\n"))
+        907 +(write-file "p/doc/a.ldoc" (text "
+        908 +    | = Title
+        909 +    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+        910 +    |
+        911 +    | .code c file=src/x.c
+        912 +    | int x;
+        913 +    |   <<greet>>
+        914 +    | call(<<args>>, 3);
+        915 +    | .end code
+        916 +    |
+        917 +    | .code c name=greet
+        918 +    | if (y)
+        919 +    |   z();
+        920 +    | .end code
+        921 +    |
+        922 +    | .code c name=args
+        923 +    | 1 + 2
+        924 +    | .end code
+        925 +    |
+        926 +    | .code c file=src/y.c
+        927 +    | int y;
+        928 +    | .end code
+        929 +    "))
+  912   930  
+  913   931  (both "without a map" "p" "src/x.c:1:1: x\n" "src/x.c:1:1: x\n" 1)
+  914   932  (p/sh {:dir (at "p")} program "tangle")
+
+@@ ldoc-map.ldoc @@
+  916   934  
+  917   935  .code clojure name=t:map-messages
+  918   936  (def messages
+  919       -  (str "src/x.c:3:5: error: no z\n"
+  920       -       "  --> src/x.c:4:8\n"
+  921       -       "src/x.c:1: and (src/x.c:4:1)\n"
+  922       -       "cinch: src/x.c: 4:13: expected\n"
+  923       -       "cinch: 3:5: bad (it) (in src/x.c)\n"
+  924       -       "cinch: 3:5: bad (in src/z.c)\n"
+  925       -       "src/z.c:1:1: src/x.c, 12:30:10\n"
+  926       -       "\n"
+  927       -       "src/x.c:99:1: \u00fcber"))
+        937 +  (text "
+        938 +      | src/x.c:3:5: error: no z
+        939 +      |   --> src/x.c:4:8
+        940 +      | src/x.c:1: and (src/x.c:4:1)
+        941 +      | cinch: src/x.c: 4:13: expected
+        942 +      | cinch: 3:5: bad (it) (in src/x.c)
+        943 +      | cinch: 3:5: bad (in src/z.c)
+        944 +      | src/z.c:1:1: src/x.c, 12:30:10
+        945 +      |
+        946 +      | src/x.c:99:1: \u00fcber"))
+  928   947  
+  929   948  (def translated
+  930       -  (str "doc/a.ldoc:12:3: error: no z\n"
+  931       -       "  --> doc/a.ldoc:16:3\n"
+  932       -       "doc/a.ldoc:5: and (doc/a.ldoc:7:1)\n"
+  933       -       "cinch: doc/a.ldoc: 7:16: expected\n"
+  934       -       "cinch: 12:3: bad (it) (in doc/a.ldoc)\n"
+  935       -       "cinch: 3:5: bad (in src/z.c)\n"
+  936       -       "src/z.c:1:1: src/x.c, 12:30:10\n"
+  937       -       "\n"
+  938       -       "src/x.c:99:1: \u00fcber"))
+        949 +  (text "
+        950 +      | doc/a.ldoc:12:3: error: no z
+        951 +      |   --> doc/a.ldoc:16:3
+        952 +      | doc/a.ldoc:5: and (doc/a.ldoc:7:1)
+        953 +      | cinch: doc/a.ldoc: 7:16: expected
+        954 +      | cinch: 12:3: bad (it) (in doc/a.ldoc)
+        955 +      | cinch: 3:5: bad (in src/z.c)
+        956 +      | src/z.c:1:1: src/x.c, 12:30:10
+        957 +      |
+        958 +      | src/x.c:99:1: \u00fcber"))
+  939   959  
+  940   960  (both "messages" "p" (str messages "\n") (str translated "\n") 0)
+  941   961  (check "a last line without an end" translated (first (run "p" messages program "map")))
+
+@@ ldoc-map.ldoc @@
+  945   965  .end code
+  946   966  
+  947   967  .code clojure name=t:map-paths
+  948       -(both "from another directory" "p/src" "x.c:3:5: z\n./y.c:1:2: y\nsrc/x.c:3\n"
+  949       -      "../doc/a.ldoc:12:3: z\n../doc/a.ldoc:20:2: y\nsrc/x.c:3\n" 0)
+        968 +(both "from another directory" "p/src" (text "
+        969 +    | x.c:3:5: z
+        970 +    | ./y.c:1:2: y
+        971 +    | src/x.c:3
+        972 +    ")
+        973 +      (text "
+        974 +          | ../doc/a.ldoc:12:3: z
+        975 +          | ../doc/a.ldoc:20:2: y
+        976 +          | src/x.c:3
+        977 +          ") 0)
+  950   978  (both "a full path" "p" (str (fs/canonicalize (at "p/src/x.c")) ":3:5: z\n") "doc/a.ldoc:12:3: z\n" 0)
+  951   979  .end code
+  952   980  
+  953   981  .code clojure name=t:map-changed
+  954   982  (write-file "p/src/x.c" "int changed;\n")
+  955       -(both "a file that was changed" "p" "src/x.c:1: x\nsrc/x.c:1: x\nsrc/y.c:1: y\n"
+  956       -      "src/x.c:1: x\nsrc/x.c:1: x\ndoc/a.ldoc:20: y\n" 1)
+        983 +(both "a file that was changed" "p" (text "
+        984 +    | src/x.c:1: x
+        985 +    | src/x.c:1: x
+        986 +    | src/y.c:1: y
+        987 +    ")
+        988 +      (text "
+        989 +          | src/x.c:1: x
+        990 +          | src/x.c:1: x
+        991 +          | doc/a.ldoc:20: y
+        992 +          ") 1)
+  957   993  .end code
+  958   994  
+  959   995  .code clojure name=t:map-long
+
+@@ ldoc-parser.ldoc @@
+ 2209  2209    [ expect "a target of another program" (targets "See <# patch:3:src/a.c:12 the loop #>.")
+ 2210  2210        "patch:3:src/a.c:12"
+ 2211  2211    , expect "an unknown name" (targets "  - <# nobody::nothing #>") "nobody::nothing"
+ 2212       -  , expect "markup without a title" (targets ".note\nText.\n.end note") ""
+       2212 +  , expect "markup without a title" (targets """
+       2213 +      .note
+       2214 +      Text.
+       2215 +      .end note
+       2216 +      """) ""
+ 2213  2217    ]
+ 2214  2218  .end code
+ 2215  2219  
+
+@@ ldoc-random.ldoc @@
+   26    26           '[babashka.process :as p]
+   27    27           '[cheshire.core :as json]
+   28    28           '[clojure.string :as str])
+         29 +(load-file "tests/check.bb")
+   29    30  
+   30    31  <<random:arguments>>
+   31    32  <<random:pick>>
+
+@@ ldoc-random.ldoc @@
+  132   133  So we need a second kind, which is mostly correct:
+  133   134  
+  134   135  .code clojure name=random:soup
+  135       -(def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
+        136 +(def top (text "
+        137 +    | = T
+        138 +    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+        139 +    "))
+  136   140  
+  137   141  (defn soup []
+  138   142    (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
+
+@@ ldoc-random.ldoc @@
+  142   146  (defn environment [depth]
+  143   147    (let [inside #(if (and (< depth 3) (chance 0.4))
+  144   148                    (environment (inc depth))
+  145       -                  (pick ["Some words here.\nMore words." "\nText with `code`.  \n" ""
+  146       -                         "  - an item\n\n  -  another" "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
+        149 +                  (pick [(text "
+        150 +                      | Some words here.
+        151 +                      | More words.") "\nText with `code`.  \n" ""
+        152 +                         (text "
+        153 +                             |   - an item
+        154 +                             |
+        155 +                             |   -  another") "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
+  147   156          body #(str/join (pick ["\n\n" "\n\n\n"]) (some-of 3 inside))]
+  148   157      (case (.nextInt random 7)
+  149   158        0 (str ".quote\n" (body) "\n.end quote")
+  150   159        1 (str ".aside\n\n" (body) "\n\n\n.end aside")
+  151       -      2 ".caption\nWords.\n.end caption\n\n\n.table\n|a| b |\n|--|\n| c |  |\n.end table"
+  152       -      3 (str ".code c\n" (prose 0) "\n\n  x  \n.end code  ")
+  153       -      4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
+  154       -      5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
+        160 +      2 (text "
+        161 +          | .caption
+        162 +          | Words.
+        163 +          | .end caption
+        164 +          |
+        165 +          |
+        166 +          | .table
+        167 +          | |a| b |
+        168 +          | |--|
+        169 +          | | c |  |
+        170 +          | .end table")
+        171 +      3 (text "
+        172 +          | .code c
+        173 +          | {prose}
+        174 +          |
+        175 +          | {spaces}x{spaces}
+        176 +          | .end code{spaces}" {:prose (prose 0) :spaces "  "})
+        177 +      4 (text "
+        178 +          | .tabs
+        179 +          | .tab label=x
+        180 +          | a
+        181 +          | .end tab
+        182 +          | .code c
+        183 +          | .end code
+        184 +          | .end tabs")
+        185 +      5 (text "
+        186 +          |   + one
+        187 +          |     more
+        188 +          |
+        189 +          |     para
+        190 +          |
+        191 +          |       - deep
+        192 +          |
+        193 +          |   + two")
+  155   194        6 (str "== Heading\n\n" (body)))))
+  156   195  .end code
+  157   196  
+
+@@ ldoc-random.ldoc @@
+  300   339           '[babashka.process :as p]
+  301   340           '[cheshire.core :as json]
+  302   341           '[clojure.string :as str])
+        342 +(load-file "tests/check.bb")
+  303   343  
+  304   344  <<planted:arguments>>
+  305   345  <<planted:pick>>
+
+@@ ldoc-random.ldoc @@
+  391   431     "an alias for an unknown ID"
+  392   432     (fn [i j] [#(update % i str/replace (str ".alias d" i " " (id i 0)) (str ".alias d" i " " (id 9 9))) i "unknown-id"])
+  393   433     "a second document with the same ID"
+  394       -   (fn [i j] [(add i (str "== Copy\n.id " (id j 0))) (max i j) "duplicate-id"])
+        434 +   (fn [i j] [(add i (text "
+        435 +      | == Copy
+        436 +      | .id {id}" {:id (id j 0)})) (max i j) "duplicate-id"])
+  395   437     "a reference to nothing" (fn [i j] [(code i "<<nothing>>") i "unknown-name"])
+  396   438     "a reference to a table" (fn [i j] [(code i "<<t>>") i "wrong-kind"])
+  397   439     "a cycle"
+  398       -   (fn [i j] [#(update % (max i j) str/replace "x();" (str "x();\n<<d" (min i j) "::two>>")) (max i j) "chunk-cycle"])
+        440 +   (fn [i j] [#(update % (max i j) str/replace "x();" (text "
+        441 +      | x();
+        442 +      | <<d{d}::two>>" {:d (min i j)})) (max i j) "chunk-cycle"])
+  399   443     "a chunk with two lines in the middle of a line"
+  400       -   (fn [i j] [(code i "f(<<two>>, <<pair>>)\n.end code\n\n.code c name=pair\na\nb") i "bad-reference"])
+  401       -   "an unused chunk" (fn [i j] [(add i ".code c name=extra\n.end code") i "unused-chunk"])
+  402       -   "a name that is taken" (fn [i j] [(add i ".table name=one\n.end table") i "duplicate-name"])
+        444 +   (fn [i j] [(code i (text "
+        445 +       | f(<<two>>, <<pair>>)
+        446 +       | .end code
+        447 +       |
+        448 +       | .code c name=pair
+        449 +       | a
+        450 +       | b")) i "bad-reference"])
+        451 +   "an unused chunk" (fn [i j] [(add i (text "
+        452 +       | .code c name=extra
+        453 +       | .end code")) i "unused-chunk"])
+        454 +   "a name that is taken" (fn [i j] [(add i (text "
+        455 +       | .table name=one
+        456 +       | .end table")) i "duplicate-name"])
+  403   457     "a file that is written twice"
+  404       -   (fn [i j] [(add i (str ".code c file=out/" j ".c\n.end code")) (max i j) "duplicate-file"])
+  405       -   "a file outside of the project" (fn [i j] [(add i ".code c file=../x.c\n.end code") i "bad-path"])
+        458 +   (fn [i j] [(add i (text "
+        459 +      | .code c file=out/{j}.c
+        460 +      | .end code" {:j j})) (max i j) "duplicate-file"])
+        461 +   "a file outside of the project" (fn [i j] [(add i (text "
+        462 +       | .code c file=../x.c
+        463 +       | .end code")) i "bad-path"])
+  406   464     "an image that isn't there" (fn [i j] [(add i ".figure none.svg") i "unknown-file"])
+  407   465     "a missing footnote" (fn [i j] [(add i "<#fn nothing #>") i "unknown-footnote"])
+  408       -   "an unused footnote" (fn [i j] [(add i ".footnote extra\nText.\n.end footnote") i "unused-footnote"])
+        466 +   "an unused footnote" (fn [i j] [(add i (text "
+        467 +       | .footnote extra
+        468 +       | Text.
+        469 +       | .end footnote")) i "unused-footnote"])
+  409   470     "a missing parameter" (fn [i j] [(add i (str ".use d" j "::f")) i "missing-parameter"])
+  410   471     "an environment that is left open"
+  411   472     (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])
+
+@@ ldoc-random.ldoc @@
+  619   680    (str "= Document " d "\n.id " (id d) "\n"
+  620   681         (apply str (for [other (range 3)] (str ".alias d" other " " (id other) "\n")))
+  621   682         (apply str (for [[n {:keys [document file lines]}] (sort-by key chunks) :when (= document d)]
+  622       -                    (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
+        683 +                    (str (text "
+        684 +                      |
+        685 +                      | Some words about it.
+        686 +                      |
+        687 +                      | .code c name=c{n}{file}
+        688 +                      " {:n n :file (when file (str " file=" file))})
+  623   689                           (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
+  624   690                           ".end code\n")))))
+  625   691  .end code
+
+@@ ldoc-serve.ldoc @@
+  553   553  .end code
+  554   554  
+  555   555  .code clojure name=st:project
+  556       -(defn start-page [text]
+  557       -  (write-file "index.ldoc" (str "= Start\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" text "\n\n.contents\nguide/index.ldoc\n.end contents\n")))
+        556 +(defn start-page [words]
+        557 +  (write-file "index.ldoc" (text "
+        558 +    | = Start
+        559 +    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+        560 +    |
+        561 +    | {words}
+        562 +    |
+        563 +    | .contents
+        564 +    | guide/index.ldoc
+        565 +    | .end contents
+        566 +    " {:words words})))
+  558   567  
+  559   568  (write-file "ldoc.toml" "name = \"Example\"\n")
+  560   569  (write-file "data.txt" "<b>")
+  561   570  (write-file "secret.txt" "secret")
+  562       -(write-file "guide/index.ldoc" "= Guide\n.id 1aB2cD3eF4gH5iJ6kL7mN8\n\nSee <# file:../data.txt #>.\n")
+        571 +(write-file "guide/index.ldoc" (text "
+        572 +    | = Guide
+        573 +    | .id 1aB2cD3eF4gH5iJ6kL7mN8
+        574 +    |
+        575 +    | See <# file:../data.txt #>.
+        576 +    "))
+  563   577  (start-page "First.")
+  564   578  .end code
+  565   579  
+
+@@ ldoc-store.ldoc @@
+  531   531  (def tangle (partial tangle-in "p"))
+  532   532  
+  533   533  (defn chunk [settings body]
+  534       -  (str ".code c " settings "\n" body "\n.end code\n\n"))
+        534 +  (text "
+        535 +    | .code c {settings}
+        536 +    | {body}
+        537 +    | .end code
+        538 +    |
+        539 +    " {:settings settings :body body}))
+  535   540  
+  536   541  (defn write-document [& chunks]
+  537       -  (write-file "p/doc/a.ldoc" (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" (apply str chunks))))
+        542 +  (write-file "p/doc/a.ldoc" (str (text "
+        543 +      | = Title
+        544 +      | .id 3fK9aLm2QxZ8vR1tB7nYc0
+        545 +      |
+        546 +      ") (apply str chunks))))
+  538   547  
+  539   548  (defn refused? [path [exit out err]]
+  540   549    (and (= exit 1) (= out "") (str/includes? err (str "  " path ": "))))
+  541   550  
+  542   551  (def main-chunk (chunk "file=src/main.c" "main();"))
+  543       -(def run-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 0"))
+        552 +(def run-chunk (chunk "file=bin/run mode=755" (text "
+        553 +    | #!/bin/sh
+        554 +    | exit 0")))
+  544   555  .end code
+  545   556  
+  546   557  .code clojure name=t:tangle-first
+  547   558  (write-file "p/ldoc.toml" "sources = [\"doc\"]\n")
+  548   559  (write-document main-chunk run-chunk)
+  549   560  
+  550       -(check "the first run writes the files" [0 "wrote src/main.c\nwrote bin/run\n" ""] (tangle))
+  551       -(check "the text" ["main();\n" "#!/bin/sh\nexit 0\n"] [(slurp (at "p/src/main.c")) (slurp (at "p/bin/run"))])
+        561 +(check "the first run writes the files" [0 (text "
+        562 +    | wrote src/main.c
+        563 +    | wrote bin/run
+        564 +    ") ""] (tangle))
+        565 +(check "the text" ["main();\n" (text "
+        566 +    | #!/bin/sh
+        567 +    | exit 0
+        568 +    ")] [(slurp (at "p/src/main.c")) (slurp (at "p/bin/run"))])
+  552   569  (check "the mode" "rwxr-xr-x" (fs/posix->str (fs/posix-file-permissions (at "p/bin/run"))))
+  553   570  (check "nothing is left over" #{"main.c"} (set (map fs/file-name (fs/list-dir (at "p/src")))))
+  554   571  
+
+@@ ldoc-store.ldoc @@
+  584   601  (defn lint [dir input]
+  585   602    (let [{:keys [exit out]} (p/sh {:dir (at dir) :in input} "timeout" "20" program "lint")] [exit out]))
+  586   603  
+  587       -(check "files that belong to the project" [0 ""] (lint "p" "ldoc.toml\ndoc/a.ldoc\nsrc/main.c\nbin/run\n"))
+  588       -(check "files that nothing is tangled to" [1 "src/b.c\nsrc\n"] (lint "p" "src/b.c\nsrc/main.c\nsrc\n"))
+  589       -(check "zero bytes, and another directory" [1 "b\nc.c\n"] (lint "p/src" "main.c\u0000b\nc.c\u0000../ldoc.toml\u0000"))
+        604 +(check "files that belong to the project" [0 ""] (lint "p" (text "
+        605 +    | ldoc.toml
+        606 +    | doc/a.ldoc
+        607 +    | src/main.c
+        608 +    | bin/run
+        609 +    ")))
+        610 +(check "files that nothing is tangled to" [1 (text "
+        611 +    | src/b.c
+        612 +    | src
+        613 +    ")] (lint "p" (text "
+        614 +    | src/b.c
+        615 +    | src/main.c
+        616 +    | src
+        617 +    ")))
+        618 +(check "zero bytes, and another directory" [1 (text "
+        619 +    | b
+        620 +    | c.c
+        621 +    ")] (lint "p/src" "main.c\u0000b\nc.c\u0000../ldoc.toml\u0000"))
+  590   622  
+  591   623  (write-document (chunk "file=src/main.c" "other();") run-chunk)
+  592   624  (check "a file that is too old" [0 true]
+
+@@ ldoc-store.ldoc @@
+  604   636  
+  605   637  .code clojure name=t:tangle-by-hand
+  606   638  (write-file "p/src/main.c" "by hand();\n")
+  607       -(write-document main-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 1"))
+        639 +(write-document main-chunk (chunk "file=bin/run mode=755" (text "
+        640 +    | #!/bin/sh
+        641 +    | exit 1")))
+  608   642  (check "a file that was edited by hand" true (refused? "src/main.c" (tangle)))
+  609   643  (check "it is still there" "by hand();\n" (slurp (at "p/src/main.c")))
+  610       -(check "and nothing else was written" "#!/bin/sh\nexit 0\n" (slurp (at "p/bin/run")))
+  611       -(check "--force overwrites it" [0 "wrote src/main.c\nwrote bin/run\n" ""] (tangle "--force"))
+        644 +(check "and nothing else was written" (text "
+        645 +    | #!/bin/sh
+        646 +    | exit 0
+        647 +    ") (slurp (at "p/bin/run")))
+        648 +(check "--force overwrites it" [0 (text "
+        649 +    | wrote src/main.c
+        650 +    | wrote bin/run
+        651 +    ") ""] (tangle "--force"))
+  612   652  
+  613   653  (write-file "p/src/main.c" "changed();\n")
+  614   654  (write-document (chunk "file=src/main.c" "changed();") run-chunk)
+
+@@ ldoc-store.ldoc @@
+  687   727         [(refused? "doc" (tangle)) (refused? "doc" (tangle "--force"))])
+  688   728  
+  689   729  (write-document main-chunk run-chunk (chunk "file=x.c/y.c" "y"))
+  690       -(check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
+        730 +(check "a file becomes a directory" [0 (text "
+        731 +    | wrote x.c/y.c
+        732 +    | deleted x.c
+        733 +    ") ""] (tangle))
+  691   734  .end code
+  692   735  
+  693   736  .code clojure name=tangle:summary
+
+@@ ldoc-weave.ldoc @@
+  231   231  (def index-id "3fK9aLm2QxZ8vR1tB7nYc0")
+  232   232  (def guide-id "1aB2cD3eF4gH5iJ6kL7mN8")
+  233   233  
+  234       -(write-file "ldoc.toml" "name = \"Example\"\nsite = \"out\"\n")
+        234 +(write-file "ldoc.toml" (text "
+        235 +    | name = \"Example\"
+        236 +    | site = \"out\"
+        237 +    "))
+  235   238  (write-file "pic.svg" "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+  236       -(write-file "index.ldoc" (str "= Start\n.id " index-id "\n.alias guide " guide-id "
+  237       -
+  238       -Read <# guide #>, or <# guide::one #> at once.
+  239       -
+  240       -.contents
+  241       -doc/guide.ldoc
+  242       -.end contents
+  243       -"))
+  244       -(write-file "doc/guide.ldoc" (str "= The <guide>\n.id " guide-id "\n.alias start " index-id "
+  245       -
+  246       -Back to <# start the start #>.
+  247       -
+  248       -.caption
+  249       -A <#b small #> picture.
+  250       -.end caption
+  251       -.figure ../pic.svg name=pic
+  252       -
+  253       -.code sh name=one file=run.sh
+  254       -<<two>> (ref:here)
+  255       -.end code
+  256       -
+  257       -.code sh name=two
+  258       -echo \"<\"
+  259       -.end code
+  260       -
+  261       -See <# ::here #>, <# ::pic #> and a note.<#fn n #>
+  262       -
+  263       -.footnote n
+  264       -The note.
+  265       -.end footnote
+  266       -"))
+        239 +(write-file "index.ldoc" (text "
+        240 +    | = Start
+        241 +    | .id {index-id}
+        242 +    | .alias guide {guide-id}
+        243 +    |
+        244 +    | Read <# guide #>, or <# guide::one #> at once.
+        245 +    |
+        246 +    | .contents
+        247 +    | doc/guide.ldoc
+        248 +    | .end contents
+        249 +    " {:index-id index-id :guide-id guide-id}))
+        250 +(write-file "doc/guide.ldoc" (text "
+        251 +    | = The <guide>
+        252 +    | .id {guide-id}
+        253 +    | .alias start {index-id}
+        254 +    |
+        255 +    | Back to <# start the start #>.
+        256 +    |
+        257 +    | .caption
+        258 +    | A <#b small #> picture.
+        259 +    | .end caption
+        260 +    | .figure ../pic.svg name=pic
+        261 +    |
+        262 +    | .code sh name=one file=run.sh
+        263 +    | <<two>> (ref:here)
+        264 +    | .end code
+        265 +    |
+        266 +    | .code sh name=two
+        267 +    | echo \"<\"
+        268 +    | .end code
+        269 +    |
+        270 +    | See <# ::here #>, <# ::pic #> and a note.<#fn n #>
+        271 +    |
+        272 +    | .footnote n
+        273 +    | The note.
+        274 +    | .end footnote
+        275 +    " {:guide-id guide-id :index-id index-id}))
+  267   276  .end PROJECT
+  268   277  
+  269   278  .code clojure name=t:weave-pages
+
+@@ ldoc-weave.ldoc @@
+  300   309        guide (slurp (str workspace "/doc/guide.ldoc"))
+  301   310        start (slurp (str workspace "/index.ldoc"))]
+  302   311    (write-file "doc/plans.txt" "secret")
+  303       -  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
+  304       -                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
+        312 +  (write-file "doc/draft.ldoc" (text "
+        313 +      | = Not ready
+        314 +      | .id {draft-id}
+        315 +      | .draft
+        316 +      | .alias start {index-id}
+        317 +      |
+        318 +      | See <# start #> and <# file:plans.txt #>.
+        319 +      " {:draft-id draft-id :index-id index-id}))
+  305   320    (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
+  306       -  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
+        321 +  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" (text "
+        322 +      | doc/guide.ldoc
+        323 +      | doc/draft.ldoc")))
+  307   324    (check "a draft is on the site" [0 true true]
+  308   325           [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
+  309   326            (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])
+
+@@ cases/fmt.txt @@
+  282   282  @@ run ldoc fmt --check a.ldoc
+  283   283  
+  284   284  @@ case the standard input
+  285       -@@ run printf '= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n\n\nText.  \n' | ldoc fmt -
+        285 +@@ file a.ldoc
+        286 += T
+        287 +.id 3fK9aLm2QxZ8vR1tB7nYc0
+        288 +
+        289 +
+        290 +
+        291 +Text.  
+        292 +@@ run ldoc fmt - < a.ldoc
+  286   293  | = T
+  287   294  | .id 3fK9aLm2QxZ8vR1tB7nYc0
+  288   295  |
+
+@@ tests/check.bb @@ 11 lines folded
+
+@@ tests/cli_test.bb @@ 14 lines folded
+
+@@ tests/cli_test.bb @@ 7 lines folded
+
+@@ tests/cli_test.bb @@ 6 lines folded
+
+@@ tests/cli_test.bb @@ 14 lines folded
+
+@@ tests/cli_test.bb @@ 14 lines folded
+
+@@ tests/compare.bb @@ 1 lines folded
+
+@@ tests/compare.bb @@ 5 lines folded
+
+@@ tests/compare.bb @@ 47 lines folded
+
+@@ tests/compare.bb @@ 1 lines folded
+
+@@ tests/compare.bb @@ 37 lines folded
+
+@@ tests/compare.bb @@ 7 lines folded
+
+@@ tests/map_command_test.bb @@ 66 lines folded
+
+@@ tests/map_command_test.bb @@ 24 lines folded
+
+@@ tests/parser_test.cinch @@ 6 lines folded
+
+@@ tests/planted_test.bb @@ 1 lines folded
+
+@@ tests/planted_test.bb @@ 37 lines folded
+
+@@ tests/random_tangle_test.bb @@ 7 lines folded
+
+@@ tests/random_test.bb @@ 1 lines folded
+
+@@ tests/random_test.bb @@ 5 lines folded
+
+@@ tests/random_test.bb @@ 47 lines folded
+
+@@ tests/serve_test.bb @@ 20 lines folded
+
+@@ tests/tangle_test.bb @@ 27 lines folded
+
+@@ tests/tangle_test.bb @@ 21 lines folded
+
+@@ tests/tangle_test.bb @@ 14 lines folded
+
+@@ tests/tangle_test.bb @@ 5 lines folded
+
+@@ tests/weave_test.bb @@ 73 lines folded
+
+@@ tests/weave_test.bb @@ 14 lines folded
+
+@@ tests/readable_test.bb (new file) @@ 31 lines folded
