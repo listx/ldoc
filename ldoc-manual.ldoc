@@ -1,0 +1,705 @@
+= User manual
+.id 6INakPbFXvl02m9Q4LlKAS
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+
+With ldoc you write a program and its explanation in the same documents.
+From them, ldoc makes two things: the source files for the compiler, and a website for people.
+Making the source files is called <#i tangling #>, and making the website is called <#i weaving #>.
+
+This manual is for people who want to use ldoc.
+It starts with <# 5afzTRxmycuRweJYIyaSYm a small project #>, which shows most of what ldoc does.
+The sections after that are for looking things up.
+
+If you want to know how ldoc itself works, start with <# ldoc-code The ldoc program #> instead.
+
+== Installing ldoc
+.id 2aDF6CTlKqU528sHC8K5NG
+
+ldoc is a single program without any other files.
+There are no releases to download yet, so you have to build it.
+For this you need Git and the Cinch compiler.
+Run this in a checkout of ldoc:
+
+.code sh
+make build/ldoc
+.end code
+
+Then copy `build/ldoc` into any directory of your `PATH`.
+
+== A first project
+.id 5afzTRxmycuRweJYIyaSYm
+
+We'll write a shell script that greets people.
+
+A project is a directory with a file named `ldoc.toml`.
+Make a new directory, and write <# {::write ldoc.toml} this file #> in it:
+
+.code toml name="write ldoc.toml"
+name = "Greeter"
+.end code
+
+The file may also be empty, but the name looks good at the top of the site.
+
+=== The first document
+.id 3tdyyC7Ujj7iBP0nnlIGPd
+
+Documents are text files that end in `.ldoc`.
+Write this one, and call it `index.ldoc`:
+
+.code txt name="write index.ldoc" refs=off end=SAMPLE
+= A greeter
+
+This program greets people.
+
+.code sh name=main file=greet.sh mode=755
+#!/bin/sh
+<<name>>
+echo "Hello, $name!"
+.end code
+
+If you don't say who you are, <# ::name #> greets the whole world.
+
+.code sh name=name
+name=${1:-world}
+.end code
+.end SAMPLE
+
+The first line is the title.
+Between `.code` and `.end code` is a <#i chunk #>, which is a piece of code.
+This document has two of them:
+
+  - The first one is called `main`.
+    Because of `file=greet.sh`, ldoc writes it to a file.
+
+  - The second one is called `name`.
+    It has no file of its own.
+    The line `<<name>>` in the first chunk says where its code goes.
+
+So we can explain the pieces of a program in the order that is best for the reader, and not in the order that the computer needs.
+
+=== IDs
+.id 25jBv0n24ioCZgMQRzXN3K
+
+Let's ask ldoc whether everything is fine:
+
+.code console
+$ ldoc check
+index.ldoc:1:1: error[missing-id]: this heading has no ID (run "ldoc fmt" to add one)
+  |
+1 | = A greeter
+  | ^^^^^^^^^^^
+
+.end code
+
+Every heading needs an ID.
+Links use it, so that they still work when you change the heading or move it to another document.
+You never have to make up an ID, because ldoc does it for you:
+
+.code console
+$ ldoc fmt
+formatted index.ldoc
+.end code
+
+Look at the document again.
+There is a new line under the title.
+Only the ID in it is different on your computer:
+
+.code txt name="write index.ldoc with an ID" refs=off end=SAMPLE
+= A greeter
+.id 15FwATEH9KgY3hyNEw7jmt
+
+This program greets people.
+
+.code sh name=main file=greet.sh mode=755
+#!/bin/sh
+<<name>>
+echo "Hello, $name!"
+.end code
+
+If you don't say who you are, <# ::name #> greets the whole world.
+
+.code sh name=name
+name=${1:-world}
+.end code
+.end SAMPLE
+
+Now `ldoc check` prints nothing, which means that there are no mistakes.
+
+=== Tangling
+.id 67TgGhHL8NSxP3HwR809N3
+
+This writes the script:
+
+.code console
+$ ldoc tangle
+wrote greet.sh
+$ cat greet.sh
+#!/bin/sh
+name=${1:-world}
+echo "Hello, $name!"
+$ ./greet.sh
+Hello, world!
+$ ./greet.sh Ada
+Hello, Ada!
+.end code
+
+The code of `name` is where the reference to it was.
+The setting `mode=755` made the file executable.
+
+If you run `ldoc tangle` again, it doesn't write anything, because nothing has changed.
+This is good for tools like Make, which look at the time of a file to find out what they have to build again.
+
+=== Don't edit the tangled files
+.id 3RHmSxEhQpvhCQE14AzYPs
+
+It's easy to forget that `greet.sh` comes from a document, and to edit it directly.
+ldoc notices that, and doesn't overwrite your changes:
+
+.code console
+$ echo '# A change' >> greet.sh
+$ ldoc tangle
+ldoc: nothing was written, because these are in the way:
+  greet.sh: it was changed after ldoc wrote it
+If you don't need what is in them, "ldoc tangle --force" replaces them.
+.end code
+
+Copy what you want to keep into the document.
+Then you can replace the file:
+
+.code console
+$ ldoc tangle --force
+wrote greet.sh
+.end code
+
+To find the right place in the document, give `ldoc where` a line of the tangled file:
+
+.code console
+$ ldoc where greet.sh:2
+index.ldoc:15: line 1 of "name"
+  used in index.ldoc:8:3: line 2 of "main"
+.end code
+
+=== Weaving
+.id 1L5rMjJBZP8RBE1klsSx93
+
+This makes the website:
+
+.code console
+$ ldoc weave
+wrote site/style-825b5e969004.css
+wrote site/index.html
+.end code
+
+Open `site/index.html` in a browser.
+The reference in `main` is a link that leads to the other chunk, and so is the link in the text.
+
+While you write, it's easier to let ldoc do this for you:
+
+.code sh
+ldoc serve
+.end code
+
+Open http://127.0.0.1:8080/ and change something in the document.
+As soon as you save it, the page in the browser changes too.
+Press Ctrl-C to stop the server.
+
+=== Mistakes
+.id 5iCCN7GZUBiKr74MdCG8HH
+
+ldoc checks all links and references.
+Let's break the link to `name`:
+
+.code console
+$ sed -i 's/<# ::name #>/<# ::nam #>/' index.ldoc
+$ ldoc weave
+index.ldoc:12:34: error[unknown-name]: there is nothing with the name "nam" in this document
+   |
+12 | If you don't say who you are, <# ::nam #> greets the whole world.
+   |                                  ^^^^^
+
+$ sed -i 's/<# ::nam #>/<# ::name #>/' index.ldoc
+.end code
+
+If there is any mistake, ldoc writes no files at all.
+So the source files and the site always belong to a version of the documents that was correct.
+
+=== What to put under version control
+.id 4rXoM9o5behcaRtBtJv5QW
+
+ldoc keeps its notes in a directory named `.ldoc`.
+Leave it out of version control, and the site as well:
+
+.code txt name="write .gitignore"
+.ldoc/
+site/
+.end code
+
+We recommend to add the tangled files.
+Then other people can build your program without ldoc, and you can see in a diff what a change in a document does to the code.
+
+== Writing documents
+.id 0I9VqLJRCRRF7VcFtnDHGq
+
+This section goes through everything that a document can hold.
+<# ldoc-grammar The grammar #> has the exact rules, with many small examples.
+
+=== Text
+.id 5jhscHX0CJjMfOPOiWBYY7
+
+A blank line ends a paragraph.
+Line breaks inside of a paragraph mean nothing, so we recommend to start a new line for every sentence.
+Then a diff shows which sentences have changed.
+
+These elements can stand in any text:
+
+.caption
+Markup inside of a paragraph.
+.end caption
+.table name=tbl:inline
+| You write | You get |
+|-
+| <##code <#b bold #> ##> | <#b bold #> |
+| <##code <#i italic #> ##> | <#i italic #> |
+| <#code `code` #> | `code` |
+| <##code <#code a ` b #> ##> | Code that holds a backtick |
+| <##code <# TARGET #> ##> | A link |
+| <##code <# TARGET some text #> ##> | A link with a text of your own |
+| <##code <#fn NAME #> ##> | A reference to a footnote |
+| <##code <#m x^2 #> ##> | Math, which is shown as you wrote it |
+.end table
+
+An element must end on the line where it starts.
+If one element holds another one, give the outer one more `#` signs, as in <###code <##b see <# ::greet #> ##> ###>.
+
+Only `<#`, the backtick and the backslash are special.
+Put a backslash in front of them if you mean the character itself.
+A line that starts with a dot and a small letter also needs one.
+
+A line that starts with `;` begins a comment, which goes on to the next blank line.
+It isn't shown on the page.
+
+=== Headings
+.id 70MlqxzGZnShIuBNVYzGTH
+
+.code txt refs=off
+= The title of the document
+.id 15FwATEH9KgY3hyNEw7jmt
+
+== A section
+.id 7Hq2pXw9LmA4cE6tR0zK1s
+
+=== A section inside of it
+.id 3fK9aLm2QxZ8vR1tB7nYc0
+.end code
+
+Each document has one title.
+A heading can be at most one level deeper than the one before it.
+
+These lines can stand under the ID of the title:
+
+  - `.alias NAME ID` gives another document a short name, for links and references.
+
+  - `.date 2026-12-25` and `.tags one two` are kept with the document.
+    They aren't shown on the page yet.
+
+  - `.pad off` changes how <# 0ca9zKMO5fGqMTylKrpViM references #> are filled in.
+
+  - `.heading-depth 3` and `.list-depth 2` limit how deep headings and lists may go in this document.
+
+=== Links
+.id 1DAtj6ssPbaJe55TmaUG9B
+
+.caption
+What a link can lead to.
+.end caption
+.table name=tbl:targets
+| Target | Leads to |
+|-
+| `7Hq2pXw9LmA4cE6tR0zK1s` | The document or heading with this ID |
+| `parser` | The document with this alias |
+| `::greet` | Something with a name in the same document |
+| `parser::greet` | Something with a name in the document with this alias |
+| `{::root chunk}` | The same, if the name holds a space |
+| `file:LICENSE` | A file, seen from the directory of the document |
+| `https://example.org` | A web page |
+.end table
+
+Chunks, figures, tables, equations, glossary terms, footnotes, fragments and line labels can have names.
+Every name can only be used once in a document.
+
+Without a text of its own, a link shows the title or the name of what it leads to.
+If you change a title, these links change with it.
+
+ldoc doesn't check whether web pages exist.
+It does check all the other targets, and files are copied into the site.
+
+=== Lists
+.id 6GZVSy5GV26msBoD1WtTxj
+
+.code txt
+  - An item.
+    Its second sentence.
+
+  - Another item.
+
+      + A numbered item inside of it.
+.end code
+
+The marker stands after two spaces.
+Everything else in the item starts in the same column as its text.
+There is a blank line between two items.
+Use `-` for bullets, and `+` for numbers.
+
+A list can't hold chunks, tables or other environments.
+
+If the items hold a `::`, the list is a glossary:
+
+.code txt
+  - tangle :: To make the source files.
+
+  - weave :: To make the website.
+.end code
+
+You can link to a term by its name, as in <##code <# ::tangle #> ##>.
+The line `.print glossary` puts all the terms of a document in one place, sorted by name, and `.print glossary site` those of the whole site.
+
+=== Chunks
+.id 5a6Ah1m60iwMzgNgSem029
+
+The word after `.code` is the language.
+Use `txt` if there is none.
+These settings can follow:
+
+.caption
+The settings of a chunk.
+.end caption
+.table name=tbl:chunk-settings
+| Setting | Meaning |
+|-
+| `name=greet` | The name, for links and references |
+| `file=src/a.c` | Write the chunk to this file, seen from the project's directory |
+| `mode=755` | The permissions of that file |
+| `collapsed` | The reader has to open the chunk on the page |
+| `hidden` | The chunk isn't on the page at all |
+| `refs=off` | Don't look for references and line labels |
+| `pad=off` | Don't put blank lines between references |
+| `end=SAMPLE` | The chunk ends at `.end SAMPLE`, and not at `.end code` |
+.end table
+
+A value with a space in it needs double quotes.
+
+You need `end` if the code itself has a line `.end code`, which happens when you write about ldoc.
+
+=== References
+.id 0ca9zKMO5fGqMTylKrpViM
+
+`<<greet>>` in a chunk stands for the chunk `greet` of the same document, and `<<parser::greet>>` for the one in the document with the alias `parser`.
+What comes before the reference on its line is put in front of every line:
+
+.code txt name="write reference.ldoc" refs=off end=SAMPLE
+= References
+.id 0abcdefghijklmnopqrstu
+
+.code c file=a.c
+int main() {
+    <<setup>>
+    <<run>>
+    // <<setup>>
+}
+.end code
+
+.code c name=setup
+int x;
+int y;
+.end code
+
+.code c name=run
+run(x, y);
+.end code
+.end SAMPLE
+
+.code console
+$ ldoc tangle
+wrote a.c
+$ cat a.c
+int main() {
+    int x;
+    int y;
+
+    run(x, y);
+
+    // int x;
+    // int y;
+}
+.end code
+
+ldoc puts an empty line between references if they follow each other and each has a line of its own.
+Most references are to functions, and this keeps them apart.
+`pad=off` turns it off.
+
+What comes after a reference is put behind its last line.
+There can be several references on a line, but only the first one may have more than one line.
+
+=== Line labels
+.id 1elb8U8aDN3eY75CFbn5lX
+
+To link to a line of code, put `(ref:NAME)` into a comment at its end:
+
+.code txt refs=off end=SAMPLE
+.code c
+return 0; // (ref:done)
+.end code
+
+We are finished at <# ::done #>.
+.end SAMPLE
+
+The label isn't in the tangled file.
+
+=== Tables, figures and captions
+.id 0WNLmC3FmKnr7uHCUscl0t
+
+.code txt end=SAMPLE
+.caption
+How long each step takes.
+.end caption
+.table name=tbl:steps
+| Step | Time |
+|-
+| Read | 20 ms |
+.end table
+
+.figure img/steps.svg name=fig:steps width=400
+.end SAMPLE
+
+The caption is optional.
+It stands in front of a table, a figure or a chunk.
+The path of the image starts at the directory of the document.
+
+=== Boxes, quotes and footnotes
+.id 6qcTblrNXctpj3jfHVurRP
+
+`.note`, `.tip`, `.important`, `.warning` and `.caution` make a box with a label.
+`.aside` makes a box without one, and `.quote` makes a quotation.
+Each ends with a line such as `.end note`, and holds paragraphs, lists or anything else apart from headings:
+
+.code txt
+.warning
+This deletes all your files.
+.end warning
+.end code
+
+A footnote has a name, and can stand anywhere in the document.
+The page shows it at the end:
+
+.code txt
+It is fast.<#fn how-fast #>
+
+.footnote how-fast
+We measured this in 2026.
+.end footnote
+.end code
+
+=== Alternatives
+.id 4o0qEBcsNzMKl3EIZ0Q3if
+
+`.tabs` holds the same thing in several versions, such as the commands for different systems:
+
+.code txt end=SAMPLE
+.tabs
+.tab label="macOS"
+Use Homebrew.
+.end tab
+.code sh
+apt install ldoc
+.end code
+.end tabs
+.end SAMPLE
+
+A chunk doesn't need a `.tab` around it, because its language is the label.
+For now, the page shows the versions below each other.
+
+=== Fragments
+.id 1Rcbqs9q7InMULhUIfgfce
+
+A fragment is a piece of text that you can use in several places:
+
+.code txt
+.fragment name=beta params="feature"
+.warning
+<#param feature #> isn't finished yet.
+.end warning
+.end fragment
+
+.use beta feature="The search"
+.end code
+
+To use a fragment from another document, write `.use ALIAS::beta`.
+
+=== Equations
+.id 3quJZY7fV7qB0d5F4oP4ZK
+
+`.math` holds an equation in TeX, and `<#eq x = 1 #>` is one inside of a list item.
+ldoc can't draw them yet, so the page shows the TeX.
+
+== Several documents
+.id 0EK85gAc3wc9YTkOBk7ZlK
+
+All files of the project that end in `.ldoc` are documents.
+A document only appears in the menu of the site if an `index.ldoc` lists it:
+
+.code txt
+.contents
+parser.ldoc
+server/
+.end contents
+.end code
+
+A name with a slash at the end is a directory.
+It needs an `index.ldoc` of its own.
+
+Tables of contents, numbers and the lists of links that lead to a page are made for you.
+
+== The project file
+.id 5EUWGRf7xCtn1WzCCi3FtN
+
+`ldoc.toml` can have these settings, and you can leave out every one of them:
+
+.caption
+The settings in `ldoc.toml`.
+.end caption
+.table name=tbl:project
+| Setting | Meaning | Without it |
+|-
+| `name` | The name of the site, for the title of each page | No name |
+| `site` | The directory for the site | `site` |
+| `sources` | A list of the documents, or of directories to search for them | The whole project |
+.end table
+
+ldoc skips files and directories that start with a dot, and doesn't follow symbolic links.
+
+== Commands
+.id 6ejGhz8qdRCwHzGTZAdie7
+
+You can run ldoc in any directory of a project.
+It looks for `ldoc.toml` there and in the directories above.
+
+.caption
+What the commands do.
+.end caption
+.table name=tbl:commands
+| Command | What it does |
+|-
+| `ldoc check` | Report all mistakes, and write nothing |
+| `ldoc fmt` | Add missing IDs, and tidy up spaces and blank lines |
+| `ldoc tangle` | Write the source files |
+| `ldoc weave` | Write the website |
+| `ldoc serve` | Show the website, and update it while you write |
+| `ldoc where` | Say where a line of a tangled file comes from |
+| `ldoc map` | Change positions in a text from tangled files to documents |
+| `ldoc lint` | Find files that don't come from any document |
+| `ldoc dump` | Print what ldoc knows about the project, as JSON |
+| `ldoc outline` | Print how ldoc reads a document |
+.end table
+
+The exit status is 0 if everything went well, and 1 if there are mistakes.
+It is 2 if ldoc couldn't start, for example because there is no project.
+
+=== `ldoc check`
+.id 4Xvmp4Q8gKmUDROFNzyDzP
+
+It checks the whole project, or only the documents that you name.
+With `--json`, it prints one JSON object per message and line, for editors and other programs.
+
+Mistakes are errors or warnings.
+A warning, such as for a chunk that nobody uses, doesn't stop the other commands.
+
+=== `ldoc fmt`
+.id 11rcgGRCv4ZskqfyhXs8bf
+
+It changes the documents themselves.
+It never joins or splits your lines.
+
+`ldoc fmt --check` changes nothing.
+It only says which documents need formatting, and then the exit status is 1.
+This is useful before a commit.
+`ldoc fmt -` reads a document from the standard input, and writes the result to the standard output.
+
+=== `ldoc tangle` and `ldoc weave`
+.id 2KqaQUPBoHzzTuIPYhw2U3
+
+Both only write the files that have changed.
+If a chunk or a document is gone, they also delete the file that they made from it.
+They never delete or overwrite a file that they didn't write, or that you have changed since.
+`--force` replaces such files.
+
+=== `ldoc serve`
+.id 4fbdMXDju4ZoJo3MT5xpGh
+
+`--port 9000` chooses another port than 8080.
+Only programs on the same computer can reach the server.
+It doesn't tangle.
+
+=== `ldoc map`
+.id 5hTvHTs6pqMcRtwGa63rmV
+
+Compilers only know the tangled files, so their messages name lines in them.
+Send the messages through `ldoc map`, and it puts in the lines of the documents:
+
+.code console
+$ echo 'a.c:5:5: error: this went wrong' | ldoc map
+reference.ldoc:18:1: error: this went wrong
+.end code
+
+It understands positions such as `a.c:4` and `a.c:4:5`.
+Everything else stays as it is.
+
+=== `ldoc lint`
+.id 12VkyxGxAMO6jJtt4pcFKJ
+
+It reads a list of files, and prints those that no chunk is tangled to:
+
+.code console
+$ touch forgotten.c
+$ ls *.c | ldoc lint
+forgotten.c
+.end code
+
+In a Git repository, use `git ls-files | ldoc lint`.
+It leaves out nothing, so filter the list if some files aren't meant to come from a document.
+
+== Using ldoc with Make
+.id 4MI4JWZx9G5j4OLXlbZmsN
+
+.code makefile
+all: program
+
+program: tangle
+	cc src/*.c -o program 2> errors || (ldoc map < errors; false)
+
+tangle:
+	ldoc tangle
+.PHONY: all tangle
+
+check:
+	ldoc check
+	ldoc fmt --check
+	git ls-files -- ':!*.ldoc' | ldoc lint
+.PHONY: check
+.end code
+
+`ldoc tangle` is fast, and leaves files alone that haven't changed.
+So it can run every time.
+
+== What ldoc can't do yet
+.id 77riyzoQnoJuDL1uwH0HY9
+
+  - Colors for code.
+
+  - Drawing equations.
+
+  - Citations.
+
+  - Search on the site.
+
+  - Bringing changes in a tangled file back into the document.
