@@ -1,0 +1,655 @@
+From 04d9fc6b302d61add3a17e3da8ec731b8e5fa551 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:05:37 +1100
+Subject: [PATCH] page: let links to commits lead somewhere
+
+A link such as `<# commit:7cfdf2e #>` was only text on the page, because
+ldoc didn't know where the commits of a project can be seen.
+
+Add a setting `commits` to the project file, with the address of a
+commit up to its hash.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-layout.ldoc         |  3 ++-
+ ldoc-manual.ldoc         |  2 ++
+ ldoc-page.ldoc           | 30 ++++++++++++++++++++++--------
+ ldoc-project.ldoc        | 24 +++++++++++++++++++++---
+ ldoc-render.ldoc         |  5 ++++-
+ ldoc-weave.ldoc          |  2 +-
+ src/ldoc/page.cinch      | 19 +++++++++++++------
+ src/ldoc/project.cinch   | 13 ++++++++++---
+ src/ldoc/weave.cinch     |  2 +-
+ tests/layout_test.cinch  |  3 ++-
+ tests/page_test.cinch    |  3 ++-
+ tests/project_test.cinch |  5 +++++
+ tests/render_test.cinch  |  5 ++++-
+ 13 files changed, 89 insertions(+), 27 deletions(-)
+
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index 426ddf5..2157a3d 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -420,10 +420,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/layout
+ import ldoc/page
++import ldoc/project
+ import ldoc/samples
+ import ldoc/testing
+ 
+ <<t:layout-tests>>
+ <<t:layout>>
+@@ -440,11 +441,11 @@ main = run-checks t-layout
+ t-layout: List Check
+ t-layout =
+   let section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+-      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site "N" (make-index True [d]) hash-map-empty) d)))
++      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site (Settings { ..defaults, name = "N" }) (make-index True [d]) hash-map-empty) d)))
+       has = \name part -> expect-that name (string-has-substring part page)
+       entry = \id number signs -> string-concat-all
+         ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+   in
+   [ has "the title with the name of the site" "<title>T - N</title>"
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index 654a0a8..89d84c6 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -321,10 +321,11 @@ What a link can lead to.
+ | `::greet` | Something with a name in the same document |
+ | `parser::greet` | Something with a name in the document with this alias |
+ | `{::root chunk}` | The same, if the name holds a space |
+ | `file:LICENSE` | A file, seen from the directory of the document |
+ | `https://example.org` | A web page |
++| `commit:7cfdf2e` | A commit, if the <# ::tbl:project project file #> has the setting `commits` |
+ .end table
+ 
+ Chunks, figures, tables, equations, glossary terms, footnotes, fragments and line labels can have names.
+ Every name can only be used once in a document.
+ 
+@@ -571,10 +572,11 @@ The settings in `ldoc.toml`.
+ .table name=tbl:project
+ | Setting | Meaning | Without it |
+ |-
+ | `name` | The name of the site, for the title of each page | No name |
+ | `site` | The directory for the site | `site` |
++| `commits` | The address of a commit on the web, up to its hash | Links to commits are only text |
+ | `sources` | A list of the documents, or of directories to search for them | The whole project |
+ .end table
+ 
+ ldoc skips files and directories that start with a dot, and doesn't follow symbolic links.
+ 
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index 3a1a15d..846b9c0 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -1,7 +1,8 @@
+ = The record of a page
+ .id 0VnS69chUdqWiZlPTcBSit
++.alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ 
+ A page shows more than its own document.
+ It has the titles of the documents that it links to, a list of the places that link to it, and a list of the other pages.
+ The design wants all of this in <# 2LD31y9Tqx1gZn5Aa5LhOk one explicit record #>, which is complete before we write the first tag.
+ 
+@@ -23,10 +24,11 @@ import ldoc/event
+ import ldoc/index
+ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+ import ldoc/parser
++import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+ export Site (..), make-site, Page (..), make-page
+ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+@@ -41,10 +43,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ <<f:title-of>>
+ <<f:children-of>>
+ <<data:Address>>
+ <<f:address-of>>
+ <<f:outside-address>>
++<<f:commit-address>>
+ <<f:section-address>>
+ <<f:name-address>>
+ <<f:label-text>>
+ <<f:number-of>>
+ <<f:with-anchor>>
+@@ -86,26 +89,26 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ == What all pages share
+ .id 48j7nzxdPcpN1AiFPtsqzM
+ 
+ .code cinch name=data:Site
+ data Site =
+-  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
++  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ .end code
+ 
+ .code cinch name=f:make-site
+ #[diverges]
+-make-site: String -> Index -> HashMap String Bool -> Site
+-make-site name index files =
++make-site: Settings -> Index -> HashMap String Bool -> Site
++make-site settings index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+       with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+   in Site
+-    { name = name, index = index, files = files
++    { settings = settings, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+@@ -180,20 +183,30 @@ outside-address site path d written = case file-target written of
+           Some there | is-some (hash-map-lookup-str there site.files) -> relative path there
+           _ -> ""
+     in Address { shown = file, is-code = True, href = href, outside = False }
+   None ->
+     if string-has-prefix "commit:" written
+-      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
++      then commit-address site (string-slice written 7 (string-length written))
+     else if string-has-prefix "mailto:" written
+       then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
+     else Address { shown = written, is-code = False, href = written, outside = True }
+ .end code
+ 
+ A file that a document links to is copied into the site, to the same place as in the project.
+ A link can also lead to a directory.
+ There is nothing that we could show for it, so such a link is only text.
+-The same is true for a commit, as long as ldoc has no setting for the address of the repository.
++
++.code cinch name=f:commit-address
++commit-address: Site -> String -> Address
++commit-address site hash =
++  let start = site.settings.commits in
++  Address { shown = hash, is-code = True, outside = not (start == "")
++    , href = if start == "" then "" else string-concat start hash }
++.end code
++
++A link to a commit needs the <# ldoc-project setting #> `commits`.
++Without it, the link is only text, too.
+ 
+ .code cinch name=f:section-address
+ section-address: String -> Document -> Section -> Address
+ section-address path d s = Address
+   { shown = s.title, is-code = False, outside = False
+@@ -605,11 +618,11 @@ make-page site d =
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+-    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+@@ -677,10 +690,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
+ import ldoc/samples
+ import ldoc/testing
+ 
+ <<t:page-tests>>
+ <<ti:site>>
+@@ -715,11 +729,11 @@ ti-site =
+ .end SITE
+ 
+ .code cinch name=f:page-of
+ #[diverges]
+ page-of: String -> Option Page
+-page-of home = map-option (make-page (make-site "" (make-index True ti-site) hash-map-empty))
++page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
+   (find (\d -> d.home == home) ti-site)
+ .end code
+ 
+ .code cinch name=f:show-tree
+ #[diverges]
+diff --git a/ldoc-project.ldoc b/ldoc-project.ldoc
+index 9b57b64..bb506b9 100644
+--- a/ldoc-project.ldoc
++++ b/ldoc-project.ldoc
+@@ -16,18 +16,19 @@ import effect/file
+ import effect/fs
+ import ldoc/ascii
+ import ldoc/text
+ import text/toml
+ 
+-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
++export Project (..), Settings (..), defaults, read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ <<data:Project>>
+ <<data:Settings>>
+ <<f:defaults>>
+ <<f:settings-file>>
+ <<f:read-settings>>
+ <<f:settings-in>>
++<<f:is-web-address>>
+ <<f:source-paths>>
+ <<f:normal-path>>
+ <<f:is-normal>>
+ <<f:directory>>
+ <<f:directory-end>>
+@@ -55,28 +56,31 @@ data Project = { root: String, settings: Settings }
+ `root` is the path of the project's directory, seen from the directory that ldoc runs in.
+ It isn't an absolute path.
+ This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
+ 
+ .code cinch name=data:Settings
+-data Settings = { sources: List String, name: String, site: String }
++data Settings = { sources: List String, name: String, site: String, commits: String }
+ .end code
+ 
+ These are all the settings that there are:
+ 
+ .code toml
+ sources = ["doc", "README.ldoc"]
+ name = "The name of the site"
+ site = "public"
++commits = "https://example.org/project/commit/"
+ .end code
+ 
+ `sources` lists the directories or files to search for documents, seen from the project's directory.
+ Without it, ldoc searches the whole project.
+ `name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
++`commits` is the address of a commit on the web, without its hash.
++Links to commits lead there.
+ 
+ .code cinch name=f:defaults
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
+ .end code
+ 
+ .code cinch name=f:settings-file
+ settings-file: String
+ settings-file = "ldoc.toml"
+@@ -99,16 +103,25 @@ settings-in entries settings = case entries of
+     Ok found -> settings-in rest (Settings { ..settings, sources = found })
+   Cons ("name", TString s) rest -> settings-in rest (Settings { ..settings, name = s })
+   Cons ("site", TString s) rest -> case normal-path s of
+     None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
++  Cons ("commits", TString s) rest ->
++    if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
++    else Err "\"commits\" must start with http:// or https://"
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
++  Cons ("commits", _) _ -> Err "\"commits\" must be a string"
+   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+ .end code
+ 
++.code cinch name=f:is-web-address
++is-web-address: String -> Bool
++is-web-address s = string-has-prefix "http://" s || string-has-prefix "https://" s
++.end code
++
+ An unknown setting is an error, as the <# 1amY4avNJws6k5vAyat9W7 input rules #> ask.
+ 
+ .code cinch name=f:source-paths
+ source-paths: List TomlValue -> Result String (List String)
+ source-paths values = case values of
+@@ -354,10 +367,15 @@ t-settings =
+   [ expect "no settings" (settings-of "") ".  site"
+   , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes  site"
+   , expect "a name and a site" (settings-of "name = \"N\"\nsite = \"./public/\"\n") ". N public"
+   , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+       "error: the site \"/tmp\" is outside of the project"
++  , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
++      Ok s -> s.commits == "https://a.org/c/"
++      Err _ -> False)
++  , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
++      "error: \"commits\" must start with http:// or https://"
+   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+       "error: unknown setting \"source\""
+   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+       "error: \"sources\" must be a list of directories"
+   , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index c8fd4ae..ba46ac4 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -880,10 +880,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
+ import ldoc/render
+ import ldoc/samples
+ import ldoc/testing
+ 
+ <<t:render-tests>>
+@@ -909,11 +910,11 @@ main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-ta
+ 
+ .code cinch name=f:html-in
+ #[diverges]
+ html-in: List Document -> Document -> String
+ html-in others d =
+-  let site = make-site "" (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++  let site = make-site (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
+       text = from-option "" (string-from-bytes (render (make-page site d)))
+       title = "<h1 id=\"top\">T</h1>"
+   in if string-has-prefix title text
+     then string-slice text (string-length title) (string-length text) else text
+ .end code
+@@ -954,10 +955,12 @@ t-links =
+   in
+   [ expect "a link to a document shows its title" (page "<# b #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a></p>"
+   , expect "a link to a chunk" (page "<# b::one #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html#b-one\"><code>one</code></a></p>"
++  , expect "a commit" (page "<# commit:7cfdf2e #>\n")
++      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://c.org/7cfdf2e\"><code>7cfdf2e</code></a></p>"
+   , expect "a line label of another document has the name of its chunk" (page "<# b::l #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html#ll--l-\"><code>one 1</code></a></p>"
+   , expect "a link to another site" (page "<# https://example.org/?a&b here #>\n")
+       "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://example.org/?a&amp;b\">here</a></p>"
+   , expect "a link to a file" (page "<# file:a.txt #>\n")
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+index 4983ca6..c5c93d0 100644
+--- a/ldoc-weave.ldoc
++++ b/ldoc-weave.ldoc
+@@ -43,11 +43,11 @@ export site-files, linked-files, clash-in
+ .code cinch name=f:site-files
+ #[diverges]
+ site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+ site-files alone settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site settings.name index present
++      site = make-site settings index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+       file = \path bs -> wanted (join settings.site path) None bs
+       page = \d -> file (page-path d.home) (layout style (make-page site d))
+       pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index ee99346..d024254 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -10,33 +10,34 @@ import ldoc/event
+ import ldoc/index
+ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+ import ldoc/parser
++import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+ export Site (..), make-site, Page (..), make-page
+ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+ 
+ data Site =
+-  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
++  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ 
+ data Caller = { document: Document, chunk: Chunk, anchor: String }
+ 
+ #[diverges]
+-make-site: String -> Index -> HashMap String Bool -> Site
+-make-site name index files =
++make-site: Settings -> Index -> HashMap String Bool -> Site
++make-site settings index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+       with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+   in Site
+-    { name = name, index = index, files = files
++    { settings = settings, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+     , links = backlinks index numbered
+     , callers = foldl (add-callers index) hash-map-empty index.documents
+@@ -98,15 +99,21 @@ outside-address site path d written = case file-target written of
+           Some there | is-some (hash-map-lookup-str there site.files) -> relative path there
+           _ -> ""
+     in Address { shown = file, is-code = True, href = href, outside = False }
+   None ->
+     if string-has-prefix "commit:" written
+-      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
++      then commit-address site (string-slice written 7 (string-length written))
+     else if string-has-prefix "mailto:" written
+       then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
+     else Address { shown = written, is-code = False, href = written, outside = True }
+ 
++commit-address: Site -> String -> Address
++commit-address site hash =
++  let start = site.settings.commits in
++  Address { shown = hash, is-code = True, outside = not (start == "")
++    , href = if start == "" then "" else string-concat start hash }
++
+ section-address: String -> Document -> Section -> Address
+ section-address path d s = Address
+   { shown = s.title, is-code = False, outside = False
+   , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
+ 
+@@ -352,11 +359,11 @@ make-page site d =
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+-    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index d2a7904..e2c9e34 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -9,18 +9,18 @@ import effect/file
+ import effect/fs
+ import ldoc/ascii
+ import ldoc/text
+ import text/toml
+ 
+-export Project (..), Settings (..), read-settings, find-project, find-documents, normal-path, directory, join, read-file
++export Project (..), Settings (..), defaults, read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ data Project = { root: String, settings: Settings }
+ 
+-data Settings = { sources: List String, name: String, site: String }
++data Settings = { sources: List String, name: String, site: String, commits: String }
+ 
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
+ 
+ settings-file: String
+ settings-file = "ldoc.toml"
+ 
+ read-settings: String -> Result String Settings
+@@ -37,15 +37,22 @@ settings-in entries settings = case entries of
+     Ok found -> settings-in rest (Settings { ..settings, sources = found })
+   Cons ("name", TString s) rest -> settings-in rest (Settings { ..settings, name = s })
+   Cons ("site", TString s) rest -> case normal-path s of
+     None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
++  Cons ("commits", TString s) rest ->
++    if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
++    else Err "\"commits\" must start with http:// or https://"
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
++  Cons ("commits", _) _ -> Err "\"commits\" must be a string"
+   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+ 
++is-web-address: String -> Bool
++is-web-address s = string-has-prefix "http://" s || string-has-prefix "https://" s
++
+ source-paths: List TomlValue -> Result String (List String)
+ source-paths values = case values of
+   Nil -> Ok Nil
+   Cons (TString s) rest -> case normal-path s of
+     None -> Err (string-concat-all ["the source \"", s, "\" is outside of the project"])
+diff --git a/src/ldoc/weave.cinch b/src/ldoc/weave.cinch
+index 71fa9cb..bf8a241 100644
+--- a/src/ldoc/weave.cinch
++++ b/src/ldoc/weave.cinch
+@@ -20,11 +20,11 @@ export site-files, linked-files, clash-in
+ 
+ #[diverges]
+ site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+ site-files alone settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site settings.name index present
++      site = make-site settings index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+       file = \path bs -> wanted (join settings.site path) None bs
+       page = \d -> file (page-path d.home) (layout style (make-page site d))
+       pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
+diff --git a/tests/layout_test.cinch b/tests/layout_test.cinch
+index f948dea..c09c5e5 100644
+--- a/tests/layout_test.cinch
++++ b/tests/layout_test.cinch
+@@ -3,10 +3,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/layout
+ import ldoc/page
++import ldoc/project
+ import ldoc/samples
+ import ldoc/testing
+ 
+ #[diverges]
+ main: [IO] Int
+@@ -16,11 +17,11 @@ main = run-checks t-layout
+ t-layout: List Check
+ t-layout =
+   let section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+-      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site "N" (make-index True [d]) hash-map-empty) d)))
++      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site (Settings { ..defaults, name = "N" }) (make-index True [d]) hash-map-empty) d)))
+       has = \name part -> expect-that name (string-has-substring part page)
+       entry = \id number signs -> string-concat-all
+         ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+   in
+   [ has "the title with the name of the site" "<title>T - N</title>"
+diff --git a/tests/page_test.cinch b/tests/page_test.cinch
+index f7e94ae..8f298a9 100644
+--- a/tests/page_test.cinch
++++ b/tests/page_test.cinch
+@@ -3,10 +3,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
+ import ldoc/samples
+ import ldoc/testing
+ 
+ #[diverges]
+ main: [IO] Int
+@@ -26,11 +27,11 @@ ti-site =
+   , sample "d/more.ldoc" "1aB2cD3eF4gH5iJ6kL7mN8" ""
+   ]
+ 
+ #[diverges]
+ page-of: String -> Option Page
+-page-of home = map-option (make-page (make-site "" (make-index True ti-site) hash-map-empty))
++page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
+   (find (\d -> d.home == home) ti-site)
+ 
+ #[diverges]
+ show-tree: PageLink -> String
+ show-tree e = string-concat-all [ if e.here then "*" else "", e.href
+diff --git a/tests/project_test.cinch b/tests/project_test.cinch
+index 67d0154..a64860b 100644
+--- a/tests/project_test.cinch
++++ b/tests/project_test.cinch
+@@ -17,10 +17,15 @@ t-settings =
+   [ expect "no settings" (settings-of "") ".  site"
+   , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes  site"
+   , expect "a name and a site" (settings-of "name = \"N\"\nsite = \"./public/\"\n") ". N public"
+   , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+       "error: the site \"/tmp\" is outside of the project"
++  , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
++      Ok s -> s.commits == "https://a.org/c/"
++      Err _ -> False)
++  , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
++      "error: \"commits\" must start with http:// or https://"
+   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+       "error: unknown setting \"source\""
+   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+       "error: \"sources\" must be a list of directories"
+   , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+diff --git a/tests/render_test.cinch b/tests/render_test.cinch
+index bf060fb..f42cf86 100644
+--- a/tests/render_test.cinch
++++ b/tests/render_test.cinch
+@@ -3,10 +3,11 @@ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
+ import ldoc/page
++import ldoc/project
+ import ldoc/render
+ import ldoc/samples
+ import ldoc/testing
+ 
+ #[diverges]
+@@ -15,11 +16,11 @@ main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-ta
+   , t-fragments, t-glossaries ])
+ 
+ #[diverges]
+ html-in: List Document -> Document -> String
+ html-in others d =
+-  let site = make-site "" (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++  let site = make-site (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
+       text = from-option "" (string-from-bytes (render (make-page site d)))
+       title = "<h1 id=\"top\">T</h1>"
+   in if string-has-prefix title text
+     then string-slice text (string-length title) (string-length text) else text
+ 
+@@ -52,10 +53,12 @@ t-links =
+   in
+   [ expect "a link to a document shows its title" (page "<# b #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a></p>"
+   , expect "a link to a chunk" (page "<# b::one #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html#b-one\"><code>one</code></a></p>"
++  , expect "a commit" (page "<# commit:7cfdf2e #>\n")
++      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://c.org/7cfdf2e\"><code>7cfdf2e</code></a></p>"
+   , expect "a line label of another document has the name of its chunk" (page "<# b::l #>\n")
+       "<p><a id=\"linkNumber-1\" href=\"d/b.html#ll--l-\"><code>one 1</code></a></p>"
+   , expect "a link to another site" (page "<# https://example.org/?a&b here #>\n")
+       "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://example.org/?a&amp;b\">here</a></p>"
+   , expect "a link to a file" (page "<# file:a.txt #>\n")
+
+base-commit: 4fe347b423a0531137d5a2cc7f15415df9a87a5f
+-- 
+2.56.1
+

@@ -1,0 +1,355 @@
+From aedb77effe6e2916ed1821627da2a9b39ff02b75 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:05:37 +1100
+Subject: [PATCH] layout: show the version of the site
+
+Lilac's site had the version of the program in every footer. ldoc didn't
+show it at all.
+
+Add a setting `version`, and show it on the first page. The design wants
+it only there, so that a new version doesn't change every page.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-layout.ldoc         | 23 ++++++++++++++++++++---
+ ldoc-manual.ldoc         |  1 +
+ ldoc-page.ldoc           |  4 ++--
+ ldoc-project.ldoc        |  9 +++++++--
+ src/ldoc/layout.cinch    |  7 ++++++-
+ src/ldoc/page.cinch      |  4 ++--
+ src/ldoc/project.cinch   |  6 ++++--
+ tests/layout_test.cinch  | 10 ++++++++--
+ tests/project_test.cinch |  1 +
+ 9 files changed, 51 insertions(+), 14 deletions(-)
+
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index 2157a3d..efdce4f 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -29,10 +29,11 @@ export layout
+ <<f:site-items>>
+ <<f:toc>>
+ <<f:toc-items>>
+ <<f:deeper>>
+ <<f:bottom>>
++<<f:version-line>>
+ <<f:backlinks>>
+ <<f:one-below>>
+ <<f:one-place>>
+ <<f:address-link>>
+ <<f:files-list>>
+@@ -130,13 +131,23 @@ This splits off the sections that belong to the one before them.
+ .id 5W9rc36ydhwXdRwa5ggDfS
+ 
+ .code cinch name=f:bottom
+ #[diverges]
+ bottom: Page -> Builder -> Builder
+-bottom page b = names-list page (files-list page (backlinks-list page b))
++bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+ .end code
+ 
++.code cinch name=f:version-line
++version-line: Page -> Builder -> Builder
++version-line page b =
++  if page.version == "" || not (page.path == "index.html") then b
++  else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
++.end code
++
++Only the first page shows the version of the site.
++If all of them did, a new version would change every page.
++
+ .code cinch name=f:backlinks
+ #[diverges]
+ backlinks-list: Page -> Builder -> Builder
+ backlinks-list page b =
+   if is-empty page.below then b
+@@ -438,14 +449,17 @@ main = run-checks t-layout
+ 
+ .code cinch name=t:layout
+ #[diverges]
+ t-layout: List Check
+ t-layout =
+-  let section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
++  let settings = Settings { ..defaults, name = "N", version = "1.2" }
++      made = \d -> from-option "" (string-from-bytes
++        (layout "s.css" (make-page (make-site settings (make-index True [d]) hash-map-empty) d)))
++      section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+-      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site (Settings { ..defaults, name = "N" }) (make-index True [d]) hash-map-empty) d)))
++      page = made d
+       has = \name part -> expect-that name (string-has-substring part page)
+       entry = \id number signs -> string-concat-all
+         ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+   in
+   [ has "the title with the name of the site" "<title>T - N</title>"
+@@ -454,7 +468,10 @@ t-layout =
+       [ "<ul>", entry id-b "1" "==", "<ul>", entry id-c "1.1" "===", "</li></ul></li>"
+       , entry "1aB2cD3eF4gH5iJ6kL7mN8" "2" "==", "</li></ul>" ])
+   , has "the tangled files" "Files from this page</h2><ul><li><a href=\"#b-x\"><code>f</code></a></li></ul>"
+   , has "the chunks, without the hidden one"
+       "Chunks on this page</h2><ul><li><a href=\"#b-x\"><code>x</code></a></li></ul>"
++  , expect-that "the version is on the first page"
++      (string-has-substring "<p class=\"bottom\">Version 1.2</p>" (made (sample "index.ldoc" id-a "")))
++  , expect-that "and on no other" (not (string-has-substring "Version" page))
+   ]
+ .end code
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index 89d84c6..70b6287 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -573,10 +573,11 @@ The settings in `ldoc.toml`.
+ | Setting | Meaning | Without it |
+ |-
+ | `name` | The name of the site, for the title of each page | No name |
+ | `site` | The directory for the site | `site` |
+ | `commits` | The address of a commit on the web, up to its hash | Links to commits are only text |
++| `version` | The version, for the bottom of the first page | No version |
+ | `sources` | A list of the documents, or of directories to search for them | The whole project |
+ .end table
+ 
+ ldoc skips files and directories that start with a dot, and doesn't follow symbolic links.
+ 
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index 846b9c0..c6bbe63 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -593,11 +593,11 @@ place-in path b =
+ == The page
+ .id 74pj8jGJF2fwJUKnSWWCml
+ 
+ .code cinch name=data:Page
+ data Page =
+-  { site: String, document: Document, path: String, title: String, numbers: Numbers
++  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
+   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+   , chain: List PageLink, tree: Option PageLink, below: List Below }
+ .end code
+ 
+@@ -618,11 +618,11 @@ make-page site d =
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+-    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+diff --git a/ldoc-project.ldoc b/ldoc-project.ldoc
+index bb506b9..65cbf7c 100644
+--- a/ldoc-project.ldoc
++++ b/ldoc-project.ldoc
+@@ -56,31 +56,33 @@ data Project = { root: String, settings: Settings }
+ `root` is the path of the project's directory, seen from the directory that ldoc runs in.
+ It isn't an absolute path.
+ This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
+ 
+ .code cinch name=data:Settings
+-data Settings = { sources: List String, name: String, site: String, commits: String }
++data Settings = { sources: List String, name: String, site: String, commits: String, version: String }
+ .end code
+ 
+ These are all the settings that there are:
+ 
+ .code toml
+ sources = ["doc", "README.ldoc"]
+ name = "The name of the site"
+ site = "public"
+ commits = "https://example.org/project/commit/"
++version = "1.2"
+ .end code
+ 
+ `sources` lists the directories or files to search for documents, seen from the project's directory.
+ Without it, ldoc searches the whole project.
+ `name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
+ `commits` is the address of a commit on the web, without its hash.
+ Links to commits lead there.
++`version` is shown at the bottom of the site's first page.
+ 
+ .code cinch name=f:defaults
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "", version = "" }
+ .end code
+ 
+ .code cinch name=f:settings-file
+ settings-file: String
+ settings-file = "ldoc.toml"
+@@ -106,14 +108,16 @@ settings-in entries settings = case entries of
+     None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
+   Cons ("commits", TString s) rest ->
+     if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
+     else Err "\"commits\" must start with http:// or https://"
++  Cons ("version", TString s) rest -> settings-in rest (Settings { ..settings, version = s })
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
+   Cons ("commits", _) _ -> Err "\"commits\" must be a string"
++  Cons ("version", _) _ -> Err "\"version\" must be a string"
+   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+ .end code
+ 
+ .code cinch name=f:is-web-address
+ is-web-address: String -> Bool
+@@ -370,10 +374,11 @@ t-settings =
+   , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+       "error: the site \"/tmp\" is outside of the project"
+   , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
+       Ok s -> s.commits == "https://a.org/c/"
+       Err _ -> False)
++  , expect "a version that is a number" (settings-of "version = 1.2\n") "error: \"version\" must be a string"
+   , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
+       "error: \"commits\" must start with http:// or https://"
+   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+       "error: unknown setting \"source\""
+   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+diff --git a/src/ldoc/layout.cinch b/src/ldoc/layout.cinch
+index 23fe4ef..fcf7f10 100644
+--- a/src/ldoc/layout.cinch
++++ b/src/ldoc/layout.cinch
+@@ -75,11 +75,16 @@ deeper level sections acc = case sections of
+   Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
+   _ -> (reverse acc, sections)
+ 
+ #[diverges]
+ bottom: Page -> Builder -> Builder
+-bottom page b = names-list page (files-list page (backlinks-list page b))
++bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
++
++version-line: Page -> Builder -> Builder
++version-line page b =
++  if page.version == "" || not (page.path == "index.html") then b
++  else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
+ 
+ #[diverges]
+ backlinks-list: Page -> Builder -> Builder
+ backlinks-list page b =
+   if is-empty page.below then b
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index d024254..9051be9 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -336,11 +336,11 @@ place-in path b =
+   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+       shown = if b.section == "" then "at the top" else b.section
+   in Address { shown = shown, is-code = False, href = there, outside = False }
+ 
+ data Page =
+-  { site: String, document: Document, path: String, title: String, numbers: Numbers
++  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
+   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+   , chain: List PageLink, tree: Option PageLink, below: List Below }
+ 
+ #[diverges]
+@@ -359,11 +359,11 @@ make-page site d =
+       chain = ancestors site d Nil
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+   in Page
+-    { site = site.settings.name, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index e2c9e34..f1ec276 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -13,14 +13,14 @@ import text/toml
+ 
+ export Project (..), Settings (..), defaults, read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ data Project = { root: String, settings: Settings }
+ 
+-data Settings = { sources: List String, name: String, site: String, commits: String }
++data Settings = { sources: List String, name: String, site: String, commits: String, version: String }
+ 
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site", commits = "" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "", version = "" }
+ 
+ settings-file: String
+ settings-file = "ldoc.toml"
+ 
+ read-settings: String -> Result String Settings
+@@ -40,14 +40,16 @@ settings-in entries settings = case entries of
+     None -> Err (string-concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
+   Cons ("commits", TString s) rest ->
+     if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
+     else Err "\"commits\" must start with http:// or https://"
++  Cons ("version", TString s) rest -> settings-in rest (Settings { ..settings, version = s })
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
+   Cons ("commits", _) _ -> Err "\"commits\" must be a string"
++  Cons ("version", _) _ -> Err "\"version\" must be a string"
+   Cons (key, _) _ -> Err (string-concat-all ["unknown setting \"", key, "\""])
+ 
+ is-web-address: String -> Bool
+ is-web-address s = string-has-prefix "http://" s || string-has-prefix "https://" s
+ 
+diff --git a/tests/layout_test.cinch b/tests/layout_test.cinch
+index c09c5e5..6ae9995 100644
+--- a/tests/layout_test.cinch
++++ b/tests/layout_test.cinch
+@@ -14,14 +14,17 @@ main: [IO] Int
+ main = run-checks t-layout
+ 
+ #[diverges]
+ t-layout: List Check
+ t-layout =
+-  let section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
++  let settings = Settings { ..defaults, name = "N", version = "1.2" }
++      made = \d -> from-option "" (string-from-bytes
++        (layout "s.css" (make-page (make-site settings (make-index True [d]) hash-map-empty) d)))
++      section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+-      page = from-option "" (string-from-bytes (layout "s.css" (make-page (make-site (Settings { ..defaults, name = "N" }) (make-index True [d]) hash-map-empty) d)))
++      page = made d
+       has = \name part -> expect-that name (string-has-substring part page)
+       entry = \id number signs -> string-concat-all
+         ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+   in
+   [ has "the title with the name of the site" "<title>T - N</title>"
+@@ -30,6 +33,9 @@ t-layout =
+       [ "<ul>", entry id-b "1" "==", "<ul>", entry id-c "1.1" "===", "</li></ul></li>"
+       , entry "1aB2cD3eF4gH5iJ6kL7mN8" "2" "==", "</li></ul>" ])
+   , has "the tangled files" "Files from this page</h2><ul><li><a href=\"#b-x\"><code>f</code></a></li></ul>"
+   , has "the chunks, without the hidden one"
+       "Chunks on this page</h2><ul><li><a href=\"#b-x\"><code>x</code></a></li></ul>"
++  , expect-that "the version is on the first page"
++      (string-has-substring "<p class=\"bottom\">Version 1.2</p>" (made (sample "index.ldoc" id-a "")))
++  , expect-that "and on no other" (not (string-has-substring "Version" page))
+   ]
+diff --git a/tests/project_test.cinch b/tests/project_test.cinch
+index a64860b..23c7a45 100644
+--- a/tests/project_test.cinch
++++ b/tests/project_test.cinch
+@@ -20,10 +20,11 @@ t-settings =
+   , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+       "error: the site \"/tmp\" is outside of the project"
+   , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
+       Ok s -> s.commits == "https://a.org/c/"
+       Err _ -> False)
++  , expect "a version that is a number" (settings-of "version = 1.2\n") "error: \"version\" must be a string"
+   , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
+       "error: \"commits\" must start with http:// or https://"
+   , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+       "error: unknown setting \"source\""
+   , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+-- 
+2.56.1
+

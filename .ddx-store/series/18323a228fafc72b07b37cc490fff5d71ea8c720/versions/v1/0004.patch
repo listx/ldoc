@@ -1,0 +1,193 @@
+From 2ad8043bbb913b3dc82f939a2a1a87746edf342f Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:05:38 +1100
+Subject: [PATCH] render: add a link to each glossary term
+
+To send someone a link to a term, you had to look for its anchor in the
+source of the page.
+
+Show a "#" next to a term when the mouse is over it, or when the
+keyboard gets there. It is a link to the term itself.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-layout.ldoc        |  4 ++++
+ ldoc-render.ldoc        | 22 +++++++++++++++++-----
+ src/ldoc/render.cinch   |  9 ++++++---
+ src/ldoc/theme.cinch    |  4 ++++
+ tests/render_test.cinch |  5 ++++-
+ 5 files changed, 35 insertions(+), 9 deletions(-)
+
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index 5a38504..d976c73 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -338,10 +338,13 @@ Links to other sites have a small arrow.
+ .code css name=css:lists
+ main ul, main ol { padding-left: 1.6em; }
+ li > p { margin: 0.35em 0; }
+ dt { margin-top: 0.8em; font-weight: 700; }
+ dd { margin-left: 1.6em; }
++.self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
++dt:hover .self, .self:focus { opacity: 1; }
++@media (hover: none) { .self { opacity: 0.6; } }
+ dd > p { margin: 0.35em 0; }
+ .end code
+ 
+ .code css name=css:code
+ :not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+@@ -414,10 +417,11 @@ The bar at the top then has a link that jumps to them.
+ @media print {
+   header, nav.side, .bottom { display: none; }
+   main { max-width: none; margin: 0; padding: 0; }
+   .chunk pre { white-space: pre-wrap; }
+   .table { max-height: none; overflow: visible; }
++  .self { display: none; }
+ }
+ .end code
+ 
+ A long table scrolls inside of its own box, so that its header can stay in view.
+ We'd rather let the header stick to the top of the window.
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index ba46ac4..d61fe60 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -40,10 +40,11 @@ export render
+ <<f:node>>
+ <<f:around>>
+ <<f:heading>>
+ <<f:item>>
+ <<f:definition>>
++<<f:self-link>>
+ <<f:link>>
+ <<f:link-parts>>
+ <<f:link-text>>
+ <<f:plain-link>>
+ <<f:note-ref>>
+@@ -257,18 +258,26 @@ definition c extra es st =
+       anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+         _ -> ""
+   in case enclosed (drop 1 es) 0 Nil of
+     (term, body) ->
+-      let name = within "dt" [("id", anchor)] (\x -> case extra of
+-            Some f -> write f (all-of c term x)
+-            None -> all-of c term x) st
++      let link = from-option (if anchor == "" then \b -> b else self-link anchor) extra
++          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
+       in within "dd" [] (all-of c body) name
+ .end code
+ 
+ A term can only have an anchor once on a page, and that is where it is defined.
+-A glossary that is <# ::f:print printed #> has none.
++A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
++
++.code cinch name=f:self-link
++self-link: String -> Builder -> Builder
++self-link anchor = element "a"
++  [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
++.end code
++
++This is for readers who want to send someone a link to a term.
++The headings and chunks have such a link already, because their number or their name is one.
+ 
+ == Links
+ .id 0TuDVyQ04FH8PAdC5Iw1kn
+ 
+ .code cinch name=f:link
+@@ -1059,13 +1068,16 @@ Both documents have a footnote `n` here, and each of them gets its own number an
+ 
+ .code cinch name=t:glossaries
+ #[diverges]
+ t-glossaries: List Check
+ t-glossaries =
++  let self = \name -> string-concat-all
++        ["<a class=\"self\" href=\"#glossary-", name, "\" aria-label=\"Link to this term\">#</a>"]
++  in
+   [ expect "a glossary, and the same one printed"
+       (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
+       (string-concat-all
+-        [ "<dl><dt id=\"glossary-b\">b</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A</dt><dd><p>One.</p></dd></dl>"
++        [ "<dl><dt id=\"glossary-b\">b", self "b", "</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A", self "A", "</dt><dd><p>One.</p></dd></dl>"
+         , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
+         , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
+   ]
+ .end code
+diff --git a/src/ldoc/render.cinch b/src/ldoc/render.cinch
+index bb2a921..78ee401 100644
+--- a/src/ldoc/render.cinch
++++ b/src/ldoc/render.cinch
+@@ -130,15 +130,18 @@ definition c extra es st =
+       anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+         _ -> ""
+   in case enclosed (drop 1 es) 0 Nil of
+     (term, body) ->
+-      let name = within "dt" [("id", anchor)] (\x -> case extra of
+-            Some f -> write f (all-of c term x)
+-            None -> all-of c term x) st
++      let link = from-option (if anchor == "" then \b -> b else self-link anchor) extra
++          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
+       in within "dd" [] (all-of c body) name
+ 
++self-link: String -> Builder -> Builder
++self-link anchor = element "a"
++  [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
++
+ #[diverges]
+ link: Context -> String -> List Event -> State -> (State, List Event)
+ link c written rest st = case enclosed rest 0 Nil of
+   (inside, after) ->
+     let to = target-in c.page c.document written
+diff --git a/src/ldoc/theme.cinch b/src/ldoc/theme.cinch
+index f646c41..de9e7d0 100644
+--- a/src/ldoc/theme.cinch
++++ b/src/ldoc/theme.cinch
+@@ -82,10 +82,13 @@ a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+ 
+ main ul, main ol { padding-left: 1.6em; }
+ li > p { margin: 0.35em 0; }
+ dt { margin-top: 0.8em; font-weight: 700; }
+ dd { margin-left: 1.6em; }
++.self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
++dt:hover .self, .self:focus { opacity: 1; }
++@media (hover: none) { .self { opacity: 0.6; } }
+ dd > p { margin: 0.35em 0; }
+ 
+ :not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+ .chunk { margin: 1.2em 0; border: 1px solid var(--line); border-radius: 4px; }
+ .chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+@@ -143,7 +146,8 @@ header .menu { display: none; }
+ @media print {
+   header, nav.side, .bottom { display: none; }
+   main { max-width: none; margin: 0; padding: 0; }
+   .chunk pre { white-space: pre-wrap; }
+   .table { max-height: none; overflow: visible; }
++  .self { display: none; }
+ }
+ CSS
+diff --git a/tests/render_test.cinch b/tests/render_test.cinch
+index f42cf86..7fadceb 100644
+--- a/tests/render_test.cinch
++++ b/tests/render_test.cinch
+@@ -143,12 +143,15 @@ t-fragments =
+   ]
+ 
+ #[diverges]
+ t-glossaries: List Check
+ t-glossaries =
++  let self = \name -> string-concat-all
++        ["<a class=\"self\" href=\"#glossary-", name, "\" aria-label=\"Link to this term\">#</a>"]
++  in
+   [ expect "a glossary, and the same one printed"
+       (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
+       (string-concat-all
+-        [ "<dl><dt id=\"glossary-b\">b</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A</dt><dd><p>One.</p></dd></dl>"
++        [ "<dl><dt id=\"glossary-b\">b", self "b", "</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A", self "A", "</dt><dd><p>One.</p></dd></dl>"
+         , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
+         , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
+   ]
+-- 
+2.56.1
+

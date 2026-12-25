@@ -1,0 +1,1029 @@
+From ff2cfc05649a43b323d1b681e0670b8a35502ae0 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:10:44 +1100
+Subject: [PATCH] ldoc weave: leave drafts out of the published site
+
+The line `.draft` was allowed, but it did nothing.
+
+With `ldoc weave --publish`, the pages of drafts are missing, and so is
+everything that would lead there. This includes files that only a draft
+links to. Without the option, and in `ldoc serve`, drafts are on the
+site as before, and they say "Draft" at the top.
+
+Tangling doesn't care about drafts. Code in a draft may well be code
+that the program needs already.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc          |  5 +--
+ ldoc-layout.ldoc        | 10 ++++--
+ ldoc-manual.ldoc        |  7 ++++
+ ldoc-model.ldoc         |  5 +--
+ ldoc-page.ldoc          | 55 ++++++++++++++++++++++---------
+ ldoc-render.ldoc        |  2 +-
+ ldoc-serve.ldoc         |  4 +--
+ ldoc-weave.ldoc         | 73 +++++++++++++++++++++++++++++++----------
+ src/ldoc/layout.cinch   |  5 ++-
+ src/ldoc/model.cinch    |  5 +--
+ src/ldoc/page.cinch     | 40 +++++++++++++---------
+ src/ldoc/weave.cinch    | 15 +++++----
+ src/main.cinch          | 35 ++++++++++++--------
+ tests/layout_test.cinch |  2 +-
+ tests/page_test.cinch   |  2 +-
+ tests/render_test.cinch |  2 +-
+ tests/weave_test.bb     | 23 +++++++++++++
+ 17 files changed, 206 insertions(+), 84 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 66d90c2..56a9dfc 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -226,10 +226,11 @@ import text/string-builder (fd-write-all-span)
+ <<f:fresh-ids>>
+ <<f:write-file>>
+ <<f:unwritable>>
+ <<f:outlines>>
+ <<ldoc-weave::f:weave>>
++<<ldoc-weave::f:weave-all>>
+ <<ldoc-weave::f:weave-project>>
+ <<ldoc-weave::f:make-files>>
+ <<ldoc-weave::f:show-all-errors>>
+ <<ldoc-weave::f:read-linked>>
+ <<ldoc-serve::data:Server>>
+@@ -256,11 +257,11 @@ main = case process-args of
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
+     Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+-    Cons "weave" rest -> with-flag "--force" rest weave
++    Cons "weave" rest -> weave rest
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+       2
+ .end code
+@@ -269,11 +270,11 @@ What `main` returns is the exit status of the program.
+ We use 2 for a command line that we can't make sense of, as many Unix tools do.
+ That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
+ 
+ .code cinch name=f:usage
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ .end code
+ 
+ .code cinch name=f:say
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index d976c73..980ee9a 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -28,10 +28,11 @@ export layout
+ <<f:site-list>>
+ <<f:site-items>>
+ <<f:toc>>
+ <<f:toc-items>>
+ <<f:deeper>>
++<<f:draft-mark>>
+ <<f:bottom>>
+ <<f:version-line>>
+ <<f:backlinks>>
+ <<f:one-below>>
+ <<f:one-place>>
+@@ -43,11 +44,11 @@ export layout
+ .code cinch name=f:layout
+ #[diverges]
+ layout: String -> Page -> Bytes
+ layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   element "body" [] (\y ->
+-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) z))
++    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+ .end code
+ 
+ `style` is the path of the stylesheet, seen from the root of the site.
+@@ -128,10 +129,15 @@ deeper level sections acc = case sections of
+ This splits off the sections that belong to the one before them.
+ 
+ == The bottom of the page
+ .id 5W9rc36ydhwXdRwa5ggDfS
+ 
++.code cinch name=f:draft-mark
++draft-mark: Page -> Builder -> Builder
++draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
++.end code
++
+ .code cinch name=f:bottom
+ #[diverges]
+ bottom: Page -> Builder -> Builder
+ bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+ .end code
+@@ -460,11 +466,11 @@ main = run-checks t-layout
+ #[diverges]
+ t-layout: List Check
+ t-layout =
+   let settings = Settings { ..defaults, name = "N", version = "1.2" }
+       made = \d -> from-option "" (string-from-bytes
+-        (layout "s.css" (make-page (make-site settings (make-index True [d]) hash-map-empty) d)))
++        (layout "s.css" (make-page (make-site False settings (make-index True [d]) hash-map-empty) d)))
+       section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+       page = made d
+       has = \name part -> expect-that name (string-has-substring part page)
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index 70b6287..85aa843 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -301,10 +301,13 @@ These lines can stand under the ID of the title:
+   - `.alias NAME ID` gives another document a short name, for links and references.
+ 
+   - `.date 2026-12-25` and `.tags one two` are kept with the document.
+     They aren't shown on the page yet.
+ 
++  - `.draft` marks a document that isn't finished.
++    `ldoc weave --publish` leaves it out of the site.
++
+   - `.pad off` changes how <# 0ca9zKMO5fGqMTylKrpViM references #> are filled in.
+ 
+   - `.heading-depth 3` and `.list-depth 2` limit how deep headings and lists may go in this document.
+ 
+ === Links
+@@ -634,10 +637,14 @@ This is useful before a commit.
+ Both only write the files that have changed.
+ If a chunk or a document is gone, they also delete the file that they made from it.
+ They never delete or overwrite a file that they didn't write, or that you have changed since.
+ `--force` replaces such files.
+ 
++`ldoc weave --publish` makes the site without the documents that have the line `.draft`.
++Links to them become plain text.
++Without `--publish`, their pages are there, with the word "Draft" at the top.
++
+ === `ldoc serve`
+ .id 4fbdMXDju4ZoJo3MT5xpGh
+ 
+ `--port 9000` chooses another port than 8080.
+ Only programs on the same computer can reach the server.
+diff --git a/ldoc-model.ldoc b/ldoc-model.ldoc
+index 4134a0f..e54a65c 100644
+--- a/ldoc-model.ldoc
++++ b/ldoc-model.ldoc
+@@ -95,11 +95,11 @@ data Source = { path: String, home: String }
+ 
+ .code cinch name=data:Document
+ data Document =
+   { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
+   , names: List Named, table: HashMap String Named, chunks: List Chunk
+-  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
++  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
+   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+   , contents: List Span, entries: List (String, Span), marks: List Mark
+   , problems: List Diagnostic }
+ .end code
+ 
+@@ -233,11 +233,11 @@ read-document from input =
+       log = parse-document fixed
+       other = any (\d -> not (d.code == "missing-id")) log.problems
+       empty = Document
+         { path = from.path, home = from.home, original = text, source = fixed
+         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+-        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
++        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
+         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+       draft = fill fixed (reverse log.events)
+         (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
+       full = in-order draft.document
+       (table, repeats) = name-table full
+@@ -641,10 +641,11 @@ metadata bs key value d = case key of
+             , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
+     in Document { ..d, aliases = Cons alias d.aliases }
+   "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+   "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+   "pad" -> Document { ..d, pad = False }
++  "draft" -> Document { ..d, is-draft = True }
+   _ -> d
+ .end code
+ 
+ .code cinch name=f:digits
+ digits: String -> I64 -> I64 -> I64 -> I64
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index c6bbe63..46dff3f 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -28,16 +28,17 @@ import ldoc/numbers
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+-export Site (..), make-site, Page (..), make-page
++export Site (..), make-site, shown-documents, Page (..), make-page
+ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+ 
+ <<data:Site>>
+ <<data:Caller>>
+ <<f:make-site>>
++<<f:shown-documents>>
+ <<f:add-numbers>>
+ <<f:add-labels>>
+ <<f:labels-in>>
+ <<f:add-parents>>
+ <<f:title-of>>
+@@ -45,10 +46,11 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ <<data:Address>>
+ <<f:address-of>>
+ <<f:outside-address>>
+ <<f:commit-address>>
+ <<f:section-address>>
++<<f:place-on>>
+ <<f:name-address>>
+ <<f:label-text>>
+ <<f:number-of>>
+ <<f:with-anchor>>
+ <<data:ChunkView>>
+@@ -89,36 +91,49 @@ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..),
+ == What all pages share
+ .id 48j7nzxdPcpN1AiFPtsqzM
+ 
+ .code cinch name=data:Site
+ data Site =
+-  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
++  { settings: Settings, published: Bool, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ .end code
+ 
+ .code cinch name=f:make-site
+ #[diverges]
+-make-site: Settings -> Index -> HashMap String Bool -> Site
+-make-site settings index files =
++make-site: Bool -> Settings -> Index -> HashMap String Bool -> Site
++make-site published settings index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+-      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
++      shown = shown-documents published index
++      is-shown = \d -> not (published && d.is-draft)
++      with-children = map (\d -> (d, filter is-shown (children-of index d))) (filter (\d -> not (is-empty d.entries)) shown)
+   in Site
+-    { settings = settings, index = index, files = files
++    { settings = settings, published = published, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+-    , links = backlinks index numbered
+-    , callers = foldl (add-callers index) hash-map-empty index.documents
++    , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
++    , callers = foldl (add-callers index) hash-map-empty shown
+     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
+     , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
+     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+     , parents = foldl add-parents hash-map-empty with-children
+-    , glossary = if wants-all then concat-map terms-in index.documents else Nil }
++    , glossary = if wants-all then concat-map terms-in shown else Nil }
++.end code
++
++A document can say that it is a draft.
++The published site leaves out its page, and everything that would lead there: its place in the menu, its links to other pages, and its glossary terms.
++But we still need its titles and numbers, because another document may link to it.
++Such a link is only text then.
++
++.code cinch name=f:shown-documents
++shown-documents: Bool -> Index -> List Document
++shown-documents published index =
++  if published then filter (\d -> not d.is-draft) index.documents else index.documents
+ .end code
+ 
+ `files` has the files that the documents link to.
+ Somebody else has to look for them on the disk, because everything in this module is a pure function.
+ 
+@@ -165,11 +180,11 @@ If `href` is empty, there is nothing to link to, and only the text is shown.
+ 
+ .code cinch name=f:address-of
+ address-of: Site -> String -> Document -> String -> Address
+ address-of site path d written = case resolve site.index d written of
+   Outside -> outside-address site path d written
+-  ToSection e s -> section-address path e s
++  ToSection e s -> section-address site path e s
+   ToName e n -> name-address site path d e n
+   _ -> Address { shown = written, is-code = True, href = "", outside = False }
+ .end code
+ 
+ `path` is the page that the link stands on, and `d` is the document that it was written in.
+@@ -205,16 +220,24 @@ commit-address site hash =
+ 
+ A link to a commit needs the <# ldoc-project setting #> `commits`.
+ Without it, the link is only text, too.
+ 
+ .code cinch name=f:section-address
+-section-address: String -> Document -> Section -> Address
+-section-address path d s = Address
++section-address: Site -> String -> Document -> Section -> Address
++section-address site path d s = Address
+   { shown = s.title, is-code = False, outside = False
+-  , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
++  , href = place-on site path d (section-anchor s) }
+ .end code
+ 
++.code cinch name=f:place-on
++place-on: Site -> String -> Document -> String -> String
++place-on site path d anchor =
++  if site.published && d.is-draft then "" else with-anchor (relative path (page-path d.home)) anchor
++.end code
++
++The page of a draft isn't on the published site, so there is no address to give.
++
+ .code cinch name=f:with-anchor
+ with-anchor: String -> String -> String
+ with-anchor page anchor =
+   if anchor == "" then (if page == "" then "#top" else page)
+   else string-concat-all [page, "#", anchor]
+@@ -231,11 +254,11 @@ name-address site path from d n =
+         TableName -> (counted "Table", False)
+         EquationName -> (counted "Equation", False)
+         LineLabel -> (label-text site from d n.name, True)
+         _ -> (n.name, False)
+   in Address { shown = shown, is-code = is-code, outside = False
+-      , href = with-anchor (relative path (page-path d.home)) (name-anchor n.kind number n.name) }
++      , href = place-on site path d (name-anchor n.kind number n.name) }
+ .end code
+ 
+ .code cinch name=f:number-of
+ number-of: Site -> Document -> String -> I64
+ number-of site d name = from-option 0 (hash-map-lookup-str (name-key d name) site.things)
+@@ -543,11 +566,11 @@ Each of its places has what the link leads to, and where the link stands.
+ 
+ .code cinch name=f:backlink-groups
+ #[diverges]
+ backlink-groups: Site -> String -> Document -> List Below
+ backlink-groups site path d =
+-  let of-section = \s -> map (\b -> (section-address path d s, b))
++  let of-section = \s -> map (\b -> (section-address site path d s, b))
+           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+       of-name = \n -> map (\b -> (name-address site path d d n, b))
+           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
+         (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+@@ -729,11 +752,11 @@ ti-site =
+ .end SITE
+ 
+ .code cinch name=f:page-of
+ #[diverges]
+ page-of: String -> Option Page
+-page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
++page-of home = map-option (make-page (make-site False defaults (make-index True ti-site) hash-map-empty))
+   (find (\d -> d.home == home) ti-site)
+ .end code
+ 
+ .code cinch name=f:show-tree
+ #[diverges]
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index d61fe60..288e317 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -919,11 +919,11 @@ main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-ta
+ 
+ .code cinch name=f:html-in
+ #[diverges]
+ html-in: List Document -> Document -> String
+ html-in others d =
+-  let site = make-site (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++  let site = make-site False (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
+       text = from-option "" (string-from-bytes (render (make-page site d)))
+       title = "<h1 id=\"top\">T</h1>"
+   in if string-has-prefix title text
+     then string-slice text (string-length title) (string-length text) else text
+ .end code
+diff --git a/ldoc-serve.ldoc b/ldoc-serve.ldoc
+index 98de451..7bc4a82 100644
+--- a/ldoc-serve.ldoc
++++ b/ldoc-serve.ldoc
+@@ -413,16 +413,16 @@ We don't look at anything else, because a project can have a build directory whe
+ #[diverges]
+ rebuild: Server -> [IO] Server
+ rebuild server = do
+   opened <- open-world Nil
+   let linked = case opened of
+-        Ok w -> linked-files w.index
++        Ok w -> linked-files False w.index
+         Err _ -> server.linked
+   made <- case opened of
+     Err e -> Err e
+     Ok w -> case w.project of
+-      Some project -> make-files project w
++      Some project -> make-files False project w
+       None -> Err no-project
+   stored <- case made of
+     Err e -> Err e
+     Ok files -> Ok (store-files server.root "site-manifest" False files)
+   let (written, problem) = case stored of
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+index c5c93d0..349562e 100644
+--- a/ldoc-weave.ldoc
++++ b/ldoc-weave.ldoc
+@@ -40,19 +40,20 @@ export site-files, linked-files, clash-in
+ <<f:clash-in>>
+ .end code
+ 
+ .code cinch name=f:site-files
+ #[diverges]
+-site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+-site-files alone settings index linked =
++site-files: Bool -> Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
++site-files alone published settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site settings index present
++      site = make-site published settings index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+       file = \path bs -> wanted (join settings.site path) None bs
+       page = \d -> file (page-path d.home) (layout style (make-page site d))
+-      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
++      shown = shown-documents published index
++      pages = if alone then map page shown else parMap (\d -> page d) shown
+   in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+ .end code
+ 
+ This is a pure function from the documents to the files of the site.
+ `linked` has the images and all the other files that the documents link to, together with what is in them.
+@@ -68,13 +69,13 @@ style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 1
+ The name of the stylesheet changes whenever the stylesheet does.
+ So a browser can keep it forever, and never shows a new page with an old stylesheet.
+ 
+ .code cinch name=f:linked-files
+ #[diverges]
+-linked-files: Index -> List String
+-linked-files index =
+-  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
++linked-files: Bool -> Index -> List String
++linked-files published index =
++  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) (shown-documents published index)
+       distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
+   in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+ .end code
+ 
+ .code cinch name=f:by-text
+@@ -99,25 +100,37 @@ Upper and lower case count as the same here, because they are the same to some f
+ == The command
+ .id 3eKvVidKSArtewOYSwSvYi
+ 
+ .code cinch name=f:weave
+ #[diverges]
+-weave: Bool -> List String -> [IO] Int
+-weave force files = case files of
++weave: List String -> [IO] Int
++weave args =
++  let published = elem "--publish" args
++      others = filter (\a -> not (a == "--publish")) args
++  in with-flag "--force" others (weave-all published)
++.end code
++
++With `--publish`, the site has no <# ldoc-page::f:shown-documents drafts #>.
++You would use it to make the site that other people see.
++
++.code cinch name=f:weave-all
++#[diverges]
++weave-all: Bool -> Bool -> List String -> [IO] Int
++weave-all published force files = case files of
+   Nil -> with-world Nil (\w -> case w.project of
+-    Some p -> weave-project force p w
++    Some p -> weave-project published force p w
+     None -> False)
+   _ -> do
+     _ <- warn "ldoc: weaving always works on the whole project\n"
+     2
+ .end code
+ 
+ .code cinch name=f:weave-project
+ #[diverges]
+-weave-project: Bool -> Project -> World -> [IO] Bool
+-weave-project force project w = do
+-  made <- make-files project w
++weave-project: Bool -> Bool -> Project -> World -> [IO] Bool
++weave-project published force project w = do
++  made <- make-files published project w
+   case made of
+     Err e -> do
+       _ <- warn e
+       False
+     Ok files -> do
+@@ -125,25 +138,25 @@ weave-project force project w = do
+       report-stored "weave" project.root stored
+ .end code
+ 
+ .code cinch name=f:make-files
+ #[diverges]
+-make-files: Project -> World -> [IO] Result String (List Wanted)
+-make-files project w = do
++make-files: Bool -> Project -> World -> [IO] Result String (List Wanted)
++make-files published project w = do
+   let index = w.index
+   p <- planned w
+   found <- all-problems (Some project.root) w p index.documents
+   let errors = string-concat-all (map show-all-errors found)
+   if not (errors == "") then Err errors
+     else if not index.whole then Err "ldoc: without these files, there is no site\n"
+     else do
+-      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
++      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files published index) Nil)
+       case linked of
+         Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+         Ok contents -> do
+           files <- timed w.passes "pages" (\u ->
+-            site-files (is-alone w.passes "pages") project.settings index contents)
++            site-files (is-alone w.passes "pages") published project.settings index contents)
+           case clash-in files of
+             Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+             None -> Ok files
+ .end code
+ 
+@@ -192,10 +205,11 @@ These tests run the whole program on a small project.
+ 
+ <<t:weave-setup>>
+ <<t:weave-project>>
+ <<t:weave-pages>>
+ <<t:weave-again>>
++<<t:weave-draft>>
+ <<t:weave-refuses>>
+ <<t:weave-clash>>
+ <<t:weave-this>>
+ <<t:weave-end>>
+ .end code
+@@ -285,10 +299,35 @@ The note.
+ .code clojure name=t:weave-again
+ (check "weaving again changes nothing" {:exit 0 :out "" :err ""}
+        (select-keys (weave) [:exit :out :err]))
+ .end code
+ 
++.code clojure name=t:weave-draft
++(let [page #(str workspace "/out/doc/" %)
++      draft-id "7Hq2pXw9LmA4cE6tR0zK1s"
++      guide (slurp (str workspace "/doc/guide.ldoc"))
++      start (slurp (str workspace "/index.ldoc"))]
++  (write-file "doc/plans.txt" "secret")
++  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
++                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
++  (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
++  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
++  (check "a draft is on the site" [0 true true]
++         [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
++          (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])
++  (check "but not if it is published" [0 false false]
++         [(:exit (weave "--publish")) (fs/exists? (page "draft.html")) (fs/exists? (page "plans.txt"))])
++  (check "and nothing leads to it" ["" ""]
++         (for [name ["guide.html" "../index.html"]]
++           (str/join " " (re-seq #"draft\.html|Not ready" (slurp (page name))))))
++  (check "but the text of the link is still there" true (str/includes? (slurp (page "guide.html")) "the draft</span>"))
++  (fs/delete (str workspace "/doc/draft.ldoc"))
++  (write-file "doc/guide.ldoc" guide)
++  (write-file "index.ldoc" start)
++  (check "without it, the site is as before" 0 (:exit (weave))))
++.end code
++
+ .code clojure name=t:weave-refuses
+ (write-file "out/index.html" "mine")
+ (let [{:keys [exit out err]} (weave)]
+   (check "a page that somebody changed is left alone" [1 "" "mine"]
+          [exit out (slurp (str workspace "/out/index.html"))])
+diff --git a/src/ldoc/layout.cinch b/src/ldoc/layout.cinch
+index fcf7f10..531e358 100644
+--- a/src/ldoc/layout.cinch
++++ b/src/ldoc/layout.cinch
+@@ -15,11 +15,11 @@ export layout
+ 
+ #[diverges]
+ layout: String -> Page -> Bytes
+ layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   element "body" [] (\y ->
+-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) z))
++    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+ 
+ head-of: String -> Page -> Builder -> Builder
+ head-of style page b = element "head" [] (\x ->
+@@ -73,10 +73,13 @@ deeper: I64 -> List (Section, String) -> List (Section, String) ->
+     (List (Section, String), List (Section, String))
+ deeper level sections acc = case sections of
+   Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
+   _ -> (reverse acc, sections)
+ 
++draft-mark: Page -> Builder -> Builder
++draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
++
+ #[diverges]
+ bottom: Page -> Builder -> Builder
+ bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+ 
+ version-line: Page -> Builder -> Builder
+diff --git a/src/ldoc/model.cinch b/src/ldoc/model.cinch
+index 75733ff..01626c3 100644
+--- a/src/ldoc/model.cinch
++++ b/src/ldoc/model.cinch
+@@ -71,11 +71,11 @@ data Alias = { name: String, id: String, at: Span }
+ data Source = { path: String, home: String }
+ 
+ data Document =
+   { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
+   , names: List Named, table: HashMap String Named, chunks: List Chunk
+-  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool
++  , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
+   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+   , contents: List Span, entries: List (String, Span), marks: List Mark
+   , problems: List Diagnostic }
+ 
+ data Frame
+@@ -100,11 +100,11 @@ read-document from input =
+       log = parse-document fixed
+       other = any (\d -> not (d.code == "missing-id")) log.problems
+       empty = Document
+         { path = from.path, home = from.home, original = text, source = fixed
+         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+-        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, lists = Nil, images = Nil, prints = Nil
++        , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
+         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+       draft = fill fixed (reverse log.events)
+         (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
+       full = in-order draft.document
+       (table, repeats) = name-table full
+@@ -198,10 +198,11 @@ metadata bs key value d = case key of
+             , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
+     in Document { ..d, aliases = Cons alias d.aliases }
+   "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+   "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+   "pad" -> Document { ..d, pad = False }
++  "draft" -> Document { ..d, is-draft = True }
+   _ -> d
+ 
+ digits: String -> I64 -> I64 -> I64 -> I64
+ digits bs pos end n = with (add = WrappingAddI64) in
+   if end <= pos || 1000000 < n then n
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 9051be9..822c60f 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -14,40 +14,46 @@ import ldoc/numbers
+ import ldoc/parser
+ import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+-export Site (..), make-site, Page (..), make-page
++export Site (..), make-site, shown-documents, Page (..), make-page
+ export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+ 
+ data Site =
+-  { settings: Settings, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
++  { settings: Settings, published: Bool, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+   , things: HashMap String I64, labels: HashMap String (String, I64)
+   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
+   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
+   , parents: HashMap String Document, glossary: List Passage }
+ 
+ data Caller = { document: Document, chunk: Chunk, anchor: String }
+ 
+ #[diverges]
+-make-site: Settings -> Index -> HashMap String Bool -> Site
+-make-site settings index files =
++make-site: Bool -> Settings -> Index -> HashMap String Bool -> Site
++make-site published settings index files =
+   let numbered = map (\d -> (d, numbers-of index d)) index.documents
+       wants-all = any (\d -> not (is-empty d.prints)) index.documents
+-      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
++      shown = shown-documents published index
++      is-shown = \d -> not (published && d.is-draft)
++      with-children = map (\d -> (d, filter is-shown (children-of index d))) (filter (\d -> not (is-empty d.entries)) shown)
+   in Site
+-    { settings = settings, index = index, files = files
++    { settings = settings, published = published, index = index, files = files
+     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+     , things = foldl add-numbers hash-map-empty numbered
+     , labels = foldl add-labels hash-map-empty index.documents
+-    , links = backlinks index numbered
+-    , callers = foldl (add-callers index) hash-map-empty index.documents
++    , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
++    , callers = foldl (add-callers index) hash-map-empty shown
+     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
+     , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
+     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+     , parents = foldl add-parents hash-map-empty with-children
+-    , glossary = if wants-all then concat-map terms-in index.documents else Nil }
++    , glossary = if wants-all then concat-map terms-in shown else Nil }
++
++shown-documents: Bool -> Index -> List Document
++shown-documents published index =
++  if published then filter (\d -> not d.is-draft) index.documents else index.documents
+ 
+ add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
+ add-numbers m p = case p of
+   (d, n) -> foldl (\acc t -> case t.name of
+     Some name | t.from.home == d.home -> hash-map-insert-str (name-key d name) t.number acc
+@@ -86,11 +92,11 @@ children-of index d = filter-map (\e -> case e of
+ data Address = { shown: String, is-code: Bool, href: String, outside: Bool }
+ 
+ address-of: Site -> String -> Document -> String -> Address
+ address-of site path d written = case resolve site.index d written of
+   Outside -> outside-address site path d written
+-  ToSection e s -> section-address path e s
++  ToSection e s -> section-address site path e s
+   ToName e n -> name-address site path d e n
+   _ -> Address { shown = written, is-code = True, href = "", outside = False }
+ 
+ outside-address: Site -> String -> Document -> String -> Address
+ outside-address site path d written = case file-target written of
+@@ -110,14 +116,18 @@ commit-address: Site -> String -> Address
+ commit-address site hash =
+   let start = site.settings.commits in
+   Address { shown = hash, is-code = True, outside = not (start == "")
+     , href = if start == "" then "" else string-concat start hash }
+ 
+-section-address: String -> Document -> Section -> Address
+-section-address path d s = Address
++section-address: Site -> String -> Document -> Section -> Address
++section-address site path d s = Address
+   { shown = s.title, is-code = False, outside = False
+-  , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
++  , href = place-on site path d (section-anchor s) }
++
++place-on: Site -> String -> Document -> String -> String
++place-on site path d anchor =
++  if site.published && d.is-draft then "" else with-anchor (relative path (page-path d.home)) anchor
+ 
+ name-address: Site -> String -> Document -> Document -> Named -> Address
+ name-address site path from d n =
+   let number = number-of site d n.name
+       counted = \what -> string-concat-all [what, " ", string-from-i64 number]
+@@ -127,11 +137,11 @@ name-address site path from d n =
+         TableName -> (counted "Table", False)
+         EquationName -> (counted "Equation", False)
+         LineLabel -> (label-text site from d n.name, True)
+         _ -> (n.name, False)
+   in Address { shown = shown, is-code = is-code, outside = False
+-      , href = with-anchor (relative path (page-path d.home)) (name-anchor n.kind number n.name) }
++      , href = place-on site path d (name-anchor n.kind number n.name) }
+ 
+ label-text: Site -> Document -> Document -> String -> String
+ label-text site from d name = case hash-map-lookup-str (name-key d name) site.labels of
+   Some (chunk, n) ->
+     if from.home == d.home || chunk == "" then string-from-i64 n
+@@ -305,11 +315,11 @@ data Below = { from: PageLink, places: List (Address, Address) }
+ data Group = { title: String, items: List Address }
+ 
+ #[diverges]
+ backlink-groups: Site -> String -> Document -> List Below
+ backlink-groups site path d =
+-  let of-section = \s -> map (\b -> (section-address path d s, b))
++  let of-section = \s -> map (\b -> (section-address site path d s, b))
+           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+       of-name = \n -> map (\b -> (name-address site path d d n, b))
+           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
+         (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+diff --git a/src/ldoc/weave.cinch b/src/ldoc/weave.cinch
+index bf8a241..480e8e9 100644
+--- a/src/ldoc/weave.cinch
++++ b/src/ldoc/weave.cinch
+@@ -17,28 +17,29 @@ import ldoc/store
+ import ldoc/theme
+ 
+ export site-files, linked-files, clash-in
+ 
+ #[diverges]
+-site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+-site-files alone settings index linked =
++site-files: Bool -> Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
++site-files alone published settings index linked =
+   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+-      site = make-site settings index present
++      site = make-site published settings index present
+       css = string-to-bytes stylesheet
+       style = style-path css
+       file = \path bs -> wanted (join settings.site path) None bs
+       page = \d -> file (page-path d.home) (layout style (make-page site d))
+-      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
++      shown = shown-documents published index
++      pages = if alone then map page shown else parMap (\d -> page d) shown
+   in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+ 
+ style-path: Bytes -> String
+ style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+ 
+ #[diverges]
+-linked-files: Index -> List String
+-linked-files index =
+-  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
++linked-files: Bool -> Index -> List String
++linked-files published index =
++  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) (shown-documents published index)
+       distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
+   in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+ 
+ by-text: String -> String -> Ordering
+ by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+diff --git a/src/main.cinch b/src/main.cinch
+index 583d8fc..2d328da 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -66,18 +66,18 @@ main = case process-args of
+     Cons "lint" Nil -> lint
+     Cons "map" Nil -> map-input
+     Cons "outline" files -> outlines files
+     Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+-    Cons "weave" rest -> with-flag "--force" rest weave
++    Cons "weave" rest -> weave rest
+     Cons "where" rest -> where-is rest
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ 
+ #[diverges]
+ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-flag flag args run =
+   let given = elem flag args
+@@ -742,47 +742,54 @@ outlines files = case files of
+     Ok bs -> do
+       _ <- say (string-concat-all ["=== ", path, "\n", let text = text-of bs in outline text (parse text)])
+       outlines rest
+ 
+ #[diverges]
+-weave: Bool -> List String -> [IO] Int
+-weave force files = case files of
++weave: List String -> [IO] Int
++weave args =
++  let published = elem "--publish" args
++      others = filter (\a -> not (a == "--publish")) args
++  in with-flag "--force" others (weave-all published)
++
++#[diverges]
++weave-all: Bool -> Bool -> List String -> [IO] Int
++weave-all published force files = case files of
+   Nil -> with-world Nil (\w -> case w.project of
+-    Some p -> weave-project force p w
++    Some p -> weave-project published force p w
+     None -> False)
+   _ -> do
+     _ <- warn "ldoc: weaving always works on the whole project\n"
+     2
+ 
+ #[diverges]
+-weave-project: Bool -> Project -> World -> [IO] Bool
+-weave-project force project w = do
+-  made <- make-files project w
++weave-project: Bool -> Bool -> Project -> World -> [IO] Bool
++weave-project published force project w = do
++  made <- make-files published project w
+   case made of
+     Err e -> do
+       _ <- warn e
+       False
+     Ok files -> do
+       stored <- timed w.passes "write" (\u -> store-files project.root "site-manifest" force files)
+       report-stored "weave" project.root stored
+ 
+ #[diverges]
+-make-files: Project -> World -> [IO] Result String (List Wanted)
+-make-files project w = do
++make-files: Bool -> Project -> World -> [IO] Result String (List Wanted)
++make-files published project w = do
+   let index = w.index
+   p <- planned w
+   found <- all-problems (Some project.root) w p index.documents
+   let errors = string-concat-all (map show-all-errors found)
+   if not (errors == "") then Err errors
+     else if not index.whole then Err "ldoc: without these files, there is no site\n"
+     else do
+-      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
++      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files published index) Nil)
+       case linked of
+         Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+         Ok contents -> do
+           files <- timed w.passes "pages" (\u ->
+-            site-files (is-alone w.passes "pages") project.settings index contents)
++            site-files (is-alone w.passes "pages") published project.settings index contents)
+           case clash-in files of
+             Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+             None -> Ok files
+ 
+ #[diverges]
+@@ -902,16 +909,16 @@ watched server =
+ #[diverges]
+ rebuild: Server -> [IO] Server
+ rebuild server = do
+   opened <- open-world Nil
+   let linked = case opened of
+-        Ok w -> linked-files w.index
++        Ok w -> linked-files False w.index
+         Err _ -> server.linked
+   made <- case opened of
+     Err e -> Err e
+     Ok w -> case w.project of
+-      Some project -> make-files project w
++      Some project -> make-files False project w
+       None -> Err no-project
+   stored <- case made of
+     Err e -> Err e
+     Ok files -> Ok (store-files server.root "site-manifest" False files)
+   let (written, problem) = case stored of
+diff --git a/tests/layout_test.cinch b/tests/layout_test.cinch
+index 6ae9995..81e3e64 100644
+--- a/tests/layout_test.cinch
++++ b/tests/layout_test.cinch
+@@ -16,11 +16,11 @@ main = run-checks t-layout
+ #[diverges]
+ t-layout: List Check
+ t-layout =
+   let settings = Settings { ..defaults, name = "N", version = "1.2" }
+       made = \d -> from-option "" (string-from-bytes
+-        (layout "s.css" (make-page (make-site settings (make-index True [d]) hash-map-empty) d)))
++        (layout "s.css" (make-page (make-site False settings (make-index True [d]) hash-map-empty) d)))
+       section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+       d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+         , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+       page = made d
+       has = \name part -> expect-that name (string-has-substring part page)
+diff --git a/tests/page_test.cinch b/tests/page_test.cinch
+index 8f298a9..585ef47 100644
+--- a/tests/page_test.cinch
++++ b/tests/page_test.cinch
+@@ -27,11 +27,11 @@ ti-site =
+   , sample "d/more.ldoc" "1aB2cD3eF4gH5iJ6kL7mN8" ""
+   ]
+ 
+ #[diverges]
+ page-of: String -> Option Page
+-page-of home = map-option (make-page (make-site defaults (make-index True ti-site) hash-map-empty))
++page-of home = map-option (make-page (make-site False defaults (make-index True ti-site) hash-map-empty))
+   (find (\d -> d.home == home) ti-site)
+ 
+ #[diverges]
+ show-tree: PageLink -> String
+ show-tree e = string-concat-all [ if e.here then "*" else "", e.href
+diff --git a/tests/render_test.cinch b/tests/render_test.cinch
+index 7fadceb..fa1e545 100644
+--- a/tests/render_test.cinch
++++ b/tests/render_test.cinch
+@@ -16,11 +16,11 @@ main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-ta
+   , t-fragments, t-glossaries ])
+ 
+ #[diverges]
+ html-in: List Document -> Document -> String
+ html-in others d =
+-  let site = make-site (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
++  let site = make-site False (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
+       text = from-option "" (string-from-bytes (render (make-page site d)))
+       title = "<h1 id=\"top\">T</h1>"
+   in if string-has-prefix title text
+     then string-slice text (string-length title) (string-length text) else text
+ 
+diff --git a/tests/weave_test.bb b/tests/weave_test.bb
+index dc44962..681f1b6 100755
+--- a/tests/weave_test.bb
++++ b/tests/weave_test.bb
+@@ -83,10 +83,33 @@ The note.
+ (check "the links of the site" [] (site-problems (str workspace "/out")))
+ 
+ (check "weaving again changes nothing" {:exit 0 :out "" :err ""}
+        (select-keys (weave) [:exit :out :err]))
+ 
++(let [page #(str workspace "/out/doc/" %)
++      draft-id "7Hq2pXw9LmA4cE6tR0zK1s"
++      guide (slurp (str workspace "/doc/guide.ldoc"))
++      start (slurp (str workspace "/index.ldoc"))]
++  (write-file "doc/plans.txt" "secret")
++  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
++                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
++  (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
++  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
++  (check "a draft is on the site" [0 true true]
++         [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
++          (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])
++  (check "but not if it is published" [0 false false]
++         [(:exit (weave "--publish")) (fs/exists? (page "draft.html")) (fs/exists? (page "plans.txt"))])
++  (check "and nothing leads to it" ["" ""]
++         (for [name ["guide.html" "../index.html"]]
++           (str/join " " (re-seq #"draft\.html|Not ready" (slurp (page name))))))
++  (check "but the text of the link is still there" true (str/includes? (slurp (page "guide.html")) "the draft</span>"))
++  (fs/delete (str workspace "/doc/draft.ldoc"))
++  (write-file "doc/guide.ldoc" guide)
++  (write-file "index.ldoc" start)
++  (check "without it, the site is as before" 0 (:exit (weave))))
++
+ (write-file "out/index.html" "mine")
+ (let [{:keys [exit out err]} (weave)]
+   (check "a page that somebody changed is left alone" [1 "" "mine"]
+          [exit out (slurp (str workspace "/out/index.html"))])
+   (check "and the message says how to replace it" true (str/includes? err "\"ldoc weave --force\"")))
+-- 
+2.56.1
+
