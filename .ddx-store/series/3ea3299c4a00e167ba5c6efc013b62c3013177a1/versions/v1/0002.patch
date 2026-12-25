@@ -1,0 +1,241 @@
+From 18761eb99e403df5f825314d1b1e3247e412d062 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:12:14 +1100
+Subject: [PATCH] make release: build an ldoc that runs anywhere
+
+build/ldoc needs the C library of our Nix store, so it doesn't run on
+anyone else's computer. Cinch has no option for static linking.
+
+Add `make release`, which tests ldoc, links the C library into it, and
+packs it with a checksum. It uploads nothing.
+
+The archive has 2.7 MB. The program ran in an empty root directory, and
+it's as fast as the one that isn't static: weaving 1000 documents takes
+1.38 s on one thread and 0.49 s on 12 with both.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile              |  6 ++++
+ index.ldoc            |  1 +
+ ldoc-code.ldoc        | 80 +++++++++++++++++++++++++++++++++++++++++++
+ ldoc-manual.ldoc      | 10 ++++--
+ tools/release.bb      | 29 ++++++++++++++++
+ tools/static-clang.bb |  7 ++++
+ 6 files changed, 130 insertions(+), 3 deletions(-)
+ create mode 100755 tools/release.bb
+ create mode 100755 tools/static-clang.bb
+
+diff --git a/Makefile b/Makefile
+index 509b3b7..eec008c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -41,10 +41,16 @@ build: tangle
+ 
+ build/ldoc: package.toml $(cinch_files)
+ 	mkdir -p build
+ 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
+ 
++STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
++
++release: test
++	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
++.PHONY: release
++
+ test: build
+ 	CINCH=$(CINCH) bb tests/run.bb
+ .PHONY: test
+ 
+ bench: tangle
+diff --git a/index.ldoc b/index.ldoc
+index bdda5b7..4a714e5 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -104,10 +104,11 @@ all: check tangle weave lint
+ <<make:tangle>>
+ <<make:weave>>
+ <<make:lint>>
+ <<make:clean>>
+ <<ldoc-code::make:build>>
++<<ldoc-code::make:release>>
+ <<ldoc-code::make:test>>
+ <<ldoc-code::make:bench>>
+ <<git-orderfile-gitconfig>>
+ .end code
+ 
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index c910d98..82d3a96 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1420,10 +1420,90 @@ After that, the copy only changes when you run `make tangler`, which tests the n
+ This is necessary when the documents start to use something that the old copy doesn't know.
+ 
+ If both are broken, check out a commit that works, and run `make build/tangler` there.
+ `TANGLER` can also name an ldoc from anywhere else.
+ 
++=== A release
++.id 647E4jgFkWn5jnrHdBb7cG
++
++The program in `build` only runs on computers that have the same Nix packages as this one.
++It names a C library in `/nix/store`, and nobody else has that.
++So for a release we link the C library into the program.
++
++.code makefile name=make:release
++STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
++
++release: test
++	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
++.PHONY: release
++.end code
++
++The static C library comes from the same Nixpkgs as Cinch's own tools.
++`make release` tests everything first, and leaves an archive in `build/release`.
++It doesn't upload anything.
++
++.code clojure name=tools/static-clang.bb file=tools/static-clang.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.process :as p])
++
++(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
++      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
++      extra (if compile-only? [] ["-static" "-s" library])]
++  (p/exec (concat ["clang"] *command-line-args* extra)))
++.end code
++
++Cinch has no option for static linking, but it lets us choose the C compiler.
++This one adds the options that are missing.
++`-s` leaves out the names of the functions, which makes the program a lot smaller.
++
++.code clojure name=tools/release.bb file=tools/release.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(def version (second (re-find #"(?m)^version = \"(.*)\"" (slurp "package.toml"))))
++(def folder "build/release")
++(def program (str folder "/ldoc"))
++(def archive (str "ldoc-" version "-linux-x86_64.tar.gz"))
++
++(defn run [options & args] (:out (p/shell (merge {:out :string} options) (str/join " " args))))
++
++(defn must [what ok]
++  (when-not ok
++    (println "ldoc release:" what)
++    (System/exit 1)))
++
++<<release:build>>
++<<release:check>>
++<<release:pack>>
++.end code
++
++.code clojure name=release:build
++(fs/delete-tree folder)
++(fs/create-dirs folder)
++(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
++     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
++.end code
++
++.code clojure name=release:check
++(must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
++(must "the version is wrong" (= (str "ldoc " version "\n") (run {} program "--version")))
++(must "it finds mistakes in our own documents" (= "" (run {} program "check")))
++.end code
++
++A program with an `INTERP` entry needs a loader and libraries from the computer that it runs on.
++
++.code clojure name=release:pack
++(run {:dir folder} "tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf" archive "ldoc")
++(spit (str folder "/" archive ".sha256") (run {:dir folder} "sha256sum" archive))
++(println "wrote" (str folder "/" archive))
++.end code
++
++The archive has no dates and no user names in it.
++So the same program always gives the same archive.
++
+ == Testing
+ .id 4AfSHpKKF6oeIHD8MKLJpo
+ 
+ There are two kinds of tests.
+ A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs `build/ldoc` and looks at what it prints.
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index f5e1d5e..ed483aa 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -16,18 +16,22 @@ If you want to know how ldoc itself works, start with <# ldoc-code The ldoc prog
+ == Installing ldoc
+ .id 2aDF6CTlKqU528sHC8K5NG
+ 
+ ldoc is a single program without any other files.
+ There are no releases to download yet, so you have to build it.
+-For this you need Git and the Cinch compiler.
++For this you need Git, Nix, Babashka and the Cinch compiler.
+ Run this in a checkout of ldoc:
+ 
+ .code sh
+-make build/ldoc
++make release
+ .end code
+ 
+-Then copy `build/ldoc` into any directory of your `PATH`.
++This tests ldoc, which takes a while, and then makes an archive in `build/release`.
++The program in it runs on every Linux computer with an x86-64 processor.
++Copy it into any directory of your `PATH`.
++
++If ldoc is only for the computer that you build it on, `make build/ldoc` is enough, and much faster.
+ 
+ == A first project
+ .id 5afzTRxmycuRweJYIyaSYm
+ 
+ We'll write a shell script that greets people.
+diff --git a/tools/release.bb b/tools/release.bb
+new file mode 100755
+index 0000000..6bdec34
+--- /dev/null
++++ b/tools/release.bb
+@@ -0,0 +1,29 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(def version (second (re-find #"(?m)^version = \"(.*)\"" (slurp "package.toml"))))
++(def folder "build/release")
++(def program (str folder "/ldoc"))
++(def archive (str "ldoc-" version "-linux-x86_64.tar.gz"))
++
++(defn run [options & args] (:out (p/shell (merge {:out :string} options) (str/join " " args))))
++
++(defn must [what ok]
++  (when-not ok
++    (println "ldoc release:" what)
++    (System/exit 1)))
++
++(fs/delete-tree folder)
++(fs/create-dirs folder)
++(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
++     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
++
++(must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
++(must "the version is wrong" (= (str "ldoc " version "\n") (run {} program "--version")))
++(must "it finds mistakes in our own documents" (= "" (run {} program "check")))
++
++(run {:dir folder} "tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf" archive "ldoc")
++(spit (str folder "/" archive ".sha256") (run {:dir folder} "sha256sum" archive))
++(println "wrote" (str folder "/" archive))
+diff --git a/tools/static-clang.bb b/tools/static-clang.bb
+new file mode 100755
+index 0000000..0da8597
+--- /dev/null
++++ b/tools/static-clang.bb
+@@ -0,0 +1,7 @@
++#!/usr/bin/env bb
++(require '[babashka.process :as p])
++
++(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
++      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
++      extra (if compile-only? [] ["-static" "-s" library])]
++  (p/exec (concat ["clang"] *command-line-args* extra)))
+-- 
+2.56.1
+

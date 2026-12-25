@@ -1,0 +1,223 @@
+From c9916eee60c1b90dffd0d4476ddb34f3141ffe6c Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:12:14 +1100
+Subject: [PATCH] ldoc --version: print the version
+
+Before we make a release, ldoc must be able to say which one it is.
+
+Add `ldoc --version`, and `ldoc --help` along with it, which prints the
+usage and doesn't count as a mistake. The number is 0.1.0. Our own site
+shows it too, from the new `version` in ldoc.toml.
+
+A tangler from before `version` stops at that setting:
+
+    ldoc: ldoc.toml: unknown setting "version"
+
+So after getting this commit, run `make build/ldoc` once and copy
+build/ldoc to build/tangler. The tangled files are committed, so this
+works.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc        |  3 ++-
+ ldoc-code.ldoc    | 27 ++++++++++++++++++++++++++-
+ ldoc-manual.ldoc  |  1 +
+ ldoc.toml         |  1 +
+ src/main.cinch    | 11 ++++++++++-
+ tests/cli_test.bb |  7 +++++++
+ 6 files changed, 47 insertions(+), 3 deletions(-)
+
+diff --git a/index.ldoc b/index.ldoc
+index ecbe45b..bdda5b7 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -44,12 +44,13 @@ ldoc-random.ldoc
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+ 
+ ldoc tangles its own source, so this repository is an <# ldoc-project ldoc project #>.
+ 
+-.code toml file=ldoc.toml
++.code toml name=ldoc.toml file=ldoc.toml
+ name = "ldoc"
++version = "0.1.0"
+ site = "build/site"
+ sources = [
+   "index.ldoc",
+   "ldoc-manual.ldoc",
+   "ldoc-design.ldoc",
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 56a9dfc..c910d98 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -141,10 +141,11 @@ import text/string-builder (fd-write-all-span)
+ 
+ <<f:say>>
+ <<f:warn>>
+ <<f:main>>
+ <<f:usage>>
++<<version>>
+ <<f:with-flag>>
+ <<f:with-options>>
+ <<f:no-project>>
+ <<f:project-files>>
+ <<f:each>>
+@@ -259,10 +260,16 @@ main = case process-args of
+     Cons "outline" files -> outlines files
+     Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+     Cons "weave" rest -> weave rest
+     Cons "where" rest -> where-is rest
++    Cons "--version" Nil -> do
++      _ <- say (string-concat-all ["ldoc ", version, "\n"])
++      0
++    Cons "--help" Nil -> do
++      _ <- say usage
++      0
+     _ -> do
+       _ <- warn usage
+       2
+ .end code
+ 
+@@ -270,13 +277,21 @@ What `main` returns is the exit status of the program.
+ We use 2 for a command line that we can't make sense of, as many Unix tools do.
+ That leaves 1 for "I did what you asked, and found problems", so that a script can tell the two apart.
+ 
+ .code cinch name=f:usage
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n       ldoc --version\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+ .end code
+ 
++.code cinch name=version
++version: String
++version = "0.1.0"
++.end code
++
++The same number is in <# ::package.toml `package.toml` #> and in <# index::ldoc.toml `ldoc.toml` #>.
++<# ::t:cli-version A test #> makes sure that nobody forgets one of them.
++
+ .code cinch name=f:say
+ say: String -> [IO] Unit
+ say s = ioWrite (string-to-bytes s)
+ .end code
+ 
+@@ -1753,10 +1768,11 @@ It checks the exit status and the output of each command.
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+ <<cli:helpers>>
+ <<t:cli-usage>>
++<<t:cli-version>>
+ <<t:cli-fmt>>
+ <<t:cli-fmt-input>>
+ <<t:cli-fmt-documents>>
+ <<t:cli-check>>
+ <<cli:summary>>
+@@ -1784,10 +1800,19 @@ The program runs in an empty temporary directory, so that a test can't touch the
+ (let [{:keys [exit out err]} (ldoc)]
+   (check "without a command, the exit status is 2" 2 exit)
+   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ .end code
+ 
++.code clojure name=t:cli-version
++(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
++  (check "the version is the same everywhere"
++         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
++         [(:out (ldoc "--version")) (version "ldoc.toml")]))
++(let [{:keys [exit out]} (ldoc "--help")]
++  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
++.end code
++
+ .code clojure name=t:cli-fmt
+ (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+ 
+ (def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+ 
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index 85aa843..f5e1d5e 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -604,10 +604,11 @@ What the commands do.
+ | `ldoc where` | Say where a line of a tangled file comes from |
+ | `ldoc map` | Change positions in a text from tangled files to documents |
+ | `ldoc lint` | Find files that don't come from any document |
+ | `ldoc dump` | Print what ldoc knows about the project, as JSON |
+ | `ldoc outline` | Print how ldoc reads a document |
++| `ldoc --version` | Print the version of ldoc |
+ .end table
+ 
+ The exit status is 0 if everything went well, and 1 if there are mistakes.
+ It is 2 if ldoc couldn't start, for example because there is no project.
+ 
+diff --git a/ldoc.toml b/ldoc.toml
+index 9da8473..a0ce7ee 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -1,6 +1,7 @@
+ name = "ldoc"
++version = "0.1.0"
+ site = "build/site"
+ sources = [
+   "index.ldoc",
+   "ldoc-manual.ldoc",
+   "ldoc-design.ldoc",
+diff --git a/src/main.cinch b/src/main.cinch
+index 2d328da..8b5a311 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -68,16 +68,25 @@ main = case process-args of
+     Cons "outline" files -> outlines files
+     Cons "serve" rest -> serve rest
+     Cons "tangle" rest -> with-flag "--force" rest tangle
+     Cons "weave" rest -> weave rest
+     Cons "where" rest -> where-is rest
++    Cons "--version" Nil -> do
++      _ <- say (string-concat-all ["ldoc ", version, "\n"])
++      0
++    Cons "--help" Nil -> do
++      _ <- say usage
++      0
+     _ -> do
+       _ <- warn usage
+       2
+ 
+ usage: String
+-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n       ldoc --version\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
++
++version: String
++version = "0.1.0"
+ 
+ #[diverges]
+ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] Int
+ with-flag flag args run =
+   let given = elem flag args
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 7e3d39c..408faf5 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -19,10 +19,17 @@
+ 
+ (let [{:keys [exit out err]} (ldoc)]
+   (check "without a command, the exit status is 2" 2 exit)
+   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ 
++(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
++  (check "the version is the same everywhere"
++         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
++         [(:out (ldoc "--version")) (version "ldoc.toml")]))
++(let [{:keys [exit out]} (ldoc "--help")]
++  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
++
+ (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+ 
+ (def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
+ 
+ (defn write-file [name text]
+
+base-commit: ff2cfc05649a43b323d1b681e0670b8a35502ae0
+-- 
+2.56.1
+

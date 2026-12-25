@@ -1,0 +1,323 @@
+series 3ea3299c4a00e167ba5c6efc013b62c3013177a1
+author noreply@anthropic.com
+
+v1 on ff2cfc0
+  cover letter:
+    ldoc: version 0.1.0, and a program that runs anywhere
+    
+    This is step 3 of 7. Nobody outside of this computer could run ldoc,
+    because the program that we build needs files from our Nix store. It
+    also couldn't say which version it is.
+    
+    [patch 1] adds `ldoc --version`. [patch 2] adds `make release`, which
+    makes an archive with a program that needs no other files.
+    
+    Nothing is uploaded, and there is no tag yet. The number 0.1.0 is what
+    package.toml already said.
+    
+    Look hardest at tools/static-clang.bb in [patch 2]. Cinch can't link a
+    program statically, so this script pretends to be the C compiler and
+    adds the options. If Cinch changes how it calls the compiler, the check
+    for "INTERP" in tools/release.bb should catch it.
+    
+    After [patch 1], an older build/tangler stops at the "version" in
+    ldoc.toml. Run `make build/ldoc` once, and copy it to build/tangler.
+    
+    The series is based on the one that fills the gaps in the site
+    (18323a2), because it uses the setting for the version. Merge that one
+    first. All tests pass at both commits, with a faster build of the
+    compiler.
+    
+      [patch 1] ldoc --version: print the version
+      [patch 2] make release: build an ldoc that runs anywhere
+  1 c9916ee
+  2 18761eb
+
+v1 of 3ea3299, by noreply@anthropic.com
+
+cover letter
+    1  ldoc: version 0.1.0, and a program that runs anywhere
+    2  
+    3  This is step 3 of 7. Nobody outside of this computer could run ldoc,
+    4  because the program that we build needs files from our Nix store. It
+    5  also couldn't say which version it is.
+    6  
+    7  [patch 1] adds `ldoc --version`. [patch 2] adds `make release`, which
+    8  makes an archive with a program that needs no other files.
+    9  
+   10  Nothing is uploaded, and there is no tag yet. The number 0.1.0 is what
+   11  package.toml already said.
+   12  
+   13  Look hardest at tools/static-clang.bb in [patch 2]. Cinch can't link a
+   14  program statically, so this script pretends to be the C compiler and
+   15  adds the options. If Cinch changes how it calls the compiler, the check
+   16  for "INTERP" in tools/release.bb should catch it.
+   17  
+   18  After [patch 1], an older build/tangler stops at the "version" in
+   19  ldoc.toml. Run `make build/ldoc` once, and copy it to build/tangler.
+   20  
+   21  The series is based on the one that fills the gaps in the site
+   22  (18323a2), because it uses the setting for the version. Merge that one
+   23  first. All tests pass at both commits, with a faster build of the
+   24  compiler.
+   25  
+   26    [patch 1] ldoc --version: print the version
+   27    [patch 2] make release: build an ldoc that runs anywhere
+
+commit 1 of 2: c9916ee
+    1  ldoc --version: print the version
+    2  
+    3  Before we make a release, ldoc must be able to say which one it is.
+    4  
+    5  Add `ldoc --version`, and `ldoc --help` along with it, which prints the
+    6  usage and doesn't count as a mistake. The number is 0.1.0. Our own site
+    7  shows it too, from the new `version` in ldoc.toml.
+    8  
+    9  A tangler from before `version` stops at that setting:
+   10  
+   11      ldoc: ldoc.toml: unknown setting "version"
+   12  
+   13  So after getting this commit, run `make build/ldoc` once and copy
+   14  build/ldoc to build/tangler. The tangled files are committed, so this
+   15  works.
+   16  
+   17  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   18  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ index.ldoc @@
+   46    46  
+   47    47  ldoc tangles its own source, so this repository is an <# ldoc-project ldoc project #>.
+   48    48  
+   49       -.code toml file=ldoc.toml
+         49 +.code toml name=ldoc.toml file=ldoc.toml
+   50    50  name = "ldoc"
+         51 +version = "0.1.0"
+   51    52  site = "build/site"
+   52    53  sources = [
+   53    54    "index.ldoc",
+
+@@ ldoc-code.ldoc @@
+  143   143  <<f:warn>>
+  144   144  <<f:main>>
+  145   145  <<f:usage>>
+        146 +<<version>>
+  146   147  <<f:with-flag>>
+  147   148  <<f:with-options>>
+  148   149  <<f:no-project>>
+
+@@ ldoc-code.ldoc @@
+  261   262      Cons "tangle" rest -> with-flag "--force" rest tangle
+  262   263      Cons "weave" rest -> weave rest
+  263   264      Cons "where" rest -> where-is rest
+        265 +    Cons "--version" Nil -> do
+        266 +      _ <- say (string-concat-all ["ldoc ", version, "\n"])
+        267 +      0
+        268 +    Cons "--help" Nil -> do
+        269 +      _ <- say usage
+        270 +      0
+  264   271      _ -> do
+  265   272        _ <- warn usage
+  266   273        2
+
+@@ ldoc-code.ldoc @@
+  272   279  
+  273   280  .code cinch name=f:usage
+  274   281  usage: String
+  275       -usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+        282 +usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n       ldoc --version\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+  276   283  .end code
+  277   284  
+        285 +.code cinch name=version
+        286 +version: String
+        287 +version = "0.1.0"
+        288 +.end code
+        289 +
+        290 +The same number is in <# ::package.toml `package.toml` #> and in <# index::ldoc.toml `ldoc.toml` #>.
+        291 +<# ::t:cli-version A test #> makes sure that nobody forgets one of them.
+        292 +
+  278   293  .code cinch name=f:say
+  279   294  say: String -> [IO] Unit
+  280   295  say s = ioWrite (string-to-bytes s)
+
+@@ ldoc-code.ldoc @@
+ 1755  1770  
+ 1756  1771  <<cli:helpers>>
+ 1757  1772  <<t:cli-usage>>
+       1773 +<<t:cli-version>>
+ 1758  1774  <<t:cli-fmt>>
+ 1759  1775  <<t:cli-fmt-input>>
+ 1760  1776  <<t:cli-fmt-documents>>
+
+@@ ldoc-code.ldoc @@
+ 1786  1802    (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+ 1787  1803  .end code
+ 1788  1804  
+       1805 +.code clojure name=t:cli-version
+       1806 +(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
+       1807 +  (check "the version is the same everywhere"
+       1808 +         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
+       1809 +         [(:out (ldoc "--version")) (version "ldoc.toml")]))
+       1810 +(let [{:keys [exit out]} (ldoc "--help")]
+       1811 +  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
+       1812 +.end code
+       1813 +
+ 1789  1814  .code clojure name=t:cli-fmt
+ 1790  1815  (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
+ 1791  1816  
+
+@@ ldoc-manual.ldoc @@
+  606   606  | `ldoc lint` | Find files that don't come from any document |
+  607   607  | `ldoc dump` | Print what ldoc knows about the project, as JSON |
+  608   608  | `ldoc outline` | Print how ldoc reads a document |
+        609 +| `ldoc --version` | Print the version of ldoc |
+  609   610  .end table
+  610   611  
+  611   612  The exit status is 0 if everything went well, and 1 if there are mistakes.
+
+@@ ldoc.toml @@ 1 lines folded
+
+@@ src/main.cinch @@ 11 lines folded
+
+@@ tests/cli_test.bb @@ 7 lines folded
+
+commit 2 of 2: 18761eb
+    1  make release: build an ldoc that runs anywhere
+    2  
+    3  build/ldoc needs the C library of our Nix store, so it doesn't run on
+    4  anyone else's computer. Cinch has no option for static linking.
+    5  
+    6  Add `make release`, which tests ldoc, links the C library into it, and
+    7  packs it with a checksum. It uploads nothing.
+    8  
+    9  The archive has 2.7 MB. The program ran in an empty root directory, and
+   10  it's as fast as the one that isn't static: weaving 1000 documents takes
+   11  1.38 s on one thread and 0.49 s on 12 with both.
+   12  
+   13  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   14  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ index.ldoc @@
+  106   106  <<make:lint>>
+  107   107  <<make:clean>>
+  108   108  <<ldoc-code::make:build>>
+        109 +<<ldoc-code::make:release>>
+  109   110  <<ldoc-code::make:test>>
+  110   111  <<ldoc-code::make:bench>>
+  111   112  <<git-orderfile-gitconfig>>
+
+@@ ldoc-code.ldoc @@
+ 1422  1422  If both are broken, check out a commit that works, and run `make build/tangler` there.
+ 1423  1423  `TANGLER` can also name an ldoc from anywhere else.
+ 1424  1424  
+       1425 +=== A release
+       1426 +.id 647E4jgFkWn5jnrHdBb7cG
+       1427 +
+       1428 +The program in `build` only runs on computers that have the same Nix packages as this one.
+       1429 +It names a C library in `/nix/store`, and nobody else has that.
+       1430 +So for a release we link the C library into the program.
+       1431 +
+       1432 +.code makefile name=make:release
+       1433 +STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+       1434 +
+       1435 +release: test
+       1436 +        STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+       1437 +.PHONY: release
+       1438 +.end code
+       1439 +
+       1440 +The static C library comes from the same Nixpkgs as Cinch's own tools.
+       1441 +`make release` tests everything first, and leaves an archive in `build/release`.
+       1442 +It doesn't upload anything.
+       1443 +
+       1444 +.code clojure name=tools/static-clang.bb file=tools/static-clang.bb mode=755
+       1445 +#!/usr/bin/env bb
+       1446 +(require '[babashka.process :as p])
+       1447 +
+       1448 +(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
+       1449 +      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
+       1450 +      extra (if compile-only? [] ["-static" "-s" library])]
+       1451 +  (p/exec (concat ["clang"] *command-line-args* extra)))
+       1452 +.end code
+       1453 +
+       1454 +Cinch has no option for static linking, but it lets us choose the C compiler.
+       1455 +This one adds the options that are missing.
+       1456 +`-s` leaves out the names of the functions, which makes the program a lot smaller.
+       1457 +
+       1458 +.code clojure name=tools/release.bb file=tools/release.bb mode=755
+       1459 +#!/usr/bin/env bb
+       1460 +(require '[babashka.fs :as fs]
+       1461 +         '[babashka.process :as p]
+       1462 +         '[clojure.string :as str])
+       1463 +
+       1464 +(def version (second (re-find #"(?m)^version = \"(.*)\"" (slurp "package.toml"))))
+       1465 +(def folder "build/release")
+       1466 +(def program (str folder "/ldoc"))
+       1467 +(def archive (str "ldoc-" version "-linux-x86_64.tar.gz"))
+       1468 +
+       1469 +(defn run [options & args] (:out (p/shell (merge {:out :string} options) (str/join " " args))))
+       1470 +
+       1471 +(defn must [what ok]
+       1472 +  (when-not ok
+       1473 +    (println "ldoc release:" what)
+       1474 +    (System/exit 1)))
+       1475 +
+       1476 +<<release:build>>
+       1477 +<<release:check>>
+       1478 +<<release:pack>>
+       1479 +.end code
+       1480 +
+       1481 +.code clojure name=release:build
+       1482 +(fs/delete-tree folder)
+       1483 +(fs/create-dirs folder)
+       1484 +(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
+       1485 +     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
+       1486 +.end code
+       1487 +
+       1488 +.code clojure name=release:check
+       1489 +(must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
+       1490 +(must "the version is wrong" (= (str "ldoc " version "\n") (run {} program "--version")))
+       1491 +(must "it finds mistakes in our own documents" (= "" (run {} program "check")))
+       1492 +.end code
+       1493 +
+       1494 +A program with an `INTERP` entry needs a loader and libraries from the computer that it runs on.
+       1495 +
+       1496 +.code clojure name=release:pack
+       1497 +(run {:dir folder} "tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf" archive "ldoc")
+       1498 +(spit (str folder "/" archive ".sha256") (run {:dir folder} "sha256sum" archive))
+       1499 +(println "wrote" (str folder "/" archive))
+       1500 +.end code
+       1501 +
+       1502 +The archive has no dates and no user names in it.
+       1503 +So the same program always gives the same archive.
+       1504 +
+ 1425  1505  == Testing
+ 1426  1506  .id 4AfSHpKKF6oeIHD8MKLJpo
+ 1427  1507  
+
+@@ ldoc-manual.ldoc @@
+   18    18  
+   19    19  ldoc is a single program without any other files.
+   20    20  There are no releases to download yet, so you have to build it.
+   21       -For this you need Git and the Cinch compiler.
+         21 +For this you need Git, Nix, Babashka and the Cinch compiler.
+   22    22  Run this in a checkout of ldoc:
+   23    23  
+   24    24  .code sh
+   25       -make build/ldoc
+         25 +make release
+   26    26  .end code
+   27    27  
+   28       -Then copy `build/ldoc` into any directory of your `PATH`.
+         28 +This tests ldoc, which takes a while, and then makes an archive in `build/release`.
+         29 +The program in it runs on every Linux computer with an x86-64 processor.
+         30 +Copy it into any directory of your `PATH`.
+         31 +
+         32 +If ldoc is only for the computer that you build it on, `make build/ldoc` is enough, and much faster.
+   29    33  
+   30    34  == A first project
+   31    35  .id 5afzTRxmycuRweJYIyaSYm
+
+@@ Makefile @@ 6 lines folded
+
+@@ tools/release.bb (new file) @@ 29 lines folded
+
+@@ tools/static-clang.bb (new file) @@ 7 lines folded
