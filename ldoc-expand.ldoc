@@ -51,7 +51,7 @@ export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, ex
 <<data:Expansion>>
 <<data:Cutting>>
 <<f:make-plans>>
-<<f:add-plans>>
+<<f:plans-in>>
 <<f:lines-of>>
 <<f:cut-part>>
 <<f:words-before>>
@@ -332,28 +332,33 @@ data Plans =
 
 .code cinch name=f:make-plans
 #[diverges]
-make-plans: Index -> Graph -> Plans
-make-plans index graph =
-  let plans = foldl (\m d -> add-plans index d d.chunks 0 1 m) hash-map-empty index.documents
+make-plans: Bool -> Index -> Graph -> Plans
+make-plans alone index graph =
+  let plan = \d -> plans-in index d d.chunks 0 1
+      found = if alone then map plan index.documents else parMap (\d -> plan d) index.documents
+      plans = foldl (\m ps -> foldl (\acc p -> case p of
+        (key, p) -> hash-map-insert-str key p acc) m ps) hash-map-empty found
       start = Plans { plans = plans, sizes = hash-map-empty, problems = hash-map-empty }
   in foldl measure start graph.order
 .end code
 
-.code cinch name=f:add-plans
+.code cinch name=f:plans-in
 #[diverges]
-add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan -> HashMap String Plan
-add-plans index d chunks pos row plans = case chunks of
-  Nil -> plans
+plans-in: Index -> Document -> List Chunk -> I64 -> I64 -> List (String, Plan)
+plans-in index d chunks pos row = case chunks of
+  Nil -> Nil
   Cons c rest ->
     let here = count-lines d.source pos (start-of c.at) row
         plan = Plan { document = d, chunk = c, row = here, lines = lines-of index d c }
-    in add-plans index d rest (start-of c.at) here (hash-map-insert-str (chunk-key d c) plan plans)
+    in Cons (chunk-key d c, plan) (plans-in index d rest (start-of c.at) here)
 .end code
 
 We cut every chunk only once, however often it is used.
 The table has the same keys as <# 098B4A1p8bObIfWa9A1Nf9 the graph #>.
+Each document can be cut on its own, so <# 2ciL9mhpFY7wU1rOu31hHt several threads #> can do it.
+Only one of them fills the table afterwards, in the order of the documents.
 Counting lines from the top of the document for each chunk would take a while in a long one.
-So <# ::f:add-plans #> goes on counting from the chunk before.
+So <# ::f:plans-in #> goes on counting from the chunk before.
 
 === Sizes
 .id 1hNJoV7k0ZPSCkJI2K3Bko

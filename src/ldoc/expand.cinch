@@ -50,20 +50,23 @@ data Expansion = { rows: List FileLine, pieces: List Piece, bare: Bool }
 data Cutting = { lines: List Line, tokens: List Token, number: I64, called: Bool }
 
 #[diverges]
-make-plans: Index -> Graph -> Plans
-make-plans index graph =
-  let plans = foldl (\m d -> add-plans index d d.chunks 0 1 m) hash-map-empty index.documents
+make-plans: Bool -> Index -> Graph -> Plans
+make-plans alone index graph =
+  let plan = \d -> plans-in index d d.chunks 0 1
+      found = if alone then map plan index.documents else parMap (\d -> plan d) index.documents
+      plans = foldl (\m ps -> foldl (\acc p -> case p of
+        (key, p) -> hash-map-insert-str key p acc) m ps) hash-map-empty found
       start = Plans { plans = plans, sizes = hash-map-empty, problems = hash-map-empty }
   in foldl measure start graph.order
 
 #[diverges]
-add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan -> HashMap String Plan
-add-plans index d chunks pos row plans = case chunks of
-  Nil -> plans
+plans-in: Index -> Document -> List Chunk -> I64 -> I64 -> List (String, Plan)
+plans-in index d chunks pos row = case chunks of
+  Nil -> Nil
   Cons c rest ->
     let here = count-lines d.source pos (start-of c.at) row
         plan = Plan { document = d, chunk = c, row = here, lines = lines-of index d c }
-    in add-plans index d rest (start-of c.at) here (hash-map-insert-str (chunk-key d c) plan plans)
+    in Cons (chunk-key d c, plan) (plans-in index d rest (start-of c.at) here)
 
 #[diverges]
 lines-of: Index -> Document -> Chunk -> List Line

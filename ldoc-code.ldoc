@@ -452,7 +452,7 @@ This is for people who work on ldoc, so it isn't an option of the command line.
 ==== Threads
 .id 2ciL9mhpFY7wU1rOu31hHt
 
-Three passes share their work among several threads: `parse`, `tangle` and `pages`.
+Five passes share their work among several threads: `parse`, `plans`, `check`, `tangle` and `pages`.
 They all have the same shape.
 There is a list of things that don't depend on each other, and we need the result of one pure function for each of them.
 
@@ -474,7 +474,11 @@ This shows what a parallel loop is worth, and if a bug comes from one.
 The names are separated by spaces, and `all` stands for all of them.
 
 Cinch doesn't let us write a function that takes the function for `parMap` as a parameter, because it has to see that threads can share everything the function uses.
-So each of the three passes has an `if` of its own.
+So each of the five passes has an `if` of its own.
+
+The passes `graph` and `site` could do some of their work this way too, but they don't get any faster.
+Once threads share an object, Cinch has to count the references to it with atomic operations, and these are slow.
+In these two passes, that costs as much as the threads save.
 
 .code cinch name=data:Planned
 data Planned = { graph: Graph, plans: Plans }
@@ -485,7 +489,7 @@ data Planned = { graph: Graph, plans: Plans }
 planned: World -> [IO] Planned
 planned w = do
   graph <- timed w.passes "graph" (\u -> make-graph w.index)
-  plans <- timed w.passes "plans" (\u -> make-plans w.index graph)
+  plans <- timed w.passes "plans" (\u -> make-plans (is-alone w.passes "plans") w.index graph)
   Planned { graph = graph, plans = plans }
 .end code
 
@@ -682,7 +686,9 @@ check-each show root w p ds = do
 #[diverges]
 all-problems: Option String -> World -> Planned -> List Document -> [IO] List (Document, List Diagnostic)
 all-problems root w p ds = do
-  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+  let look = \d -> problems-in w.index p.graph p.plans d
+  found <- timed w.passes "check" (\u ->
+    if is-alone w.passes "check" then map look ds else parMap (\d -> look d) ds)
   timed w.passes "files" (\u -> with-missing root w.index (zip ds found) Nil)
 .end code
 
