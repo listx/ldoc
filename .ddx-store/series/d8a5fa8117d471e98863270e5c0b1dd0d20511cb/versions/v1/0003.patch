@@ -1,0 +1,513 @@
+From 9050daa4ab69b884a866adf3b7cd4b49d0cc566c Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 10:29:56 +1100
+Subject: [PATCH] rust: don't parse a document again for its page
+
+The model already has the events of every document, but each page parsed
+its document a second time. We copied that from the Cinch version, where
+it's faster with many threads.
+
+It isn't in Rust, so borrow the events of the model. Weaving 1000
+documents with one thread goes from 128 ms to 116 ms.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ rust/src/page.rs   | 35 +++++++++++++-------------------
+ rust/src/render.rs |  8 ++++----
+ rust/weave.ldoc    | 50 +++++++++++++++++++---------------------------
+ 3 files changed, 38 insertions(+), 55 deletions(-)
+
+diff --git a/rust/src/page.rs b/rust/src/page.rs
+index 8b65eb3..2a95c4e 100644
+--- a/rust/src/page.rs
++++ b/rust/src/page.rs
+@@ -3,11 +3,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
+ use crate::address::*;
+ use crate::event::{Event, Node, enclosed};
+ use crate::index::{Index, folded};
+ use crate::model::*;
+ use crate::numbers::{Backlink, Backlinks, Key, Note, Numbers, backlinks, section_key};
+-use crate::parser::parse;
+ use crate::path::{beside, directory};
+ use crate::project::Settings;
+ use crate::references::entry_file;
+ use crate::target::{Target, file_target};
+ use crate::text::*;
+@@ -34,11 +33,11 @@ struct Caller<'a> {
+ }
+ 
+ pub struct Passage<'a> {
+     pub document: &'a Document<'a>,
+     pub title: &'a str,
+-    pub events: Vec<Event>,
++    pub events: &'a [Event],
+ }
+ 
+ #[derive(Clone)]
+ pub struct Address<'a> {
+     pub shown: Str<'a>,
+@@ -78,11 +77,11 @@ pub struct Page<'s, 'a> {
+     pub site: &'s Site<'a>,
+     pub document: &'a Document<'a>,
+     pub path: String,
+     pub title: &'a str,
+     pub numbers: &'s Numbers<'a>,
+-    pub events: Vec<Event>,
++    pub events: &'a [Event],
+     targets: FxHashMap<(usize, &'a str), Address<'a>>,
+     /// The chunks of the document, and then those of other documents that are shown on the page.
+     views: Vec<ChunkView<'a>>,
+     places: FxHashMap<(usize, usize), usize>,
+     fragments: FxHashMap<(usize, &'a str), Passage<'a>>,
+@@ -101,14 +100,10 @@ pub fn shown_documents<'a>(published: bool, index: &Index<'a>) -> Vec<&'a Docume
+ 
+ fn title_of<'a>(d: &'a Document<'a>) -> &'a str {
+     d.sections().next().map_or(d.home, |s| &s.title)
+ }
+ 
+-fn events_of(d: &Document) -> Vec<Event> {
+-    parse(d.source).events
+-}
+-
+ impl<'a> Site<'a> {
+     pub fn new(published: bool, settings: &'a Settings, index: &'a Index<'a>, files: FxHashSet<&'a str>) -> Site<'a> {
+         let documents = index.documents;
+         let numbers: Vec<_> = documents.iter().map(|d| Numbers::of(index, d)).collect();
+         let shown = shown_documents(published, index);
+@@ -335,30 +330,31 @@ fn calls_in<'a>(index: &Index<'a>, d: &'a Document<'a>, chunk: &Chunk, anchor: &
+         seen.insert(used, times);
+         Some((e, n, place))
+     }).collect()
+ }
+ 
+-fn environment_at(d: &Document, kind: &str, at: usize, es: &[Event]) -> Vec<Event> {
++fn environment_at<'a>(d: &'a Document<'a>, kind: &str, at: usize) -> &'a [Event] {
++    let es = &d.events;
+     for (i, e) in es.iter().enumerate() {
+         if let Event::Open(Node::Environment(s)) = e
+             && slice(d.source, *s) == kind
+         {
+             let (given, inside) = settings(d.source, &es[i + 1..]);
+             if given.iter().any(|g| g.at.start == at) {
+-                return enclosed(inside).0.to_vec();
++                return enclosed(inside).0;
+             }
+         }
+     }
+-    Vec::new()
++    &[]
+ }
+ 
+ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a>],
+     found: &mut Vec<(&'a str, Passage<'a>)>) {
+     for m in marks {
+         let Mark::Used(written, _, given) = m else { continue };
+         if let Target::ToName(e, n) = index.resolve_name(d, written) {
+-            let events = environment_at(e, "fragment", n.at.start, &events_of(e));
++            let events = environment_at(e, "fragment", n.at.start);
+             found.push((written, Passage { document: e, title: &n.name, events }));
+         }
+         for g in given {
+             add_fragments(index, d, &g.marks, found);
+         }
+@@ -366,35 +362,34 @@ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a
+ }
+ 
+ fn view_note<'a>(d: &Document, n: &Note<'a>) -> NoteView<'a> {
+     let ours = n.from.number == d.number;
+     let mut anchor = name_anchor(Kind::Footnote, 0, n.name);
+-    let mut events = Vec::new();
++    let mut events = &[][..];
+     if !ours {
+         anchor += &format!("~{}", n.number);
+         if let Some(named) = n.from.find_name(n.name) {
+-            events = environment_at(n.from, "footnote", named.at.start, &events_of(n.from));
++            events = environment_at(n.from, "footnote", named.at.start);
+         }
+     }
+     NoteView { number: n.number, name: n.name, anchor, ours, passage: Passage { document: n.from, title: n.name, events } }
+ }
+ 
+ fn terms_in<'a>(d: &'a Document<'a>) -> Vec<Passage<'a>> {
+     let mut found = Vec::new();
+     if !d.names.iter().any(|n| n.kind == Kind::Term) {
+         return found;
+     }
+-    let events = events_of(d);
+-    let mut es = &events[..];
++    let mut es = &d.events[..];
+     while let [e, rest @ ..] = es {
+         es = rest;
+         if let (Event::Open(Node::Item), [Event::Open(Node::TermName), name @ ..]) = (e, rest) {
+             let at = first_place(name);
+             let (item, after) = enclosed(rest);
+             es = after;
+             if let Some(n) = d.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at) {
+-                found.push(Passage { document: d, title: &n.name, events: item.to_vec() });
++                found.push(Passage { document: d, title: &n.name, events: item });
+             }
+         }
+     }
+     found
+ }
+@@ -419,11 +414,11 @@ impl<'s, 'a> Page<'s, 'a> {
+         let mut page = Page {
+             site,
+             document: d,
+             title: title_of(d),
+             numbers,
+-            events: events_of(d),
++            events: &d.events,
+             targets: FxHashMap::default(),
+             views: Vec::new(),
+             places: FxHashMap::default(),
+             fragments: FxHashMap::default(),
+             notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
+@@ -434,13 +429,11 @@ impl<'s, 'a> Page<'s, 'a> {
+             shared,
+             below: site.backlinks_to(&path, d),
+             path,
+         };
+         page.add_views(d);
+-        let events = std::mem::take(&mut page.events);
+-        page.add_targets(d, &events);
+-        page.events = events;
++        page.add_targets(d, &d.events);
+         for (_, p) in &fragments {
+             page.add_passage(p);
+         }
+         let notes = std::mem::take(&mut page.notes);
+         notes.iter().for_each(|n| page.add_passage(&n.passage));
+@@ -451,11 +444,11 @@ impl<'s, 'a> Page<'s, 'a> {
+         page.fragments = fragments.into_iter().map(|(written, p)| ((d.number, written), p)).collect();
+         page
+     }
+ 
+     fn add_passage(&mut self, p: &Passage<'a>) {
+-        self.add_targets(p.document, &p.events);
++        self.add_targets(p.document, p.events);
+         let is_code = |e: &Event| {
+             matches!(e, Event::Open(Node::Environment(s)) if slice(p.document.source, *s) == "code")
+         };
+         if p.document.number != self.document.number && p.events.iter().any(is_code) {
+             self.add_views(p.document);
+diff --git a/rust/src/render.rs b/rust/src/render.rs
+index a6bcfbf..b1ae069 100644
+--- a/rust/src/render.rs
++++ b/rust/src/render.rs
+@@ -41,11 +41,11 @@ struct Renderer<'p, 's, 'a> {
+ }
+ 
+ pub fn render(page: &Page, out: &mut String) {
+     let mut r = Renderer { page, out: std::mem::take(out), st: State::default() };
+     let c = Context { document: page.document, foreign: false, counting: true, given: &[], reader: None };
+-    r.nodes(c, &page.events);
++    r.nodes(c, page.events);
+     r.notes_list();
+     *out = r.out;
+ }
+ 
+ type Given<'g, 'a> = &'g [Setting<'a>];
+@@ -261,11 +261,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+ 
+     fn foreign_note(&mut self, n: &NoteView<'a>) -> String {
+         let before = self.st.clone();
+         let inner = shown_again(&n.passage);
+         let text = self.captured(|r| {
+-            r.nodes(inner, &n.passage.events);
++            r.nodes(inner, n.passage.events);
+         });
+         self.st = before;
+         text
+     }
+ 
+@@ -329,11 +329,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+                 let terms = if switched("site", given) { &page.glossary_all } else { &page.glossary };
+                 self.within("dl", &[("class", "printed")], |r| {
+                     for p in terms {
+                         let there = relative(&page.path, &page_path(p.document.home));
+                         let back = format!("{there}#{}", name_anchor(Kind::Term, 0, p.title));
+-                        r.definition(shown_again(p), Some(&back), &p.events);
++                        r.definition(shown_again(p), Some(&back), p.events);
+                     }
+                 });
+             }
+             _ => {}
+         }
+@@ -501,11 +501,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+             }
+         }
+         let inner = Context {
+             document: p.document, foreign: true, reader: Some(c.document), given: &arguments, ..c
+         };
+-        self.nodes(inner, &p.events);
++        self.nodes(inner, p.events);
+     }
+ 
+     fn table(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) {
+         self.st.tables += 1;
+         let n = self.st.tables;
+diff --git a/rust/weave.ldoc b/rust/weave.ldoc
+index 026eba9..9264027 100644
+--- a/rust/weave.ldoc
++++ b/rust/weave.ldoc
+@@ -198,11 +198,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
+ use crate::address::*;
+ use crate::event::{Event, Node, enclosed};
+ use crate::index::{Index, folded};
+ use crate::model::*;
+ use crate::numbers::{Backlink, Backlinks, Key, Note, Numbers, backlinks, section_key};
+-use crate::parser::parse;
+ use crate::path::{beside, directory};
+ use crate::project::Settings;
+ use crate::references::entry_file;
+ use crate::target::{Target, file_target};
+ use crate::text::*;
+@@ -216,11 +215,10 @@ use crate::text::*;
+ <<data:PageLink>>
+ <<data:Below>>
+ <<data:Page>>
+ <<f:shown_documents>>
+ <<f:title_of>>
+-<<f:events_of>>
+ <<impl:Site>>
+ <<f:place_in>>
+ <<f:with_anchor>>
+ <<f:chunk_anchors>>
+ <<f:calls_in>>
+@@ -263,11 +261,11 @@ struct Caller<'a> {
+ 
+ .code rust name=data:Passage
+ pub struct Passage<'a> {
+     pub document: &'a Document<'a>,
+     pub title: &'a str,
+-    pub events: Vec<Event>,
++    pub events: &'a [Event],
+ }
+ .end code
+ 
+ Events that are shown on a page, and the document that they come from.
+ A page can show events of other documents, such as a fragment or a glossary.
+@@ -324,11 +322,11 @@ pub struct Page<'s, 'a> {
+     pub site: &'s Site<'a>,
+     pub document: &'a Document<'a>,
+     pub path: String,
+     pub title: &'a str,
+     pub numbers: &'s Numbers<'a>,
+-    pub events: Vec<Event>,
++    pub events: &'a [Event],
+     targets: FxHashMap<(usize, &'a str), Address<'a>>,
+     /// The chunks of the document, and then those of other documents that are shown on the page.
+     views: Vec<ChunkView<'a>>,
+     places: FxHashMap<(usize, usize), usize>,
+     fragments: FxHashMap<(usize, &'a str), Passage<'a>>,
+@@ -340,10 +338,12 @@ pub struct Page<'s, 'a> {
+     pub shared: Option<usize>,
+     pub below: Vec<Below<'a>>,
+ }
+ .end code
+ 
++The model keeps the events of each document, and a page borrows them.
++In Cinch, a page parses its document again, because it's faster there to make the events twice than to share them between threads.
+ `views` starts with the chunks of the document itself.
+ After that come those of other documents that are shown on the page.
+ 
+ .code rust name=f:shown_documents
+ pub fn shown_documents<'a>(published: bool, index: &Index<'a>) -> Vec<&'a Document<'a>> {
+@@ -355,18 +355,10 @@ pub fn shown_documents<'a>(published: bool, index: &Index<'a>) -> Vec<&'a Docume
+ fn title_of<'a>(d: &'a Document<'a>) -> &'a str {
+     d.sections().next().map_or(d.home, |s| &s.title)
+ }
+ .end code
+ 
+-.code rust name=f:events_of
+-fn events_of(d: &Document) -> Vec<Event> {
+-    parse(d.source).events
+-}
+-.end code
+-
+-The model doesn't keep the events, so a page parses its document again.
+-
+ .code rust name=impl:Site
+ impl<'a> Site<'a> {
+     <<f:Site.new>>
+     <<f:Site.add_callers>>
+     <<f:Site.address_of>>
+@@ -657,22 +649,23 @@ fn calls_in<'a>(index: &Index<'a>, d: &'a Document<'a>, chunk: &Chunk, anchor: &
+ .end code
+ 
+ The names that a chunk refers to, each with an anchor for the place where it does.
+ 
+ .code rust name=f:environment_at
+-fn environment_at(d: &Document, kind: &str, at: usize, es: &[Event]) -> Vec<Event> {
++fn environment_at<'a>(d: &'a Document<'a>, kind: &str, at: usize) -> &'a [Event] {
++    let es = &d.events;
+     for (i, e) in es.iter().enumerate() {
+         if let Event::Open(Node::Environment(s)) = e
+             && slice(d.source, *s) == kind
+         {
+             let (given, inside) = settings(d.source, &es[i + 1..]);
+             if given.iter().any(|g| g.at.start == at) {
+-                return enclosed(inside).0.to_vec();
++                return enclosed(inside).0;
+             }
+         }
+     }
+-    Vec::new()
++    &[]
+ }
+ .end code
+ 
+ The inside of the environment whose setting stands at the given place.
+ 
+@@ -680,11 +673,11 @@ The inside of the environment whose setting stands at the given place.
+ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a>],
+     found: &mut Vec<(&'a str, Passage<'a>)>) {
+     for m in marks {
+         let Mark::Used(written, _, given) = m else { continue };
+         if let Target::ToName(e, n) = index.resolve_name(d, written) {
+-            let events = environment_at(e, "fragment", n.at.start, &events_of(e));
++            let events = environment_at(e, "fragment", n.at.start);
+             found.push((written, Passage { document: e, title: &n.name, events }));
+         }
+         for g in given {
+             add_fragments(index, d, &g.marks, found);
+         }
+@@ -694,15 +687,15 @@ fn add_fragments<'a>(index: &Index<'a>, d: &'a Document<'a>, marks: &'a [Mark<'a
+ 
+ .code rust name=f:view_note
+ fn view_note<'a>(d: &Document, n: &Note<'a>) -> NoteView<'a> {
+     let ours = n.from.number == d.number;
+     let mut anchor = name_anchor(Kind::Footnote, 0, n.name);
+-    let mut events = Vec::new();
++    let mut events = &[][..];
+     if !ours {
+         anchor += &format!("~{}", n.number);
+         if let Some(named) = n.from.find_name(n.name) {
+-            events = environment_at(n.from, "footnote", named.at.start, &events_of(n.from));
++            events = environment_at(n.from, "footnote", named.at.start);
+         }
+     }
+     NoteView { number: n.number, name: n.name, anchor, ours, passage: Passage { document: n.from, title: n.name, events } }
+ }
+ .end code
+@@ -711,20 +704,19 @@ fn view_note<'a>(d: &Document, n: &Note<'a>) -> NoteView<'a> {
+ fn terms_in<'a>(d: &'a Document<'a>) -> Vec<Passage<'a>> {
+     let mut found = Vec::new();
+     if !d.names.iter().any(|n| n.kind == Kind::Term) {
+         return found;
+     }
+-    let events = events_of(d);
+-    let mut es = &events[..];
++    let mut es = &d.events[..];
+     while let [e, rest @ ..] = es {
+         es = rest;
+         if let (Event::Open(Node::Item), [Event::Open(Node::TermName), name @ ..]) = (e, rest) {
+             let at = first_place(name);
+             let (item, after) = enclosed(rest);
+             es = after;
+             if let Some(n) = d.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at) {
+-                found.push(Passage { document: d, title: &n.name, events: item.to_vec() });
++                found.push(Passage { document: d, title: &n.name, events: item });
+             }
+         }
+     }
+     found
+ }
+@@ -768,11 +760,11 @@ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+     let mut page = Page {
+         site,
+         document: d,
+         title: title_of(d),
+         numbers,
+-        events: events_of(d),
++        events: &d.events,
+         targets: FxHashMap::default(),
+         views: Vec::new(),
+         places: FxHashMap::default(),
+         fragments: FxHashMap::default(),
+         notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
+@@ -783,13 +775,11 @@ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+         shared,
+         below: site.backlinks_to(&path, d),
+         path,
+     };
+     page.add_views(d);
+-    let events = std::mem::take(&mut page.events);
+-    page.add_targets(d, &events);
+-    page.events = events;
++    page.add_targets(d, &d.events);
+     for (_, p) in &fragments {
+         page.add_passage(p);
+     }
+     let notes = std::mem::take(&mut page.notes);
+     notes.iter().for_each(|n| page.add_passage(&n.passage));
+@@ -805,11 +795,11 @@ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+ We work out the address of every link first.
+ After that, rendering a page is only writing.
+ 
+ .code rust name=f:Page.add_passage
+ fn add_passage(&mut self, p: &Passage<'a>) {
+-    self.add_targets(p.document, &p.events);
++    self.add_targets(p.document, p.events);
+     let is_code = |e: &Event| {
+         matches!(e, Event::Open(Node::Environment(s)) if slice(p.document.source, *s) == "code")
+     };
+     if p.document.number != self.document.number && p.events.iter().any(is_code) {
+         self.add_views(p.document);
+@@ -946,11 +936,11 @@ struct Renderer<'p, 's, 'a> {
+ 
+ .code rust name=f:render
+ pub fn render(page: &Page, out: &mut String) {
+     let mut r = Renderer { page, out: std::mem::take(out), st: State::default() };
+     let c = Context { document: page.document, foreign: false, counting: true, given: &[], reader: None };
+-    r.nodes(c, &page.events);
++    r.nodes(c, page.events);
+     r.notes_list();
+     *out = r.out;
+ }
+ .end code
+ 
+@@ -1245,11 +1235,11 @@ fn notes_list(&mut self) {
+ .code rust name=f:Renderer.foreign_note
+ fn foreign_note(&mut self, n: &NoteView<'a>) -> String {
+     let before = self.st.clone();
+     let inner = shown_again(&n.passage);
+     let text = self.captured(|r| {
+-        r.nodes(inner, &n.passage.events);
++        r.nodes(inner, n.passage.events);
+     });
+     self.st = before;
+     text
+ }
+ .end code
+@@ -1323,11 +1313,11 @@ fn whole_environment(&mut self, c: Context<'_, 'a>, kind: &str, at: Span, given:
+             let terms = if switched("site", given) { &page.glossary_all } else { &page.glossary };
+             self.within("dl", &[("class", "printed")], |r| {
+                 for p in terms {
+                     let there = relative(&page.path, &page_path(p.document.home));
+                     let back = format!("{there}#{}", name_anchor(Kind::Term, 0, p.title));
+-                    r.definition(shown_again(p), Some(&back), &p.events);
++                    r.definition(shown_again(p), Some(&back), p.events);
+                 }
+             });
+         }
+         _ => {}
+     }
+@@ -1513,11 +1503,11 @@ fn fragment(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event
+         }
+     }
+     let inner = Context {
+         document: p.document, foreign: true, reader: Some(c.document), given: &arguments, ..c
+     };
+-    self.nodes(inner, &p.events);
++    self.nodes(inner, p.events);
+ }
+ .end code
+ 
+ .code rust name=f:Renderer.table
+ fn table(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) {
+-- 
+2.56.1
+

@@ -1,0 +1,216 @@
+From 478f4bbd7e112be9d59d23b5ddadbc729c58a612 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 10:29:56 +1100
+Subject: [PATCH] rust: write files on all threads
+
+In a first build of a large site, writing the files took more time than
+any other pass. For 10000 documents and 12 threads:
+
+    ldoc tangle: write 233 ms -> 47 ms, all passes 464 ms -> 281 ms
+    ldoc weave:  write 309 ms -> 55 ms, all passes 736 ms -> 477 ms
+
+Do the work for each file on any thread, and then note the results in
+the old order, so the messages stay the same.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ rust/src/store.rs | 55 ++++++++++++++++++++++-------------------
+ rust/tangle.ldoc  | 63 +++++++++++++++++++++++++++--------------------
+ 2 files changed, 66 insertions(+), 52 deletions(-)
+
+diff --git a/rust/src/store.rs b/rust/src/store.rs
+index 64353ac..950958a 100644
+--- a/rust/src/store.rs
++++ b/rust/src/store.rs
+@@ -113,12 +113,16 @@ pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files:
+     }
+     if !done.refused.is_empty() {
+         return done;
+     }
+     let mut entries = Vec::new();
+-    for action in stale.into_iter().chain(fresh) {
+-        store.act(action, &mut entries, &mut done);
++    for action in &stale {
++        store.note(action, store.act(action), &mut entries, &mut done);
++    }
++    let results = passes.map("write", &fresh, |action| store.act(action));
++    for (action, result) in fresh.iter().zip(results) {
++        store.note(action, result, &mut entries, &mut done);
+     }
+     if !save_own(root, name, show_manifest(&entries).as_bytes()) {
+         done.failed.push(own_file(root, name));
+     }
+     done
+@@ -210,38 +214,39 @@ impl Store<'_> {
+             Ok(_) => Action::Refuse(e.path.clone(),
+                 "ldoc doesn't need it any more, but it was changed after ldoc wrote it"),
+         }
+     }
+ 
+-    fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
+-        let (path, result) = match action {
+-            Action::Keep(e) => return entries.push(e),
+-            Action::Forget | Action::Refuse(..) => return,
++    fn act(&self, action: &Action) -> io::Result<Option<Entry>> {
++        match action {
++            Action::Keep(e) => Ok(Some(e.clone())),
++            Action::Forget | Action::Refuse(..) => Ok(None),
+             Action::Allow(w, e, mode) => {
+-                (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
++                fs::set_permissions(self.full(&w.path), Permissions::from_mode(*mode))?;
++                Ok(Some(e.clone()))
+             }
+-            Action::Save(w, mode) => (&w.path, self.save(w, mode)),
+-            Action::Delete(path) => {
+-                match fs::remove_file(self.full(&path)) {
+-                    Ok(_) => done.deleted.push(path),
+-                    Err(_) => self.failed(&path, entries, done),
+-                }
+-                return;
+-            }
+-        };
+-        match result {
+-            Ok(entry) => {
+-                entries.push(entry);
+-                done.written.push(path.clone());
+-            }
+-            Err(_) => self.failed(path, entries, done),
++            Action::Save(w, mode) => self.save(w, *mode).map(Some),
++            Action::Delete(path) => fs::remove_file(self.full(path)).map(|_| None),
+         }
+     }
+ 
+-    fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
+-        entries.extend(self.old.get(path).cloned());
+-        done.failed.push(self.full(path));
++    fn note(&self, action: &Action, result: io::Result<Option<Entry>>, entries: &mut Vec<Entry>, done: &mut Stored) {
++        let (path, list) = match action {
++            Action::Allow(w, ..) | Action::Save(w, _) => (&w.path, &mut done.written),
++            Action::Delete(path) => (path, &mut done.deleted),
++            _ => return entries.extend(result.ok().flatten()),
++        };
++        match result {
++            Ok(entry) => {
++                list.push(path.clone());
++                entries.extend(entry);
++            }
++            Err(_) => {
++                entries.extend(self.old.get(path).cloned());
++                done.failed.push(self.full(path));
++            }
++        }
+     }
+ 
+     fn save(&self, w: &Wanted, mode: Option<u32>) -> io::Result<Entry> {
+         let target = self.full(&w.path);
+         if let Some(dir) = Path::new(&target).parent() {
+diff --git a/rust/tangle.ldoc b/rust/tangle.ldoc
+index d8e84f9..6116111 100644
+--- a/rust/tangle.ldoc
++++ b/rust/tangle.ldoc
+@@ -693,12 +693,16 @@ pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files:
+     }
+     if !done.refused.is_empty() {
+         return done;
+     }
+     let mut entries = Vec::new();
+-    for action in stale.into_iter().chain(fresh) {
+-        store.act(action, &mut entries, &mut done);
++    for action in &stale {
++        store.note(action, store.act(action), &mut entries, &mut done);
++    }
++    let results = passes.map("write", &fresh, |action| store.act(action));
++    for (action, result) in fresh.iter().zip(results) {
++        store.note(action, result, &mut entries, &mut done);
+     }
+     if !save_own(root, name, show_manifest(&entries).as_bytes()) {
+         done.failed.push(own_file(root, name));
+     }
+     done
+@@ -733,11 +737,11 @@ impl Store<'_> {
+     <<f:Store.look_inside>>
+     <<f:Store.saving>>
+     <<f:Store.stays_inside>>
+     <<f:Store.look_at_stale>>
+     <<f:Store.act>>
+-    <<f:Store.failed>>
++    <<f:Store.note>>
+     <<f:Store.save>>
+ }
+ .end code
+ 
+ .code rust name=f:Store.full
+@@ -830,40 +834,45 @@ fn look_at_stale(&self, e: &Entry) -> Action<'static> {
+     }
+ }
+ .end code
+ 
+ .code rust name=f:Store.act
+-fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
+-    let (path, result) = match action {
+-        Action::Keep(e) => return entries.push(e),
+-        Action::Forget | Action::Refuse(..) => return,
++fn act(&self, action: &Action) -> io::Result<Option<Entry>> {
++    match action {
++        Action::Keep(e) => Ok(Some(e.clone())),
++        Action::Forget | Action::Refuse(..) => Ok(None),
+         Action::Allow(w, e, mode) => {
+-            (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
++            fs::set_permissions(self.full(&w.path), Permissions::from_mode(*mode))?;
++            Ok(Some(e.clone()))
+         }
+-        Action::Save(w, mode) => (&w.path, self.save(w, mode)),
+-        Action::Delete(path) => {
+-            match fs::remove_file(self.full(&path)) {
+-                Ok(_) => done.deleted.push(path),
+-                Err(_) => self.failed(&path, entries, done),
+-            }
+-            return;
+-        }
+-    };
+-    match result {
+-        Ok(entry) => {
+-            entries.push(entry);
+-            done.written.push(path.clone());
+-        }
+-        Err(_) => self.failed(path, entries, done),
++        Action::Save(w, mode) => self.save(w, *mode).map(Some),
++        Action::Delete(path) => fs::remove_file(self.full(path)).map(|_| None),
+     }
+ }
+ .end code
+ 
+-.code rust name=f:Store.failed
+-fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
+-    entries.extend(self.old.get(path).cloned());
+-    done.failed.push(self.full(path));
++Does what we decided, and returns the new entry if there is one.
++We delete the old files first, because a new directory can have the name of an old file.
++After that, the order doesn't matter, so all threads write at the same time.
++
++.code rust name=f:Store.note
++fn note(&self, action: &Action, result: io::Result<Option<Entry>>, entries: &mut Vec<Entry>, done: &mut Stored) {
++    let (path, list) = match action {
++        Action::Allow(w, ..) | Action::Save(w, _) => (&w.path, &mut done.written),
++        Action::Delete(path) => (path, &mut done.deleted),
++        _ => return entries.extend(result.ok().flatten()),
++    };
++    match result {
++        Ok(entry) => {
++            list.push(path.clone());
++            entries.extend(entry);
++        }
++        Err(_) => {
++            entries.extend(self.old.get(path).cloned());
++            done.failed.push(self.full(path));
++        }
++    }
+ }
+ .end code
+ 
+ .code rust name=f:Store.save
+ fn save(&self, w: &Wanted, mode: Option<u32>) -> io::Result<Entry> {
+-- 
+2.56.1
+

@@ -1,0 +1,850 @@
+series d8a5fa8117d471e98863270e5c0b1dd0d20511cb
+author noreply@anthropic.com
+
+v1 on 0d21c20
+  cover letter:
+    rust: tune it and compare it with Cinch
+    
+    This is step 7 of the plan: make both versions as fast as we can, and
+    write down the timings. The tuning of the Cinch version is in the series
+    of step 5. The timings gave us no new idea there that was worth keeping,
+    so all of the changes here are in the Rust version.
+    
+    [patch 6] has the results, so start there. For 1000 documents, weaving
+    takes this long, in milliseconds:
+    
+        Cinch: 932 with one thread, 391 with 12
+        Rust:  128 with one thread,  50 with 12
+    
+    Before the tuning, Rust needed 157 and 66. [patch 2] made the largest
+    difference with one thread, and [patch 5] for a first build. Look
+    hardest at [patch 5], because it changes how we write files.
+    
+    The output is still the same in every byte. We compared 1100 random
+    projects and three large ones.
+    
+    It depends on 131d961 (step 6), and can't be merged before that one.
+    
+      [patch 1] rust: optimize the whole program at once
+      [patch 2] rust: use ring for fingerprints
+      [patch 3] rust: don't parse a document again for its page
+      [patch 4] rust: read and check on all threads
+      [patch 5] rust: write files on all threads
+      [patch 6] rust: compare the speed of both versions
+  1 76770a3
+  2 a7bb13d
+  3 9050daa
+  4 34e184c
+  5 478f4bb
+  6 4746bc4
+
+thread 748d9f2 on v1 6:4746bc4 rust/index.ldoc:253-254 (new)
+  748d9f2 noreply@anthropic.com:
+  │ Please answer this (Q1): should the fingerprints stay SHA-256?
+  │ 
+  │ A faster kind, such as BLAKE3, would remove a large part of the 74 ms
+  │ that Rust needs for 1000 pages. The design only says "a hash, here 32
+  │ bytes", but the manifest and the name of the stylesheet would change in
+  │ both versions, and Cinch would need its own code for it.
+  │ I recommend keeping SHA-256 until you have picked a version.
+  └── 8e84ed2 linus@ucla.edu:
+        noreply wrote:
+        > Please answer this (Q1): should the fingerprints stay SHA-256?
+        >
+        > A faster kind, such as BLAKE3, would remove a large part of the 74 ms
+        > that Rust needs for 1000 pages. The design only says "a hash, here 32
+        > bytes", but the manifest and the name of the stylesheet would change in
+        > both versions, and Cinch would need its own code for it.
+        > I recommend keeping SHA-256 until you have picked a version.
+        
+        OK keep SHA-256
+
+v1 of d8a5fa8, by noreply@anthropic.com
+
+cover letter
+    1  rust: tune it and compare it with Cinch
+    2  
+    3  This is step 7 of the plan: make both versions as fast as we can, and
+    4  write down the timings. The tuning of the Cinch version is in the series
+    5  of step 5. The timings gave us no new idea there that was worth keeping,
+    6  so all of the changes here are in the Rust version.
+    7  
+    8  [patch 6] has the results, so start there. For 1000 documents, weaving
+    9  takes this long, in milliseconds:
+   10  
+   11      Cinch: 932 with one thread, 391 with 12
+   12      Rust:  128 with one thread,  50 with 12
+   13  
+   14  Before the tuning, Rust needed 157 and 66. [patch 2] made the largest
+   15  difference with one thread, and [patch 5] for a first build. Look
+   16  hardest at [patch 5], because it changes how we write files.
+   17  
+   18  The output is still the same in every byte. We compared 1100 random
+   19  projects and three large ones.
+   20  
+   21  It depends on 131d961 (step 6), and can't be merged before that one.
+   22  
+   23    [patch 1] rust: optimize the whole program at once
+   24    [patch 2] rust: use ring for fingerprints
+   25    [patch 3] rust: don't parse a document again for its page
+   26    [patch 4] rust: read and check on all threads
+   27    [patch 5] rust: write files on all threads
+   28    [patch 6] rust: compare the speed of both versions
+
+commit 1 of 6: 76770a3
+    1  rust: optimize the whole program at once
+    2  
+    3  Let the compiler look at our code and all crates together. The program
+    4  shrinks from 3.2 MB to 2.3 MB. It isn't really faster: weaving 1000
+    5  documents with 12 threads took 66 ms before and 63 ms after, and there
+    6  is no difference with one thread.
+    7  
+    8  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+    9  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/index.ldoc @@
+   58    58  sha2 = "0.11"
+   59    59  toml = { version = "1.2", features = ["preserve_order"] }
+   60    60  walkdir = "3.1"
+         61 +
+         62 +[profile.release]
+         63 +lto = "fat"
+         64 +codegen-units = 1
+         65 +panic = "abort"
+   61    66  .end code
+   62    67  
+         68 +With the settings at the end, the compiler looks at the program and all of its crates as a whole.
+         69 +This takes longer, but it makes the program a quarter smaller.
+         70 +It's hardly any faster.
+         71 +
+   63    72  `Cargo.lock` has the exact version of every crate.
+   64    73  Cargo writes this file, so it's in no document.
+   65    74  
+
+@@ rust/Cargo.toml @@ 5 lines folded
+
+commit 2 of 6: a7bb13d
+    1  rust: use ring for fingerprints
+    2  
+    3  Weaving hashes every page, and that took more than half of the time for
+    4  the pages. The processor here has no special instructions for SHA-256,
+    5  and "sha2" is slow without them. For the 15 MB of a site with 1000
+    6  pages, it took 67 ms, and "ring" takes 36 ms.
+    7  
+    8  With one thread, weaving that site goes from 158 ms to 128 ms.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/index.ldoc @@
+   53    53  path-clean = "1.0"
+   54    54  percent-encoding = "2.3"
+   55    55  rayon = "1.12"
+         56 +ring = "0.17"
+   56    57  rustc-hash = "2.1"
+   57    58  serde_json = { version = "1.0", features = ["preserve_order"] }
+   58       -sha2 = "0.11"
+   59    59  toml = { version = "1.2", features = ["preserve_order"] }
+   60    60  walkdir = "3.1"
+   61    61  
+
+@@ rust/tangle.ldoc @@
+  521   521  use std::path::Path;
+  522   522  
+  523   523  use rustc_hash::{FxHashMap, FxHashSet};
+  524       -use sha2::{Digest, Sha256};
+        524 +use ring::digest::{SHA256, digest};
+  525   525  
+  526   526  use crate::path::{join, normal_path};
+  527   527  
+
+@@ rust/tangle.ldoc @@
+  560   560  
+  561   561  .code rust name=f:fingerprint
+  562   562  pub fn fingerprint(bs: &[u8]) -> String {
+  563       -    Sha256::digest(bs).iter().map(|b| format!("{b:02x}")).collect()
+        563 +    digest(&SHA256, bs).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+  564   564  }
+  565   565  .end code
+  566   566  
+  567       -We use SHA-256, like the Cinch version, because the names of the files in `.ldoc` and in the site depend on it.
+        567 +We use SHA-256, like the Cinch version, because the manifest and the name of the stylesheet have to be the same.
+        568 +Every file that we make goes through this function, so it takes a large part of the time.
+        569 +The usual crate, `sha2`, needs almost twice as long as `ring` on a processor without special instructions for SHA-256.
+  568   570  
+  569   571  .code rust name=const:store.HEADER
+  570   572  const HEADER: &str = "ldoc-manifest 1\n";
+
+@@ rust/Cargo.lock @@ 9 lines folded
+
+@@ rust/Cargo.lock @@ 15 lines folded
+
+@@ rust/Cargo.lock @@ 20 lines folded
+
+@@ rust/Cargo.lock @@ 11 lines folded
+
+@@ rust/Cargo.lock @@ 9 lines folded
+
+@@ rust/Cargo.lock @@ 2 lines folded
+
+@@ rust/Cargo.lock @@ 2 lines folded
+
+@@ rust/Cargo.lock @@ 14 lines folded
+
+@@ rust/Cargo.lock @@ 11 lines folded
+
+@@ rust/Cargo.lock @@ 12 lines folded
+
+@@ rust/Cargo.lock @@ 9 lines folded
+
+@@ rust/Cargo.lock @@ 64 lines folded
+
+@@ rust/Cargo.toml @@ 2 lines folded
+
+@@ rust/src/store.rs @@ 2 lines folded
+
+@@ rust/src/store.rs @@ 2 lines folded
+
+commit 3 of 6: 9050daa
+    1  rust: don't parse a document again for its page
+    2  
+    3  The model already has the events of every document, but each page parsed
+    4  its document a second time. We copied that from the Cinch version, where
+    5  it's faster with many threads.
+    6  
+    7  It isn't in Rust, so borrow the events of the model. Weaving 1000
+    8  documents with one thread goes from 128 ms to 116 ms.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/weave.ldoc @@
+  200   200  use crate::index::{Index, folded};
+  201   201  use crate::model::*;
+  202   202  use crate::numbers::{Backlink, Backlinks, Key, Note, Numbers, backlinks, section_key};
+  203       -use crate::parser::parse;
+  204   203  use crate::path::{beside, directory};
+  205   204  use crate::project::Settings;
+  206   205  use crate::references::entry_file;
+
+@@ rust/weave.ldoc @@
+  218   217  <<data:Page>>
+  219   218  <<f:shown_documents>>
+  220   219  <<f:title_of>>
+  221       -<<f:events_of>>
+  222   220  <<impl:Site>>
+  223   221  <<f:place_in>>
+  224   222  <<f:with_anchor>>
+
+@@ rust/weave.ldoc @@
+  265   263  pub struct Passage<'a> {
+  266   264      pub document: &'a Document<'a>,
+  267   265      pub title: &'a str,
+  268       -    pub events: Vec<Event>,
+        266 +    pub events: &'a [Event],
+  269   267  }
+  270   268  .end code
+  271   269  
+
+@@ rust/weave.ldoc @@
+  326   324      pub path: String,
+  327   325      pub title: &'a str,
+  328   326      pub numbers: &'s Numbers<'a>,
+  329       -    pub events: Vec<Event>,
+        327 +    pub events: &'a [Event],
+  330   328      targets: FxHashMap<(usize, &'a str), Address<'a>>,
+  331   329      /// The chunks of the document, and then those of other documents that are shown on the page.
+  332   330      views: Vec<ChunkView<'a>>,
+
+@@ rust/weave.ldoc @@
+  342   340  }
+  343   341  .end code
+  344   342  
+        343 +The model keeps the events of each document, and a page borrows them.
+        344 +In Cinch, a page parses its document again, because it's faster there to make the events twice than to share them between threads.
+  345   345  `views` starts with the chunks of the document itself.
+  346   346  After that come those of other documents that are shown on the page.
+  347   347  
+
+@@ rust/weave.ldoc @@
+  357   357  }
+  358   358  .end code
+  359   359  
+  360       -.code rust name=f:events_of
+  361       -fn events_of(d: &Document) -> Vec<Event> {
+  362       -    parse(d.source).events
+  363       -}
+  364       -.end code
+  365       -
+  366       -The model doesn't keep the events, so a page parses its document again.
+  367       -
+  368   360  .code rust name=impl:Site
+  369   361  impl<'a> Site<'a> {
+  370   362      <<f:Site.new>>
+
+@@ rust/weave.ldoc @@
+  659   651  The names that a chunk refers to, each with an anchor for the place where it does.
+  660   652  
+  661   653  .code rust name=f:environment_at
+  662       -fn environment_at(d: &Document, kind: &str, at: usize, es: &[Event]) -> Vec<Event> {
+        654 +fn environment_at<'a>(d: &'a Document<'a>, kind: &str, at: usize) -> &'a [Event] {
+        655 +    let es = &d.events;
+  663   656      for (i, e) in es.iter().enumerate() {
+  664   657          if let Event::Open(Node::Environment(s)) = e
+  665   658              && slice(d.source, *s) == kind
+  666   659          {
+  667   660              let (given, inside) = settings(d.source, &es[i + 1..]);
+  668   661              if given.iter().any(|g| g.at.start == at) {
+  669       -                return enclosed(inside).0.to_vec();
+        662 +                return enclosed(inside).0;
+  670   663              }
+  671   664          }
+  672   665      }
+  673       -    Vec::new()
+        666 +    &[]
+  674   667  }
+  675   668  .end code
+  676   669  
+
+@@ rust/weave.ldoc @@
+  682   675      for m in marks {
+  683   676          let Mark::Used(written, _, given) = m else { continue };
+  684   677          if let Target::ToName(e, n) = index.resolve_name(d, written) {
+  685       -            let events = environment_at(e, "fragment", n.at.start, &events_of(e));
+        678 +            let events = environment_at(e, "fragment", n.at.start);
+  686   679              found.push((written, Passage { document: e, title: &n.name, events }));
+  687   680          }
+  688   681          for g in given {
+
+@@ rust/weave.ldoc @@
+  696   689  fn view_note<'a>(d: &Document, n: &Note<'a>) -> NoteView<'a> {
+  697   690      let ours = n.from.number == d.number;
+  698   691      let mut anchor = name_anchor(Kind::Footnote, 0, n.name);
+  699       -    let mut events = Vec::new();
+        692 +    let mut events = &[][..];
+  700   693      if !ours {
+  701   694          anchor += &format!("~{}", n.number);
+  702   695          if let Some(named) = n.from.find_name(n.name) {
+  703       -            events = environment_at(n.from, "footnote", named.at.start, &events_of(n.from));
+        696 +            events = environment_at(n.from, "footnote", named.at.start);
+  704   697          }
+  705   698      }
+  706   699      NoteView { number: n.number, name: n.name, anchor, ours, passage: Passage { document: n.from, title: n.name, events } }
+
+@@ rust/weave.ldoc @@
+  713   706      if !d.names.iter().any(|n| n.kind == Kind::Term) {
+  714   707          return found;
+  715   708      }
+  716       -    let events = events_of(d);
+  717       -    let mut es = &events[..];
+        709 +    let mut es = &d.events[..];
+  718   710      while let [e, rest @ ..] = es {
+  719   711          es = rest;
+  720   712          if let (Event::Open(Node::Item), [Event::Open(Node::TermName), name @ ..]) = (e, rest) {
+
+@@ rust/weave.ldoc @@
+  722   714              let (item, after) = enclosed(rest);
+  723   715              es = after;
+  724   716              if let Some(n) = d.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at) {
+  725       -                found.push(Passage { document: d, title: &n.name, events: item.to_vec() });
+        717 +                found.push(Passage { document: d, title: &n.name, events: item });
+  726   718              }
+  727   719          }
+  728   720      }
+
+@@ rust/weave.ldoc @@
+  770   762          document: d,
+  771   763          title: title_of(d),
+  772   764          numbers,
+  773       -        events: events_of(d),
+        765 +        events: &d.events,
+  774   766          targets: FxHashMap::default(),
+  775   767          views: Vec::new(),
+  776   768          places: FxHashMap::default(),
+
+@@ rust/weave.ldoc @@
+  785   777          path,
+  786   778      };
+  787   779      page.add_views(d);
+  788       -    let events = std::mem::take(&mut page.events);
+  789       -    page.add_targets(d, &events);
+  790       -    page.events = events;
+        780 +    page.add_targets(d, &d.events);
+  791   781      for (_, p) in &fragments {
+  792   782          page.add_passage(p);
+  793   783      }
+
+@@ rust/weave.ldoc @@
+  807   797  
+  808   798  .code rust name=f:Page.add_passage
+  809   799  fn add_passage(&mut self, p: &Passage<'a>) {
+  810       -    self.add_targets(p.document, &p.events);
+        800 +    self.add_targets(p.document, p.events);
+  811   801      let is_code = |e: &Event| {
+  812   802          matches!(e, Event::Open(Node::Environment(s)) if slice(p.document.source, *s) == "code")
+  813   803      };
+
+@@ rust/weave.ldoc @@
+  948   938  pub fn render(page: &Page, out: &mut String) {
+  949   939      let mut r = Renderer { page, out: std::mem::take(out), st: State::default() };
+  950   940      let c = Context { document: page.document, foreign: false, counting: true, given: &[], reader: None };
+  951       -    r.nodes(c, &page.events);
+        941 +    r.nodes(c, page.events);
+  952   942      r.notes_list();
+  953   943      *out = r.out;
+  954   944  }
+
+@@ rust/weave.ldoc @@
+ 1247  1237      let before = self.st.clone();
+ 1248  1238      let inner = shown_again(&n.passage);
+ 1249  1239      let text = self.captured(|r| {
+ 1250       -        r.nodes(inner, &n.passage.events);
+       1240 +        r.nodes(inner, n.passage.events);
+ 1251  1241      });
+ 1252  1242      self.st = before;
+ 1253  1243      text
+
+@@ rust/weave.ldoc @@
+ 1325  1315                  for p in terms {
+ 1326  1316                      let there = relative(&page.path, &page_path(p.document.home));
+ 1327  1317                      let back = format!("{there}#{}", name_anchor(Kind::Term, 0, p.title));
+ 1328       -                    r.definition(shown_again(p), Some(&back), &p.events);
+       1318 +                    r.definition(shown_again(p), Some(&back), p.events);
+ 1329  1319                  }
+ 1330  1320              });
+ 1331  1321          }
+
+@@ rust/weave.ldoc @@
+ 1515  1505      let inner = Context {
+ 1516  1506          document: p.document, foreign: true, reader: Some(c.document), given: &arguments, ..c
+ 1517  1507      };
+ 1518       -    self.nodes(inner, &p.events);
+       1508 +    self.nodes(inner, p.events);
+ 1519  1509  }
+ 1520  1510  .end code
+ 1521  1511  
+
+@@ rust/src/page.rs @@ 1 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/page.rs @@ 4 lines folded
+
+@@ rust/src/page.rs @@ 7 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/page.rs @@ 4 lines folded
+
+@@ rust/src/page.rs @@ 3 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/page.rs @@ 4 lines folded
+
+@@ rust/src/page.rs @@ 2 lines folded
+
+@@ rust/src/render.rs @@ 2 lines folded
+
+@@ rust/src/render.rs @@ 2 lines folded
+
+@@ rust/src/render.rs @@ 2 lines folded
+
+@@ rust/src/render.rs @@ 2 lines folded
+
+commit 4 of 6: 34e184c
+    1  rust: read and check on all threads
+    2  
+    3  These passes only used one thread, as in the Cinch version. With 12
+    4  threads and 1000 documents, "read" goes from 5.1 ms to 2.8 ms, and
+    5  "check" from 3.1 ms to 0.6 ms. Looking at the files that are already
+    6  there is faster too.
+    7  
+    8  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+    9  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/command.ldoc @@
+  954   954      }));
+  955   955      let (files, maps): (Vec<_>, Vec<_>) = made.into_iter().flatten().unzip();
+  956   956      let root = s.root();
+  957       -    let mut stored = s.passes.timed("write", || store_files(root, "manifest", force, &files));
+        957 +    let mut stored = s.passes.timed("write", || store_files(&s.passes, root, "manifest", force, &files));
+  958   958      if stored.refused.is_empty() && !save_own(root, "tangle.map", map_file(maps.into_iter()).as_bytes()) {
+  959   959          stored.failed.push(own_file(root, "tangle.map"));
+  960   960      }
+
+@@ rust/command.ldoc @@
+  977   977              Ok(false)
+  978   978          }
+  979   979          Ok(files) => {
+  980       -            let stored = s.passes.timed("write", || store_files(&project.root, "site-manifest", force, &files));
+        980 +            let stored = s.passes.timed("write", || store_files(&s.passes, &project.root, "site-manifest", force, &files));
+  981   981              Ok(report_stored("weave", &project.root, &stored) && s.complete)
+  982   982          }
+  983   983      }
+
+@@ rust/project.ldoc @@
+  247   247  
+  248   248  Like `map`, on all threads unless the pass has to run alone.
+  249   249  Rayon gives each thread some of the work, and threads that are done take some from the others.
+        250 +The results are in the order of the input, so nothing that we print depends on the threads.
+        251 +
+        252 +We tried this for `plans` and `site` too, but `plans` got slower, and `site` took as long as before.
+  250   253  
+  251   254  .code rust name=const:NO_PROJECT
+  252   255  pub const NO_PROJECT: &str = "there is no ldoc.toml in this directory or in one above it";
+
+@@ rust/project.ldoc @@
+  348   351      let (mut whole, mut complete) = (project.is_some(), true);
+  349   352      let mut inputs = Vec::with_capacity(choices.len());
+  350   353      passes.timed("read", || {
+  351       -        for c in choices {
+  352       -            let Ok(bs) = fs::read(&c.path) else {
+        354 +        let texts = passes.map("read", &choices, |c| {
+        355 +            let (original, problems) = read_text(fs::read(&c.path).ok()?);
+        356 +            let repaired = (!problems.is_empty()).then(|| repaired(&original));
+        357 +            Some((original, problems, repaired))
+        358 +        });
+        359 +        for (c, text) in choices.into_iter().zip(texts) {
+        360 +            let Some((original, problems, repaired)) = text else {
+  353   361                  can_not_read(&c.path);
+  354   362                  whole = false;
+  355   363                  complete &= !c.chosen;
+  356   364                  continue;
+  357   365              };
+  358       -            let (original, problems) = read_text(bs);
+  359       -            let repaired = (!problems.is_empty()).then(|| repaired(&original));
+  360   366              inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
+  361   367          }
+  362   368      });
+
+@@ rust/project.ldoc @@
+  398   404  pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
+  399   405      documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
+  400   406      let mut found: Vec<_> = self.passes.timed("check", || {
+  401       -        documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
+        407 +        self.passes.map("check", documents, |d| problems_in(index, graph, plans, d))
+  402   408      });
+  403   409      self.passes.timed("files", || {
+  404   410          let Some(root) = root else { return };
+
+@@ rust/tangle.ldoc @@
+  523   523  use rustc_hash::{FxHashMap, FxHashSet};
+  524   524  use ring::digest::{SHA256, digest};
+  525   525  
+        526 +use crate::world::Passes;
+  526   527  use crate::path::{join, normal_path};
+  527   528  
+  528   529  <<data:Entry>>
+
+@@ rust/tangle.ldoc @@
+  677   678  .end code
+  678   679  
+  679   680  .code rust name=f:store_files
+  680       -pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+        681 +pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+  681   682      let old = old_manifest(root, name);
+  682   683      let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
+  683   684      let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
+  684   685      let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
+  685   686      let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
+  686       -    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
+        687 +    let fresh: Vec<_> = passes.map("write", files, |w| store.look_at(w));
+  687   688      let mut done = Stored::default();
+  688   689      for action in fresh.iter().chain(&stale) {
+  689   690          if let Action::Refuse(path, why) = action {
+
+@@ rust/weave.ldoc @@
+ 2411  2411      self.linked = linked_files(false, &index);
+ 2412  2412      let project = s.project.as_ref().ok_or(NO_PROJECT)?;
+ 2413  2413      let files = make_files(false, project, &s, &index)?;
+ 2414       -    let stored = store_files(&self.root, "site-manifest", false, &files);
+       2414 +    let stored = store_files(&s.passes, &self.root, "site-manifest", false, &files);
+ 2415  2415      let problem = stored.problems("weave", &self.root);
+ 2416  2416      Ok((stored.written, problem))
+ 2417  2417  }
+
+@@ rust/src/main.rs @@ 2 lines folded
+
+@@ rust/src/main.rs @@ 2 lines folded
+
+@@ rust/src/serve.rs @@ 2 lines folded
+
+@@ rust/src/store.rs @@ 1 lines folded
+
+@@ rust/src/store.rs @@ 4 lines folded
+
+@@ rust/src/world.rs @@ 11 lines folded
+
+@@ rust/src/world.rs @@ 2 lines folded
+
+commit 5 of 6: 478f4bb
+    1  rust: write files on all threads
+    2  
+    3  In a first build of a large site, writing the files took more time than
+    4  any other pass. For 10000 documents and 12 threads:
+    5  
+    6      ldoc tangle: write 233 ms -> 47 ms, all passes 464 ms -> 281 ms
+    7      ldoc weave:  write 309 ms -> 55 ms, all passes 736 ms -> 477 ms
+    8  
+    9  Do the work for each file on any thread, and then note the results in
+   10  the old order, so the messages stay the same.
+   11  
+   12  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   13  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/tangle.ldoc @@
+  695   695          return done;
+  696   696      }
+  697   697      let mut entries = Vec::new();
+  698       -    for action in stale.into_iter().chain(fresh) {
+  699       -        store.act(action, &mut entries, &mut done);
+        698 +    for action in &stale {
+        699 +        store.note(action, store.act(action), &mut entries, &mut done);
+        700 +    }
+        701 +    let results = passes.map("write", &fresh, |action| store.act(action));
+        702 +    for (action, result) in fresh.iter().zip(results) {
+        703 +        store.note(action, result, &mut entries, &mut done);
+  700   704      }
+  701   705      if !save_own(root, name, show_manifest(&entries).as_bytes()) {
+  702   706          done.failed.push(own_file(root, name));
+
+@@ rust/tangle.ldoc @@
+  735   739      <<f:Store.stays_inside>>
+  736   740      <<f:Store.look_at_stale>>
+  737   741      <<f:Store.act>>
+  738       -    <<f:Store.failed>>
+        742 +    <<f:Store.note>>
+  739   743      <<f:Store.save>>
+  740   744  }
+  741   745  .end code
+
+@@ rust/tangle.ldoc @@
+  832   836  .end code
+  833   837  
+  834   838  .code rust name=f:Store.act
+  835       -fn act(&self, action: Action, entries: &mut Vec<Entry>, done: &mut Stored) {
+  836       -    let (path, result) = match action {
+  837       -        Action::Keep(e) => return entries.push(e),
+  838       -        Action::Forget | Action::Refuse(..) => return,
+        839 +fn act(&self, action: &Action) -> io::Result<Option<Entry>> {
+        840 +    match action {
+        841 +        Action::Keep(e) => Ok(Some(e.clone())),
+        842 +        Action::Forget | Action::Refuse(..) => Ok(None),
+  839   843          Action::Allow(w, e, mode) => {
+  840       -            (&w.path, fs::set_permissions(self.full(&w.path), Permissions::from_mode(mode)).map(|_| e))
+        844 +            fs::set_permissions(self.full(&w.path), Permissions::from_mode(*mode))?;
+        845 +            Ok(Some(e.clone()))
+  841   846          }
+  842       -        Action::Save(w, mode) => (&w.path, self.save(w, mode)),
+  843       -        Action::Delete(path) => {
+  844       -            match fs::remove_file(self.full(&path)) {
+  845       -                Ok(_) => done.deleted.push(path),
+  846       -                Err(_) => self.failed(&path, entries, done),
+  847       -            }
+  848       -            return;
+  849       -        }
+  850       -    };
+  851       -    match result {
+  852       -        Ok(entry) => {
+  853       -            entries.push(entry);
+  854       -            done.written.push(path.clone());
+  855       -        }
+  856       -        Err(_) => self.failed(path, entries, done),
+        847 +        Action::Save(w, mode) => self.save(w, *mode).map(Some),
+        848 +        Action::Delete(path) => fs::remove_file(self.full(path)).map(|_| None),
+  857   849      }
+  858   850  }
+  859   851  .end code
+  860   852  
+  861       -.code rust name=f:Store.failed
+  862       -fn failed(&self, path: &str, entries: &mut Vec<Entry>, done: &mut Stored) {
+  863       -    entries.extend(self.old.get(path).cloned());
+  864       -    done.failed.push(self.full(path));
+        853 +Does what we decided, and returns the new entry if there is one.
+        854 +We delete the old files first, because a new directory can have the name of an old file.
+        855 +After that, the order doesn't matter, so all threads write at the same time.
+        856 +
+        857 +.code rust name=f:Store.note
+        858 +fn note(&self, action: &Action, result: io::Result<Option<Entry>>, entries: &mut Vec<Entry>, done: &mut Stored) {
+        859 +    let (path, list) = match action {
+        860 +        Action::Allow(w, ..) | Action::Save(w, _) => (&w.path, &mut done.written),
+        861 +        Action::Delete(path) => (path, &mut done.deleted),
+        862 +        _ => return entries.extend(result.ok().flatten()),
+        863 +    };
+        864 +    match result {
+        865 +        Ok(entry) => {
+        866 +            list.push(path.clone());
+        867 +            entries.extend(entry);
+        868 +        }
+        869 +        Err(_) => {
+        870 +            entries.extend(self.old.get(path).cloned());
+        871 +            done.failed.push(self.full(path));
+        872 +        }
+        873 +    }
+  865   874  }
+  866   875  .end code
+  867   876  
+
+@@ rust/src/store.rs @@ 8 lines folded
+
+@@ rust/src/store.rs @@ 47 lines folded
+
+commit 6 of 6: 4746bc4
+    1  rust: compare the speed of both versions
+    2  
+    3  Write down how fast the Cinch and the Rust version are after tuning, for
+    4  each pass, and with one and with 12 threads. Rust is 6 to 10 times as
+    5  fast with one thread.
+    6  
+    7  Also say what helped in only one of the two, and what we didn't do.
+    8  
+    9  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   10  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/index.ldoc @@
+    6     6  .alias rust-check 3GmoQW5QSxRepO4WBXdZcK
+    7     7  .alias rust-command 4q9HrDb3ii3c2UBRT1c7Pm
+    8     8  .alias rust-model 0G2ZvXQKIrCZFWtx12fP6B
+          9 +.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
+    9    10  .alias rust-parser 4Oza0iIEgzONyBC6CjNUCQ
+   10    11  .alias rust-project 3pMgZCX2FfKvIyKuWMRYWq
+   11    12  .alias rust-tangle 3hSxIH3Ltv7IePB2IoGWB5
+
+@@ rust/index.ldoc @@
+   17    18  
+   18    19  It isn't a design of its own.
+   19    20  The passes, the algorithms and the messages are those of the Cinch version, so its documents explain them.
+         21 +We only did some things in another way where that is <# ::tbl:both faster in Rust #>.
+   20    22  The ones here only explain what is different in Rust.
+   21    23  
+   22    24  Where we need something that isn't about literate programs, we use a crate and don't write it ourselves.
+
+@@ rust/index.ldoc @@
+  155   157  LDOC=build/rust/release/ldoc OTHER=build/ldoc bb tests/compare.bb 7 100
+  156   158  .end code
+  157   159  
+        160 +== How fast both versions are
+        161 +.id 2QjkRaULgSWYGRTW51r15r
+        162 +
+        163 +We tuned both versions, and then measured them on the same computer.
+        164 +It is the one from <# 6R4pXZMJ7jAXTjQyqsOQ8t Phase 0 #>, with six cores and twelve threads.
+        165 +The projects come from <# ldoc-speed our script #>, with `1000 5`, `10000 5` and `10 5000` as arguments.
+        166 +
+        167 +.caption
+        168 +Tangling and weaving in milliseconds, when all files are up to date.
+        169 +.end caption
+        170 +.table name=tbl:both
+        171 +| Workload | Command | Cinch, 1 thread | Rust, 1 thread | Cinch, 12 threads | Rust, 12 threads |
+        172 +|-
+        173 +| Our own documents | `tangle` | 108 | 18 | 72 | 20 |
+        174 +|  | `weave` | 187 | 28 | 98 | 24 |
+        175 +| 1000 documents, 5 MB | `tangle` | 390 | 55 | 245 | 35 |
+        176 +|  | `weave` | 932 | 128 | 391 | 50 |
+        177 +| 10000 documents, 47 MB | `tangle` | 4425 | 543 | 2828 | 274 |
+        178 +|  | `weave` | 11021 | 1349 | 4237 | 466 |
+        179 +| 10 documents, 49 MB | `tangle` | 3785 | 411 | 2949 | 191 |
+        180 +|  | `weave` | 7268 | 749 | 4194 | 289 |
+        181 +.end table
+        182 +
+        183 +Rust is 6 to 10 times as fast with one thread, and 4 to 15 times with twelve.
+        184 +The numbers for the first two workloads are the median of seven runs.
+        185 +A run with one of the large ones takes longer, so we only did one of each.
+        186 +
+        187 +These are the passes for 1000 documents.
+        188 +
+        189 +.caption
+        190 +The passes of `ldoc weave` for 1000 documents, in milliseconds, and the one that only `ldoc tangle` has.
+        191 +.end caption
+        192 +.table name=tbl:both-passes
+        193 +| Pass | Cinch, 1 thread | Rust, 1 thread | Cinch, 12 threads | Rust, 12 threads |
+        194 +|-
+        195 +| `find` | 9.6 | 1.8 | 9.9 | 1.8 |
+        196 +| `read` | 9.1 | 5.7 | 9.5 | 2.5 |
+        197 +| `parse` | 131.3 | 14.4 | 33.8 | 9.8 |
+        198 +| `index` | 9.5 | 1.6 | 10.5 | 1.4 |
+        199 +| `graph` | 24.0 | 1.7 | 26.5 | 1.9 |
+        200 +| `plans` | 39.6 | 6.0 | 50.1 | 5.7 |
+        201 +| `check` | 38.4 | 3.4 | 45.3 | 0.6 |
+        202 +| `files` | 1.1 | 0.3 | 1.3 | 0.2 |
+        203 +| `linked files` | 0.8 | 0.1 | 0.9 | 0.1 |
+        204 +| `site` | 24.1 | 4.3 | 28.3 | 4.3 |
+        205 +| `pages` | 624.0 | 77.5 | 144.3 | 14.9 |
+        206 +| `write` | 7.0 | 2.4 | 7.4 | 1.1 |
+        207 +|-
+        208 +| `tangle` | 118.3 | 15.0 | 54.8 | 3.3 |
+        209 +.end table
+        210 +
+        211 +The two that read and write files are closest, because most of that work is done by the operating system.
+        212 +
+        213 +Rust needs more memory: 88 MB instead of 28 MB for weaving our own documents, and 762 MB instead of 396 MB for the 10000 documents.
+        214 +It keeps the events of all documents, and each thread keeps some memory for itself.
+        215 +The program is smaller, with 2.3 MB instead of 8.5 MB.
+        216 +
+        217 +=== The first build
+        218 +.id 1FkstZE4pwN7CA2THrJOGN
+        219 +
+        220 +If no file is there yet, ldoc has to write all of them.
+        221 +With twelve threads, the Rust version tangles the 10000 documents in 307 ms and weaves them in 529 ms.
+        222 +That meets the goal of the design, which wants <# 6lAKMAO64PTqcmY1Qq5kNb a first build in less than a second #>.
+        223 +The Cinch version needs 3097 ms and 4630 ms.
+        224 +
+        225 +=== What we tuned
+        226 +.id 4PAQmbiaxpfHF8bFW9fN8N
+        227 +
+        228 +At first both versions did the same work in the same way, and Rust needed 157 ms with one thread and 66 ms with twelve to weave the 1000 documents.
+        229 +These changes made it faster:
+        230 +
+        231 +  - Another crate for the fingerprints.
+        232 +    They took more than half of the time for the pages.
+        233 +
+        234 +  - Pages don't parse their document again.
+        235 +
+        236 +  - Reading, checking and writing use all threads.
+        237 +    This matters most for a first build, where writing takes a fifth of the time that it took before.
+        238 +
+        239 +In Cinch, what helped was to go through the events of a page only once, and to make fewer strings.
+        240 +That was 1371 ms before, with one thread, and 469 ms with twelve.
+        241 +
+        242 +Some of what helped in Rust doesn't help in Cinch.
+        243 +If threads share a value there, counting the references to it gets slower.
+        244 +So keeping the events saves a tenth of the time with one thread, but costs a little with twelve.
+        245 +Files can't be read or written on several threads either, because a `Bytes` can't go from one thread to another.
+        246 +
+        247 +=== What is left
+        248 +.id 2HdM7iTwa20uYHzgHk5UNV
+        249 +
+        250 +For the 1000 documents, twelve threads are slower than six in Rust: 49 ms instead of 41 ms.
+        251 +The computer only has six cores, so the other threads don't add much, and `parse` gets slower with them.
+        252 +
+        253 +Fingerprints are still the largest part of `pages` in Rust, and the design allows for a faster kind.
+        254 +But then the manifest and the name of the stylesheet would change, in both versions.
+
+    thread 748d9f2 on v1 6:4746bc4 rust/index.ldoc:253-254 (new)
+      748d9f2 noreply@anthropic.com:
+      │ Please answer this (Q1): should the fingerprints stay SHA-256?
+      │ 
+      │ A faster kind, such as BLAKE3, would remove a large part of the 74 ms
+      │ that Rust needs for 1000 pages. The design only says "a hash, here 32
+      │ bytes", but the manifest and the name of the stylesheet would change in
+      │ both versions, and Cinch would need its own code for it.
+      │ I recommend keeping SHA-256 until you have picked a version.
+      └── 8e84ed2 linus@ucla.edu:
+            noreply wrote:
+            > Please answer this (Q1): should the fingerprints stay SHA-256?
+            >
+            > A faster kind, such as BLAKE3, would remove a large part of the 74 ms
+            > that Rust needs for 1000 pages. The design only says "a hash, here 32
+            > bytes", but the manifest and the name of the stylesheet would change in
+            > both versions, and Cinch would need its own code for it.
+            > I recommend keeping SHA-256 until you have picked a version.
+            
+            OK keep SHA-256
+        255 +
+  158   256  == Differences
+  159   257  .id 1hEP4QieJH4KYutxGB5qYE
+  160   258  

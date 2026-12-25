@@ -1,0 +1,294 @@
+From 34e184cc5df909b03882ad2b93a6e6a0279dd7e7 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 10:29:56 +1100
+Subject: [PATCH] rust: read and check on all threads
+
+These passes only used one thread, as in the Cinch version. With 12
+threads and 1000 documents, "read" goes from 5.1 ms to 2.8 ms, and
+"check" from 3.1 ms to 0.6 ms. Looking at the files that are already
+there is faster too.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ rust/command.ldoc |  4 ++--
+ rust/project.ldoc | 16 +++++++++++-----
+ rust/src/main.rs  |  4 ++--
+ rust/src/serve.rs |  2 +-
+ rust/src/store.rs |  5 +++--
+ rust/src/world.rs | 13 ++++++++-----
+ rust/tangle.ldoc  |  5 +++--
+ rust/weave.ldoc   |  2 +-
+ 8 files changed, 31 insertions(+), 20 deletions(-)
+
+diff --git a/rust/command.ldoc b/rust/command.ldoc
+index 7f7d089..51cb34f 100644
+--- a/rust/command.ldoc
++++ b/rust/command.ldoc
+@@ -952,11 +952,11 @@ fn tangle(force: bool, files: &[String]) -> Outcome {
+         let map = map_part(&plans, &t, &wanted.digest);
+         Some((wanted, map))
+     }));
+     let (files, maps): (Vec<_>, Vec<_>) = made.into_iter().flatten().unzip();
+     let root = s.root();
+-    let mut stored = s.passes.timed("write", || store_files(root, "manifest", force, &files));
++    let mut stored = s.passes.timed("write", || store_files(&s.passes, root, "manifest", force, &files));
+     if stored.refused.is_empty() && !save_own(root, "tangle.map", map_file(maps.into_iter()).as_bytes()) {
+         stored.failed.push(own_file(root, "tangle.map"));
+     }
+     Ok(report_stored("tangle", root, &stored) && s.complete)
+ }
+@@ -975,11 +975,11 @@ fn weave(published: bool, force: bool, files: &[String]) -> Outcome {
+         Err(message) => {
+             warn(&message);
+             Ok(false)
+         }
+         Ok(files) => {
+-            let stored = s.passes.timed("write", || store_files(&project.root, "site-manifest", force, &files));
++            let stored = s.passes.timed("write", || store_files(&s.passes, &project.root, "site-manifest", force, &files));
+             Ok(report_stored("weave", &project.root, &stored) && s.complete)
+         }
+     }
+ }
+ .end code
+diff --git a/rust/project.ldoc b/rust/project.ldoc
+index ee4923c..ce4a910 100644
+--- a/rust/project.ldoc
++++ b/rust/project.ldoc
+@@ -245,10 +245,13 @@ pub fn map<'t, T: Sync, R: Send>(&self, name: &str, xs: &'t [T], f: impl Fn(&'t
+ }
+ .end code
+ 
+ Like `map`, on all threads unless the pass has to run alone.
+ Rayon gives each thread some of the work, and threads that are done take some from the others.
++The results are in the order of the input, so nothing that we print depends on the threads.
++
++We tried this for `plans` and `site` too, but `plans` got slower, and `site` took as long as before.
+ 
+ .code rust name=const:NO_PROJECT
+ pub const NO_PROJECT: &str = "there is no ldoc.toml in this directory or in one above it";
+ .end code
+ 
+@@ -346,19 +349,22 @@ pub fn open(files: &[String]) -> Result<Sources, String> {
+     let passes = Passes::read();
+     let (project, choices) = passes.timed("find", || find_choices(files))?;
+     let (mut whole, mut complete) = (project.is_some(), true);
+     let mut inputs = Vec::with_capacity(choices.len());
+     passes.timed("read", || {
+-        for c in choices {
+-            let Ok(bs) = fs::read(&c.path) else {
++        let texts = passes.map("read", &choices, |c| {
++            let (original, problems) = read_text(fs::read(&c.path).ok()?);
++            let repaired = (!problems.is_empty()).then(|| repaired(&original));
++            Some((original, problems, repaired))
++        });
++        for (c, text) in choices.into_iter().zip(texts) {
++            let Some((original, problems, repaired)) = text else {
+                 can_not_read(&c.path);
+                 whole = false;
+                 complete &= !c.chosen;
+                 continue;
+             };
+-            let (original, problems) = read_text(bs);
+-            let repaired = (!problems.is_empty()).then(|| repaired(&original));
+             inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
+         }
+     });
+     Ok(Sources { passes, project, inputs, whole, complete })
+ }
+@@ -396,11 +402,11 @@ pub fn plan<'a>(&self, index: &Index<'a>) -> (Graph<'a>, Plans<'a>) {
+ 
+ .code rust name=f:Sources.problems
+ pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
+     documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
+     let mut found: Vec<_> = self.passes.timed("check", || {
+-        documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
++        self.passes.map("check", documents, |d| problems_in(index, graph, plans, d))
+     });
+     self.passes.timed("files", || {
+         let Some(root) = root else { return };
+         let top = canonical(root);
+         for (d, found) in documents.iter().zip(&mut found).filter(|(d, _)| d.usable) {
+diff --git a/rust/src/main.rs b/rust/src/main.rs
+index d743262..7e1eca1 100644
+--- a/rust/src/main.rs
++++ b/rust/src/main.rs
+@@ -178,11 +178,11 @@ fn tangle(force: bool, files: &[String]) -> Outcome {
+         let map = map_part(&plans, &t, &wanted.digest);
+         Some((wanted, map))
+     }));
+     let (files, maps): (Vec<_>, Vec<_>) = made.into_iter().flatten().unzip();
+     let root = s.root();
+-    let mut stored = s.passes.timed("write", || store_files(root, "manifest", force, &files));
++    let mut stored = s.passes.timed("write", || store_files(&s.passes, root, "manifest", force, &files));
+     if stored.refused.is_empty() && !save_own(root, "tangle.map", map_file(maps.into_iter()).as_bytes()) {
+         stored.failed.push(own_file(root, "tangle.map"));
+     }
+     Ok(report_stored("tangle", root, &stored) && s.complete)
+ }
+@@ -199,11 +199,11 @@ fn weave(published: bool, force: bool, files: &[String]) -> Outcome {
+         Err(message) => {
+             warn(&message);
+             Ok(false)
+         }
+         Ok(files) => {
+-            let stored = s.passes.timed("write", || store_files(&project.root, "site-manifest", force, &files));
++            let stored = s.passes.timed("write", || store_files(&s.passes, &project.root, "site-manifest", force, &files));
+             Ok(report_stored("weave", &project.root, &stored) && s.complete)
+         }
+     }
+ }
+ 
+diff --git a/rust/src/serve.rs b/rust/src/serve.rs
+index 53c236b..ded0862 100644
+--- a/rust/src/serve.rs
++++ b/rust/src/serve.rs
+@@ -247,11 +247,11 @@ impl Server {
+         let documents = s.documents();
+         let index = s.index(&documents);
+         self.linked = linked_files(false, &index);
+         let project = s.project.as_ref().ok_or(NO_PROJECT)?;
+         let files = make_files(false, project, &s, &index)?;
+-        let stored = store_files(&self.root, "site-manifest", false, &files);
++        let stored = store_files(&s.passes, &self.root, "site-manifest", false, &files);
+         let problem = stored.problems("weave", &self.root);
+         Ok((stored.written, problem))
+     }
+ 
+     fn answer(&self, socket: &mut TcpStream) -> io::Result<()> {
+diff --git a/rust/src/store.rs b/rust/src/store.rs
+index 4cac2b5..64353ac 100644
+--- a/rust/src/store.rs
++++ b/rust/src/store.rs
+@@ -4,10 +4,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
+ use std::path::Path;
+ 
+ use rustc_hash::{FxHashMap, FxHashSet};
+ use ring::digest::{SHA256, digest};
+ 
++use crate::world::Passes;
+ use crate::path::{join, normal_path};
+ 
+ #[derive(Clone)]
+ pub struct Entry {
+     pub path: String,
+@@ -95,17 +96,17 @@ struct Store<'s> {
+     root: &'s str,
+     force: bool,
+     old: FxHashMap<String, Entry>,
+ }
+ 
+-pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
++pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+     let old = old_manifest(root, name);
+     let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
+     let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
+     let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
+     let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
+-    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
++    let fresh: Vec<_> = passes.map("write", files, |w| store.look_at(w));
+     let mut done = Stored::default();
+     for action in fresh.iter().chain(&stale) {
+         if let Action::Refuse(path, why) = action {
+             done.refused.push((path.clone(), why));
+         }
+diff --git a/rust/src/world.rs b/rust/src/world.rs
+index 46ea7f2..0650945 100644
+--- a/rust/src/world.rs
++++ b/rust/src/world.rs
+@@ -113,19 +113,22 @@ impl Sources {
+         let passes = Passes::read();
+         let (project, choices) = passes.timed("find", || find_choices(files))?;
+         let (mut whole, mut complete) = (project.is_some(), true);
+         let mut inputs = Vec::with_capacity(choices.len());
+         passes.timed("read", || {
+-            for c in choices {
+-                let Ok(bs) = fs::read(&c.path) else {
++            let texts = passes.map("read", &choices, |c| {
++                let (original, problems) = read_text(fs::read(&c.path).ok()?);
++                let repaired = (!problems.is_empty()).then(|| repaired(&original));
++                Some((original, problems, repaired))
++            });
++            for (c, text) in choices.into_iter().zip(texts) {
++                let Some((original, problems, repaired)) = text else {
+                     can_not_read(&c.path);
+                     whole = false;
+                     complete &= !c.chosen;
+                     continue;
+                 };
+-                let (original, problems) = read_text(bs);
+-                let repaired = (!problems.is_empty()).then(|| repaired(&original));
+                 inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
+             }
+         });
+         Ok(Sources { passes, project, inputs, whole, complete })
+     }
+@@ -153,11 +156,11 @@ impl Sources {
+     }
+ 
+     pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
+         documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
+         let mut found: Vec<_> = self.passes.timed("check", || {
+-            documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
++            self.passes.map("check", documents, |d| problems_in(index, graph, plans, d))
+         });
+         self.passes.timed("files", || {
+             let Some(root) = root else { return };
+             let top = canonical(root);
+             for (d, found) in documents.iter().zip(&mut found).filter(|(d, _)| d.usable) {
+diff --git a/rust/tangle.ldoc b/rust/tangle.ldoc
+index c14cc83..d8e84f9 100644
+--- a/rust/tangle.ldoc
++++ b/rust/tangle.ldoc
+@@ -521,10 +521,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
+ use std::path::Path;
+ 
+ use rustc_hash::{FxHashMap, FxHashSet};
+ use ring::digest::{SHA256, digest};
+ 
++use crate::world::Passes;
+ use crate::path::{join, normal_path};
+ 
+ <<data:Entry>>
+ <<f:fingerprint>>
+ <<const:store.HEADER>>
+@@ -675,17 +676,17 @@ struct Store<'s> {
+     old: FxHashMap<String, Entry>,
+ }
+ .end code
+ 
+ .code rust name=f:store_files
+-pub fn store_files(root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
++pub fn store_files(passes: &Passes, root: &str, name: &str, force: bool, files: &[Wanted]) -> Stored {
+     let old = old_manifest(root, name);
+     let names: FxHashSet<_> = files.iter().map(|w| &*w.path).collect();
+     let gone: Vec<_> = old.iter().filter(|e| !names.contains(&*e.path)).cloned().collect();
+     let store = Store { root, force, old: old.into_iter().map(|e| (e.path.clone(), e)).collect() };
+     let stale: Vec<_> = gone.iter().map(|e| store.look_at_stale(e)).collect();
+-    let fresh: Vec<_> = files.iter().map(|w| store.look_at(w)).collect();
++    let fresh: Vec<_> = passes.map("write", files, |w| store.look_at(w));
+     let mut done = Stored::default();
+     for action in fresh.iter().chain(&stale) {
+         if let Action::Refuse(path, why) = action {
+             done.refused.push((path.clone(), why));
+         }
+diff --git a/rust/weave.ldoc b/rust/weave.ldoc
+index 9264027..56303af 100644
+--- a/rust/weave.ldoc
++++ b/rust/weave.ldoc
+@@ -2409,11 +2409,11 @@ fn weave(&mut self) -> Result<(Vec<String>, String), String> {
+     let documents = s.documents();
+     let index = s.index(&documents);
+     self.linked = linked_files(false, &index);
+     let project = s.project.as_ref().ok_or(NO_PROJECT)?;
+     let files = make_files(false, project, &s, &index)?;
+-    let stored = store_files(&self.root, "site-manifest", false, &files);
++    let stored = store_files(&s.passes, &self.root, "site-manifest", false, &files);
+     let problem = stored.problems("weave", &self.root);
+     Ok((stored.written, problem))
+ }
+ .end code
+ 
+-- 
+2.56.1
+

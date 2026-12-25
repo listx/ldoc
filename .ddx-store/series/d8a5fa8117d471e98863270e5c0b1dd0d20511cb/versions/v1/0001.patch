@@ -1,0 +1,63 @@
+From 76770a34d69850e7b9f22ca9a2ee05c8957b9e0d Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 10:29:56 +1100
+Subject: [PATCH] rust: optimize the whole program at once
+
+Let the compiler look at our code and all crates together. The program
+shrinks from 3.2 MB to 2.3 MB. It isn't really faster: weaving 1000
+documents with 12 threads took 66 ms before and 63 ms after, and there
+is no difference with one thread.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ rust/Cargo.toml | 5 +++++
+ rust/index.ldoc | 9 +++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/rust/Cargo.toml b/rust/Cargo.toml
+index 9ab51cf..566fe5f 100644
+--- a/rust/Cargo.toml
++++ b/rust/Cargo.toml
+@@ -17,5 +17,10 @@ rayon = "1.12"
+ rustc-hash = "2.1"
+ serde_json = { version = "1.0", features = ["preserve_order"] }
+ sha2 = "0.11"
+ toml = { version = "1.2", features = ["preserve_order"] }
+ walkdir = "3.1"
++
++[profile.release]
++lto = "fat"
++codegen-units = 1
++panic = "abort"
+diff --git a/rust/index.ldoc b/rust/index.ldoc
+index ecc3b64..93e9d71 100644
+--- a/rust/index.ldoc
++++ b/rust/index.ldoc
+@@ -56,12 +56,21 @@ rayon = "1.12"
+ rustc-hash = "2.1"
+ serde_json = { version = "1.0", features = ["preserve_order"] }
+ sha2 = "0.11"
+ toml = { version = "1.2", features = ["preserve_order"] }
+ walkdir = "3.1"
++
++[profile.release]
++lto = "fat"
++codegen-units = 1
++panic = "abort"
+ .end code
+ 
++With the settings at the end, the compiler looks at the program and all of its crates as a whole.
++This takes longer, but it makes the program a quarter smaller.
++It's hardly any faster.
++
+ `Cargo.lock` has the exact version of every crate.
+ Cargo writes this file, so it's in no document.
+ 
+ The package is a library, and a small program that uses it.
+ Its functions can still change at any time.
+
+base-commit: 0d21c20fe18235a14273bbc99ff9ff9d17261c29
+-- 
+2.56.1
+
