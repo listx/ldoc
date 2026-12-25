@@ -227,7 +227,7 @@ cell: String -> String -> Node -> List Event -> Page -> (List Event, Page)
 cell bs indent node es out = case node of
   Paragraph -> paragraph bs indent es (put indent (begin out))
   Comment -> paragraph bs indent es (put "; " (begin out))
-  Heading level _ -> heading bs level es (begin out)
+  Heading level _ -> heading bs (position level) es (begin out)
   UnorderedList -> list bs indent "  - " es out
   OrderedList -> list bs indent "  + " es out
   Glossary -> list bs indent "  - " es out
@@ -270,7 +270,7 @@ id-line id = string-concat-all [".id ", id, "\n"]
 .code cinch name=f:metadata
 metadata: String -> List Event -> Page -> (List Event, Page)
 metadata bs es out = case es of
-  Cons (Meta key value) rest ->
+  Cons (Meta key) (Cons (Value value) rest) ->
     let v = slice-string bs value in
     metadata bs rest
         (put (string-concat-all
@@ -409,14 +409,14 @@ inline bs line-break es acc = case es of
   Cons Close rest -> (rest, joined acc)
   Cons e rest -> case e of
     Text s -> inline bs line-break rest (Cons (slice-string bs s) acc)
-    Escaped at ->
+    Escaped s ->
         inline bs line-break rest
-            (Cons (slice-string bs (span-of (wrapping-sub-i64 at 1) (wrapping-add-i64 at 1))) acc)
+            (Cons (slice-string bs (span-of (wrapping-sub-i64 (start-of s) 1) (end-of s))) acc)
     Break -> inline bs line-break rest (Cons line-break acc)
     Code s ->
       let text = slice-string bs s in
       inline bs line-break rest
-          (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-backtick
+          (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-backtick
         then string-concat-all ["`", text, "`"] else element "code" text) acc)
     Math s -> inline bs line-break rest (Cons (element "m" (slice-string bs s)) acc)
     Equation s -> inline bs line-break rest (Cons (element "eq" (slice-string bs s)) acc)
@@ -443,7 +443,7 @@ wrapped bs node content = case node of
   Italic -> element "i" content
   Link s ->
     let target = slice-string bs s
-        shown = if eq-u8 (byte-at bs (wrapping-sub-i64 s.start 1)) ascii-open-brace
+        shown = if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-open-brace
             then string-concat-all ["{", target, "}"] else target
     in element "" (if content == "" then shown else string-concat-all [shown, " ", content])
   _ -> content

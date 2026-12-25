@@ -15,6 +15,7 @@ There are two steps.
 The pages don't depend on each other, so the second step can happen in any order.
 
 .code cinch name=module:page file=src/ldoc/page.cinch
+import data/array-list
 import data/hash-map
 import data/list
 import data/machine
@@ -369,12 +370,14 @@ A passage is a piece of a document, as the parser sees it.
 We need the document as well, because the events only point into its text, and because the links in it use the aliases of that document.
 
 .code cinch name=f:events-of
-#[diverges]
 events-of: Document -> List Event
-events-of d = unpacked d.events
+events-of d = arraylist-to-list d.events
 .end code
 
-The document keeps its events <# ldoc-parser::f:packed in a packed form #>, so we don't have to parse it again.
+The document keeps its events in an array, where <# ldoc-parser::data:Event each event is just a number #>.
+So the array is one object, however long it is.
+That matters because all threads can read all documents.
+If they shared the list instead, they would have to count the references to every part of it, and wait for each other to do so.
 
 .code cinch name=f:enclosed
 enclosed: List Event -> I64 -> List Event -> (List Event, List Event)
@@ -395,7 +398,7 @@ environment-at d kind at es = case es of
   Nil -> Nil
   Cons (Open (Environment s)) rest ->
     let (given, inside) = settings d.source rest Nil in
-    if is-text d.source s kind && any (\g -> eq-i64 g.at.start at.start) given
+    if is-text d.source s kind && any (\g -> eq-i64 (start-of g.at) (start-of at)) given
       then case enclosed inside 0 Nil of (body, _) -> body
     else environment-at d kind at inside
   Cons _ rest -> environment-at d kind at rest
@@ -466,7 +469,7 @@ glossary-of d es = case es of
   Cons (Open Item) (Cons (Open TermName) rest) ->
     let at = first-place rest in
     case enclosed (Cons (Open TermName) rest) 0 Nil of
-      (item, after) -> case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+      (item, after) -> case find (\n -> is-kind TermEntry n.kind && eq-i64 (start-of n.at) at) d.names of
         Some n -> Cons (Passage { document = d, title = n.name, events = item }) (glossary-of d after)
         None -> glossary-of d after
   Cons _ rest -> glossary-of d rest
@@ -663,7 +666,7 @@ make-page site d =
       shared = map-option (\up -> up.home) (shares-list site d)
       entry = entry-of site path d Nil
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
-      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
   in Page
     { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
@@ -696,7 +699,7 @@ add-views site path m p =
     Open (Environment s) -> is-text p.document.source s "code"
     _ -> False) p.events) then m
   else foldl (\acc c -> case c of
-    (k, _) -> hash-map-insert-str (chunk-place p.document k.at.start) (view-chunk site path p.document c) acc)
+    (k, _) -> hash-map-insert-str (chunk-place p.document (start-of k.at)) (view-chunk site path p.document c) acc)
       m (chunk-anchors p.document.chunks 1)
 
 chunk-place: Document -> I64 -> String

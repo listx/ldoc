@@ -10,11 +10,17 @@ import ldoc/text
 export read-text, text-of, input-problems, unix-line-endings
 
 read-text: Bytes -> (String, List Diagnostic)
-read-text bs = case string-from-bytes bs of
-  Some text -> (text, input-problems text)
-  None ->
-    let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
-    (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
+read-text bs =
+  if largest < bytes-len-i64 bs then
+    ("", [problem "too-long" 0 0 "the file has more than 128 MB, which is too much for one document"])
+  else case string-from-bytes bs of
+    Some text -> (text, input-problems text)
+    None ->
+      let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+      (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
+
+largest: I64
+largest = 134217727
 
 text-of: Bytes -> String
 text-of bs = case string-from-bytes bs of

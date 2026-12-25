@@ -2,6 +2,7 @@
 .id 0IqBOoyEJsip0l0DeWQnB6
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
 
 Tangling puts a file together from chunks.
 We call this <#i expanding #> the chunk that has the `file=`.
@@ -37,6 +38,7 @@ export Plans (..), make-plans, size-problems
 export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
 
 <<data:Token>>
+<<data:Reference>>
 <<data:Line>>
 <<data:Plan>>
 <<data:Size>>
@@ -49,7 +51,7 @@ export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, ex
 <<data:Expansion>>
 <<data:Cutting>>
 <<f:make-plans>>
-<<f:add-plans>>
+<<f:plans-in>>
 <<f:lines-of>>
 <<f:cut-part>>
 <<f:words-before>>
@@ -135,16 +137,23 @@ data Line = { tokens: List Token, number: I64, padded: Bool }
 .end code
 
 .code cinch name=data:Token
+#[repr(niche)]
 data Token
   | Words Span
-  | Call String Span (List Span) Bool
+  | Call Reference
   | Gap
+.end code
+
+.code cinch name=data:Reference
+data Reference = { key: String, at: Span, before: List Span, first: Bool }
 .end code
 
 `Words` is text, and it's never empty.
 `Gap` is the place where a line label was.
 A `Call` is a reference.
 It holds the key of the chunk that it leads to, its place, its prefix, and whether it is the first on the line.
+Nearly all tokens are text, and <# ldoc-source::data:Span a span fits into a single number #>.
+So we keep what belongs to a reference in an object of its own, and then a token is a number too, or a pointer to such an object.
 `number` counts the lines from the top of the chunk, starting at 1.
 `padded` says if a blank line follows.
 
@@ -168,9 +177,9 @@ cut-part: Index -> Document -> Cutting -> Part -> Cutting
 cut-part index d c part = case part of
   Written s -> cut-text d s c
   Labeled _ -> Cutting { ..c, tokens = Cons Gap c.tokens }
-  Referred written at -> case resolve-name index d written of
+  Referred (written, at) -> case resolve-name index d written of
     ToName e n ->
-      let call = Call (name-key e n.name) at (words-before c.tokens Nil) (not c.called) in
+      let call = Call (Reference { key = name-key e n.name, at = at, before = words-before c.tokens Nil, first = not c.called }) in
       Cutting { ..c, called = True, tokens = Cons call c.tokens }
     _ -> c
 .end code
@@ -186,16 +195,16 @@ words-before tokens acc = case tokens of
 .code cinch name=f:cut-text
 #[diverges]
 cut-text: Document -> Span -> Cutting -> Cutting
-cut-text d s c = case find-byte d.source s.start s.end ascii-newline of
+cut-text d s c = case find-byte d.source (start-of s) (end-of s) ascii-newline of
   None -> add-words s c
-  Some eol -> cut-text d (span-of (wrapping-add-i64 eol 1) s.end)
-    (end-line d (add-words (span-of s.start eol) c))
+  Some eol -> cut-text d (span-of (wrapping-add-i64 eol 1) (end-of s))
+    (end-line d (add-words (span-of (start-of s) eol) c))
 .end code
 
 .code cinch name=f:add-words
 add-words: Span -> Cutting -> Cutting
 add-words s c =
-  if s.end <= s.start then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
+  if end-of s <= start-of s then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
 .end code
 
 .code cinch name=f:end-line
@@ -230,8 +239,8 @@ pad-lines pad lines after = case lines of
 .code cinch name=f:ends-with-call
 ends-with-call: Line -> Bool
 ends-with-call l = case reverse l.tokens of
-  Cons (Call _ _ _ _) _ -> True
-  Cons Gap (Cons (Call _ _ _ _) _) -> True
+  Cons (Call _) _ -> True
+  Cons Gap (Cons (Call _) _) -> True
   _ -> False
 .end code
 
@@ -259,11 +268,11 @@ comments =
 without-comment: Document -> List Token -> List Token
 without-comment d tokens = case tokens of
   Cons Gap (Cons (Words s) rest) -> case comment-in d s of
-    Some (at, "") -> Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+    Some (at, "") -> Cons Gap (Cons Gap (shorter d (span-of (start-of s) at) rest))
     _ -> tokens
   Cons (Words after) (Cons Gap (Cons (Words s) rest)) -> case comment-in d s of
     Some (at, closer) | is-only d after closer ->
-      Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+      Cons Gap (Cons Gap (shorter d (span-of (start-of s) at) rest))
     _ -> tokens
   _ -> tokens
 .end code
@@ -272,12 +281,12 @@ without-comment d tokens = case tokens of
 #[diverges]
 comment-in: Document -> Span -> Option (I64, String)
 comment-in d s =
-  let end = trimmed-end d.source s.start s.end in
+  let end = trimmed-end d.source (start-of s) (end-of s) in
   find-map (\c -> case c of
     (opener, closer) ->
       let at = wrapping-sub-i64 end (text-length opener) in
-      if s.start <= at && starts-with d.source at end opener
-          && (at == s.start || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
+      if start-of s <= at && starts-with d.source at end opener
+          && (at == start-of s || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
         then Some (at, closer) else None) comments
 .end code
 
@@ -285,16 +294,16 @@ comment-in d s =
 #[diverges]
 is-only: Document -> Span -> String -> Bool
 is-only d s text =
-  let start = skip-while is-blank-byte d.source s.start s.end in
-  is-text d.source (span-of start (trimmed-end d.source start s.end)) text
+  let start = skip-while is-blank-byte d.source (start-of s) (end-of s) in
+  is-text d.source (span-of start (trimmed-end d.source start (end-of s))) text
 .end code
 
 .code cinch name=f:shorter
 #[diverges]
 shorter: Document -> Span -> List Token -> List Token
 shorter d s tokens =
-  let end = trimmed-end d.source s.start s.end in
-  if end <= s.start then tokens else Cons (Words (span-of s.start end)) tokens
+  let end = trimmed-end d.source (start-of s) (end-of s) in
+  if end <= start-of s then tokens else Cons (Words (span-of (start-of s) end)) tokens
 .end code
 
 The start of the comment has to stand right before the label, and after a space or at the beginning of the line.
@@ -323,28 +332,33 @@ data Plans =
 
 .code cinch name=f:make-plans
 #[diverges]
-make-plans: Index -> Graph -> Plans
-make-plans index graph =
-  let plans = foldl (\m d -> add-plans index d d.chunks 0 1 m) hash-map-empty index.documents
+make-plans: Bool -> Index -> Graph -> Plans
+make-plans alone index graph =
+  let plan = \d -> plans-in index d d.chunks 0 1
+      found = if alone then map plan index.documents else parMap (\d -> plan d) index.documents
+      plans = foldl (\m ps -> foldl (\acc p -> case p of
+        (key, p) -> hash-map-insert-str key p acc) m ps) hash-map-empty found
       start = Plans { plans = plans, sizes = hash-map-empty, problems = hash-map-empty }
   in foldl measure start graph.order
 .end code
 
-.code cinch name=f:add-plans
+.code cinch name=f:plans-in
 #[diverges]
-add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan -> HashMap String Plan
-add-plans index d chunks pos row plans = case chunks of
-  Nil -> plans
+plans-in: Index -> Document -> List Chunk -> I64 -> I64 -> List (String, Plan)
+plans-in index d chunks pos row = case chunks of
+  Nil -> Nil
   Cons c rest ->
-    let here = count-lines d.source pos c.at.start row
+    let here = count-lines d.source pos (start-of c.at) row
         plan = Plan { document = d, chunk = c, row = here, lines = lines-of index d c }
-    in add-plans index d rest c.at.start here (hash-map-insert-str (chunk-key d c) plan plans)
+    in Cons (chunk-key d c, plan) (plans-in index d rest (start-of c.at) here)
 .end code
 
 We cut every chunk only once, however often it is used.
 The table has the same keys as <# 098B4A1p8bObIfWa9A1Nf9 the graph #>.
+Each document can be cut on its own, so <# 2ciL9mhpFY7wU1rOu31hHt several threads #> can do it.
+Only one of them fills the table afterwards, in the order of the documents.
 Counting lines from the top of the document for each chunk would take a while in a long one.
-So <# ::f:add-plans #> goes on counting from the chunk before.
+So <# ::f:plans-in #> goes on counting from the chunk before.
 
 === Sizes
 .id 1hNJoV7k0ZPSCkJI2K3Bko
@@ -392,9 +406,9 @@ add-token: Plans -> Size -> Token -> Size
 add-token ps size token = with (add = WrappingAddI64) in case token of
   Words s -> Size { ..size, bytes = capped (size.bytes + span-length s) }
   Gap -> size
-  Call key _ before _ ->
-    let inner = size-of ps key
-        width = foldl (\n s -> wrapping-add-i64 n (span-length s)) 0 before
+  Call r ->
+    let inner = size-of ps r.key
+        width = foldl (\n s -> wrapping-add-i64 n (span-length s)) 0 r.before
         prefixes = wrapping-mul-i64 (capped width) inner.breaks
     in Size { bytes = capped (size.bytes + inner.bytes + prefixes + 1)
         , breaks = capped (size.breaks + inner.breaks) }
@@ -431,7 +445,7 @@ The largest number is now the product of two sizes in <# ::f:add-token #>, which
 .code cinch name=f:misplaced
 misplaced: Plans -> Line -> List Diagnostic
 misplaced ps l = filter-map (\t -> case t of
-  Call key at _ False | 0 < (size-of ps key).breaks -> Some (problem "bad-reference" at.start at.end
+  Call r | not r.first && 0 < (size-of ps r.key).breaks -> Some (problem "bad-reference" (start-of r.at) (end-of r.at)
     "this chunk has more than one line, so it can only be the first reference on a line")
   _ -> None) l.tokens
 .end code
@@ -439,7 +453,7 @@ misplaced ps l = filter-map (\t -> case t of
 .code cinch name=f:too-large
 too-large: Plans -> Plan -> Size -> List Diagnostic
 too-large ps plan size = case plan.chunk.file of
-  Some (_, at) | size-limit < size.bytes -> [problem "too-large" at.start at.end
+  Some (_, at) | size-limit < size.bytes -> [problem "too-large" (start-of at) (end-of at)
     (string-concat "this file would be larger than 256 MB, and most of it comes from the chunks "
       (string-join (largest ps plan 5) " -> "))]
   _ -> Nil
@@ -449,7 +463,7 @@ too-large ps plan size = case plan.chunk.file of
 largest: Plans -> Plan -> Nat -> List String
 largest ps plan left =
   let calls = concat-map (\l -> filter-map (\t -> case t of
-        Call key _ _ _ -> Some (key, (size-of ps key).bytes)
+        Call r -> Some (r.key, (size-of ps r.key).bytes)
         _ -> None) l.tokens) plan.lines
       most = foldl (\best c -> case (best, c) of
         (Some (_, a), (_, b)) | b <= a -> best
@@ -555,8 +569,8 @@ run ps frames x = case frames of
           let piece = Piece { use = f.use, at = s, number = f.line.number, copied = False } in
           run ps after (Expansion { ..x, pieces = Cons piece x.pieces, bare = False })
         Gap -> run ps after (Expansion { ..x, bare = True })
-        Call key at before _ ->
-          run ps (enter-chunk ps f key at before after) (Expansion { ..x, bare = True })
+        Call r ->
+          run ps (enter-chunk ps f r after) (Expansion { ..x, bare = True })
     Nil -> case f.rest of
       Cons next rest ->
         let ended = end-row f x
@@ -581,14 +595,14 @@ A prefix makes it true, and so does a label that was removed.
 It's also true where a chunk starts, because its first line may be empty.
 
 .code cinch name=f:enter-chunk
-enter-chunk: Plans -> Frame -> String -> Span -> List Span -> List Frame -> List Frame
-enter-chunk ps f key at before after = case hash-map-lookup-str key ps.plans of
+enter-chunk: Plans -> Frame -> Reference -> List Frame -> List Frame
+enter-chunk ps f r after = case hash-map-lookup-str r.key ps.plans of
   Some plan -> case plan.lines of
     Cons l rest ->
       let use = Use { document = plan.document, chunk = plan.chunk, row = plan.row
-            , from = Some (f.use, at) }
+            , from = Some (f.use, r.at) }
           copy = \s -> Piece { use = f.use, at = s, number = f.line.number, copied = True }
-          prefix = foldl (\acc s -> Cons (copy s) acc) f.prefix before
+          prefix = foldl (\acc s -> Cons (copy s) acc) f.prefix r.before
       in Cons (Frame { use = use, prefix = prefix, line = l, tokens = l.tokens, rest = rest }) after
     Nil -> after
   None -> after
@@ -614,9 +628,9 @@ trimmed: List Piece -> List Piece
 trimmed pieces = case pieces of
   Nil -> Nil
   Cons p rest ->
-    let end = trimmed-end p.use.document.source p.at.start p.at.end in
-    if end <= p.at.start then trimmed rest
-    else Cons (Piece { ..p, at = span-of p.at.start end }) rest
+    let end = trimmed-end p.use.document.source (start-of p.at) (end-of p.at) in
+    if end <= start-of p.at then trimmed rest
+    else Cons (Piece { ..p, at = span-of (start-of p.at) end }) rest
 .end code
 
 The prefix of the first line is already on the current line, as text of the chunk that has the reference.
@@ -626,7 +640,7 @@ So the prefix in the frame is only for the lines after the first.
 file-bytes: List FileLine -> Bytes
 file-bytes rows = finished (foldl (\b r ->
   add "\n" (foldl (\acc p ->
-    add-span p.use.document.source p.at.start p.at.end acc) b r.pieces)) (new-buffer 4000) rows)
+    add-span p.use.document.source (start-of p.at) (end-of p.at) acc) b r.pieces)) (new-buffer 4000) rows)
 .end code
 
 Every line ends with a newline, including the last one.

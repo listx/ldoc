@@ -22,11 +22,11 @@ data Walk = { seen: HashMap String Bool, stack: List (String, Step)
 chunk-key: Document -> Chunk -> String
 chunk-key d c = case c.name of
   Some name | is-first d c name -> name-key d name
-  _ -> string-concat-all [d.home, "#", string-from-i64 c.at.start]
+  _ -> string-concat-all [d.home, "#", string-from-i64 (start-of c.at)]
 
 is-first: Document -> Chunk -> String -> Bool
 is-first d c name = case find-name name d of
-  Some n -> c.at.start < n.at.start && n.at.start < line-end d.source c.at.start 9000000000000000000
+  Some n -> start-of c.at < start-of n.at && start-of n.at < line-end d.source (start-of c.at) 9000000000000000000
   None -> False
 
 make-graph: Index -> Graph
@@ -93,7 +93,7 @@ add-cycle d to at w =
       message = string-concat "these chunks use each other in a circle: "
           (string-join (append-list names [first]) " -> ")
       before = from-option Nil (hash-map-lookup-str d.home w.cycles)
-      p = problem "chunk-cycle" at.start at.end message
+      p = problem "chunk-cycle" (start-of at) (end-of at) message
   in Walk { ..w, cycles = hash-map-insert-str d.home (Cons p before) w.cycles }
 
 until-key: String -> List (String, Step) -> List Step
@@ -117,14 +117,14 @@ chunk-problems index graph d = concat
 bad-reference: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-reference index d ref = case ref of
   (written, at) -> case resolve-name index d written of
-    Broken code message -> Some (problem code at.start at.end message)
-    ToName _ n | not (is-kind ChunkName n.kind) -> Some (problem "wrong-kind" at.start at.end
+    Broken code message -> Some (problem code (start-of at) (end-of at) message)
+    ToName _ n | not (is-kind ChunkName n.kind) -> Some (problem "wrong-kind" (start-of at) (end-of at)
       (string-concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
     _ -> None
 
 unused: Graph -> Document -> Chunk -> Option Diagnostic
 unused graph d c = case c.name of
   Some name | not (c.language == "txt") && is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
-    Some (warning "unused-chunk" c.at.start c.at.end
+    Some (warning "unused-chunk" (start-of c.at) (end-of c.at)
       (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
   _ -> None

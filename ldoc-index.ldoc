@@ -107,9 +107,9 @@ If two headings have the same ID, the table keeps the first.
 .code cinch name=f:repeated-ids
 repeated-ids: Index -> Document -> List Diagnostic
 repeated-ids index d = map (\r -> case r of
-  (s, first) -> problem "duplicate-id" s.at.start s.at.end (string-concat-all
+  (s, first) -> problem "duplicate-id" (start-of s.at) (end-of s.at) (string-concat-all
     ["this heading has the same ID as the one at "
-    , place-text first.document first.section.at.start])) (repeats index.ids d)
+    , place-text first.document (start-of first.section.at)])) (repeats index.ids d)
 .end code
 
 .code cinch name=f:repeats
@@ -123,7 +123,7 @@ repeats ids d = filter-map (\s -> case s.id of
 
 .code cinch name=f:is-same
 is-same: Document -> Span -> Document -> Span -> Bool
-is-same d a e b = eq-i64 a.start b.start && d.home == e.home
+is-same d a e b = eq-i64 (start-of a) (start-of b) && d.home == e.home
 .end code
 
 This makes it easy to find the others.
@@ -214,8 +214,8 @@ repeated-outputs: Index -> Document -> List Diagnostic
 repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
   (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
     Some first | not (is-same d o.at first.document first.at) ->
-      let there = place-text first.document first.at.start in
-      Some (problem "duplicate-file" o.at.start o.at.end (string-concat-all
+      let there = place-text first.document (start-of first.at) in
+      Some (problem "duplicate-file" (start-of o.at) (end-of o.at) (string-concat-all
         (if o.path == first.path then ["the chunk at ", there, " is tangled to this file too"]
           else ["the chunk at ", there, " is tangled to \"", first.path
               , "\", which is the same file on some systems"])))
@@ -228,7 +228,7 @@ bad-output: Index -> Chunk -> List Diagnostic
 bad-output index c = case c.file of
   None -> Nil
   Some (written, at) ->
-    let bad = \why -> [problem "bad-path" at.start at.end why] in
+    let bad = \why -> [problem "bad-path" (start-of at) (end-of at) why] in
     case output-path written of
       None -> bad "a chunk is tangled to a file inside of the project"
       Some path ->
@@ -239,7 +239,7 @@ bad-output index c = case c.file of
             then bad "this file is one of the project's documents"
         else case find-map (\p -> hash-map-lookup-str (folded p) index.outputs) parts of
           Some o -> bad (string-concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
-              , place-text o.document o.at.start, " is tangled to it"])
+              , place-text o.document (start-of o.at), " is tangled to it"])
           None -> Nil
 .end code
 

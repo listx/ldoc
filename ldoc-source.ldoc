@@ -2,6 +2,7 @@
 .id 6LCHuKuLCgz4N4p3fzawi5
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+.alias ldoc-parser 789DCWk68KggJekYaV3fmX
 
 Every command of ldoc starts by reading files, and most runs of it end by telling someone what is wrong in them.
 This document covers what both need: how we point at a part of a file, how we report an error there, and which files we refuse to read at all.
@@ -18,13 +19,20 @@ import data/bytes
 import data/machine
 import ldoc/ascii
 
-export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+export Offset, offset, position, Span (..), span-of, start-of, end-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
 export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
 export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
+<<data:Offset>>
+<<f:offset>>
+<<f:has-bit>>
+<<f:position>>
+<<f:bit-if>>
 <<data:Span>>
 <<f:span-of>>
+<<f:start-of>>
+<<f:end-of>>
 <<f:span-length>>
 <<f:byte-at>>
 <<f:text-length>>
@@ -66,20 +74,78 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 .id 5zOBKdJRqJCZUSWSrtMHhL
 
 .code cinch name=data:Span
-data Span = { start: I64, end: I64 }
+#[repr(niche)]
+data Span
+  | Span Offset Offset
 .end code
 
 A <#i span #> is a part of a file.
-It runs from `start` up to, but not including, `end`.
+It runs from its first offset up to, but not including, its second.
+
+.code cinch name=data:Offset
+#[repr(niche)]
+data Offset
+  | Offset U16 U8 Bool Bool Bool
+.end code
+
+An offset has 27 bits.
+This is what makes ldoc fast, because Cinch can then put both offsets of a span into a single number, together with <# ldoc-parser::data:Event the kind of an event #>.
+A number is stored right where we use it, but anything larger is an object of its own, and making objects and counting the references to them is most of the work in a program like this one.
+We have a span in nearly everything, so this saves millions of objects in a large project.
+
+Cinch only does this if the fields have no names, and it doesn't say so if it can't.
+So we ask for it with `repr(niche)`, which makes it an error.
+
+The price is that <# ::f:read-text a document can't have more than 128 MB #>.
+
+It would be simpler to say that an offset is an `I64` that is less than 2^27.
+Cinch can pack that as well, but doesn't let several threads share it.
+So we put the 27 bits together from small types that it does share.
+
+.code cinch name=f:offset
+offset: I64 -> Offset
+offset n = Offset (wrapping-i64-to-u16 n) (wrapping-i64-to-u8 (wrapping-shr-i64 n 16))
+  (has-bit n 0x1000000) (has-bit n 0x2000000) (has-bit n 0x4000000)
+.end code
+
+.code cinch name=f:has-bit
+has-bit: I64 -> I64 -> Bool
+has-bit n bit = not (eq-i64 (bit-and-i64 n bit) 0)
+.end code
+
+.code cinch name=f:position
+position: Offset -> I64
+position (Offset low high a b c) = with (add = WrappingAddI64) in
+  u16-to-i64 low + wrapping-shl-i64 (u8-to-i64 high) 16
+    + bit-if a 0x1000000 + bit-if b 0x2000000 + bit-if c 0x4000000
+.end code
+
+.code cinch name=f:bit-if
+bit-if: Bool -> I64 -> I64
+bit-if b bit = if b then bit else 0
+.end code
+
+This looks slow, but the bits are already where they belong.
+In the end, `position` is a single instruction, which cuts them out of the number.
 
 .code cinch name=f:span-of
 span-of: I64 -> I64 -> Span
-span-of start end = Span { start = start, end = end }
+span-of start end = Span (offset start) (offset end)
+.end code
+
+.code cinch name=f:start-of
+start-of: Span -> I64
+start-of (Span start _) = position start
+.end code
+
+.code cinch name=f:end-of
+end-of: Span -> I64
+end-of (Span _ end) = position end
 .end code
 
 .code cinch name=f:span-length
 span-length: Span -> I64
-span-length s = wrapping-sub-i64 s.end s.start
+span-length s = wrapping-sub-i64 (end-of s) (start-of s)
 .end code
 
 A span doesn't say which file it belongs to.
@@ -114,8 +180,8 @@ text-length bs = string-byte-length-i64 bs
 .code cinch name=f:slice-string
 slice-string: String -> Span -> String
 slice-string bs s =
-  if text-length bs < s.end then ""
-  else string-slice-bytes bs (natural s.start) (natural s.end)
+  if text-length bs < end-of s then ""
+  else string-slice-bytes bs (natural (start-of s)) (natural (end-of s))
 .end code
 
 `slice-string` does copy.
@@ -124,7 +190,7 @@ The result is empty if the span cuts a character in half, or if it goes past the
 
 .code cinch name=f:slice
 slice: Bytes -> Span -> Bytes
-slice bs s = case (checked-nat-from-i64 s.start, checked-nat-from-i64 (span-length s)) of
+slice bs s = case (checked-nat-from-i64 (start-of s), checked-nat-from-i64 (span-length s)) of
   (Some from, Some n) -> cut bs from n
   _ -> bytes-new 0
 .end code
@@ -165,7 +231,7 @@ matches a i b j n =
 
 .code cinch name=f:is-text
 is-text: String -> Span -> String -> Bool
-is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
+is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs (start-of s) text 0 (span-length s)
 .end code
 
 This tells if a span holds a certain text, without making a string of the span.
@@ -718,17 +784,17 @@ placed: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> Place ->
 placed f bs ds from acc = case ds of
   Nil -> reverse acc
   Cons d rest ->
-    let place = place-of bs d.span.start from in
+    let place = place-of bs (start-of d.span) from in
     placed f bs rest place (Cons (f d place) acc)
 .end code
 
 .code cinch name=f:by-place
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
-  if a.span.start < b.span.start then LT
-  else if b.span.start < a.span.start then GT
-  else if a.span.end < b.span.end then LT
-  else if b.span.end < a.span.end then GT
+  if start-of a.span < start-of b.span then LT
+  else if start-of b.span < start-of a.span then GT
+  else if end-of a.span < end-of b.span then LT
+  else if end-of b.span < end-of a.span then GT
   else
     let c = string-compare a.code b.code in
     if c < 0 then LT else if 0 < c then GT else EQ
@@ -749,15 +815,15 @@ terminal-report path bs ds = string-concat-all (each-place (show-terminal path b
 .code cinch name=f:show-terminal
 show-terminal: String -> String -> Diagnostic -> Place -> String
 show-terminal path bs d place =
-  let shown = excerpt bs place.start d.span.start
-      eol = shown.end
-      column = wrapping-add-i64 (characters bs place.start d.span.start 0) 1
-      stop = if eol < d.span.end then eol else d.span.end
-      width = characters bs d.span.start stop 0
+  let shown = excerpt bs place.start (start-of d.span)
+      eol = end-of shown
+      column = wrapping-add-i64 (characters bs place.start (start-of d.span) 0) 1
+      stop = if eol < end-of d.span then eol else end-of d.span
+      width = characters bs (start-of d.span) stop 0
       number = string-from-i64 place.line
       margin = string-repeat (string-length number) " "
       source = slice-string bs shown
-      before = padding (slice-string bs (span-of shown.start d.span.start))
+      before = padding (slice-string bs (span-of (start-of shown) (start-of d.span)))
   in string-concat-all
     [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
     , d.message, "\n"
@@ -812,7 +878,7 @@ json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds
 #[diverges]
 show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
-  let last = place-of bs d.span.end place
+  let last = place-of bs (end-of d.span) place
       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
       number = \key n rest -> JObj key (JNum n) rest
   in string-concat (print-json
@@ -821,11 +887,11 @@ show-json path bs d place =
     (JObj "code" (JStr d.code)
     (JObj "message" (JStr d.message)
     (number "line" (int-from-i64 place.line)
-    (number "column" (column place d.span.start)
+    (number "column" (column place (start-of d.span))
     (number "end_line" (int-from-i64 last.line)
-    (number "end_column" (column last d.span.end)
-    (number "start" (int-from-i64 d.span.start)
-    (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
+    (number "end_column" (column last (end-of d.span))
+    (number "start" (int-from-i64 (start-of d.span))
+    (number "end" (int-from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"
 .end code
 
 For tools, there is one JSON object on each line.
@@ -856,6 +922,7 @@ import ldoc/text
 export read-text, text-of, input-problems, unix-line-endings
 
 <<f:read-text>>
+<<type:largest>>
 <<f:text-of>>
 <<f:input-problems>>
 <<f:byte-order-mark>>
@@ -866,12 +933,23 @@ export read-text, text-of, input-problems, unix-line-endings
 
 .code cinch name=f:read-text
 read-text: Bytes -> (String, List Diagnostic)
-read-text bs = case string-from-bytes bs of
-  Some text -> (text, input-problems text)
-  None ->
-    let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
-    (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
+read-text bs =
+  if largest < bytes-len-i64 bs then
+    ("", [problem "too-long" 0 0 "the file has more than 128 MB, which is too much for one document"])
+  else case string-from-bytes bs of
+    Some text -> (text, input-problems text)
+    None ->
+      let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+      (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
 .end code
+
+.code cinch name=type:largest
+largest: I64
+largest = 134217727
+.end code
+
+This is the largest <# ::data:Offset offset #> that a span can have.
+We don't even look at the text of a longer file, because no span could say where something is.
 
 .code cinch name=f:text-of
 text-of: Bytes -> String

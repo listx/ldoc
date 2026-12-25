@@ -2,7 +2,13 @@ use std::borrow::Cow;
 
 use crate::diagnostic::{Diagnostic, problem};
 
+const LARGEST: usize = 134_217_727;
+
 pub fn read_text(bs: Vec<u8>) -> (String, Vec<Diagnostic>) {
+    if LARGEST < bs.len() {
+        let message = "the file has more than 128 MB, which is too much for one document";
+        return (String::new(), vec![problem("too-long", 0, 0, message)]);
+    }
     match String::from_utf8(bs) {
         Ok(text) => {
             let problems = input_problems(&text);

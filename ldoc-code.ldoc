@@ -11,6 +11,8 @@
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
 .alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
+.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
 .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
@@ -451,7 +453,7 @@ This is for people who work on ldoc, so it isn't an option of the command line.
 ==== Threads
 .id 2ciL9mhpFY7wU1rOu31hHt
 
-Three passes share their work among several threads: `parse`, `tangle` and `pages`.
+Five passes share their work among several threads: `parse`, `plans`, `check`, `tangle` and `pages`.
 They all have the same shape.
 There is a list of things that don't depend on each other, and we need the result of one pure function for each of them.
 
@@ -473,7 +475,11 @@ This shows what a parallel loop is worth, and if a bug comes from one.
 The names are separated by spaces, and `all` stands for all of them.
 
 Cinch doesn't let us write a function that takes the function for `parMap` as a parameter, because it has to see that threads can share everything the function uses.
-So each of the three passes has an `if` of its own.
+So each of the five passes has an `if` of its own.
+
+The passes `graph` and `site` could do some of their work this way too, but they don't get any faster.
+Once threads share an object, Cinch has to count the references to it with atomic operations, and these are slow.
+In these two passes, that costs as much as the threads save.
 
 .code cinch name=data:Planned
 data Planned = { graph: Graph, plans: Plans }
@@ -484,7 +490,7 @@ data Planned = { graph: Graph, plans: Plans }
 planned: World -> [IO] Planned
 planned w = do
   graph <- timed w.passes "graph" (\u -> make-graph w.index)
-  plans <- timed w.passes "plans" (\u -> make-plans w.index graph)
+  plans <- timed w.passes "plans" (\u -> make-plans (is-alone w.passes "plans") w.index graph)
   Planned { graph = graph, plans = plans }
 .end code
 
@@ -681,7 +687,9 @@ check-each show root w p ds = do
 #[diverges]
 all-problems: Option String -> World -> Planned -> List Document -> [IO] List (Document, List Diagnostic)
 all-problems root w p ds = do
-  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+  let look = \d -> problems-in w.index p.graph p.plans d
+  found <- timed w.passes "check" (\u ->
+    if is-alone w.passes "check" then map look ds else parMap (\d -> look d) ds)
   timed w.passes "files" (\u -> with-missing root w.index (zip ds found) Nil)
 .end code
 
@@ -745,7 +753,7 @@ missing-files root index uses = case (root, uses) of
 .code cinch name=f:missing-file
 missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
 missing-file root index u =
-  let bad = \code message -> Some (problem code u.at.start u.at.end message)
+  let bad = \code message -> Some (problem code (start-of u.at) (end-of u.at) message)
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
     None -> outside
@@ -1211,7 +1219,7 @@ format-one check path = case read-input path of
   Ok bs ->
     let (raw, wrong) = read-text bs
         text = unix-line-endings raw
-    in case if any (\d -> d.code == "invalid-utf-8") wrong then wrong else input-problems text of
+    in case if any (\d -> elem d.code ["invalid-utf-8", "too-long"]) wrong then wrong else input-problems text of
       Cons p ps -> show-problems warn False path text (Cons p ps)
       Nil ->
         let log = parse-document text
@@ -1227,6 +1235,10 @@ format-one check path = case read-input path of
 We only format a file that has no errors.
 The parser has to guess after an error, and we don't want to write a guess into somebody's file.
 There are two exceptions, because the formatter exists to repair these: a heading without an ID, and Windows line endings.
+So we look at the input again after we convert the line endings.
+Two errors can't be seen in the text anymore, and we have to keep them.
+One of them is the error for <# ldoc-source::f:read-text a file that is too long #>, where the text is empty.
+If we lost it, we would replace the whole file with nothing.
 
 .code cinch name=f:read-input
 #[diverges]
@@ -1424,6 +1436,88 @@ This is necessary when the documents start to use something that the old copy do
 If both are broken, check out a commit that works, and run `make build/tangler` there.
 `TANGLER` can also name an ldoc from anywhere else.
 
+=== A tuned program
+.id 3Gq7p4ttlcmoAvsKmQ8N0P
+
+A compiler has to guess which branches of a program are taken often, and which functions are worth copying into their callers.
+It guesses better if it can see a <#i profile #>, which is a count of what happened while the program was running.
+This makes ldoc about 15% faster with one thread, and about 5% with twelve, but it takes three times as long to build.
+So `make` leaves it out, and `make tuned` puts the tuned program into `build/tuned`.
+
+.code makefile name=make:tuned
+tuned: tangle
+	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
+.PHONY: tuned
+.end code
+
+.code clojure name=tools/tuned.bb file=tools/tuned.bb mode=755
+#!/usr/bin/env bb
+;; Usage: bb tools/tuned.bb PROGRAM [LINK-FLAG...]
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize (first *command-line-args*))))
+(def link-flags (str/join " " (rest *command-line-args*)))
+(def work (str (fs/create-temp-dir {:prefix "ldoc-tuned"})))
+
+<<tuned:build>>
+<<tuned:sample>>
+
+(let [counting (str work "/counting")
+      profile (str work "/ldoc.profdata")]
+  (build counting (str "-fprofile-generate=" work "/counts") "")
+  (sample counting)
+  (p/shell "llvm-profdata" "merge" "-o" profile (str work "/counts"))
+  (fs/create-dirs (fs/parent program))
+  (build program (str "-fprofile-use=" profile) link-flags))
+(fs/delete-tree work)
+.end code
+
+We compile ldoc twice.
+The first program counts what it does, and the second one is compiled with these counts.
+
+.code clojure name=tuned:build
+(defn build [out flags link-flags]
+  (p/shell {:extra-env {"CINCH_BASE_ARTIFACT" "0"
+                        "CINCH_NO_QUERY_CACHE" "1"
+                        "CINCH_CLANG" (str (fs/absolutize "tools/clang.bb"))
+                        "LDOC_CLANG_FLAGS" flags
+                        "LDOC_LINK_FLAGS" link-flags}}
+           (or (System/getenv "CINCH") "cinch") "build" "--opt-level" "3" "src/main.cinch" "-o" out))
+.end code
+
+Cinch would keep the result of the first build and use it again, because it doesn't know about our flags.
+So we turn its cache off.
+
+.code clojure name=tools/clang.bb file=tools/clang.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.process :as p])
+
+(defn flags [variable]
+  (p/tokenize (or (System/getenv variable) "")))
+
+(let [compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)]
+  (p/exec (concat ["clang"] *command-line-args* (flags "LDOC_CLANG_FLAGS")
+                  (when-not compile-only? (flags "LDOC_LINK_FLAGS")))))
+.end code
+
+Cinch has no option for other flags, but it lets us choose the C compiler.
+This one adds the flags from two variables, and the second one is only for linking.
+
+.code clojure name=tuned:sample
+(defn sample [counting]
+  (let [project (str work "/project")]
+    (p/shell "bb" "bench/workload.bb" project "300" "5")
+    (doseq [command ["tangle" "weave" "weave" "check" "fmt"]]
+      (p/shell {:dir project :out :string :extra-env {"CINCH_THREADS" "1"}} counting command))))
+.end code
+
+The sample is <# ldoc-speed a project that a script makes up #>, so it's the same on every computer.
+We weave it twice, because the second time all the files are already there.
+We use a single thread, so the counts are the same every time too.
+Counts from several threads didn't make the program any faster.
+
 === A release
 .id 647E4jgFkWn5jnrHdBb7cG
 
@@ -1442,20 +1536,6 @@ release: test
 The static C library comes from the same Nixpkgs as Cinch's own tools.
 `make release` tests everything first, and leaves an archive in `build/release`.
 It doesn't upload anything.
-
-.code clojure name=tools/static-clang.bb file=tools/static-clang.bb mode=755
-#!/usr/bin/env bb
-(require '[babashka.process :as p])
-
-(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
-      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
-      extra (if compile-only? [] ["-static" "-s" library])]
-  (p/exec (concat ["clang"] *command-line-args* extra)))
-.end code
-
-Cinch has no option for static linking, but it lets us choose the C compiler.
-This one adds the options that are missing.
-`-s` leaves out the names of the functions, which makes the program a lot smaller.
 
 .code clojure name=tools/release.bb file=tools/release.bb mode=755
 #!/usr/bin/env bb
@@ -1483,9 +1563,11 @@ This one adds the options that are missing.
 .code clojure name=release:build
 (fs/delete-tree folder)
 (fs/create-dirs folder)
-(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
-     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
+(run {} "bb tools/tuned.bb" program "-static -s" (str "-L" (System/getenv "STATIC_GLIBC") "/lib"))
 .end code
+
+A release is <# 3Gq7p4ttlcmoAvsKmQ8N0P tuned #>, because it's compiled once and used many times.
+`-s` leaves out the names of the functions, which makes the program a lot smaller.
 
 .code clojure name=release:check
 (must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
@@ -1980,6 +2062,7 @@ It checks the exit status and the output of each command.
 <<t:cli-fmt>>
 <<t:cli-fmt-input>>
 <<t:cli-fmt-documents>>
+<<t:cli-too-long>>
 <<t:cli-check>>
 <<cli:summary>>
 .end code
@@ -2098,6 +2181,26 @@ The three rewritten documents are formatted already, so formatting must not chan
          {:exit 0 :out ""}
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
 .end code
+
+.code clojure name=t:cli-too-long
+(def largest 134217727)
+
+(defn write-zeros [name size]
+  (with-open [f (java.io.RandomAccessFile. (str workspace "/" name) "rw")]
+    (.setLength f size)))
+
+(write-zeros "long.ldoc" (inc largest))
+(doseq [command ["check" "fmt"]
+        :let [{:keys [exit out err]} (ldoc command "long.ldoc")]]
+  (check (str command " refuses a file that is too long")
+         [1 true]
+         [exit (str/includes? (str out err) "long.ldoc:1:1: error[too-long]")]))
+(check "fmt leaves such a file alone" (inc largest) (fs/size (str workspace "/long.ldoc")))
+(fs/delete (str workspace "/long.ldoc"))
+.end code
+
+The file has only NUL bytes, and the file system doesn't even store those.
+So it takes no space on the disk.
 
 .code clojure name=t:cli-check
 (fs/delete-tree workspace)

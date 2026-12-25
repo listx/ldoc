@@ -137,7 +137,7 @@ same-use a b = a.document.home == b.document.home && eq-i64 a.row b.row
 
 .code cinch name=f:is-blank-piece
 is-blank-piece: Piece -> Bool
-is-blank-piece p = is-blank p.use.document.source p.at.start p.at.end
+is-blank-piece p = is-blank p.use.document.source (start-of p.at) (end-of p.at)
 .end code
 
 The <# ldoc-expand expansion #> keeps the pieces of each line.
@@ -162,9 +162,9 @@ data Measure = { column: I64, spots: List Spot }
 measure: Measure -> Piece -> Measure
 measure m p = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let bs = p.use.document.source
-      column = characters bs (line-start bs p.at.start) p.at.start 1
+      column = characters bs (line-start bs (start-of p.at)) (start-of p.at) 1
       spot = Spot { use = p.use, number = p.number, column = m.column, shift = m.column - column }
-  in Measure { column = characters bs p.at.start p.at.end m.column, spots = Cons spot m.spots }
+  in Measure { column = characters bs (start-of p.at) (end-of p.at) m.column, spots = Cons spot m.spots }
 .end code
 
 .code cinch name=f:line-start
@@ -489,9 +489,9 @@ users use = case use.from of
   None -> Nil
   Some (outer, at) ->
     let bs = outer.document.source
-        line = line-of bs at.start
+        line = line-of bs (start-of at)
         here = Position { path = outer.document.home, line = line
-          , column = Some (characters bs (line-start bs at.start) at.start 1) }
+          , column = Some (characters bs (line-start bs (start-of at)) (start-of at) 1) }
     in Cons (here, chunk-title outer.chunk, wrapping-sub-i64 line outer.row) (users outer)
 .end code
 
@@ -560,7 +560,7 @@ is-used-from: Document -> Span -> Option (Use, Span) -> Bool
 is-used-from d whole from = case from of
   None -> False
   Some (use, at) ->
-    (0 < at.end && use.document.home == d.home && whole.start <= at.start && at.start < whole.end)
+    (0 < end-of at && use.document.home == d.home && start-of whole <= start-of at && start-of at < end-of whole)
       || is-used-from d whole use.from
 .end code
 
@@ -746,7 +746,7 @@ shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
 replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
 replaced bs pos edits = case edits of
   Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
-  Cons (at, text) rest -> Cons (slice bs (span-of pos at.start)) (Cons text (replaced bs at.end rest))
+  Cons (at, text) rest -> Cons (slice bs (span-of pos (start-of at))) (Cons text (replaced bs (end-of at) rest))
 .end code
 
 The caller finds the position in the map.

@@ -282,7 +282,7 @@ microseconds before after = from-option 0
 planned: World -> [IO] Planned
 planned w = do
   graph <- timed w.passes "graph" (\u -> make-graph w.index)
-  plans <- timed w.passes "plans" (\u -> make-plans w.index graph)
+  plans <- timed w.passes "plans" (\u -> make-plans (is-alone w.passes "plans") w.index graph)
   Planned { graph = graph, plans = plans }
 
 #[diverges]
@@ -302,7 +302,9 @@ check-each show root w p ds = do
 #[diverges]
 all-problems: Option String -> World -> Planned -> List Document -> [IO] List (Document, List Diagnostic)
 all-problems root w p ds = do
-  found <- timed w.passes "check" (\u -> map (problems-in w.index p.graph p.plans) ds)
+  let look = \d -> problems-in w.index p.graph p.plans d
+  found <- timed w.passes "check" (\u ->
+    if is-alone w.passes "check" then map look ds else parMap (\d -> look d) ds)
   timed w.passes "files" (\u -> with-missing root w.index (zip ds found) Nil)
 
 #[diverges]
@@ -618,7 +620,7 @@ missing-files root index uses = case (root, uses) of
 
 missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
 missing-file root index u =
-  let bad = \code message -> Some (problem code u.at.start u.at.end message)
+  let bad = \code message -> Some (problem code (start-of u.at) (end-of u.at) message)
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
     None -> outside
@@ -653,7 +655,7 @@ format-one check path = case read-input path of
   Ok bs ->
     let (raw, wrong) = read-text bs
         text = unix-line-endings raw
-    in case if any (\d -> d.code == "invalid-utf-8") wrong then wrong else input-problems text of
+    in case if any (\d -> elem d.code ["invalid-utf-8", "too-long"]) wrong then wrong else input-problems text of
       Cons p ps -> show-problems warn False path text (Cons p ps)
       Nil ->
         let log = parse-document text

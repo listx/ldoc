@@ -4,6 +4,7 @@
 .alias ldoc-links 7YPfwiuJswj5tfKCgR03WS
 .alias ldoc-model 0h2YmkJSbP6iQeJxpFb1qJ
 .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
 
 This document has the modules that turn events into a model of each document, and then connect the documents.
 <# ldoc-model Documents #>, <# ldoc-index The index #>, <# ldoc-links Links #> and <# ldoc-numbers Numbers #> explain the design.
@@ -19,6 +20,7 @@ use std::borrow::Cow;
 
 use crate::diagnostic::{Diagnostic, problem};
 
+<<const:LARGEST>>
 <<f:read_text>>
 <<f:text_of>>
 <<f:input_problems>>
@@ -27,6 +29,10 @@ use crate::diagnostic::{Diagnostic, problem};
 
 .code rust name=f:read_text
 pub fn read_text(bs: Vec<u8>) -> (String, Vec<Diagnostic>) {
+    if LARGEST < bs.len() {
+        let message = "the file has more than 128 MB, which is too much for one document";
+        return (String::new(), vec![problem("too-long", 0, 0, message)]);
+    }
     match String::from_utf8(bs) {
         Ok(text) => {
             let problems = input_problems(&text);
@@ -40,6 +46,12 @@ pub fn read_text(bs: Vec<u8>) -> (String, Vec<Diagnostic>) {
     }
 }
 .end code
+
+.code rust name=const:LARGEST
+const LARGEST: usize = 134_217_727;
+.end code
+
+The Cinch version can't point at anything <# ldoc-source::type:largest further into a file than this #>, so both versions refuse a longer file.
 
 .code rust name=f:text_of
 pub fn text_of(bs: &[u8]) -> Cow<'_, str> {
