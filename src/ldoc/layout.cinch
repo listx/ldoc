@@ -12,7 +12,7 @@ import ldoc/page
 import ldoc/project (directory)
 import ldoc/render
 import ldoc/text
-import text/builder
+import ldoc/buffer
 
 export layout, PageList (..), page-lists
 
@@ -22,11 +22,11 @@ data PageList = { before: String, entries: List (String, String), after: String 
 layout: String -> HashMap String PageList -> Page -> Bytes
 layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+    element "main" [] (\z -> bottom page (render page (draft-mark page z)))
       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
 
-head-of: String -> Page -> Builder -> Builder
+head-of: String -> Page -> Buffer -> Buffer
 head-of style page b = element "head" [] (\x ->
   let site = page.site
       title = if page.title == site || site == "" then page.title
@@ -36,14 +36,14 @@ head-of style page b = element "head" [] (\x ->
       (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
         (empty-element "meta" [("charset", "utf-8")] x)))) b
 
-crumbs: Page -> Builder -> Builder
+crumbs: Page -> Buffer -> Buffer
 crumbs page b = element "header" [] (\x -> foldl (\acc e ->
   if e.here then wrapped "span" [] e.title acc
   else wrapped "a" [("href", e.href)] e.title acc)
     (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
 
 #[diverges]
-site-list: HashMap String PageList -> Page -> Builder -> Builder
+site-list: HashMap String PageList -> Page -> Buffer -> Buffer
 site-list lists page b = case page.tree of
   Some top -> if is-empty top.inside then b else whole-list top b
   None -> case page.shared of
@@ -51,11 +51,11 @@ site-list lists page b = case page.tree of
     None -> b
 
 #[diverges]
-whole-list: PageLink -> Builder -> Builder
+whole-list: PageLink -> Buffer -> Buffer
 whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
 
 #[diverges]
-shared-list: Page -> PageList -> Builder -> Builder
+shared-list: Page -> PageList -> Buffer -> Buffer
 shared-list page l b =
   let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
   raw l.after (foldl (\acc e -> case e of
@@ -63,11 +63,11 @@ shared-list page l b =
       (raw l.before b) l.entries)
 
 #[diverges]
-site-items: List PageLink -> Builder -> Builder
+site-items: List PageLink -> Buffer -> Buffer
 site-items entries b = foldl site-item b entries
 
 #[diverges]
-site-item: Builder -> PageLink -> Builder
+site-item: Buffer -> PageLink -> Buffer
 site-item b e = element "li" [] (\x ->
   let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
         else wrapped "a" [("href", e.href)] e.title x
@@ -97,14 +97,14 @@ page-list site up below =
     , after = slice-string whole (span-of (wrapping-add-i64 at (text-length mark)) end) }
 
 #[diverges]
-toc: Page -> Builder -> Builder
+toc: Page -> Buffer -> Buffer
 toc page b =
   let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
   if is-empty sections then b
   else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
 
 #[diverges]
-toc-items: List (Section, String) -> Builder -> Builder
+toc-items: List (Section, String) -> Buffer -> Buffer
 toc-items sections b = case sections of
   Nil -> b
   Cons (s, number) rest ->
@@ -120,37 +120,37 @@ deeper level sections acc = case sections of
   Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
   _ -> (reverse acc, sections)
 
-draft-mark: Page -> Builder -> Builder
+draft-mark: Page -> Buffer -> Buffer
 draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
 
 #[diverges]
-bottom: Page -> Builder -> Builder
+bottom: Page -> Buffer -> Buffer
 bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
 
-version-line: Page -> Builder -> Builder
+version-line: Page -> Buffer -> Buffer
 version-line page b =
   if page.version == "" || not (page.path == "index.html") then b
   else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
 
 #[diverges]
-backlinks-list: Page -> Builder -> Builder
+backlinks-list: Page -> Buffer -> Buffer
 backlinks-list page b =
   if is-empty page.below then b
   else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
 
-one-below: Builder -> Below -> Builder
+one-below: Buffer -> Below -> Buffer
 one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
   (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
 
-one-place: Builder -> (Address, Address) -> Builder
+one-place: Buffer -> (Address, Address) -> Buffer
 one-place b p = case p of
   (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
 
-address-link: Address -> Builder -> Builder
+address-link: Address -> Buffer -> Buffer
 address-link to b = element "a" [("href", to.href)]
   (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
 
-files-list: Page -> Builder -> Builder
+files-list: Page -> Buffer -> Buffer
 files-list page b =
   let files = filter-map (\v -> case v.chunk.file of
         Some (file, _) -> Some (file, v.anchor)
@@ -159,12 +159,12 @@ files-list page b =
   else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
     (wrapped "h2" [] "Files from this page" x)) b
 
-one-name: Builder -> (String, String) -> Builder
+one-name: Buffer -> (String, String) -> Buffer
 one-name b p = case p of
   (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
     (wrapped "code" [] name)) b
 
-names-list: Page -> Builder -> Builder
+names-list: Page -> Buffer -> Buffer
 names-list page b =
   let names = filter-map (\v -> case v.chunk.name of
         Some name | not v.chunk.is-hidden -> Some (name, v.anchor)

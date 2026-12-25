@@ -1,0 +1,138 @@
+import data/bytes
+import data/machine
+import data/string
+import ldoc/ascii
+import ldoc/text
+
+export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished, used, with-room, store, store-eight
+
+type Buffer = Bytes
+
+new-buffer: Nat -> Buffer
+new-buffer size =
+  let bs = bytes-new (size + 8)
+      _ = store-eight bs 0 8
+  in bs
+
+used: Bytes -> I64
+used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
+
+with-room: I64 -> Bytes -> Bytes
+with-room n bs =
+  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
+
+grown: I64 -> Bytes -> Bytes
+grown n bs =
+  let size = bytes-len bs
+      out = bytes-new (size + size + natural n + 16)
+      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
+  in out
+
+store: Bytes -> I64 -> Buffer
+store bs end =
+  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
+  in bs
+
+store-eight: Bytes -> I64 -> U64 -> Unit
+store-eight bs at word =
+  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
+
+store-byte: Bytes -> I64 -> U8 -> Unit
+store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
+
+#[diverges]
+copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
+copy s at end size bs to = with (add = WrappingAddI64) in
+  if end <= at then ()
+  else if at + 8 <= size then
+    let _ = store-eight bs to (string-load-le64-at s at) in
+    copy s (at + 8) end size bs (to + 8)
+  else if 8 <= size then
+    let missing = wrapping-sub-i64 (at + 8) size
+        word = string-load-le64-at s (wrapping-sub-i64 size 8)
+    in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
+  else copy-bytes s at end bs to
+
+copy-bytes: String -> I64 -> I64 -> Bytes -> I64 -> Unit
+copy-bytes s at end bs to =
+  if end <= at then ()
+  else
+    let _ = store-byte bs to (byte-at s at) in
+    copy-bytes s (wrapping-add-i64 at 1) end bs (wrapping-add-i64 to 1)
+
+add: String -> Buffer -> Buffer
+add s b = add-span s 0 (text-length s) b
+
+add-span: String -> I64 -> I64 -> Buffer -> Buffer
+add-span s at end b =
+  let bs = with-room (wrapping-sub-i64 end at) b
+      to = used bs
+      _ = copy s at end (text-length s) bs to
+  in store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+
+add-bytes: Bytes -> Buffer -> Buffer
+add-bytes piece b =
+  let n = bytes-len-i64 piece
+      bs = with-room n b
+      to = used bs
+      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
+  in store bs (wrapping-add-i64 to n)
+
+add-byte: U8 -> Buffer -> Buffer
+add-byte byte b =
+  let bs = with-room 1 b
+      to = used bs
+      _ = store-byte bs to byte
+  in store bs (wrapping-add-i64 to 1)
+
+add-escaped: String -> I64 -> I64 -> Buffer -> Buffer
+add-escaped s at end b =
+  let bs = with-room (wrapping-sub-i64 end at) b in
+  escape s at end (wrapping-sub-i64 (text-length s) 8) bs (used bs)
+
+#[diverges]
+escape: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Buffer
+escape s at end last bs to =
+  if end <= at then store bs to
+  else if last < at then escape-tail s at end bs to
+  else
+    let word = string-load-le64-at s at
+        found = special-in word
+        n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
+        stop = wrapping-add-i64 at n
+        _ = store-eight bs to word
+    in if end <= stop then store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+      else if n == 8 then escape s stop end last bs (wrapping-add-i64 to 8)
+      else
+        let after = add (entity (byte-at s stop)) (store bs (wrapping-add-i64 to n))
+            more = with-room (wrapping-sub-i64 end stop) after
+        in escape s (wrapping-add-i64 stop 1) end last more (used more)
+
+#[diverges]
+escape-tail: String -> I64 -> I64 -> Bytes -> I64 -> Buffer
+escape-tail s at end bs to =
+  if end <= at then store bs to
+  else
+    let b = byte-at s at
+        next = wrapping-add-i64 at 1
+    in if is-special b then
+        let more = with-room (wrapping-sub-i64 end next) (add (entity b) (store bs to)) in
+        escape-tail s next end more (used more)
+      else let _ = store-byte bs to b in escape-tail s next end bs (wrapping-add-i64 to 1)
+
+special-in: U64 -> U64
+special-in word = bit-or-u64
+  (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0101010101010101) 0x2727272727272727))
+  (bit-or-u64 (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0202020202020202) 0x3e3e3e3e3e3e3e3e))
+    (zero-bytes (bit-xor-u64 word 0x2222222222222222)))
+
+is-special: U8 -> Bool
+is-special b = eq-u8 b 34 || eq-u8 b 38 || eq-u8 b 39 || eq-u8 b 60 || eq-u8 b 62
+
+entity: U8 -> String
+entity b =
+  if eq-u8 b 60 then "&lt;" else if eq-u8 b 62 then "&gt;" else if eq-u8 b 38 then "&amp;"
+  else if eq-u8 b 39 then "&#39;" else "&#34;"
+
+finished: Buffer -> Bytes
+finished b = slice b (span-of 8 (used b))

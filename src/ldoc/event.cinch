@@ -1,9 +1,13 @@
+import data/bytes
 import data/list
 import data/machine
+import data/option
+import data/string
+import ldoc/buffer
 import ldoc/text
 import ldoc/diagnostic
 
-export Event (..), Node (..), Log (..), empty-log, emit, report
+export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacked
 
 data Node
   | Paragraph
@@ -52,3 +56,120 @@ emit e log = Log { ..log, events = Cons e log.events }
 
 report: Diagnostic -> Log -> Log
 report d log = Log { ..log, problems = Cons d log.problems }
+
+packed: I64 -> List Event -> String
+packed size events =
+  let b = foldl pack-event (new-buffer (natural size)) events in
+  from-option "" (string-from-bytes (finished b))
+
+pack-event: Buffer -> Event -> Buffer
+pack-event b e = case e of
+  Open node -> pack-node node b
+  Close -> put 20 0 0 b
+  Text s -> put 21 s.start s.end b
+  Escaped at -> put 22 at 0 b
+  Break -> put 23 0 0 b
+  Code s -> put 24 s.start s.end b
+  Math s -> put 25 s.start s.end b
+  Equation s -> put 26 s.start s.end b
+  FootnoteRef s -> put 27 s.start s.end b
+  Parameter s -> put 28 s.start s.end b
+  Id s -> put 29 s.start s.end b
+  Meta key value -> put 31 value.start value.end (put 30 key.start key.end b)
+  Setting s -> put 32 s.start s.end b
+  Raw s -> put 33 s.start s.end b
+  Ref s -> put 34 s.start s.end b
+  Label s -> put 35 s.start s.end b
+  Separator -> put 36 0 0 b
+  Entry s -> put 37 s.start s.end b
+
+pack-node: Node -> Buffer -> Buffer
+pack-node node b = case node of
+  Paragraph -> put 1 0 0 b
+  Comment -> put 2 0 0 b
+  Heading level pos -> put 3 pos level b
+  UnorderedList -> put 4 0 0 b
+  OrderedList -> put 5 0 0 b
+  Glossary -> put 6 0 0 b
+  Item -> put 7 0 0 b
+  TermName -> put 8 0 0 b
+  Environment s -> put 9 s.start s.end b
+  Row -> put 10 0 0 b
+  Cell -> put 11 0 0 b
+  Bold -> put 12 0 0 b
+  Italic -> put 13 0 0 b
+  Link s -> put 14 s.start s.end b
+  Argument s -> put 15 s.start s.end b
+
+put: I64 -> I64 -> I64 -> Buffer -> Buffer
+put kind start end b = with (add = WrappingAddI64) in
+  let bs = with-room 16 b
+      at = used bs
+      _ = store-eight bs at (spread (wrapping-i64-to-u64 (wrapping-shl-i64 start 7 + kind)))
+      _ = store-eight bs (at + 8) (spread (wrapping-i64-to-u64 end))
+  in store bs (at + 16)
+
+spread: U64 -> U64
+spread x =
+  let a = bit-or-u64 (bit-and-u64 x 0x0fffffff) (bit-and-u64 (wrapping-shl-u64 x 4) 0x0fffffff00000000)
+      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shl-u64 a 2) 0x3fff00003fff0000)
+  in bit-or-u64 (bit-and-u64 b 0x007f007f007f007f) (bit-and-u64 (wrapping-shl-u64 b 1) 0x7f007f007f007f00)
+
+gathered: U64 -> U64
+gathered x =
+  let a = bit-or-u64 (bit-and-u64 x 0x007f007f007f007f) (bit-and-u64 (wrapping-shr-u64 x 1) 0x3f803f803f803f80)
+      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shr-u64 a 2) 0x0fffc0000fffc000)
+  in bit-or-u64 (bit-and-u64 b 0x0fffffff) (bit-and-u64 (wrapping-shr-u64 b 4) 0x00fffffff0000000)
+
+#[diverges]
+unpacked: String -> List Event
+unpacked bs = unpack bs (wrapping-sub-i64 (text-length bs) 16) Nil
+
+#[diverges]
+unpack: String -> I64 -> List Event -> List Event
+unpack bs at after =
+  if at < 0 then after
+  else case event-at bs at of
+    Meta key value -> unpack bs (wrapping-sub-i64 at 32) (Cons (Meta key value) after)
+    e -> unpack bs (wrapping-sub-i64 at 16) (Cons e after)
+
+event-at: String -> I64 -> Event
+event-at bs at = case u8-to-i64 (byte-at bs at) of
+    1 -> Open Paragraph
+    2 -> Open Comment
+    3 -> Open (Heading (span-at bs at).end (span-at bs at).start)
+    4 -> Open UnorderedList
+    5 -> Open OrderedList
+    6 -> Open Glossary
+    7 -> Open Item
+    8 -> Open TermName
+    9 -> Open (Environment (span-at bs at))
+    10 -> Open Row
+    11 -> Open Cell
+    12 -> Open Bold
+    13 -> Open Italic
+    14 -> Open (Link (span-at bs at))
+    15 -> Open (Argument (span-at bs at))
+    20 -> Close
+    21 -> Text (span-at bs at)
+    22 -> Escaped (span-at bs at).start
+    23 -> Break
+    24 -> Code (span-at bs at)
+    25 -> Math (span-at bs at)
+    26 -> Equation (span-at bs at)
+    27 -> FootnoteRef (span-at bs at)
+    28 -> Parameter (span-at bs at)
+    29 -> Id (span-at bs at)
+    31 -> Meta (span-at bs (wrapping-sub-i64 at 16)) (span-at bs at)
+    32 -> Setting (span-at bs at)
+    33 -> Raw (span-at bs at)
+    34 -> Ref (span-at bs at)
+    35 -> Label (span-at bs at)
+    36 -> Separator
+    _ -> Entry (span-at bs at)
+
+span-at: String -> I64 -> Span
+span-at bs at = span-of (wrapping-shr-i64 (number-at bs at) 7) (number-at bs (wrapping-add-i64 at 8))
+
+number-at: String -> I64 -> I64
+number-at bs at = wrapping-u64-to-i64 (gathered (string-load-le64-at bs at))

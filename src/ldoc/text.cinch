@@ -3,8 +3,8 @@ import data/machine
 import ldoc/ascii
 
 export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
-export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
-export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
+export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
 data Span = { start: I64, end: I64 }
@@ -49,6 +49,9 @@ matches a i b j n =
   if n <= 0 then True
   else eq-u8 (byte-at a i) (byte-at b j)
     && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+
+is-text: String -> Span -> String -> Bool
+is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
 
 find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
@@ -112,9 +115,12 @@ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos 
   None -> n
   Some at -> count-lines bs (at + 1) end (n + 1)
 
+#[diverges]
 characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
+  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
+    then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
   else characters bs (wrapping-add-i64 pos 1) end
     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
 

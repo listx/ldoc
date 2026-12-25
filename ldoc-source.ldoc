@@ -19,8 +19,8 @@ import data/machine
 import ldoc/ascii
 
 export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
-export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
-export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
+export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
 export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
 
 <<data:Span>>
@@ -33,6 +33,7 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
 <<f:cut>>
 <<f:starts-with>>
 <<f:matches>>
+<<f:is-text>>
 <<f:find-byte>>
 <<f:find-any>>
 <<f:next-any>>
@@ -161,6 +162,13 @@ matches a i b j n =
   else eq-u8 (byte-at a i) (byte-at b j)
     && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
 .end code
+
+.code cinch name=f:is-text
+is-text: String -> Span -> String -> Bool
+is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
+.end code
+
+This tells if a span holds a certain text, without making a string of the span.
 
 `matches` compares `n` bytes of two texts.
 It does so one by one, because the texts that we look for are only a few bytes long.
@@ -300,12 +308,18 @@ It counts from the top of the file every time, so it is only for the rare case.
 That is a message that names a second place, such as "already the name of a chunk in line 12".
 
 .code cinch name=f:characters
+#[diverges]
 characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
+  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
+    then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
   else characters bs (wrapping-add-i64 pos 1) end
     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
 .end code
+
+Most text is ASCII, where each byte is a character.
+So we first look whether the next eight bytes are all below 128.
 
 .code cinch name=f:is-continuation
 is-continuation: U8 -> Bool
