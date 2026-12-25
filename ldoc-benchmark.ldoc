@@ -6,7 +6,30 @@
 
 There are two versions of ldoc, <# ldoc-code one in Cinch #> and <# rust one in Rust #>.
 They do the same work, so we can ask how long each of them takes for it.
-To find out which kind of content is slow for one of them, we need projects that have only that kind.
+This document has a benchmark that answers this:
+
+.code sh
+bb bench/versions.bb
+.end code
+
+It needs both programs, and writes everything that it measured into `build/benchmark/results.json`.
+It takes about eight minutes, and other programs that are busy at the same time spoil the numbers.
+
+== What we measure
+.id 1Zl4hqeSPYh5q2M25909GU
+
+No single project can tell how fast a program is.
+So the benchmark has three parts, and each of them answers a different question:
+
+  - <#b Sizes #> asks how the time grows with the project.
+    It has the usual mix of prose, links and code, in projects from 1 to 10000 documents.
+
+  - <#b Kinds #> asks what each version is good at.
+    Every project is about the same size, but has only one kind of content, such as tables or links.
+
+  - <#b Threads #> asks how much each version gains from more threads.
+
+To run only some of the parts, name them, as in `bb bench/versions.bb kinds threads`.
 
 == Kinds of projects
 .id 4TVbMLujijgFRf5SD4XSk0
@@ -99,4 +122,186 @@ So we test that `ldoc check` has nothing to say about small projects of every ki
   (fs/delete-tree workspace)
   (println (count kinds) "kinds," (count failed) "failed")
   (System/exit (if (empty? failed) 0 1)))
+.end code
+
+== Measuring
+.id 5AMy2tR2xzxqdzBQFw2r6V
+
+.code clojure name=module:versions file=bench/versions.bb mode=755
+#!/usr/bin/env bb
+;; Usage: bb bench/versions.bb [PART...]
+;; The parts are sizes, kinds and threads. CINCH_LDOC and RUST_LDOC can name other programs.
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+(load-file (str (fs/path (fs/parent *file*) "kinds.bb")))
+
+<<v:programs>>
+<<v:all-threads>>
+<<v:steps>>
+<<ldoc-speed::p:run>>
+<<ldoc-speed::p:median>>
+<<v:clean>>
+<<v:round>>
+<<v:rounds>>
+<<v:outputs>>
+<<v:memory>>
+<<v:summary>>
+<<v:measure>>
+<<v:sizes>>
+<<v:parts>>
+<<v:machine>>
+<<v:main>>
+.end code
+
+.code clojure name=v:programs
+(def programs
+  (into (sorted-map)
+    (for [[version variable default] [["Cinch" "CINCH_LDOC" "build/ldoc"]
+                                      ["Rust" "RUST_LDOC" "build/rust/release/ldoc"]]]
+      [version (str (fs/absolutize (or (System/getenv variable) default)))])))
+.end code
+
+To compare a version with an older one of itself, set these variables.
+
+.code clojure name=v:all-threads
+(def all-threads (.availableProcessors (Runtime/getRuntime)))
+.end code
+
+.code clojure name=v:steps
+(def steps
+  [["first" "tangle"] ["first" "weave"] ["again" "check"] ["again" "tangle"] ["again" "weave"]])
+.end code
+
+In the first two steps, there are no output files yet, so ldoc writes all of them.
+In the others, everything is up to date.
+This is closer to daily work, where most of the files don't change.
+
+.code clojure name=v:clean
+(defn clean [dir]
+  (doseq [path ["src" "site" ".ldoc"]]
+    (fs/delete-tree (fs/path dir path))))
+.end code
+
+.code clojure name=v:round
+(defn one-round [program dir threads]
+  (clean dir)
+  (into {}
+    (for [[state command :as step] steps]
+      [step (into {} (run program dir command threads))])))
+.end code
+
+.code clojure name=v:rounds
+(defn rounds
+  "The rounds of each version. The first one is only for warming up."
+  [dir threads]
+  (let [round (fn [] (update-vals programs #(one-round % dir threads)))
+        start (System/nanoTime)
+        seconds #(/ (- (System/nanoTime) start) 1e9)]
+    (round)
+    (loop [done [(round)]]
+      (if (or (<= 5 (count done)) (and (<= 3 (count done)) (< 10 (seconds))))
+        done
+        (recur (conj done (round)))))))
+.end code
+
+The versions take turns.
+If the computer gets slower for a while, this hits both of them.
+We measure large projects only three times, because one round with them takes long enough.
+
+.code clojure name=v:outputs
+(defn outputs [program dir]
+  (one-round program dir all-threads)
+  (into {}
+    (for [f (concat (fs/glob dir "{src,site}/**") [(fs/path dir ".ldoc" "tangle.map")])
+          :when (fs/regular-file? f)]
+      [(str (fs/relativize dir f)) (hash (slurp (str f)))])))
+.end code
+
+A version that does less than the other one would win for the wrong reason.
+So for every project, we check that both make the same files.
+The manifests are the exception, because they have the time of each file in them.
+
+.code clojure name=v:memory
+(defn memory
+  "The most memory that the program needs for weaving, in MB."
+  [program dir]
+  (when-let [timer (some #(when (fs/exists? %) %) ["/usr/bin/time" "/run/current-system/sw/bin/time"])]
+    (let [{:keys [err]} (p/sh {:dir dir} timer "-f" "%M" program "weave")]
+      (/ (parse-long (last (str/split-lines err))) 1000.0))))
+.end code
+
+Only the program `time` can tell us this, and not every computer has it.
+Without it, we don't measure the memory.
+
+.code clojure name=v:summary
+(defn summary [version threads all]
+  (for [[state command :as step] steps
+        :let [runs (map #(get-in % [version step]) all)]]
+    {:version version :threads threads :state state :command command
+     :runs (map #(get % "total") runs)
+     :passes (into {} (for [pass (keys (first runs))] [pass (median (map #(get % pass) runs))]))}))
+.end code
+
+`total` is the time from starting the program until it ends, so it's more than the sum of the passes.
+
+.code clojure name=v:measure
+(defn measure [project write threads]
+  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-benchmark"}))]
+    (try
+      (write dir)
+      (let [sources (fs/glob dir "**.ldoc")
+            bytes (reduce + (map fs/size sources))
+            found (update-vals programs #(outputs % dir))]
+        (when-not (apply = (vals found))
+          (println "The versions don't make the same files for" project)
+          (System/exit 1))
+        (let [used (update-vals programs #(memory % dir))
+              rows (doall (for [n threads
+                                :let [all (rounds dir n)]
+                                version (keys programs)
+                                row (summary version n all)]
+                            row))]
+          (println (format "%-16s %6d documents %7.1f MB" project (count sources) (/ bytes 1e6)))
+          {:project project :documents (count sources) :bytes bytes
+           :files (count (val (first found))) :memory used :rows rows}))
+      (finally (fs/delete-tree dir)))))
+.end code
+
+.code clojure name=v:sizes
+(def sizes [1 10 100 1000 10000])
+.end code
+
+Each of these documents has 5 kB.
+
+.code clojure name=v:parts
+(def parts
+  {"sizes" (fn [] (for [n sizes]
+                    (measure (str n) #(write-project % n 5000) [1 all-threads])))
+   "kinds" (fn [] (for [kind kinds]
+                    (measure (:name kind) #(write-kind % 50 kind) [1 all-threads])))
+   "threads" (fn [] [(measure "1000" #(write-project % 1000 5000)
+                       (filter #(<= % all-threads) [1 2 4 6 8 12 16 24 32]))])})
+.end code
+
+.code clojure name=v:machine
+(defn machine []
+  {:processor (second (re-find #"model name\s*: (.*)" (:out (p/sh "cat" "/proc/cpuinfo"))))
+   :threads all-threads
+   :date (str (java.time.LocalDate/now))
+   :commit (str/trim (:out (p/sh "git" "describe" "--always" "--exclude=*")))
+   :programs (update-vals programs fs/size)})
+.end code
+
+Java can't read the files in `/proc`, so we ask `cat`.
+
+.code clojure name=v:main
+(let [facts (machine)
+      chosen (or (seq *command-line-args*) (keys parts))
+      results (into {} (for [part chosen] [part (doall ((parts part)))]))
+      dir "build/benchmark"]
+  (fs/create-dirs dir)
+  (spit (str dir "/results.json") (json/generate-string (assoc facts :parts results) {:pretty true}))
+  (println "The results are in" (str dir "/results.json")))
 .end code
