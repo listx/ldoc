@@ -1,0 +1,464 @@
+From 702d6ddbbd0b2cd54a4aa327d3eae76435722edd Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 16:44:12 +1100
+Subject: [PATCH] map: write the source map into a buffer
+
+For each line of a tangled file, we made about ten small strings, and
+joined them into the line for the source map. This took 17% of the time
+to tangle 1000 documents.
+
+Write the fields into a buffer instead. Also leave a name as it is if it
+has no tab in it, instead of taking it apart into characters each time,
+and count the characters of ASCII text eight at a time.
+
+The "tangle" pass of 1000 documents now takes 90 ms instead of 115 ms
+with one thread. This makes up for the time that packing the events
+takes, which tangling has no use for.
+
+There was already a function named "finished" in the module, so give it
+a more fitting name.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc            |  4 +--
+ ldoc-map.ldoc             | 59 ++++++++++++++++++++++-----------------
+ ldoc-source.ldoc          |  6 ++++
+ src/ldoc/source-map.cinch | 55 +++++++++++++++++++++---------------
+ src/ldoc/text.cinch       |  3 ++
+ src/main.cinch            |  4 +--
+ 6 files changed, 79 insertions(+), 52 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index fc467ca..372aba7 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -824,11 +824,11 @@ checked-plans w = do
+ show-errors: String -> String -> List Diagnostic -> [IO] Bool
+ show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+ .end code
+ 
+ .code cinch name=data:TangledFile
+-data TangledFile = { wanted: Wanted, map: String }
++data TangledFile = { wanted: Wanted, map: Bytes }
+ .end code
+ 
+ .code cinch name=f:tangle-all
+ #[diverges]
+ tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
+@@ -861,11 +861,11 @@ The files of the others would look as if no chunk produced them any more, and ld
+ 
+ .code cinch name=f:save-map
+ #[diverges]
+ save-map: String -> List TangledFile -> [IO] Bool
+ save-map root files =
+-  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
++  save-own root "tangle.map" (map-file (map (\f -> f.map) files))
+ .end code
+ 
+ The <# ldoc-map source map #> goes next to the manifest.
+ 
+ .code cinch name=f:report-stored
+diff --git a/ldoc-map.ldoc b/ldoc-map.ldoc
+index 3709420..c2cff69 100644
+--- a/ldoc-map.ldoc
++++ b/ldoc-map.ldoc
+@@ -48,16 +48,18 @@ The `C` lines come before the run that they belong to.
+ 
+ <# 1xY5d8o6eMRqSZVremukbI The design #> doesn't have `C` lines.
+ We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
+ 
+ .code cinch name=module:source-map file=src/ldoc/source-map.cinch
++import data/bytes
+ import data/hash-map
+ import data/list
+ import data/machine
+ import data/option
+ import data/string
+ import ldoc/ascii
++import ldoc/buffer
+ import ldoc/expand
+ import ldoc/model
+ import ldoc/text
+ import text/scan (string-split-on)
+ 
+@@ -90,11 +92,11 @@ export Mapped (..), Origin (..), read-map, find-origin
+ <<data:Origin>>
+ <<data:Record>>
+ <<data:Mapped>>
+ <<data:Reading>>
+ <<f:read-map>>
+-<<f:finished>>
++<<f:files-of>>
+ <<f:read-line>>
+ <<f:read-shift>>
+ <<f:is-cell>>
+ <<f:find-origin>>
+ .end code
+@@ -194,50 +196,52 @@ A column counts characters, as in all other messages of ldoc.
+ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+ .end code
+ 
+ .code cinch name=f:map-part
+ #[diverges]
+-map-part: Tangled -> String -> String
++map-part: Tangled -> String -> Bytes
+ map-part t digest =
+-  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
++  let start = Drawing { line = 1, run = None, out = fields ["F", t.path, digest] (new-buffer 1000) }
+       done = foldl draw start t.rows
+-  in string-concat-all (reverse (append-list (show-run done.run) done.out))
++  in finished (show-run done.run done.out)
+ .end code
+ 
+ .code cinch name=f:map-file
+-map-file: List String -> String
+-map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
++map-file: List Bytes -> Bytes
++map-file parts =
++  let start = add-byte ascii-newline (add map-header (new-buffer 9000)) in
++  finished (foldl (\b part -> add-bytes part b) start parts)
+ .end code
+ 
+ The parts of the map don't depend on each other, so each of them can be made together with the file that it describes.
+ 
+ .code cinch name=f:map-header
+ map-header: String
+ map-header = "ldoc-map 1"
+ .end code
+ 
+ .code cinch name=data:Drawing
+-data Drawing = { line: I64, run: Option Run, out: List String }
++data Drawing = { line: I64, run: Option Run, out: Buffer }
+ .end code
+ 
+ .code cinch name=f:draw
+ draw: Drawing -> FileLine -> Drawing
+ draw d row = with (add = WrappingAddI64) in
+   let here = spots row
+       empty = is-empty row.pieces
+       line = d.line
+       start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+-      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
++      cells = \rest out -> foldl (show-cell line) out rest
+   in case here of
+     Nil -> d
+     Cons s rest -> case d.run of
+       Some r | continues r s empty -> Drawing
+         { line = line + 1, out = cells rest d.out
+         , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+             , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+       _ -> Drawing
+-        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
++        { line = line + 1, run = Some (start s), out = cells rest (show-run d.run d.out) }
+ .end code
+ 
+ .code cinch name=f:continues
+ continues: Run -> Spot -> Bool -> Bool
+ continues r s empty = with (add = WrappingAddI64) in
+@@ -248,33 +252,38 @@ continues r s empty = with (add = WrappingAddI64) in
+ An empty line has no shift of its own.
+ So it can be a part of any run, and an empty line in the middle of an indented chunk doesn't split it.
+ If a run starts with an empty line, it takes its shift from the next one.
+ 
+ .code cinch name=f:show-run
+-show-run: Option Run -> List String
+-show-run run = case run of
+-  None -> Nil
+-  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
++show-run: Option Run -> Buffer -> Buffer
++show-run run b = case run of
++  None -> b
++  Some r -> fields ["R", string-from-i64 r.first, string-from-i64 r.count
+     , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+-    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
++    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number] b
+ .end code
+ 
+ .code cinch name=f:show-cell
+-show-cell: I64 -> Spot -> String
+-show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
++show-cell: I64 -> Buffer -> Spot -> Buffer
++show-cell line b s = fields ["C", string-from-i64 line, string-from-i64 s.column
+   , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+-  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
++  , plain (chunk-title s.use.chunk), string-from-i64 s.number] b
+ .end code
+ 
+ .code cinch name=f:fields
+-fields: List String -> String
+-fields parts = string-concat (string-join parts "\t") "\n"
++fields: List String -> Buffer -> Buffer
++fields parts b = case parts of
++  Nil -> b
++  Cons last Nil -> add-byte ascii-newline (add last b)
++  Cons part rest -> fields rest (add-byte ascii-tab (add part b))
+ .end code
+ 
+ .code cinch name=f:plain
+ plain: String -> String
+-plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
++plain name =
++  if not (string-has-substring "\t" name || string-has-substring "\n" name) then name
++  else pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+ .end code
+ 
+ .code cinch name=f:chunk-title
+ chunk-title: Chunk -> String
+ chunk-title c = case (c.name, c.file) of
+@@ -302,31 +311,31 @@ data Record = { cell: Bool, first: I64, extent: I64, document: String, line: I64
+ #[diverges]
+ read-map: String -> HashMap String Mapped
+ read-map text = case string-split-on "\n" text of
+   Cons header rest | header == map-header ->
+     let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+-    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
++    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (files-of end)
+   _ -> hash-map-empty
+ .end code
+ 
+ .code cinch name=data:Reading
+ data Reading = { done: List Mapped, current: Option Mapped }
+ .end code
+ 
+-.code cinch name=f:finished
+-finished: Reading -> List Mapped
+-finished r = case r.current of
++.code cinch name=f:files-of
++files-of: Reading -> List Mapped
++files-of r = case r.current of
+   Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+   None -> r.done
+ .end code
+ 
+ .code cinch name=f:read-line
+ #[diverges]
+ read-line: Reading -> String -> Reading
+ read-line r line = case (string-split-on "\t" line, r.current) of
+   (Cons "F" (Cons path (Cons digest _)), _) ->
+-    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
++    Reading { done = files-of r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+   (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+     case (read-number first, read-number extent, read-number at, read-shift shift) of
+       (Some a, Some b, Some n, Some s) ->
+         let record = Record
+               { cell = kind == "C", first = a, extent = b, document = document, line = n, shift = s }
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 03764b8..4b6e20e 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -306,17 +306,23 @@ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos
+ `line-of` gives the number of the line that holds the offset `at`.
+ It counts from the top of the file every time, so it is only for the rare case.
+ That is a message that names a second place, such as "already the name of a chunk in line 12".
+ 
+ .code cinch name=f:characters
++#[diverges]
+ characters: String -> I64 -> I64 -> I64 -> I64
+ characters bs pos end n =
+   if end <= pos then n
++  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
++    then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
+   else characters bs (wrapping-add-i64 pos 1) end
+     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+ .end code
+ 
++Most text is ASCII, where each byte is a character.
++So we first look whether the next eight bytes are all below 128.
++
+ .code cinch name=f:is-continuation
+ is-continuation: U8 -> Bool
+ is-continuation b = 128 <= b && b < 192
+ .end code
+ 
+diff --git a/src/ldoc/source-map.cinch b/src/ldoc/source-map.cinch
+index 0e52fb5..fe351a4 100644
+--- a/src/ldoc/source-map.cinch
++++ b/src/ldoc/source-map.cinch
+@@ -1,11 +1,13 @@
++import data/bytes
+ import data/hash-map
+ import data/list
+ import data/machine
+ import data/option
+ import data/string
+ import ldoc/ascii
++import ldoc/buffer
+ import ldoc/expand
+ import ldoc/model
+ import ldoc/text
+ import text/scan (string-split-on)
+ 
+@@ -62,64 +64,71 @@ spot-at column all = case (column, all) of
+   (Some c, Cons s rest) -> Some (foldl (\best o -> if o.column <= c then o else best) s rest)
+   (None, Cons s _) -> Some s
+ 
+ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
+ 
+-data Drawing = { line: I64, run: Option Run, out: List String }
++data Drawing = { line: I64, run: Option Run, out: Buffer }
+ 
+ #[diverges]
+-map-part: Tangled -> String -> String
++map-part: Tangled -> String -> Bytes
+ map-part t digest =
+-  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
++  let start = Drawing { line = 1, run = None, out = fields ["F", t.path, digest] (new-buffer 1000) }
+       done = foldl draw start t.rows
+-  in string-concat-all (reverse (append-list (show-run done.run) done.out))
++  in finished (show-run done.run done.out)
+ 
+-map-file: List String -> String
+-map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
++map-file: List Bytes -> Bytes
++map-file parts =
++  let start = add-byte ascii-newline (add map-header (new-buffer 9000)) in
++  finished (foldl (\b part -> add-bytes part b) start parts)
+ 
+ map-header: String
+ map-header = "ldoc-map 1"
+ 
+ draw: Drawing -> FileLine -> Drawing
+ draw d row = with (add = WrappingAddI64) in
+   let here = spots row
+       empty = is-empty row.pieces
+       line = d.line
+       start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+-      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
++      cells = \rest out -> foldl (show-cell line) out rest
+   in case here of
+     Nil -> d
+     Cons s rest -> case d.run of
+       Some r | continues r s empty -> Drawing
+         { line = line + 1, out = cells rest d.out
+         , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+             , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+       _ -> Drawing
+-        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
++        { line = line + 1, run = Some (start s), out = cells rest (show-run d.run d.out) }
+ 
+ continues: Run -> Spot -> Bool -> Bool
+ continues r s empty = with (add = WrappingAddI64) in
+   same-use r.spot.use s.use && eq-i64 (r.spot.number + r.count) s.number
+     && (empty || r.empty || eq-i64 r.spot.shift s.shift)
+ 
+-show-run: Option Run -> List String
+-show-run run = case run of
+-  None -> Nil
+-  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
++show-run: Option Run -> Buffer -> Buffer
++show-run run b = case run of
++  None -> b
++  Some r -> fields ["R", string-from-i64 r.first, string-from-i64 r.count
+     , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+-    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
++    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number] b
+ 
+-show-cell: I64 -> Spot -> String
+-show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
++show-cell: I64 -> Buffer -> Spot -> Buffer
++show-cell line b s = fields ["C", string-from-i64 line, string-from-i64 s.column
+   , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+-  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
++  , plain (chunk-title s.use.chunk), string-from-i64 s.number] b
+ 
+-fields: List String -> String
+-fields parts = string-concat (string-join parts "\t") "\n"
++fields: List String -> Buffer -> Buffer
++fields parts b = case parts of
++  Nil -> b
++  Cons last Nil -> add-byte ascii-newline (add last b)
++  Cons part rest -> fields rest (add-byte ascii-tab (add part b))
+ 
+ plain: String -> String
+-plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
++plain name =
++  if not (string-has-substring "\t" name || string-has-substring "\n" name) then name
++  else pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+ 
+ chunk-title: Chunk -> String
+ chunk-title c = case (c.name, c.file) of
+   (Some name, _) -> name
+   (None, Some (path, _)) -> path
+@@ -136,23 +145,23 @@ data Reading = { done: List Mapped, current: Option Mapped }
+ #[diverges]
+ read-map: String -> HashMap String Mapped
+ read-map text = case string-split-on "\n" text of
+   Cons header rest | header == map-header ->
+     let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+-    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
++    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (files-of end)
+   _ -> hash-map-empty
+ 
+-finished: Reading -> List Mapped
+-finished r = case r.current of
++files-of: Reading -> List Mapped
++files-of r = case r.current of
+   Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+   None -> r.done
+ 
+ #[diverges]
+ read-line: Reading -> String -> Reading
+ read-line r line = case (string-split-on "\t" line, r.current) of
+   (Cons "F" (Cons path (Cons digest _)), _) ->
+-    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
++    Reading { done = files-of r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+   (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+     case (read-number first, read-number extent, read-number at, read-shift shift) of
+       (Some a, Some b, Some n, Some s) ->
+         let record = Record
+               { cell = kind == "C", first = a, extent = b, document = document, line = n, shift = s }
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index 72d7d68..b7f11ae 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -113,13 +113,16 @@ line-of bs at = count-lines bs 0 at 1
+ count-lines: String -> I64 -> I64 -> I64 -> I64
+ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos end ascii-newline of
+   None -> n
+   Some at -> count-lines bs (at + 1) end (n + 1)
+ 
++#[diverges]
+ characters: String -> I64 -> I64 -> I64 -> I64
+ characters bs pos end n =
+   if end <= pos then n
++  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
++    then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
+   else characters bs (wrapping-add-i64 pos 1) end
+     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+ 
+ is-continuation: U8 -> Bool
+ is-continuation b = 128 <= b && b < 192
+diff --git a/src/main.cinch b/src/main.cinch
+index e9eb2c0..4e548fb 100644
+--- a/src/main.cinch
++++ b/src/main.cinch
+@@ -371,11 +371,11 @@ checked-plans w = do
+ 
+ #[diverges]
+ show-errors: String -> String -> List Diagnostic -> [IO] Bool
+ show-errors path bs ps = show-problems warn False path bs (filter is-error ps)
+ 
+-data TangledFile = { wanted: Wanted, map: String }
++data TangledFile = { wanted: Wanted, map: Bytes }
+ 
+ #[diverges]
+ tangle-all: Bool -> Plans -> List (Document, Chunk) -> List TangledFile
+ tangle-all alone plans all = filter-map (\f -> f)
+   (if alone then map (tangle-one plans) all else parMap (\r -> tangle-one plans r) all)
+@@ -388,11 +388,11 @@ tangle-one plans root = case root of
+     in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
+ 
+ #[diverges]
+ save-map: String -> List TangledFile -> [IO] Bool
+ save-map root files =
+-  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
++  save-own root "tangle.map" (map-file (map (\f -> f.map) files))
+ 
+ report-stored: String -> String -> Stored -> [IO] Bool
+ report-stored command root s = do
+   let problems = store-problems command root s
+   _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
+-- 
+2.56.1
+

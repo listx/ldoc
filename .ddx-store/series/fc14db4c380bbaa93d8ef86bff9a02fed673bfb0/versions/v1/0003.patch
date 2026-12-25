@@ -1,0 +1,347 @@
+From a53f4c6de2d4f0b49b113ca44f04f715b1807c86 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 16:10:17 +1100
+Subject: [PATCH] text: compare a span without making a string
+
+There were a few places where we made a string from a span, only to
+compare it with a name such as "code", and to throw it away again. Some
+of them run for every event of a document.
+
+Add is-text, which compares the text where it is.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-expand.ldoc         |  2 +-
+ ldoc-page.ldoc           |  6 +++---
+ ldoc-parser.ldoc         |  6 +++---
+ ldoc-render.ldoc         |  2 +-
+ ldoc-source.ldoc         | 10 +++++++++-
+ src/ldoc/directive.cinch |  2 +-
+ src/ldoc/expand.cinch    |  2 +-
+ src/ldoc/page.cinch      |  6 +++---
+ src/ldoc/parser.cinch    |  4 ++--
+ src/ldoc/render.cinch    |  2 +-
+ src/ldoc/text.cinch      |  5 ++++-
+ 11 files changed, 29 insertions(+), 18 deletions(-)
+
+diff --git a/ldoc-expand.ldoc b/ldoc-expand.ldoc
+index eea0b47..c120def 100644
+--- a/ldoc-expand.ldoc
++++ b/ldoc-expand.ldoc
+@@ -284,11 +284,11 @@ comment-in d s =
+ .code cinch name=f:is-only
+ #[diverges]
+ is-only: Document -> Span -> String -> Bool
+ is-only d s text =
+   let start = skip-while is-blank-byte d.source s.start s.end in
+-  slice-string d.source (span-of start (trimmed-end d.source start s.end)) == text
++  is-text d.source (span-of start (trimmed-end d.source start s.end)) text
+ .end code
+ 
+ .code cinch name=f:shorter
+ #[diverges]
+ shorter: Document -> Span -> List Token -> List Token
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index cb43a4f..67432fe 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -395,11 +395,11 @@ This splits the events right after an `Open` into what is inside of the node, an
+ environment-at: Document -> String -> Span -> List Event -> List Event
+ environment-at d kind at es = case es of
+   Nil -> Nil
+   Cons (Open (Environment s)) rest ->
+     let (given, inside) = settings d.source rest Nil in
+-    if slice-string d.source s == kind && any (\g -> eq-i64 g.at.start at.start) given
++    if is-text d.source s kind && any (\g -> eq-i64 g.at.start at.start) given
+       then case enclosed inside 0 Nil of (body, _) -> body
+     else environment-at d kind at inside
+   Cons _ rest -> environment-at d kind at rest
+ .end code
+ 
+@@ -407,11 +407,11 @@ A name knows where it stands in the text, and that place is one of the settings
+ This is how we find a fragment or a footnote again.
+ 
+ .code cinch name=f:used-in
+ used-in: Document -> List Event -> List String
+ used-in d es = filter-map (\p -> case p of
+-  (Open (Environment s), Setting name) | slice-string d.source s == "use" ->
++  (Open (Environment s), Setting name) | is-text d.source s "use" ->
+     Some (slice-string d.source name)
+   _ -> None) (zip es (drop 1 es))
+ .end code
+ 
+ .code cinch name=f:fragment-passage
+@@ -693,11 +693,11 @@ add-targets site path m p = foldl (\acc e -> case e of
+ .code cinch name=f:add-views
+ #[diverges]
+ add-views: Site -> String -> HashMap String ChunkView -> Passage -> HashMap String ChunkView
+ add-views site path m p =
+   if not (any (\e -> case e of
+-    Open (Environment s) -> slice-string p.document.source s == "code"
++    Open (Environment s) -> is-text p.document.source s "code"
+     _ -> False) p.events) then m
+   else foldl (\acc c -> case c of
+     (k, _) -> hash-map-insert-str (chunk-place p.document k.at.start) (view-chunk site path p.document c) acc)
+       m (chunk-anchors p.document.chunks 1)
+ 
+diff --git a/ldoc-parser.ldoc b/ldoc-parser.ldoc
+index 1b0ff79..5aeb27a 100644
+--- a/ldoc-parser.ldoc
++++ b/ldoc-parser.ldoc
+@@ -931,11 +931,11 @@ They are on if they are there.
+ .code cinch name=f:setting
+ setting: String -> String -> List Word -> Option Word
+ setting bs name ws = case ws of
+   Nil -> None
+   Cons w rest -> case w.key of
+-    Some k | slice-string bs k == name -> Some w
++    Some k | is-text bs k name -> Some w
+     _ -> setting bs name rest
+ .end code
+ 
+ === Closing lines
+ .id 6x4etTvsuVYzxqW1U6htUm
+@@ -1707,11 +1707,11 @@ metadata-keys = ["date", "tags", "alias", "draft", "heading-depth", "list-depth"
+ .code cinch name=f:metadata-problem
+ metadata-problem: String -> String -> Line -> Span -> Option String
+ metadata-problem bs name line value = case name of
+   "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
+   "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
+-  "pad" -> if slice-string bs value == "off" then None else Some "\"pad\" can only be \"off\""
++  "pad" -> if is-text bs value "off" then None else Some "\"pad\" can only be \"off\""
+   "alias" -> case line.words of
+     Cons a (Cons b Nil) | is-none a.key && is-none b.key && is-id bs b.value
+         && is-empty line.problems -> None
+     _ -> Some "an alias is a name and the ID of a document"
+   "tags" -> if span-length value == 0 then Some "\"tags\" needs a value" else None
+@@ -1805,11 +1805,11 @@ settings bs name rules ws seen st = case ws of
+           then bad "repeated-setting" (string-concat-all [quoted-key, " is given twice"])
+       else if is-switch key && is-some w.key
+           then bad "bad-setting" (string-concat-all [quoted-key, " takes no value"])
+       else if not (is-switch key) && is-none w.key
+           then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
+-      else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
++      else if (key == "refs" || key == "pad") && not (is-text bs w.value "off") then
+         bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+       else if key == "mode" && not (is-mode bs w.value) then
+         bad "bad-setting" "\"mode\" is three digits from 0 to 7, such as 755"
+       else if key == "name" && not (name == "use") && not (name == "fragment")
+           && inside "fragment" st.envs then
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index 9f33095..d48d462 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -458,11 +458,11 @@ tabs c inside st = within "div" [("class", "tabs")] (tab-list c inside) st
+ .code cinch name=f:tab-list
+ #[diverges]
+ tab-list: Context -> List Event -> State -> State
+ tab-list c es st = case es of
+   Nil -> st
+-  Cons (Open (Environment s)) rest | slice-string c.document.source s == "code" ->
++  Cons (Open (Environment s)) rest | is-text c.document.source s "code" ->
+     case settings c.document.source rest Nil of
+       (given, _) ->
+         let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
+         case enclosed rest 0 Nil of
+           (inside, after) -> tab-list c after (one-tab language (all-of c
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 80ead71..03764b8 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -17,11 +17,11 @@ The Phase 0 <# 1bqxd4amGSEENqC3SH88jg scanning experiment #> showed that copying
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+-export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
++export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
+ export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ <<data:Span>>
+ <<f:span-of>>
+@@ -31,10 +31,11 @@ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base6
+ <<f:slice-string>>
+ <<f:slice>>
+ <<f:cut>>
+ <<f:starts-with>>
+ <<f:matches>>
++<<f:is-text>>
+ <<f:find-byte>>
+ <<f:find-any>>
+ <<f:next-any>>
+ <<f:any-in-tail>>
+ <<f:eight-of>>
+@@ -160,10 +161,17 @@ matches a i b j n =
+   if n <= 0 then True
+   else eq-u8 (byte-at a i) (byte-at b j)
+     && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+ .end code
+ 
++.code cinch name=f:is-text
++is-text: String -> Span -> String -> Bool
++is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
++.end code
++
++This tells if a span holds a certain text, without making a string of the span.
++
+ `matches` compares `n` bytes of two texts.
+ It does so one by one, because the texts that we look for are only a few bytes long.
+ 
+ .code cinch name=f:find-byte
+ find-byte: String -> I64 -> I64 -> U8 -> Option I64
+diff --git a/src/ldoc/directive.cinch b/src/ldoc/directive.cinch
+index cc8758a..3e351a1 100644
+--- a/src/ldoc/directive.cinch
++++ b/src/ldoc/directive.cinch
+@@ -89,11 +89,11 @@ quoted-end bs pos end = with (add = WrappingAddI64) in
+ 
+ setting: String -> String -> List Word -> Option Word
+ setting bs name ws = case ws of
+   Nil -> None
+   Cons w rest -> case w.key of
+-    Some k | slice-string bs k == name -> Some w
++    Some k | is-text bs k name -> Some w
+     _ -> setting bs name rest
+ 
+ is-switch: String -> Bool
+ is-switch name = name == "collapsed" || name == "hidden" || name == "site"
+ 
+diff --git a/src/ldoc/expand.cinch b/src/ldoc/expand.cinch
+index deaebc7..57ad06c 100644
+--- a/src/ldoc/expand.cinch
++++ b/src/ldoc/expand.cinch
+@@ -135,11 +135,11 @@ comments =
+ 
+ #[diverges]
+ is-only: Document -> Span -> String -> Bool
+ is-only d s text =
+   let start = skip-while is-blank-byte d.source s.start s.end in
+-  slice-string d.source (span-of start (trimmed-end d.source start s.end)) == text
++  is-text d.source (span-of start (trimmed-end d.source start s.end)) text
+ 
+ #[diverges]
+ shorter: Document -> Span -> List Token -> List Token
+ shorter d s tokens =
+   let end = trimmed-end d.source s.start s.end in
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 3e77f4b..59680b7 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -225,18 +225,18 @@ enclosed es depth acc = case es of
+ environment-at: Document -> String -> Span -> List Event -> List Event
+ environment-at d kind at es = case es of
+   Nil -> Nil
+   Cons (Open (Environment s)) rest ->
+     let (given, inside) = settings d.source rest Nil in
+-    if slice-string d.source s == kind && any (\g -> eq-i64 g.at.start at.start) given
++    if is-text d.source s kind && any (\g -> eq-i64 g.at.start at.start) given
+       then case enclosed inside 0 Nil of (body, _) -> body
+     else environment-at d kind at inside
+   Cons _ rest -> environment-at d kind at rest
+ 
+ used-in: Document -> List Event -> List String
+ used-in d es = filter-map (\p -> case p of
+-  (Open (Environment s), Setting name) | slice-string d.source s == "use" ->
++  (Open (Environment s), Setting name) | is-text d.source s "use" ->
+     Some (slice-string d.source name)
+   _ -> None) (zip es (drop 1 es))
+ 
+ #[diverges]
+ fragment-passage: Index -> Document -> Mark -> List (String, Passage)
+@@ -403,11 +403,11 @@ add-targets site path m p = foldl (\acc e -> case e of
+ 
+ #[diverges]
+ add-views: Site -> String -> HashMap String ChunkView -> Passage -> HashMap String ChunkView
+ add-views site path m p =
+   if not (any (\e -> case e of
+-    Open (Environment s) -> slice-string p.document.source s == "code"
++    Open (Environment s) -> is-text p.document.source s "code"
+     _ -> False) p.events) then m
+   else foldl (\acc c -> case c of
+     (k, _) -> hash-map-insert-str (chunk-place p.document k.at.start) (view-chunk site path p.document c) acc)
+       m (chunk-anchors p.document.chunks 1)
+ 
+diff --git a/src/ldoc/parser.cinch b/src/ldoc/parser.cinch
+index 580c110..3a06f6e 100644
+--- a/src/ldoc/parser.cinch
++++ b/src/ldoc/parser.cinch
+@@ -490,11 +490,11 @@ elem-string x xs = any (\y -> x == y) xs
+ 
+ metadata-problem: String -> String -> Line -> Span -> Option String
+ metadata-problem bs name line value = case name of
+   "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
+   "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
+-  "pad" -> if slice-string bs value == "off" then None else Some "\"pad\" can only be \"off\""
++  "pad" -> if is-text bs value "off" then None else Some "\"pad\" can only be \"off\""
+   "alias" -> case line.words of
+     Cons a (Cons b Nil) | is-none a.key && is-none b.key && is-id bs b.value
+         && is-empty line.problems -> None
+     _ -> Some "an alias is a name and the ID of a document"
+   "tags" -> if span-length value == 0 then Some "\"tags\" needs a value" else None
+@@ -585,11 +585,11 @@ settings bs name rules ws seen st = case ws of
+           then bad "repeated-setting" (string-concat-all [quoted-key, " is given twice"])
+       else if is-switch key && is-some w.key
+           then bad "bad-setting" (string-concat-all [quoted-key, " takes no value"])
+       else if not (is-switch key) && is-none w.key
+           then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
+-      else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
++      else if (key == "refs" || key == "pad") && not (is-text bs w.value "off") then
+         bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+       else if key == "mode" && not (is-mode bs w.value) then
+         bad "bad-setting" "\"mode\" is three digits from 0 to 7, such as 755"
+       else if key == "name" && not (name == "use") && not (name == "fragment")
+           && inside "fragment" st.envs then
+diff --git a/src/ldoc/render.cinch b/src/ldoc/render.cinch
+index dddd381..f397975 100644
+--- a/src/ldoc/render.cinch
++++ b/src/ldoc/render.cinch
+@@ -266,11 +266,11 @@ tabs c inside st = within "div" [("class", "tabs")] (tab-list c inside) st
+ 
+ #[diverges]
+ tab-list: Context -> List Event -> State -> State
+ tab-list c es st = case es of
+   Nil -> st
+-  Cons (Open (Environment s)) rest | slice-string c.document.source s == "code" ->
++  Cons (Open (Environment s)) rest | is-text c.document.source s "code" ->
+     case settings c.document.source rest Nil of
+       (given, _) ->
+         let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
+         case enclosed rest 0 Nil of
+           (inside, after) -> tab-list c after (one-tab language (all-of c
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index fe4e2ed..72d7d68 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -1,11 +1,11 @@
+ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+-export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
++export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
+ export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ data Span = { start: I64, end: I64 }
+ 
+@@ -48,10 +48,13 @@ matches: String -> I64 -> String -> I64 -> I64 -> Bool
+ matches a i b j n =
+   if n <= 0 then True
+   else eq-u8 (byte-at a i) (byte-at b j)
+     && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+ 
++is-text: String -> Span -> String -> Bool
++is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
++
+ find-byte: String -> I64 -> I64 -> U8 -> Option I64
+ find-byte bs pos end b =
+   let at = string-find-byte-from bs pos end b in
+   if at < 0 || end <= at then None else Some at
+ 
+-- 
+2.56.1
+

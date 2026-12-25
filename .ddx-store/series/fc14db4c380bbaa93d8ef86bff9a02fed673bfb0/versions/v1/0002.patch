@@ -1,0 +1,1558 @@
+From 378d5fce7188178f65705dd78d34c8fbe99e558d Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 16:10:17 +1100
+Subject: [PATCH] html: write pages into one buffer
+
+A page consists of thousands of small pieces. We collected them in a
+"Builder", which makes an object for each piece, and copies the text of
+each piece twice at the end. A piece with a "<" in it was copied even
+more often. In a profile of weaving 1000 documents, making and freeing
+objects took 38% of the time, and copying text 10%.
+
+Add a module for a growing buffer, and write the pages and the tangled
+files into that. Text now goes from the document right to its place in
+the page, and gets escaped on the way.
+
+Together with the next commit, this makes the pages of 1000 documents
+in about 0.5 s instead of 0.63 s, with one thread.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc        |   1 +
+ ldoc-expand.ldoc      |   8 +-
+ ldoc-html.ldoc        | 310 ++++++++++++++++++++++++++++++++++++++----
+ ldoc-layout.ldoc      |  42 +++---
+ ldoc-render.ldoc      |  44 +++---
+ ldoc-source.ldoc      |   2 +-
+ package.toml          |   1 +
+ src/ldoc/buffer.cinch | 138 +++++++++++++++++++
+ src/ldoc/expand.cinch |   8 +-
+ src/ldoc/html.cinch   |  42 +++---
+ src/ldoc/layout.cinch |  42 +++---
+ src/ldoc/render.cinch |  44 +++---
+ src/ldoc/text.cinch   |   2 +-
+ 13 files changed, 542 insertions(+), 142 deletions(-)
+ create mode 100644 src/ldoc/buffer.cinch
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 00a558a..fc467ca 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -46,10 +46,11 @@ name = "ldoc/ldoc"
+ version = "0.1.0"
+ 
+ modules = [
+   { name = "ldoc/address", path = "src/ldoc/address.cinch" },
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
++  { name = "ldoc/buffer", path = "src/ldoc/buffer.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+diff --git a/ldoc-expand.ldoc b/ldoc-expand.ldoc
+index fd27a23..eea0b47 100644
+--- a/ldoc-expand.ldoc
++++ b/ldoc-expand.ldoc
+@@ -29,11 +29,11 @@ import ldoc/chunks
+ import ldoc/diagnostic
+ import ldoc/index
+ import ldoc/model
+ import ldoc/target
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export Plans (..), make-plans, size-problems
+ export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
+ 
+ <<data:Token>>
+@@ -622,13 +622,13 @@ trimmed pieces = case pieces of
+ The prefix of the first line is already on the current line, as text of the chunk that has the reference.
+ So the prefix in the frame is only for the lines after the first.
+ 
+ .code cinch name=f:file-bytes
+ file-bytes: List FileLine -> Bytes
+-file-bytes rows = builder-bytes (foldl (\b r ->
+-  builder-add-string "\n" (foldl (\acc p ->
+-    builder-add-string (slice-string p.use.document.source p.at) acc) b r.pieces)) builder-new rows)
++file-bytes rows = finished (foldl (\b r ->
++  add "\n" (foldl (\acc p ->
++    add-span p.use.document.source p.at.start p.at.end acc) b r.pieces)) (new-buffer 4000) rows)
+ .end code
+ 
+ Every line ends with a newline, including the last one.
+ 
+ == Tests
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+index cbf8f5b..7fc3843 100644
+--- a/ldoc-html.ldoc
++++ b/ldoc-html.ldoc
+@@ -2,24 +2,283 @@
+ .id 6ya2k0YDXy00eIBuwgRuQ8
+ .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+ .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+ 
+ This document has the two modules that know what HTML looks like.
+-The first one writes it, and the second one decides on the addresses in it.
++One of them writes it, and the other one decides on the addresses in it.
++Before them comes the buffer that the HTML goes into.
++
++== A buffer
++.id 4mQv7ZtRk2XcW9sLpY3bJd
++
++.code cinch name=module:buffer file=src/ldoc/buffer.cinch
++import data/bytes
++import data/machine
++import data/string
++import ldoc/ascii
++import ldoc/text
++
++export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
++
++<<type:Buffer>>
++<<f:new-buffer>>
++<<f:used>>
++<<f:with-room>>
++<<f:grown>>
++<<f:store>>
++<<f:store-eight>>
++<<f:store-byte>>
++<<f:copy>>
++<<f:copy-bytes>>
++<<f:add>>
++<<f:add-span>>
++<<f:add-bytes>>
++<<f:add-byte>>
++<<f:add-escaped>>
++<<f:escape>>
++<<f:escape-tail>>
++<<f:special-in>>
++<<f:is-special>>
++<<f:entity>>
++<<f:finished>>
++.end code
++
++A page is made of thousands of small pieces.
++Cinch has a `Builder` for this, which keeps all the pieces in a list, and puts them together at the end.
++But then every piece is an object that somebody has to make and to free, and its text is copied several times on the way.
++A buffer is a single piece of memory instead, and text goes from the document right to its place on the page.
++
++.code cinch name=type:Buffer
++type Buffer = Bytes
++.end code
++
++This is only another name, because a type of our own would need an object around the bytes, and a new one for every piece of the page.
++
++The first eight bytes hold the number of bytes in use, including these eight.
++The text comes after them, and then there is some free space.
++
++Adding something changes the memory, so a buffer is only good for one use.
++After `add s b`, only the result may be used, and never `b` again.
++That's how all of our functions work anyway, because each of them takes a buffer and gives back the longer one.
++
++.code cinch name=f:new-buffer
++new-buffer: Nat -> Buffer
++new-buffer size =
++  let bs = bytes-new (size + 8)
++      _ = store-eight bs 0 8
++  in bs
++.end code
++
++.code cinch name=f:used
++used: Bytes -> I64
++used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
++.end code
++
++.code cinch name=f:with-room
++with-room: I64 -> Bytes -> Bytes
++with-room n bs =
++  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
++.end code
++
++There are always 16 bytes more than we asked for.
++This is why the functions below may write eight bytes at once, even if fewer of them count.
++
++.code cinch name=f:grown
++grown: I64 -> Bytes -> Bytes
++grown n bs =
++  let size = bytes-len bs
++      out = bytes-new (size + size + natural n + 16)
++      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
++  in out
++.end code
++
++The size at least doubles each time.
++So a long page is only moved a few times.
++
++.code cinch name=f:store-eight
++store-eight: Bytes -> I64 -> U64 -> Unit
++store-eight bs at word =
++  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
++.end code
++
++.code cinch name=f:store-byte
++store-byte: Bytes -> I64 -> U8 -> Unit
++store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
++.end code
++
++Neither of them can write outside of the memory.
++The compiler wants a proof of that, and the condition is the proof.
++
++.code cinch name=f:store
++store: Bytes -> I64 -> Buffer
++store bs end =
++  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
++  in bs
++.end code
++
++=== Adding text
++.id 6pTn1YhVw8KdE3rGzA5cQx
++
++.code cinch name=f:add
++add: String -> Buffer -> Buffer
++add s b = add-span s 0 (text-length s) b
++.end code
++
++.code cinch name=f:add-span
++add-span: String -> I64 -> I64 -> Buffer -> Buffer
++add-span s at end b =
++  let bs = with-room (wrapping-sub-i64 end at) b
++      to = used bs
++      _ = copy s at end (text-length s) bs to
++  in store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
++.end code
++
++.code cinch name=f:copy
++#[diverges]
++copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
++copy s at end size bs to = with (add = WrappingAddI64) in
++  if end <= at then ()
++  else if at + 8 <= size then
++    let _ = store-eight bs to (string-load-le64-at s at) in
++    copy s (at + 8) end size bs (to + 8)
++  else if 8 <= size then
++    let missing = wrapping-sub-i64 (at + 8) size
++        word = string-load-le64-at s (wrapping-sub-i64 size 8)
++    in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
++  else copy-bytes s at end bs to
++.end code
++
++.code cinch name=f:copy-bytes
++copy-bytes: String -> I64 -> I64 -> Bytes -> I64 -> Unit
++copy-bytes s at end bs to =
++  if end <= at then ()
++  else
++    let _ = store-byte bs to (byte-at s at) in
++    copy-bytes s (wrapping-add-i64 at 1) end bs (wrapping-add-i64 to 1)
++.end code
++
++A single character is the most common piece of all.
++
++.code cinch name=f:add-byte
++add-byte: U8 -> Buffer -> Buffer
++add-byte byte b =
++  let bs = with-room 1 b
++      to = used bs
++      _ = store-byte bs to byte
++  in store bs (wrapping-add-i64 to 1)
++.end code
++
++A piece of HTML that is finished already can go into another buffer.
++
++.code cinch name=f:add-bytes
++add-bytes: Bytes -> Buffer -> Buffer
++add-bytes piece b =
++  let n = bytes-len-i64 piece
++      bs = with-room n b
++      to = used bs
++      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
++  in store bs (wrapping-add-i64 to n)
++.end code
++
++<# ::f:copy #> reads eight bytes at a time, as long as there are that many before the end of the document.
++If the piece ends before a whole eight bytes, `copy` writes a few bytes too many.
++The next piece overwrites them.
++
++Fewer than eight bytes may be left at the end of the document.
++Then we read the last eight, and shift out those that we have already.
++Only a text that is shorter than that, such as the name of a tag, is copied byte by byte.
++
++=== Escaping
++.id 2sGx8NbUf6JmC4vHqT9yLa
++
++.code cinch name=f:add-escaped
++add-escaped: String -> I64 -> I64 -> Buffer -> Buffer
++add-escaped s at end b =
++  let bs = with-room (wrapping-sub-i64 end at) b in
++  escape s at end (wrapping-sub-i64 (text-length s) 8) bs (used bs)
++.end code
++
++This is `add-span` for text that isn't HTML yet, which must not have a `<` in it.
++
++.code cinch name=f:escape
++#[diverges]
++escape: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Buffer
++escape s at end last bs to =
++  if end <= at then store bs to
++  else if last < at then escape-tail s at end bs to
++  else
++    let word = string-load-le64-at s at
++        found = special-in word
++        n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
++        stop = wrapping-add-i64 at n
++        _ = store-eight bs to word
++    in if end <= stop then store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
++      else if n == 8 then escape s stop end last bs (wrapping-add-i64 to 8)
++      else
++        let after = add (entity (byte-at s stop)) (store bs (wrapping-add-i64 to n))
++            more = with-room (wrapping-sub-i64 end stop) after
++        in escape s (wrapping-add-i64 stop 1) end last more (used more)
++.end code
++
++We copy eight bytes, and look for a special one in them at the same time.
++If there is one, the bytes before it are good, and we go on after it.
++
++.code cinch name=f:escape-tail
++#[diverges]
++escape-tail: String -> I64 -> I64 -> Bytes -> I64 -> Buffer
++escape-tail s at end bs to =
++  if end <= at then store bs to
++  else
++    let b = byte-at s at
++        next = wrapping-add-i64 at 1
++    in if is-special b then
++        let more = with-room (wrapping-sub-i64 end next) (add (entity b) (store bs to)) in
++        escape-tail s next end more (used more)
++      else let _ = store-byte bs to b in escape-tail s next end bs (wrapping-add-i64 to 1)
++.end code
++
++.code cinch name=f:special-in
++special-in: U64 -> U64
++special-in word = bit-or-u64
++  (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0101010101010101) 0x2727272727272727))
++  (bit-or-u64 (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0202020202020202) 0x3e3e3e3e3e3e3e3e))
++    (zero-bytes (bit-xor-u64 word 0x2222222222222222)))
++.end code
++
++There are five special characters.
++The codes of `&` and `'` differ only in the lowest bit, and those of `<` and `>` only in the one after it.
++So three comparisons are enough.
++
++.code cinch name=f:is-special
++is-special: U8 -> Bool
++is-special b = eq-u8 b 34 || eq-u8 b 38 || eq-u8 b 39 || eq-u8 b 60 || eq-u8 b 62
++.end code
++
++.code cinch name=f:entity
++entity: U8 -> String
++entity b =
++  if eq-u8 b 60 then "&lt;" else if eq-u8 b 62 then "&gt;" else if eq-u8 b 38 then "&amp;"
++  else if eq-u8 b 39 then "&#39;" else "&#34;"
++.end code
++
++.code cinch name=f:finished
++finished: Buffer -> Bytes
++finished b = slice b (span-of 8 (used b))
++.end code
+ 
+ == Writing HTML
+ .id 5ciwDFg7WnWtFjyFUWPQCv
+ 
+ .code cinch name=module:html file=src/ldoc/html.cinch
+ import data/bytes
+ import data/list
+ import data/string
++import ldoc/ascii
++import ldoc/buffer
+ import ldoc/text
+-import text/builder
+-import text/html
+ 
+-export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
++export Buffer, raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+ 
+ <<f:raw>>
+ <<f:words>>
+ <<f:source>>
+ <<f:attribute>>
+@@ -29,76 +288,75 @@ export raw, words, source, element, open-tag, close-tag, wrapped, empty-element,
+ <<f:wrapped>>
+ <<f:empty-element>>
+ <<f:html-of>>
+ .end code
+ 
+-A page is made of thousands of small pieces.
+-If we joined two strings each time, we would copy the beginning of the page over and over.
+-So all of these functions add something to the end of a `Builder`.
+-It keeps a list of the pieces, and copies each of them once, at the very end.
+-For the same reason, a tag isn't put together first, but added piece by piece.
++All of these functions add something to the end of <# ::type:Buffer a buffer #>.
++A tag isn't put together first, but added piece by piece, so that we don't have to make strings for it.
+ 
+ .code cinch name=f:raw
+-raw: String -> Builder -> Builder
+-raw s b = builder-add-string s b
++raw: String -> Buffer -> Buffer
++raw s b = add s b
+ .end code
+ 
+ .code cinch name=f:words
+-words: String -> Builder -> Builder
+-words s b = builder-add-string (html-escape s) b
++words: String -> Buffer -> Buffer
++words s b = add-escaped s 0 (text-length s) b
+ .end code
+ 
+ .code cinch name=f:source
+-source: String -> Span -> Builder -> Builder
+-source bs at b = builder-add-string (html-escape (slice-string bs at)) b
++source: String -> Span -> Buffer -> Buffer
++source bs at b = if text-length bs < at.end then b else add-escaped bs at.start at.end b
+ .end code
+ 
+ Only <# ::f:raw #> takes something that is HTML already.
+ Text from a document always goes through one of the other two, which turn a `<` into `&lt;`, and so on.
+ 
+ .code cinch name=f:element
+-element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
++element: String -> List (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
+ element tag given inside b = close-tag tag (inside (open-tag tag given b))
+ .end code
+ 
+ .code cinch name=f:open-tag
+-open-tag: String -> List (String, String) -> Builder -> Builder
+-open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
++open-tag: String -> List (String, String) -> Buffer -> Buffer
++open-tag tag given b = add-byte ascii-greater-than (foldl attribute (raw tag (add-byte ascii-less-than b)) given)
+ .end code
+ 
+ .code cinch name=f:close-tag
+-close-tag: String -> Builder -> Builder
+-close-tag tag b = raw ">" (raw tag (raw "</" b))
++close-tag: String -> Buffer -> Buffer
++close-tag tag b = add-byte ascii-greater-than (raw tag (add-byte ascii-slash (add-byte ascii-less-than b)))
+ .end code
+ 
+ .code cinch name=f:wrapped
+-wrapped: String -> List (String, String) -> String -> Builder -> Builder
++wrapped: String -> List (String, String) -> String -> Buffer -> Buffer
+ wrapped tag given text b = element tag given (words text) b
+ .end code
+ 
+ .code cinch name=f:empty-element
+-empty-element: String -> List (String, String) -> Builder -> Builder
++empty-element: String -> List (String, String) -> Buffer -> Buffer
+ empty-element tag given b = open-tag tag given b
+ .end code
+ 
+ <# ::f:element #> gets a function for what is inside of the element.
+ So it is impossible to forget the closing tag.
+ Some elements, such as `<img>`, have nothing inside and no closing tag at all.
+ 
+ .code cinch name=f:attribute
+-attribute: Builder -> (String, String) -> Builder
++attribute: Buffer -> (String, String) -> Buffer
+ attribute b a = case a of
+   (_, "") -> b
+-  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
++  (name, value) ->
++    let named = add-byte ascii-equals-sign (raw name (add-byte ascii-space b)) in
++    add-byte ascii-double-quote (words value (add-byte ascii-double-quote named))
+ .end code
+ 
+ An attribute without a value is left out.
+ This saves a condition in all the places where an element only sometimes has an `id`.
+ 
+ .code cinch name=f:html-of
+-html-of: (Builder -> Builder) -> Bytes
+-html-of f = builder-bytes (f builder-new)
++html-of: (Buffer -> Buffer) -> Bytes
++html-of f = finished (f (new-buffer 8000))
+ .end code
+ 
+ == Addresses
+ .id 2ebyk845FijfLPcYVvbufh
+ 
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index e403853..8238a60 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -20,11 +20,11 @@ import ldoc/model
+ import ldoc/numbers
+ import ldoc/page
+ import ldoc/project (directory)
+ import ldoc/render
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export layout, PageList (..), page-lists
+ 
+ <<data:PageList>>
+ <<f:layout>>
+@@ -54,19 +54,19 @@ export layout, PageList (..), page-lists
+ .code cinch name=f:layout
+ #[diverges]
+ layout: String -> HashMap String PageList -> Page -> Bytes
+ layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   element "body" [] (\y ->
+-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
++    element "main" [] (\z -> bottom page (render page (draft-mark page z)))
+       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
+     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+ .end code
+ 
+ `style` is the path of the stylesheet, seen from the root of the site.
+ 
+ .code cinch name=f:head
+-head-of: String -> Page -> Builder -> Builder
++head-of: String -> Page -> Buffer -> Buffer
+ head-of style page b = element "head" [] (\x ->
+   let site = page.site
+       title = if page.title == site || site == "" then page.title
+         else string-concat-all [page.title, " - ", site]
+   in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
+@@ -77,44 +77,44 @@ head-of style page b = element "head" [] (\x ->
+ 
+ == Finding your way
+ .id 29Sk2hWFO456VpCOd3w94P
+ 
+ .code cinch name=f:crumbs
+-crumbs: Page -> Builder -> Builder
++crumbs: Page -> Buffer -> Buffer
+ crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+   if e.here then wrapped "span" [] e.title acc
+   else wrapped "a" [("href", e.href)] e.title acc)
+     (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+ .end code
+ 
+ The bar at the top shows the way from the start of the site to this page.
+ 
+ .code cinch name=f:site-list
+ #[diverges]
+-site-list: HashMap String PageList -> Page -> Builder -> Builder
++site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+   Some top -> if is-empty top.inside then b else whole-list top b
+   None -> case page.shared of
+     Some up -> from-option b (map-option (\l -> shared-list page l b) (hash-map-lookup-str up lists))
+     None -> b
+ .end code
+ 
+ .code cinch name=f:pages-title
+ #[diverges]
+-whole-list: PageLink -> Builder -> Builder
++whole-list: PageLink -> Buffer -> Buffer
+ whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+ .end code
+ 
+ .code cinch name=f:site-items
+ #[diverges]
+-site-items: List PageLink -> Builder -> Builder
++site-items: List PageLink -> Buffer -> Buffer
+ site-items entries b = foldl site-item b entries
+ .end code
+ 
+ .code cinch name=f:site-item
+ #[diverges]
+-site-item: Builder -> PageLink -> Builder
++site-item: Buffer -> PageLink -> Buffer
+ site-item b e = element "li" [] (\x ->
+   let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+         else wrapped "a" [("href", e.href)] e.title x
+   in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) b
+ .end code
+@@ -160,11 +160,11 @@ We make the list for a page that doesn't exist, with one entry in the place of a
+ Then we cut the HTML where that entry is.
+ A document can't have a NUL byte in it, so we can't mistake anything else for the mark.
+ 
+ .code cinch name=f:shared-list
+ #[diverges]
+-shared-list: Page -> PageList -> Builder -> Builder
++shared-list: Page -> PageList -> Buffer -> Buffer
+ shared-list page l b =
+   let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+   raw l.after (foldl (\acc e -> case e of
+     (home, html) -> if home == page.document.home then site-item acc current else raw html acc)
+       (raw l.before b) l.entries)
+@@ -172,20 +172,20 @@ shared-list page l b =
+ 
+ A page has its own entry, which says that this is where the reader is.
+ 
+ .code cinch name=f:toc
+ #[diverges]
+-toc: Page -> Builder -> Builder
++toc: Page -> Buffer -> Buffer
+ toc page b =
+   let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+   if is-empty sections then b
+   else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
+ .end code
+ 
+ .code cinch name=f:toc-items
+ #[diverges]
+-toc-items: List (Section, String) -> Builder -> Builder
++toc-items: List (Section, String) -> Buffer -> Buffer
+ toc-items sections b = case sections of
+   Nil -> b
+   Cons (s, number) rest ->
+     let (inside, after) = deeper s.level rest Nil
+         name = \x -> element "a" [("href", string-concat "#" (section-anchor s))] (\y ->
+@@ -206,76 +206,76 @@ This splits off the sections that belong to the one before them.
+ 
+ == The bottom of the page
+ .id 5W9rc36ydhwXdRwa5ggDfS
+ 
+ .code cinch name=f:draft-mark
+-draft-mark: Page -> Builder -> Builder
++draft-mark: Page -> Buffer -> Buffer
+ draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
+ .end code
+ 
+ .code cinch name=f:bottom
+ #[diverges]
+-bottom: Page -> Builder -> Builder
++bottom: Page -> Buffer -> Buffer
+ bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+ .end code
+ 
+ .code cinch name=f:version-line
+-version-line: Page -> Builder -> Builder
++version-line: Page -> Buffer -> Buffer
+ version-line page b =
+   if page.version == "" || not (page.path == "index.html") then b
+   else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
+ .end code
+ 
+ Only the first page shows the version of the site.
+ If all of them did, a new version would change every page.
+ 
+ .code cinch name=f:backlinks
+ #[diverges]
+-backlinks-list: Page -> Builder -> Builder
++backlinks-list: Page -> Buffer -> Buffer
+ backlinks-list page b =
+   if is-empty page.below then b
+   else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
+ .end code
+ 
+ .code cinch name=f:one-below
+-one-below: Builder -> Below -> Builder
++one-below: Buffer -> Below -> Buffer
+ one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+   (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+ .end code
+ 
+ .code cinch name=f:one-place
+-one-place: Builder -> (Address, Address) -> Builder
++one-place: Buffer -> (Address, Address) -> Buffer
+ one-place b p = case p of
+   (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
+ .end code
+ 
+ .code cinch name=f:address-link
+-address-link: Address -> Builder -> Builder
++address-link: Address -> Buffer -> Buffer
+ address-link to b = element "a" [("href", to.href)]
+   (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+ .end code
+ 
+ Each entry names the thing on this page that the link leads to, and then the section that has the link.
+ 
+ .code cinch name=f:files-list
+-files-list: Page -> Builder -> Builder
++files-list: Page -> Buffer -> Buffer
+ files-list page b =
+   let files = filter-map (\v -> case v.chunk.file of
+         Some (file, _) -> Some (file, v.anchor)
+         None -> None) page.views
+   in if is-empty files then b
+   else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+     (wrapped "h2" [] "Files from this page" x)) b
+ 
+-one-name: Builder -> (String, String) -> Builder
++one-name: Buffer -> (String, String) -> Buffer
+ one-name b p = case p of
+   (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+     (wrapped "code" [] name)) b
+ .end code
+ 
+ .code cinch name=f:names-list
+-names-list: Page -> Builder -> Builder
++names-list: Page -> Buffer -> Buffer
+ names-list page b =
+   let names = filter-map (\v -> case v.chunk.name of
+         Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+         _ -> None) page.views
+   in if is-empty names then b
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index e86a21a..9f33095 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -24,11 +24,11 @@ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+ import ldoc/page
+ import ldoc/target
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export render
+ 
+ <<data:Context>>
+ <<data:State>>
+@@ -106,32 +106,32 @@ The context says what we are in the middle of.
+ In <# ::f:use a fragment #> this can be another document, and `foreign` is true.
+ Then `given` has the values for the parameters of the fragment.
+ 
+ .code cinch name=data:State
+ data State =
+-  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
++  { out: Buffer, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
+   , sections: List (Section, String), caption: Option (Bytes, String)
+   , notes: List (String, Bytes), note-refs: HashMap String I64 }
+ .end code
+ 
+ Links, figures, tables and equations are counted here in the same order as in <# ldoc-numbers Numbers #>, so both get the same numbers.
+ We can't look a number up by the place in the text, because a fragment that is used twice shows the same figure under two numbers.
+ 
+ .code cinch name=f:render
+ #[diverges]
+-render: Page -> Bytes
+-render page =
++render: Page -> Buffer -> Buffer
++render page b =
+   let d = page.document
+       c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
+-      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
++      start = State { out = b, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
+         , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
+   in case nodes c page.events start of
+-    (st, _) -> builder-bytes (notes-list c st).out
++    (st, _) -> (notes-list c st).out
+ .end code
+ 
+ .code cinch name=f:write
+-write: (Builder -> Builder) -> State -> State
++write: (Buffer -> Buffer) -> State -> State
+ write f st = State { ..st, out = f st.out }
+ .end code
+ 
+ .code cinch name=f:within
+ within: String -> List (String, String) -> (State -> State) -> State -> State
+@@ -139,12 +139,12 @@ within tag given inside st = write (close-tag tag) (inside (write (open-tag tag
+ .end code
+ 
+ .code cinch name=f:captured
+ captured: (State -> State) -> State -> (Bytes, State)
+ captured inside st =
+-  let after = inside (State { ..st, out = builder-new }) in
+-  (builder-bytes after.out, State { ..after, out = st.out })
++  let after = inside (State { ..st, out = new-buffer 500 }) in
++  (finished after.out, State { ..after, out = st.out })
+ .end code
+ 
+ <# ::f:captured #> runs something and gives us its HTML, instead of adding it to the page.
+ We need this for the parts that go to another place than where they are written, such as captions and footnotes.
+ 
+@@ -259,11 +259,11 @@ item c rest st = case rest of
+   _ -> around c "li" [] rest st
+ .end code
+ 
+ .code cinch name=f:definition
+ #[diverges]
+-definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
++definition: Context -> Option (Buffer -> Buffer) -> List Event -> State -> State
+ definition c extra es st =
+   let d = c.document
+       at = first-place (drop 1 es)
+       anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+@@ -277,11 +277,11 @@ definition c extra es st =
+ 
+ A term can only have an anchor once on a page, and that is where it is defined.
+ A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
+ 
+ .code cinch name=f:self-link
+-self-link: String -> Builder -> Builder
++self-link: String -> Buffer -> Buffer
+ self-link anchor = element "a"
+   [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+ .end code
+ 
+ This is for readers who want to send someone a link to a term.
+@@ -309,16 +309,16 @@ link-parts to anchor =
+   if to.href == "" then ("span", [("id", anchor)])
+   else ("a", [("id", anchor), ("class", if to.outside then "outside" else ""), ("href", to.href)])
+ .end code
+ 
+ .code cinch name=f:link-text
+-link-text: Address -> Builder -> Builder
++link-text: Address -> Buffer -> Buffer
+ link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
+ .end code
+ 
+ .code cinch name=f:plain-link
+-plain-link: Address -> Builder -> Builder
++plain-link: Address -> Buffer -> Buffer
+ plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
+ .end code
+ 
+ == Footnotes
+ .id 3k4SsP9nLNBC1ImTH6qBkW
+@@ -356,11 +356,11 @@ notes-list c st =
+     let shown = foldl (\acc n -> one-note c n acc) x c.page.notes in
+     foldl (\acc p -> unused-note p acc) shown unused) st
+ 
+ unused-note: (String, Bytes) -> State -> State
+ unused-note p st = case p of
+-  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
++  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (add-bytes b)) st
+ .end code
+ 
+ The numbers of the footnotes follow their first use, and so does this list.
+ A footnote that nothing refers to gets a warning from `ldoc check`.
+ We still show it at the end, because something else could link to it.
+@@ -369,13 +369,13 @@ We still show it at the end, because something else could link to it.
+ #[diverges]
+ one-note: Context -> NoteView -> State -> State
+ one-note c n st =
+   let body = if n.ours then written-note n.name st else foreign-note c n st
+       times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
+-  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
++  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (add-bytes body b))) st
+ 
+-links-back: NoteView -> I64 -> Builder -> Builder
++links-back: NoteView -> I64 -> Buffer -> Buffer
+ links-back n times b = foldl (\acc k ->
+   let there = string-concat "#" (ref-anchor n k) in
+   element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
+ 
+ #[diverges]
+@@ -494,11 +494,11 @@ A caption stands in front of the thing that it describes.
+ So we keep it until that comes.
+ 
+ .code cinch name=f:with-caption
+ with-caption: String -> String -> State -> State
+ with-caption tag label st = case st.caption of
+-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
++  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
+       (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
+   None -> if label == "" then st
+     else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
+ .end code
+ 
+@@ -532,11 +532,11 @@ figure c given st =
+       (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
+     (State { ..st, figures = n })
+ .end code
+ 
+ .code cinch name=f:picture
+-picture: Context -> List Given -> String -> Builder -> Builder
++picture: Context -> List Given -> String -> Buffer -> Buffer
+ picture c given alt b =
+   let written = from-option "" (map-option (\g -> g.value) (argument-in given))
+       there = from-option written (beside c.document.home written)
+       described = if alt == "" then [("alt", written)] else [("alt", alt)]
+   in empty-element "img" (append-list [("src", relative c.page.path there)]
+@@ -588,11 +588,11 @@ chunk c at given inside st =
+   in within "div" [("class", "chunk"), ("id", anchor)]
+     (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
+ .end code
+ 
+ .code cinch name=f:chunk-head
+-chunk-head: String -> List Given -> Builder -> Builder
++chunk-head: String -> List Given -> Buffer -> Buffer
+ chunk-head anchor given b =
+   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
+       language = from-option "" (map-option (\g -> g.value) (argument-in given))
+       name = value-of "name" given
+       link = if name == "" then b
+@@ -602,11 +602,11 @@ chunk-head anchor given b =
+ 
+ The line above the code says what the chunk is called, which file it goes to, and which language it is in.
+ As with a heading, the name is a link to the chunk itself.
+ 
+ .code cinch name=f:used-by
+-used-by: List Address -> Builder -> Builder
++used-by: List Address -> Buffer -> Buffer
+ used-by callers b = if is-empty callers then b
+   else element "p" [("class", "used-by")] (\x ->
+     foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
+ .end code
+ 
+@@ -624,18 +624,18 @@ code-lines c es calls st =
+ .end code
+ 
+ `calls` has one entry for each reference in the chunk, in the same order.
+ 
+ .code cinch name=f:code-body
+-code-body: String -> List Event -> Builder -> Builder
++code-body: String -> List Event -> Buffer -> Buffer
+ code-body bs es b = foldl (\acc e -> case e of
+   Raw s -> source bs s acc
+   _ -> acc) b es
+ .end code
+ 
+ .code cinch name=f:call
+-call: Context -> (String, Address) -> Builder -> Builder
++call: Context -> (String, Address) -> Buffer -> Buffer
+ call c to b = case to of
+   (anchor, address) -> element "a"
+     [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]
+     (words (angled address.shown)) b
+ .end code
+diff --git a/ldoc-source.ldoc b/ldoc-source.ldoc
+index 5a08a37..80ead71 100644
+--- a/ldoc-source.ldoc
++++ b/ldoc-source.ldoc
+@@ -18,11 +18,11 @@ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+ export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+-export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
++export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ <<data:Span>>
+ <<f:span-of>>
+ <<f:span-length>>
+diff --git a/package.toml b/package.toml
+index 7dd13f5..f7e0dbc 100644
+--- a/package.toml
++++ b/package.toml
+@@ -3,10 +3,11 @@ name = "ldoc/ldoc"
+ version = "0.1.0"
+ 
+ modules = [
+   { name = "ldoc/address", path = "src/ldoc/address.cinch" },
+   { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
++  { name = "ldoc/buffer", path = "src/ldoc/buffer.cinch" },
+   { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+   { name = "ldoc/dump", path = "src/ldoc/dump.cinch" },
+   { name = "ldoc/event", path = "src/ldoc/event.cinch" },
+diff --git a/src/ldoc/buffer.cinch b/src/ldoc/buffer.cinch
+new file mode 100644
+index 0000000..bcae852
+--- /dev/null
++++ b/src/ldoc/buffer.cinch
+@@ -0,0 +1,138 @@
++import data/bytes
++import data/machine
++import data/string
++import ldoc/ascii
++import ldoc/text
++
++export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
++
++type Buffer = Bytes
++
++new-buffer: Nat -> Buffer
++new-buffer size =
++  let bs = bytes-new (size + 8)
++      _ = store-eight bs 0 8
++  in bs
++
++used: Bytes -> I64
++used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
++
++with-room: I64 -> Bytes -> Bytes
++with-room n bs =
++  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
++
++grown: I64 -> Bytes -> Bytes
++grown n bs =
++  let size = bytes-len bs
++      out = bytes-new (size + size + natural n + 16)
++      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
++  in out
++
++store: Bytes -> I64 -> Buffer
++store bs end =
++  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
++  in bs
++
++store-eight: Bytes -> I64 -> U64 -> Unit
++store-eight bs at word =
++  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
++
++store-byte: Bytes -> I64 -> U8 -> Unit
++store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
++
++#[diverges]
++copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
++copy s at end size bs to = with (add = WrappingAddI64) in
++  if end <= at then ()
++  else if at + 8 <= size then
++    let _ = store-eight bs to (string-load-le64-at s at) in
++    copy s (at + 8) end size bs (to + 8)
++  else if 8 <= size then
++    let missing = wrapping-sub-i64 (at + 8) size
++        word = string-load-le64-at s (wrapping-sub-i64 size 8)
++    in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
++  else copy-bytes s at end bs to
++
++copy-bytes: String -> I64 -> I64 -> Bytes -> I64 -> Unit
++copy-bytes s at end bs to =
++  if end <= at then ()
++  else
++    let _ = store-byte bs to (byte-at s at) in
++    copy-bytes s (wrapping-add-i64 at 1) end bs (wrapping-add-i64 to 1)
++
++add: String -> Buffer -> Buffer
++add s b = add-span s 0 (text-length s) b
++
++add-span: String -> I64 -> I64 -> Buffer -> Buffer
++add-span s at end b =
++  let bs = with-room (wrapping-sub-i64 end at) b
++      to = used bs
++      _ = copy s at end (text-length s) bs to
++  in store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
++
++add-bytes: Bytes -> Buffer -> Buffer
++add-bytes piece b =
++  let n = bytes-len-i64 piece
++      bs = with-room n b
++      to = used bs
++      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
++  in store bs (wrapping-add-i64 to n)
++
++add-byte: U8 -> Buffer -> Buffer
++add-byte byte b =
++  let bs = with-room 1 b
++      to = used bs
++      _ = store-byte bs to byte
++  in store bs (wrapping-add-i64 to 1)
++
++add-escaped: String -> I64 -> I64 -> Buffer -> Buffer
++add-escaped s at end b =
++  let bs = with-room (wrapping-sub-i64 end at) b in
++  escape s at end (wrapping-sub-i64 (text-length s) 8) bs (used bs)
++
++#[diverges]
++escape: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Buffer
++escape s at end last bs to =
++  if end <= at then store bs to
++  else if last < at then escape-tail s at end bs to
++  else
++    let word = string-load-le64-at s at
++        found = special-in word
++        n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
++        stop = wrapping-add-i64 at n
++        _ = store-eight bs to word
++    in if end <= stop then store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
++      else if n == 8 then escape s stop end last bs (wrapping-add-i64 to 8)
++      else
++        let after = add (entity (byte-at s stop)) (store bs (wrapping-add-i64 to n))
++            more = with-room (wrapping-sub-i64 end stop) after
++        in escape s (wrapping-add-i64 stop 1) end last more (used more)
++
++#[diverges]
++escape-tail: String -> I64 -> I64 -> Bytes -> I64 -> Buffer
++escape-tail s at end bs to =
++  if end <= at then store bs to
++  else
++    let b = byte-at s at
++        next = wrapping-add-i64 at 1
++    in if is-special b then
++        let more = with-room (wrapping-sub-i64 end next) (add (entity b) (store bs to)) in
++        escape-tail s next end more (used more)
++      else let _ = store-byte bs to b in escape-tail s next end bs (wrapping-add-i64 to 1)
++
++special-in: U64 -> U64
++special-in word = bit-or-u64
++  (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0101010101010101) 0x2727272727272727))
++  (bit-or-u64 (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0202020202020202) 0x3e3e3e3e3e3e3e3e))
++    (zero-bytes (bit-xor-u64 word 0x2222222222222222)))
++
++is-special: U8 -> Bool
++is-special b = eq-u8 b 34 || eq-u8 b 38 || eq-u8 b 39 || eq-u8 b 60 || eq-u8 b 62
++
++entity: U8 -> String
++entity b =
++  if eq-u8 b 60 then "&lt;" else if eq-u8 b 62 then "&gt;" else if eq-u8 b 38 then "&amp;"
++  else if eq-u8 b 39 then "&#39;" else "&#34;"
++
++finished: Buffer -> Bytes
++finished b = slice b (span-of 8 (used b))
+diff --git a/src/ldoc/expand.cinch b/src/ldoc/expand.cinch
+index c3361e9..deaebc7 100644
+--- a/src/ldoc/expand.cinch
++++ b/src/ldoc/expand.cinch
+@@ -9,11 +9,11 @@ import ldoc/chunks
+ import ldoc/diagnostic
+ import ldoc/index
+ import ldoc/model
+ import ldoc/target
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export Plans (..), make-plans, size-problems
+ export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
+ 
+ data Token
+@@ -310,8 +310,8 @@ trimmed pieces = case pieces of
+     let end = trimmed-end p.use.document.source p.at.start p.at.end in
+     if end <= p.at.start then trimmed rest
+     else Cons (Piece { ..p, at = span-of p.at.start end }) rest
+ 
+ file-bytes: List FileLine -> Bytes
+-file-bytes rows = builder-bytes (foldl (\b r ->
+-  builder-add-string "\n" (foldl (\acc p ->
+-    builder-add-string (slice-string p.use.document.source p.at) acc) b r.pieces)) builder-new rows)
++file-bytes rows = finished (foldl (\b r ->
++  add "\n" (foldl (\acc p ->
++    add-span p.use.document.source p.at.start p.at.end acc) b r.pieces)) (new-buffer 4000) rows)
+diff --git a/src/ldoc/html.cinch b/src/ldoc/html.cinch
+index 7957488..94b3720 100644
+--- a/src/ldoc/html.cinch
++++ b/src/ldoc/html.cinch
+@@ -1,40 +1,42 @@
+ import data/bytes
+ import data/list
+ import data/string
++import ldoc/ascii
++import ldoc/buffer
+ import ldoc/text
+-import text/builder
+-import text/html
+ 
+-export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
++export Buffer, raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+ 
+-raw: String -> Builder -> Builder
+-raw s b = builder-add-string s b
++raw: String -> Buffer -> Buffer
++raw s b = add s b
+ 
+-words: String -> Builder -> Builder
+-words s b = builder-add-string (html-escape s) b
++words: String -> Buffer -> Buffer
++words s b = add-escaped s 0 (text-length s) b
+ 
+-source: String -> Span -> Builder -> Builder
+-source bs at b = builder-add-string (html-escape (slice-string bs at)) b
++source: String -> Span -> Buffer -> Buffer
++source bs at b = if text-length bs < at.end then b else add-escaped bs at.start at.end b
+ 
+-attribute: Builder -> (String, String) -> Builder
++attribute: Buffer -> (String, String) -> Buffer
+ attribute b a = case a of
+   (_, "") -> b
+-  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
++  (name, value) ->
++    let named = add-byte ascii-equals-sign (raw name (add-byte ascii-space b)) in
++    add-byte ascii-double-quote (words value (add-byte ascii-double-quote named))
+ 
+-element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
++element: String -> List (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
+ element tag given inside b = close-tag tag (inside (open-tag tag given b))
+ 
+-open-tag: String -> List (String, String) -> Builder -> Builder
+-open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
++open-tag: String -> List (String, String) -> Buffer -> Buffer
++open-tag tag given b = add-byte ascii-greater-than (foldl attribute (raw tag (add-byte ascii-less-than b)) given)
+ 
+-close-tag: String -> Builder -> Builder
+-close-tag tag b = raw ">" (raw tag (raw "</" b))
++close-tag: String -> Buffer -> Buffer
++close-tag tag b = add-byte ascii-greater-than (raw tag (add-byte ascii-slash (add-byte ascii-less-than b)))
+ 
+-wrapped: String -> List (String, String) -> String -> Builder -> Builder
++wrapped: String -> List (String, String) -> String -> Buffer -> Buffer
+ wrapped tag given text b = element tag given (words text) b
+ 
+-empty-element: String -> List (String, String) -> Builder -> Builder
++empty-element: String -> List (String, String) -> Buffer -> Buffer
+ empty-element tag given b = open-tag tag given b
+ 
+-html-of: (Builder -> Builder) -> Bytes
+-html-of f = builder-bytes (f builder-new)
++html-of: (Buffer -> Buffer) -> Bytes
++html-of f = finished (f (new-buffer 8000))
+diff --git a/src/ldoc/layout.cinch b/src/ldoc/layout.cinch
+index 705b434..34c22cb 100644
+--- a/src/ldoc/layout.cinch
++++ b/src/ldoc/layout.cinch
+@@ -10,66 +10,66 @@ import ldoc/model
+ import ldoc/numbers
+ import ldoc/page
+ import ldoc/project (directory)
+ import ldoc/render
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export layout, PageList (..), page-lists
+ 
+ data PageList = { before: String, entries: List (String, String), after: String }
+ 
+ #[diverges]
+ layout: String -> HashMap String PageList -> Page -> Bytes
+ layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   element "body" [] (\y ->
+-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
++    element "main" [] (\z -> bottom page (render page (draft-mark page z)))
+       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
+     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+ 
+-head-of: String -> Page -> Builder -> Builder
++head-of: String -> Page -> Buffer -> Buffer
+ head-of style page b = element "head" [] (\x ->
+   let site = page.site
+       title = if page.title == site || site == "" then page.title
+         else string-concat-all [page.title, " - ", site]
+   in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
+     (wrapped "title" [] title
+       (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+         (empty-element "meta" [("charset", "utf-8")] x)))) b
+ 
+-crumbs: Page -> Builder -> Builder
++crumbs: Page -> Buffer -> Buffer
+ crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+   if e.here then wrapped "span" [] e.title acc
+   else wrapped "a" [("href", e.href)] e.title acc)
+     (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+ 
+ #[diverges]
+-site-list: HashMap String PageList -> Page -> Builder -> Builder
++site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+   Some top -> if is-empty top.inside then b else whole-list top b
+   None -> case page.shared of
+     Some up -> from-option b (map-option (\l -> shared-list page l b) (hash-map-lookup-str up lists))
+     None -> b
+ 
+ #[diverges]
+-whole-list: PageLink -> Builder -> Builder
++whole-list: PageLink -> Buffer -> Buffer
+ whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+ 
+ #[diverges]
+-shared-list: Page -> PageList -> Builder -> Builder
++shared-list: Page -> PageList -> Buffer -> Buffer
+ shared-list page l b =
+   let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+   raw l.after (foldl (\acc e -> case e of
+     (home, html) -> if home == page.document.home then site-item acc current else raw html acc)
+       (raw l.before b) l.entries)
+ 
+ #[diverges]
+-site-items: List PageLink -> Builder -> Builder
++site-items: List PageLink -> Buffer -> Buffer
+ site-items entries b = foldl site-item b entries
+ 
+ #[diverges]
+-site-item: Builder -> PageLink -> Builder
++site-item: Buffer -> PageLink -> Buffer
+ site-item b e = element "li" [] (\x ->
+   let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+         else wrapped "a" [("href", e.href)] e.title x
+   in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) b
+ 
+@@ -95,18 +95,18 @@ page-list site up below =
+     { before = slice-string whole (span-of 0 at)
+     , entries = map (\c -> (c.home, text (\b -> site-item b (entry-of site path c Nil)))) below
+     , after = slice-string whole (span-of (wrapping-add-i64 at (text-length mark)) end) }
+ 
+ #[diverges]
+-toc: Page -> Builder -> Builder
++toc: Page -> Buffer -> Buffer
+ toc page b =
+   let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+   if is-empty sections then b
+   else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
+ 
+ #[diverges]
+-toc-items: List (Section, String) -> Builder -> Builder
++toc-items: List (Section, String) -> Buffer -> Buffer
+ toc-items sections b = case sections of
+   Nil -> b
+   Cons (s, number) rest ->
+     let (inside, after) = deeper s.level rest Nil
+         name = \x -> element "a" [("href", string-concat "#" (section-anchor s))] (\y ->
+@@ -118,55 +118,55 @@ deeper: I64 -> List (Section, String) -> List (Section, String) ->
+     (List (Section, String), List (Section, String))
+ deeper level sections acc = case sections of
+   Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
+   _ -> (reverse acc, sections)
+ 
+-draft-mark: Page -> Builder -> Builder
++draft-mark: Page -> Buffer -> Buffer
+ draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
+ 
+ #[diverges]
+-bottom: Page -> Builder -> Builder
++bottom: Page -> Buffer -> Buffer
+ bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+ 
+-version-line: Page -> Builder -> Builder
++version-line: Page -> Buffer -> Buffer
+ version-line page b =
+   if page.version == "" || not (page.path == "index.html") then b
+   else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
+ 
+ #[diverges]
+-backlinks-list: Page -> Builder -> Builder
++backlinks-list: Page -> Buffer -> Buffer
+ backlinks-list page b =
+   if is-empty page.below then b
+   else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
+ 
+-one-below: Builder -> Below -> Builder
++one-below: Buffer -> Below -> Buffer
+ one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+   (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+ 
+-one-place: Builder -> (Address, Address) -> Builder
++one-place: Buffer -> (Address, Address) -> Buffer
+ one-place b p = case p of
+   (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
+ 
+-address-link: Address -> Builder -> Builder
++address-link: Address -> Buffer -> Buffer
+ address-link to b = element "a" [("href", to.href)]
+   (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+ 
+-files-list: Page -> Builder -> Builder
++files-list: Page -> Buffer -> Buffer
+ files-list page b =
+   let files = filter-map (\v -> case v.chunk.file of
+         Some (file, _) -> Some (file, v.anchor)
+         None -> None) page.views
+   in if is-empty files then b
+   else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+     (wrapped "h2" [] "Files from this page" x)) b
+ 
+-one-name: Builder -> (String, String) -> Builder
++one-name: Buffer -> (String, String) -> Buffer
+ one-name b p = case p of
+   (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+     (wrapped "code" [] name)) b
+ 
+-names-list: Page -> Builder -> Builder
++names-list: Page -> Buffer -> Buffer
+ names-list page b =
+   let names = filter-map (\v -> case v.chunk.name of
+         Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+         _ -> None) page.views
+   in if is-empty names then b
+diff --git a/src/ldoc/render.cinch b/src/ldoc/render.cinch
+index 081924b..dddd381 100644
+--- a/src/ldoc/render.cinch
++++ b/src/ldoc/render.cinch
+@@ -11,42 +11,42 @@ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+ import ldoc/page
+ import ldoc/target
+ import ldoc/text
+-import text/builder
++import ldoc/buffer
+ 
+ export render
+ 
+ data Context =
+   { page: Page, document: Document, foreign: Bool, counting: Bool, given: List (String, List Event), reader: Option Document }
+ 
+ data State =
+-  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
++  { out: Buffer, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
+   , sections: List (Section, String), caption: Option (Bytes, String)
+   , notes: List (String, Bytes), note-refs: HashMap String I64 }
+ 
+ #[diverges]
+-render: Page -> Bytes
+-render page =
++render: Page -> Buffer -> Buffer
++render page b =
+   let d = page.document
+       c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
+-      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
++      start = State { out = b, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
+         , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
+   in case nodes c page.events start of
+-    (st, _) -> builder-bytes (notes-list c st).out
++    (st, _) -> (notes-list c st).out
+ 
+-write: (Builder -> Builder) -> State -> State
++write: (Buffer -> Buffer) -> State -> State
+ write f st = State { ..st, out = f st.out }
+ 
+ within: String -> List (String, String) -> (State -> State) -> State -> State
+ within tag given inside st = write (close-tag tag) (inside (write (open-tag tag given) st))
+ 
+ captured: (State -> State) -> State -> (Bytes, State)
+ captured inside st =
+-  let after = inside (State { ..st, out = builder-new }) in
+-  (builder-bytes after.out, State { ..after, out = st.out })
++  let after = inside (State { ..st, out = new-buffer 500 }) in
++  (finished after.out, State { ..after, out = st.out })
+ 
+ #[diverges]
+ nodes: Context -> List Event -> State -> (State, List Event)
+ nodes c es st = case es of
+   Nil -> (st, Nil)
+@@ -123,11 +123,11 @@ item c rest st = case rest of
+   Cons (Open TermName) _ -> case enclosed rest 0 Nil of
+     (inside, after) -> (definition c None inside st, after)
+   _ -> around c "li" [] rest st
+ 
+ #[diverges]
+-definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
++definition: Context -> Option (Buffer -> Buffer) -> List Event -> State -> State
+ definition c extra es st =
+   let d = c.document
+       at = first-place (drop 1 es)
+       anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+@@ -136,11 +136,11 @@ definition c extra es st =
+     (term, body) ->
+       let link = from-option (if anchor == "" then \b -> b else self-link anchor) extra
+           name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
+       in within "dd" [] (all-of c body) name
+ 
+-self-link: String -> Builder -> Builder
++self-link: String -> Buffer -> Buffer
+ self-link anchor = element "a"
+   [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+ 
+ #[diverges]
+ link: Context -> String -> List Event -> State -> (State, List Event)
+@@ -156,14 +156,14 @@ link c written rest st =
+ link-parts: Address -> String -> (String, List (String, String))
+ link-parts to anchor =
+   if to.href == "" then ("span", [("id", anchor)])
+   else ("a", [("id", anchor), ("class", if to.outside then "outside" else ""), ("href", to.href)])
+ 
+-link-text: Address -> Builder -> Builder
++link-text: Address -> Buffer -> Buffer
+ link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
+ 
+-plain-link: Address -> Builder -> Builder
++plain-link: Address -> Buffer -> Buffer
+ plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
+ 
+ note-ref: Context -> String -> State -> State
+ note-ref c name st =
+   case find (\n -> n.name == name && n.passage.document.home == c.document.home) c.page.notes of
+@@ -191,20 +191,20 @@ notes-list c st =
+     let shown = foldl (\acc n -> one-note c n acc) x c.page.notes in
+     foldl (\acc p -> unused-note p acc) shown unused) st
+ 
+ unused-note: (String, Bytes) -> State -> State
+ unused-note p st = case p of
+-  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
++  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (add-bytes b)) st
+ 
+ #[diverges]
+ one-note: Context -> NoteView -> State -> State
+ one-note c n st =
+   let body = if n.ours then written-note n.name st else foreign-note c n st
+       times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
+-  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
++  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (add-bytes body b))) st
+ 
+-links-back: NoteView -> I64 -> Builder -> Builder
++links-back: NoteView -> I64 -> Buffer -> Buffer
+ links-back n times b = foldl (\acc k ->
+   let there = string-concat "#" (ref-anchor n k) in
+   element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
+ 
+ #[diverges]
+@@ -286,11 +286,11 @@ caption: Context -> List Event -> State -> State
+ caption c inside st = case captured (all-of c inside) st of
+   (b, x) -> State { ..x, caption = Some (b, plain-text c.document.source inside) }
+ 
+ with-caption: String -> String -> State -> State
+ with-caption tag label st = case st.caption of
+-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
++  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
+       (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
+   None -> if label == "" then st
+     else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
+ 
+ plain-text: String -> List Event -> String
+@@ -316,11 +316,11 @@ figure c given st =
+       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
+   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
+       (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
+     (State { ..st, figures = n })
+ 
+-picture: Context -> List Given -> String -> Builder -> Builder
++picture: Context -> List Given -> String -> Buffer -> Buffer
+ picture c given alt b =
+   let written = from-option "" (map-option (\g -> g.value) (argument-in given))
+       there = from-option written (beside c.document.home written)
+       described = if alt == "" then [("alt", written)] else [("alt", alt)]
+   in empty-element "img" (append-list [("src", relative c.page.path there)]
+@@ -359,20 +359,20 @@ chunk c at given inside st =
+         Some v | not c.foreign -> v.callers
+         _ -> Nil
+   in within "div" [("class", "chunk"), ("id", anchor)]
+     (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
+ 
+-chunk-head: String -> List Given -> Builder -> Builder
++chunk-head: String -> List Given -> Buffer -> Buffer
+ chunk-head anchor given b =
+   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
+       language = from-option "" (map-option (\g -> g.value) (argument-in given))
+       name = value-of "name" given
+       link = if name == "" then b
+         else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string-concat "#" anchor)] name b
+   in part "language" language (part "file" (value-of "file" given) link)
+ 
+-used-by: List Address -> Builder -> Builder
++used-by: List Address -> Buffer -> Buffer
+ used-by callers b = if is-empty callers then b
+   else element "p" [("class", "used-by")] (\x ->
+     foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
+ 
+ code-lines: Context -> List Event -> List (String, Address) -> State -> State
+@@ -384,16 +384,16 @@ code-lines c es calls st =
+       Cons to more -> code-lines c rest more (write (call c to) st)
+       Nil -> code-lines c rest Nil (write (words (angled (slice-string bs s))) st)
+     Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
+     Cons _ rest -> code-lines c rest calls st
+ 
+-code-body: String -> List Event -> Builder -> Builder
++code-body: String -> List Event -> Buffer -> Buffer
+ code-body bs es b = foldl (\acc e -> case e of
+   Raw s -> source bs s acc
+   _ -> acc) b es
+ 
+-call: Context -> (String, Address) -> Builder -> Builder
++call: Context -> (String, Address) -> Buffer -> Buffer
+ call c to b = case to of
+   (anchor, address) -> element "a"
+     [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]
+     (words (angled address.shown)) b
+ 
+diff --git a/src/ldoc/text.cinch b/src/ldoc/text.cinch
+index 3617543..fe4e2ed 100644
+--- a/src/ldoc/text.cinch
++++ b/src/ldoc/text.cinch
+@@ -2,11 +2,11 @@ import data/bytes
+ import data/machine
+ import ldoc/ascii
+ 
+ export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+ export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+-export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
++export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+ export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+ 
+ data Span = { start: I64, end: I64 }
+ 
+ span-of: I64 -> I64 -> Span
+-- 
+2.56.1
+

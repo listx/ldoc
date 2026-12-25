@@ -1,0 +1,621 @@
+From 9bb733eb704d80aad602b2b967df7c0be9922913 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 16:44:12 +1100
+Subject: [PATCH] model: keep the events of each document
+
+A page needs the events of its document again, and to get them, we
+parsed the document a second time. We had tried to keep the list of
+events instead. But threads then share all of its objects, and counting
+the references to them made it slower with twelve threads.
+
+Keep the events in a single string, with 16 bytes for each. This has
+only one count, and the pages of 1000 documents now take 0.37 s instead
+of 0.49 s with one thread, and 89 ms instead of 118 ms with twelve.
+Packing the events makes the parse pass 20 ms longer with one thread,
+and 3 ms with twelve.
+
+We also tried to let the parser write into the packed events directly.
+That wasn't any faster, because Cinch still makes an object for each
+event on the way, and it made the parser harder to follow.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-html.ldoc        |   2 +-
+ ldoc-model.ldoc       |   8 +-
+ ldoc-page.ldoc        |   8 +-
+ ldoc-parser.ldoc      | 189 +++++++++++++++++++++++++++++++++++++++++-
+ rust/weave.ldoc       |   2 +-
+ src/ldoc/buffer.cinch |   2 +-
+ src/ldoc/event.cinch  | 123 ++++++++++++++++++++++++++-
+ src/ldoc/model.cinch  |   7 +-
+ src/ldoc/page.cinch   |   4 +-
+ 9 files changed, 326 insertions(+), 19 deletions(-)
+
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+index 7fc3843..c1c533a 100644
+--- a/ldoc-html.ldoc
++++ b/ldoc-html.ldoc
+@@ -15,11 +15,11 @@ import data/bytes
+ import data/machine
+ import data/string
+ import ldoc/ascii
+ import ldoc/text
+ 
+-export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
++export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished, used, with-room, store, store-eight
+ 
+ <<type:Buffer>>
+ <<f:new-buffer>>
+ <<f:used>>
+ <<f:with-room>>
+diff --git a/ldoc-model.ldoc b/ldoc-model.ldoc
+index 9aa98a0..02f03df 100644
+--- a/ldoc-model.ldoc
++++ b/ldoc-model.ldoc
+@@ -94,11 +94,11 @@ export all-marks, Given (..), settings, setting-of, switched, argument-in, first
+ data Source = { path: String, home: String }
+ .end code
+ 
+ .code cinch name=data:Document
+ data Document =
+-  { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
++  { path: String, home: String, original: String, source: String, events: String, usable: Bool, broken: Bool
+   , names: List Named, table: HashMap String Named, chunks: List Chunk
+   , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
+   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+   , contents: List Span, entries: List (String, Span), marks: List Mark
+   , problems: List Diagnostic }
+@@ -106,10 +106,11 @@ data Document =
+ 
+ `path` is the path that we print in messages, so it's the one that you typed.
+ `home` is the path seen from the project's directory.
+ It is the same wherever ldoc runs, so we use it to tell documents apart, and to look up the files that a document mentions.
+ 
++`events` has everything that the parser found, for when we make a page.
+ `marks`, `names` and `chunks` are explained below.
+ `aliases`, `limits`, `images`, `prints`, `contents` and `entries` hold what the directives of these names say.
+ `lists` has the depth of each list.
+ `problems` has the messages of the parser, and those that we find here.
+ 
+@@ -230,17 +231,18 @@ data Alias = { name: String, id: String, at: Span }
+ read-document: Source -> (String, List Diagnostic) -> Document
+ read-document from input =
+   let (text, wrong) = input
+       fixed = if is-empty wrong then text else repaired text
+       log = parse-document fixed
++      events = reverse log.events
+       other = any (\d -> not (d.code == "missing-id")) log.problems
+       empty = Document
+-        { path = from.path, home = from.home, original = text, source = fixed
++        { path = from.path, home = from.home, original = text, source = fixed, events = packed (text-length fixed) events
+         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
+         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+-      draft = fill fixed (reverse log.events)
++      draft = fill fixed events
+         (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
+       full = in-order draft.document
+       (table, repeats) = name-table full
+       problems = case wrong of
+         Nil -> concat [log.problems, full.problems, concat-map bad-name full.names, repeats]
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index 67432fe..d89c5d6 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -1,7 +1,8 @@
+ = The record of a page
+ .id 0VnS69chUdqWiZlPTcBSit
++.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+ .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+ .alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ 
+ A page shows more than its own document.
+@@ -25,11 +26,10 @@ import ldoc/address
+ import ldoc/event
+ import ldoc/index
+ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+-import ldoc/parser
+ import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+ export Site (..), make-site, shown-documents, Page (..), make-page
+@@ -369,16 +369,14 @@ A passage is a piece of a document, as the parser sees it.
+ We need the document as well, because the events only point into its text, and because the links in it use the aliases of that document.
+ 
+ .code cinch name=f:events-of
+ #[diverges]
+ events-of: Document -> List Event
+-events-of d = case parse d.source of
+-  log -> reverse log.events
++events-of d = unpacked d.events
+ .end code
+ 
+-The model doesn't keep the events, because only this module needs them again.
+-Parsing a second time is cheap.
++The document keeps its events <# ldoc-parser::f:packed in a packed form #>, so we don't have to parse it again.
+ 
+ .code cinch name=f:enclosed
+ enclosed: List Event -> I64 -> List Event -> (List Event, List Event)
+ enclosed es depth acc = case es of
+   Nil -> (reverse acc, Nil)
+diff --git a/ldoc-parser.ldoc b/ldoc-parser.ldoc
+index 5aeb27a..b7f49ab 100644
+--- a/ldoc-parser.ldoc
++++ b/ldoc-parser.ldoc
+@@ -30,23 +30,38 @@ The parser doesn't build a tree.
+ It produces a flat list of <#i events #>, in the order in which things stand in the file: a paragraph opens, there is some text, bold text opens, there is more text, the bold text closes, and so on.
+ Whoever needs a tree can build one from the events, and whoever doesn't need one can go through the list once.
+ The formatter is of the second kind.
+ 
+ .code cinch name=module:event file=src/ldoc/event.cinch
++import data/bytes
+ import data/list
+ import data/machine
++import data/option
++import data/string
++import ldoc/buffer
+ import ldoc/text
+ import ldoc/diagnostic
+ 
+-export Event (..), Node (..), Log (..), empty-log, emit, report
++export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacked
+ 
+ <<data:Node>>
+ <<data:Event>>
+ <<data:Log>>
+ <<f:empty-log>>
+ <<f:emit>>
+ <<f:report>>
++<<f:packed>>
++<<f:pack-event>>
++<<f:pack-node>>
++<<f:put>>
++<<f:spread>>
++<<f:gathered>>
++<<f:unpacked>>
++<<f:unpack>>
++<<f:event-at>>
++<<f:span-at>>
++<<f:number-at>>
+ .end code
+ 
+ .code cinch name=data:Node
+ data Node
+   | Paragraph
+@@ -136,10 +151,182 @@ emit e log = Log { ..log, events = Cons e log.events }
+ .code cinch name=f:report
+ report: Diagnostic -> Log -> Log
+ report d log = Log { ..log, problems = Cons d log.problems }
+ .end code
+ 
++=== Packed events
++.id 3kWd5RzPq7YtB1nHs8VmJc
++
++A page needs the events of its document again, long after the model has gone through them.
++Keeping the list would be expensive, because each event is several objects.
++And if threads share objects, counting the references to them gets slow.
++So a document keeps its events in a single string, with 16 bytes for each event.
++
++.code cinch name=f:packed
++packed: I64 -> List Event -> String
++packed size events =
++  let b = foldl pack-event (new-buffer (natural size)) events in
++  from-option "" (string-from-bytes (finished b))
++.end code
++
++The size is a guess at how many bytes it takes.
++
++.code cinch name=f:pack-event
++pack-event: Buffer -> Event -> Buffer
++pack-event b e = case e of
++  Open node -> pack-node node b
++  Close -> put 20 0 0 b
++  Text s -> put 21 s.start s.end b
++  Escaped at -> put 22 at 0 b
++  Break -> put 23 0 0 b
++  Code s -> put 24 s.start s.end b
++  Math s -> put 25 s.start s.end b
++  Equation s -> put 26 s.start s.end b
++  FootnoteRef s -> put 27 s.start s.end b
++  Parameter s -> put 28 s.start s.end b
++  Id s -> put 29 s.start s.end b
++  Meta key value -> put 31 value.start value.end (put 30 key.start key.end b)
++  Setting s -> put 32 s.start s.end b
++  Raw s -> put 33 s.start s.end b
++  Ref s -> put 34 s.start s.end b
++  Label s -> put 35 s.start s.end b
++  Separator -> put 36 0 0 b
++  Entry s -> put 37 s.start s.end b
++.end code
++
++.code cinch name=f:pack-node
++pack-node: Node -> Buffer -> Buffer
++pack-node node b = case node of
++  Paragraph -> put 1 0 0 b
++  Comment -> put 2 0 0 b
++  Heading level pos -> put 3 pos level b
++  UnorderedList -> put 4 0 0 b
++  OrderedList -> put 5 0 0 b
++  Glossary -> put 6 0 0 b
++  Item -> put 7 0 0 b
++  TermName -> put 8 0 0 b
++  Environment s -> put 9 s.start s.end b
++  Row -> put 10 0 0 b
++  Cell -> put 11 0 0 b
++  Bold -> put 12 0 0 b
++  Italic -> put 13 0 0 b
++  Link s -> put 14 s.start s.end b
++  Argument s -> put 15 s.start s.end b
++.end code
++
++`Meta` is the only event with two spans, so it takes two places.
++
++.code cinch name=f:put
++put: I64 -> I64 -> I64 -> Buffer -> Buffer
++put kind start end b = with (add = WrappingAddI64) in
++  let bs = with-room 16 b
++      at = used bs
++      _ = store-eight bs at (spread (wrapping-i64-to-u64 (wrapping-shl-i64 start 7 + kind)))
++      _ = store-eight bs (at + 8) (spread (wrapping-i64-to-u64 end))
++  in store bs (at + 16)
++.end code
++
++The first of the 16 bytes is the kind of the event.
++The next 7 are where it starts, and the last 8 are where it ends.
++
++There is one complication.
++Threads may not share the bytes of a buffer, because one of them could change them while another one reads them.
++But they may share a string, which never changes, and we can make one from any bytes that are valid UTF-8.
++That is the case if no byte is above 127.
++So we only use 7 of the 8 bits in each byte.
++
++.code cinch name=f:spread
++spread: U64 -> U64
++spread x =
++  let a = bit-or-u64 (bit-and-u64 x 0x0fffffff) (bit-and-u64 (wrapping-shl-u64 x 4) 0x0fffffff00000000)
++      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shl-u64 a 2) 0x3fff00003fff0000)
++  in bit-or-u64 (bit-and-u64 b 0x007f007f007f007f) (bit-and-u64 (wrapping-shl-u64 b 1) 0x7f007f007f007f00)
++.end code
++
++This makes room for the unused bits.
++The number has up to 56 bits.
++The first line cuts it into two halves with 28 bits each, and moves the upper half to where the next 4 bytes start.
++The second line does the same with each half, and the third with each quarter.
++
++.code cinch name=f:gathered
++gathered: U64 -> U64
++gathered x =
++  let a = bit-or-u64 (bit-and-u64 x 0x007f007f007f007f) (bit-and-u64 (wrapping-shr-u64 x 1) 0x3f803f803f803f80)
++      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shr-u64 a 2) 0x0fffc0000fffc000)
++  in bit-or-u64 (bit-and-u64 b 0x0fffffff) (bit-and-u64 (wrapping-shr-u64 b 4) 0x00fffffff0000000)
++.end code
++
++And this puts the bits together again.
++
++.code cinch name=f:unpacked
++#[diverges]
++unpacked: String -> List Event
++unpacked bs = unpack bs (wrapping-sub-i64 (text-length bs) 16) Nil
++.end code
++
++.code cinch name=f:unpack
++#[diverges]
++unpack: String -> I64 -> List Event -> List Event
++unpack bs at after =
++  if at < 0 then after
++  else case event-at bs at of
++    Meta key value -> unpack bs (wrapping-sub-i64 at 32) (Cons (Meta key value) after)
++    e -> unpack bs (wrapping-sub-i64 at 16) (Cons e after)
++.end code
++
++We start at the end, because then we can add at the front of the list.
++
++.code cinch name=f:event-at
++event-at: String -> I64 -> Event
++event-at bs at = case u8-to-i64 (byte-at bs at) of
++    1 -> Open Paragraph
++    2 -> Open Comment
++    3 -> Open (Heading (span-at bs at).end (span-at bs at).start)
++    4 -> Open UnorderedList
++    5 -> Open OrderedList
++    6 -> Open Glossary
++    7 -> Open Item
++    8 -> Open TermName
++    9 -> Open (Environment (span-at bs at))
++    10 -> Open Row
++    11 -> Open Cell
++    12 -> Open Bold
++    13 -> Open Italic
++    14 -> Open (Link (span-at bs at))
++    15 -> Open (Argument (span-at bs at))
++    20 -> Close
++    21 -> Text (span-at bs at)
++    22 -> Escaped (span-at bs at).start
++    23 -> Break
++    24 -> Code (span-at bs at)
++    25 -> Math (span-at bs at)
++    26 -> Equation (span-at bs at)
++    27 -> FootnoteRef (span-at bs at)
++    28 -> Parameter (span-at bs at)
++    29 -> Id (span-at bs at)
++    31 -> Meta (span-at bs (wrapping-sub-i64 at 16)) (span-at bs at)
++    32 -> Setting (span-at bs at)
++    33 -> Raw (span-at bs at)
++    34 -> Ref (span-at bs at)
++    35 -> Label (span-at bs at)
++    36 -> Separator
++    _ -> Entry (span-at bs at)
++.end code
++
++This is `pack-event` the other way around, so the numbers have to be the same.
++For a `Meta`, `at` is the second of its two places.
++
++.code cinch name=f:span-at
++span-at: String -> I64 -> Span
++span-at bs at = span-of (wrapping-shr-i64 (number-at bs at) 7) (number-at bs (wrapping-add-i64 at 8))
++.end code
++
++.code cinch name=f:number-at
++number-at: String -> I64 -> I64
++number-at bs at = wrapping-u64-to-i64 (gathered (string-load-le64-at bs at))
++.end code
++
+ == Outline
+ .id 49qbtqltvodtNhSiYbyaPX
+ 
+ The grammar shows what the parser should make of each example as an <#i outline #>.
+ This module prints the same notation, so that a test can compare the two.
+diff --git a/rust/weave.ldoc b/rust/weave.ldoc
+index 56303af..6f50b5d 100644
+--- a/rust/weave.ldoc
++++ b/rust/weave.ldoc
+@@ -339,11 +339,11 @@ pub struct Page<'s, 'a> {
+     pub below: Vec<Below<'a>>,
+ }
+ .end code
+ 
+ The model keeps the events of each document, and a page borrows them.
+-In Cinch, a page parses its document again, because it's faster there to make the events twice than to share them between threads.
++In Cinch, a document keeps its events in a packed form, and a page makes a list of them again, because it's slow there to share many objects between threads.
+ `views` starts with the chunks of the document itself.
+ After that come those of other documents that are shown on the page.
+ 
+ .code rust name=f:shown_documents
+ pub fn shown_documents<'a>(published: bool, index: &Index<'a>) -> Vec<&'a Document<'a>> {
+diff --git a/src/ldoc/buffer.cinch b/src/ldoc/buffer.cinch
+index bcae852..d755337 100644
+--- a/src/ldoc/buffer.cinch
++++ b/src/ldoc/buffer.cinch
+@@ -2,11 +2,11 @@ import data/bytes
+ import data/machine
+ import data/string
+ import ldoc/ascii
+ import ldoc/text
+ 
+-export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
++export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished, used, with-room, store, store-eight
+ 
+ type Buffer = Bytes
+ 
+ new-buffer: Nat -> Buffer
+ new-buffer size =
+diff --git a/src/ldoc/event.cinch b/src/ldoc/event.cinch
+index d4b2443..abf423a 100644
+--- a/src/ldoc/event.cinch
++++ b/src/ldoc/event.cinch
+@@ -1,11 +1,15 @@
++import data/bytes
+ import data/list
+ import data/machine
++import data/option
++import data/string
++import ldoc/buffer
+ import ldoc/text
+ import ldoc/diagnostic
+ 
+-export Event (..), Node (..), Log (..), empty-log, emit, report
++export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacked
+ 
+ data Node
+   | Paragraph
+   | Comment
+   | Heading I64 I64
+@@ -50,5 +54,122 @@ empty-log = Log { events = Nil, problems = Nil }
+ emit: Event -> Log -> Log
+ emit e log = Log { ..log, events = Cons e log.events }
+ 
+ report: Diagnostic -> Log -> Log
+ report d log = Log { ..log, problems = Cons d log.problems }
++
++packed: I64 -> List Event -> String
++packed size events =
++  let b = foldl pack-event (new-buffer (natural size)) events in
++  from-option "" (string-from-bytes (finished b))
++
++pack-event: Buffer -> Event -> Buffer
++pack-event b e = case e of
++  Open node -> pack-node node b
++  Close -> put 20 0 0 b
++  Text s -> put 21 s.start s.end b
++  Escaped at -> put 22 at 0 b
++  Break -> put 23 0 0 b
++  Code s -> put 24 s.start s.end b
++  Math s -> put 25 s.start s.end b
++  Equation s -> put 26 s.start s.end b
++  FootnoteRef s -> put 27 s.start s.end b
++  Parameter s -> put 28 s.start s.end b
++  Id s -> put 29 s.start s.end b
++  Meta key value -> put 31 value.start value.end (put 30 key.start key.end b)
++  Setting s -> put 32 s.start s.end b
++  Raw s -> put 33 s.start s.end b
++  Ref s -> put 34 s.start s.end b
++  Label s -> put 35 s.start s.end b
++  Separator -> put 36 0 0 b
++  Entry s -> put 37 s.start s.end b
++
++pack-node: Node -> Buffer -> Buffer
++pack-node node b = case node of
++  Paragraph -> put 1 0 0 b
++  Comment -> put 2 0 0 b
++  Heading level pos -> put 3 pos level b
++  UnorderedList -> put 4 0 0 b
++  OrderedList -> put 5 0 0 b
++  Glossary -> put 6 0 0 b
++  Item -> put 7 0 0 b
++  TermName -> put 8 0 0 b
++  Environment s -> put 9 s.start s.end b
++  Row -> put 10 0 0 b
++  Cell -> put 11 0 0 b
++  Bold -> put 12 0 0 b
++  Italic -> put 13 0 0 b
++  Link s -> put 14 s.start s.end b
++  Argument s -> put 15 s.start s.end b
++
++put: I64 -> I64 -> I64 -> Buffer -> Buffer
++put kind start end b = with (add = WrappingAddI64) in
++  let bs = with-room 16 b
++      at = used bs
++      _ = store-eight bs at (spread (wrapping-i64-to-u64 (wrapping-shl-i64 start 7 + kind)))
++      _ = store-eight bs (at + 8) (spread (wrapping-i64-to-u64 end))
++  in store bs (at + 16)
++
++spread: U64 -> U64
++spread x =
++  let a = bit-or-u64 (bit-and-u64 x 0x0fffffff) (bit-and-u64 (wrapping-shl-u64 x 4) 0x0fffffff00000000)
++      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shl-u64 a 2) 0x3fff00003fff0000)
++  in bit-or-u64 (bit-and-u64 b 0x007f007f007f007f) (bit-and-u64 (wrapping-shl-u64 b 1) 0x7f007f007f007f00)
++
++gathered: U64 -> U64
++gathered x =
++  let a = bit-or-u64 (bit-and-u64 x 0x007f007f007f007f) (bit-and-u64 (wrapping-shr-u64 x 1) 0x3f803f803f803f80)
++      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shr-u64 a 2) 0x0fffc0000fffc000)
++  in bit-or-u64 (bit-and-u64 b 0x0fffffff) (bit-and-u64 (wrapping-shr-u64 b 4) 0x00fffffff0000000)
++
++#[diverges]
++unpacked: String -> List Event
++unpacked bs = unpack bs (wrapping-sub-i64 (text-length bs) 16) Nil
++
++#[diverges]
++unpack: String -> I64 -> List Event -> List Event
++unpack bs at after =
++  if at < 0 then after
++  else case event-at bs at of
++    Meta key value -> unpack bs (wrapping-sub-i64 at 32) (Cons (Meta key value) after)
++    e -> unpack bs (wrapping-sub-i64 at 16) (Cons e after)
++
++event-at: String -> I64 -> Event
++event-at bs at = case u8-to-i64 (byte-at bs at) of
++    1 -> Open Paragraph
++    2 -> Open Comment
++    3 -> Open (Heading (span-at bs at).end (span-at bs at).start)
++    4 -> Open UnorderedList
++    5 -> Open OrderedList
++    6 -> Open Glossary
++    7 -> Open Item
++    8 -> Open TermName
++    9 -> Open (Environment (span-at bs at))
++    10 -> Open Row
++    11 -> Open Cell
++    12 -> Open Bold
++    13 -> Open Italic
++    14 -> Open (Link (span-at bs at))
++    15 -> Open (Argument (span-at bs at))
++    20 -> Close
++    21 -> Text (span-at bs at)
++    22 -> Escaped (span-at bs at).start
++    23 -> Break
++    24 -> Code (span-at bs at)
++    25 -> Math (span-at bs at)
++    26 -> Equation (span-at bs at)
++    27 -> FootnoteRef (span-at bs at)
++    28 -> Parameter (span-at bs at)
++    29 -> Id (span-at bs at)
++    31 -> Meta (span-at bs (wrapping-sub-i64 at 16)) (span-at bs at)
++    32 -> Setting (span-at bs at)
++    33 -> Raw (span-at bs at)
++    34 -> Ref (span-at bs at)
++    35 -> Label (span-at bs at)
++    36 -> Separator
++    _ -> Entry (span-at bs at)
++
++span-at: String -> I64 -> Span
++span-at bs at = span-of (wrapping-shr-i64 (number-at bs at) 7) (number-at bs (wrapping-add-i64 at 8))
++
++number-at: String -> I64 -> I64
++number-at bs at = wrapping-u64-to-i64 (gathered (string-load-le64-at bs at))
+diff --git a/src/ldoc/model.cinch b/src/ldoc/model.cinch
+index 01626c3..f137a86 100644
+--- a/src/ldoc/model.cinch
++++ b/src/ldoc/model.cinch
+@@ -69,11 +69,11 @@ data Fragment = { at: Span, parameters: List String, marks: List Mark }
+ data Alias = { name: String, id: String, at: Span }
+ 
+ data Source = { path: String, home: String }
+ 
+ data Document =
+-  { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
++  { path: String, home: String, original: String, source: String, events: String, usable: Bool, broken: Bool
+   , names: List Named, table: HashMap String Named, chunks: List Chunk
+   , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
+   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+   , contents: List Span, entries: List (String, Span), marks: List Mark
+   , problems: List Diagnostic }
+@@ -96,17 +96,18 @@ data Draft =
+ read-document: Source -> (String, List Diagnostic) -> Document
+ read-document from input =
+   let (text, wrong) = input
+       fixed = if is-empty wrong then text else repaired text
+       log = parse-document fixed
++      events = reverse log.events
+       other = any (\d -> not (d.code == "missing-id")) log.problems
+       empty = Document
+-        { path = from.path, home = from.home, original = text, source = fixed
++        { path = from.path, home = from.home, original = text, source = fixed, events = packed (text-length fixed) events
+         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
+         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+-      draft = fill fixed (reverse log.events)
++      draft = fill fixed events
+         (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
+       full = in-order draft.document
+       (table, repeats) = name-table full
+       problems = case wrong of
+         Nil -> concat [log.problems, full.problems, concat-map bad-name full.names, repeats]
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 59680b7..0413faf 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -9,11 +9,10 @@ import ldoc/address
+ import ldoc/event
+ import ldoc/index
+ import ldoc/links
+ import ldoc/model
+ import ldoc/numbers
+-import ldoc/parser
+ import ldoc/project
+ import ldoc/target
+ import ldoc/text
+ 
+ export Site (..), make-site, shown-documents, Page (..), make-page
+@@ -208,12 +207,11 @@ caller-address path c =
+ 
+ data Passage = { document: Document, title: String, events: List Event }
+ 
+ #[diverges]
+ events-of: Document -> List Event
+-events-of d = case parse d.source of
+-  log -> reverse log.events
++events-of d = unpacked d.events
+ 
+ enclosed: List Event -> I64 -> List Event -> (List Event, List Event)
+ enclosed es depth acc = case es of
+   Nil -> (reverse acc, Nil)
+   Cons Close rest ->
+-- 
+2.56.1
+

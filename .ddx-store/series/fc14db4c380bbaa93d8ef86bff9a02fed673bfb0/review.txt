@@ -1,0 +1,1869 @@
+series fc14db4c380bbaa93d8ef86bff9a02fed673bfb0
+author noreply@anthropic.com
+
+v1 on cb528aa
+  cover letter:
+    weave: make fewer objects in the Cinch version
+    
+    The Cinch version of ldoc took 6 to 10 times as long as the Rust one. A
+    profile showed that it spent 38% of its time on making and freeing small
+    objects, 10% on fingerprints, and 10% on copying text.
+    
+    This is what weaving takes now, in milliseconds, when all files are up
+    to date:
+    
+                           1 thread       12 threads
+        our documents      187 -> 142      98 -> 84
+        1000 documents     932 -> 702     391 -> 322
+        10000 documents  11021 -> 7914   4237 -> 3767
+    
+    Tangling only gets 2 to 15% faster. Rust is still 5 to 9 times as fast
+    with one thread. The rest of the difference is spread over many places,
+    and [patch 6] says where it is.
+    
+    [patch 2] and [patch 4] do most of the work. The first one writes pages
+    into one buffer, and the second one keeps the events of a document, so
+    that a page doesn't have to parse it again. [patch 1], [patch 3] and
+    [patch 5] are smaller improvements that the profile suggested.
+    
+    Look hardest at the buffer in [patch 2]. It changes its memory in place,
+    so nobody may use an old buffer after adding something to it. Nothing
+    checks this for us. All of the functions that take a buffer give back
+    the longer one, and I found no place that uses an old one.
+    
+    The output is the same as before. All tests pass after each commit, and
+    550 random projects gave the same output as the Rust version.
+    
+    One slow thing needs a change in Cinch, so I left it alone: "fs-list"
+    sorts the names in a directory by insertion, which gets slow for a
+    directory with thousands of files.
+    
+    Invariants: "Rendering a page is a pure function of one explicit record"
+    still holds, because "layout" makes the buffer itself, and nothing else
+    sees it before the page is finished. "The same inputs give the same
+    bytes, whatever the number of threads" still holds, because threads only
+    share the packed events as a string, which never changes.
+    
+      [patch 1] manifest: use the SHA-256 of the runtime
+      [patch 2] html: write pages into one buffer
+      [patch 3] text: compare a span without making a string
+      [patch 4] model: keep the events of each document
+      [patch 5] map: write the source map into a buffer
+      [patch 6] rust: measure both versions again
+  1 ff43b71
+  2 378d5fc
+  3 a53f4c6
+  4 9bb733e
+  5 702d6dd
+  6 108bff2
+
+v1 of fc14db4, by noreply@anthropic.com
+
+cover letter
+    1  weave: make fewer objects in the Cinch version
+    2  
+    3  The Cinch version of ldoc took 6 to 10 times as long as the Rust one. A
+    4  profile showed that it spent 38% of its time on making and freeing small
+    5  objects, 10% on fingerprints, and 10% on copying text.
+    6  
+    7  This is what weaving takes now, in milliseconds, when all files are up
+    8  to date:
+    9  
+   10                         1 thread       12 threads
+   11      our documents      187 -> 142      98 -> 84
+   12      1000 documents     932 -> 702     391 -> 322
+   13      10000 documents  11021 -> 7914   4237 -> 3767
+   14  
+   15  Tangling only gets 2 to 15% faster. Rust is still 5 to 9 times as fast
+   16  with one thread. The rest of the difference is spread over many places,
+   17  and [patch 6] says where it is.
+   18  
+   19  [patch 2] and [patch 4] do most of the work. The first one writes pages
+   20  into one buffer, and the second one keeps the events of a document, so
+   21  that a page doesn't have to parse it again. [patch 1], [patch 3] and
+   22  [patch 5] are smaller improvements that the profile suggested.
+   23  
+   24  Look hardest at the buffer in [patch 2]. It changes its memory in place,
+   25  so nobody may use an old buffer after adding something to it. Nothing
+   26  checks this for us. All of the functions that take a buffer give back
+   27  the longer one, and I found no place that uses an old one.
+   28  
+   29  The output is the same as before. All tests pass after each commit, and
+   30  550 random projects gave the same output as the Rust version.
+   31  
+   32  One slow thing needs a change in Cinch, so I left it alone: "fs-list"
+   33  sorts the names in a directory by insertion, which gets slow for a
+   34  directory with thousands of files.
+   35  
+   36  Invariants: "Rendering a page is a pure function of one explicit record"
+   37  still holds, because "layout" makes the buffer itself, and nothing else
+   38  sees it before the page is finished. "The same inputs give the same
+   39  bytes, whatever the number of threads" still holds, because threads only
+   40  share the packed events as a string, which never changes.
+   41  
+   42    [patch 1] manifest: use the SHA-256 of the runtime
+   43    [patch 2] html: write pages into one buffer
+   44    [patch 3] text: compare a span without making a string
+   45    [patch 4] model: keep the events of each document
+   46    [patch 5] map: write the source map into a buffer
+   47    [patch 6] rust: measure both versions again
+
+commit 1 of 6: ff43b71
+    1  manifest: use the SHA-256 of the runtime
+    2  
+    3  We hash every file that we write, so that the next run can see which
+    4  files changed. Until now we did this with the SHA-256 of "text/digest",
+    5  which took about 10% of the time to weave 1000 documents.
+    6  
+    7  The runtime of Cinch also has a SHA-256, which "data/bytes" exports. Use
+    8  that one directly. The digests are the same, so the manifests that
+    9  people already have stay valid.
+   10  
+   11  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   12  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-store.ldoc @@
+   29    29  import data/string
+   30    30  import ldoc/project
+   31    31  import ldoc/text
+   32       -import text/digest
+         32 +import text/hex (hex-encode)
+   33    33  import text/scan (string-split-on)
+   34    34  
+   35    35  export Entry (..), read-manifest, show-manifest, fingerprint
+
+@@ ldoc-store.ldoc @@
+   49    49  
+   50    50  .code cinch name=f:fingerprint
+   51    51  fingerprint: Bytes -> String
+   52       -fingerprint bs = digest-hex DigestSha256 bs
+         52 +fingerprint bs = hex-encode (sha256-bytes bs)
+   53    53  .end code
+   54    54  
+   55    55  `digest` is the SHA-256 of the file's text.
+
+@@ src/ldoc/manifest.cinch @@ 2 lines folded
+
+@@ src/ldoc/manifest.cinch @@ 2 lines folded
+
+commit 2 of 6: 378d5fc
+    1  html: write pages into one buffer
+    2  
+    3  A page consists of thousands of small pieces. We collected them in a
+    4  "Builder", which makes an object for each piece, and copies the text of
+    5  each piece twice at the end. A piece with a "<" in it was copied even
+    6  more often. In a profile of weaving 1000 documents, making and freeing
+    7  objects took 38% of the time, and copying text 10%.
+    8  
+    9  Add a module for a growing buffer, and write the pages and the tangled
+   10  files into that. Text now goes from the document right to its place in
+   11  the page, and gets escaped on the way.
+   12  
+   13  Together with the next commit, this makes the pages of 1000 documents
+   14  in about 0.5 s instead of 0.63 s, with one thread.
+   15  
+   16  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   17  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.ldoc @@
+   48    48  modules = [
+   49    49    { name = "ldoc/address", path = "src/ldoc/address.cinch" },
+   50    50    { name = "ldoc/ascii", path = "src/ldoc/ascii.cinch" },
+         51 +  { name = "ldoc/buffer", path = "src/ldoc/buffer.cinch" },
+   51    52    { name = "ldoc/chunks", path = "src/ldoc/chunks.cinch" },
+   52    53    { name = "ldoc/diagnostic", path = "src/ldoc/diagnostic.cinch" },
+   53    54    { name = "ldoc/directive", path = "src/ldoc/directive.cinch" },
+
+@@ ldoc-expand.ldoc @@
+   31    31  import ldoc/model
+   32    32  import ldoc/target
+   33    33  import ldoc/text
+   34       -import text/builder
+         34 +import ldoc/buffer
+   35    35  
+   36    36  export Plans (..), make-plans, size-problems
+   37    37  export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, expand-all, file-bytes
+
+@@ ldoc-expand.ldoc @@
+  624   624  
+  625   625  .code cinch name=f:file-bytes
+  626   626  file-bytes: List FileLine -> Bytes
+  627       -file-bytes rows = builder-bytes (foldl (\b r ->
+  628       -  builder-add-string "\n" (foldl (\acc p ->
+  629       -    builder-add-string (slice-string p.use.document.source p.at) acc) b r.pieces)) builder-new rows)
+        627 +file-bytes rows = finished (foldl (\b r ->
+        628 +  add "\n" (foldl (\acc p ->
+        629 +    add-span p.use.document.source p.at.start p.at.end acc) b r.pieces)) (new-buffer 4000) rows)
+  630   630  .end code
+  631   631  
+  632   632  Every line ends with a newline, including the last one.
+
+@@ ldoc-html.ldoc @@
+    4     4  .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+    5     5  
+    6     6  This document has the two modules that know what HTML looks like.
+    7       -The first one writes it, and the second one decides on the addresses in it.
+          7 +One of them writes it, and the other one decides on the addresses in it.
+          8 +Before them comes the buffer that the HTML goes into.
+          9 +
+         10 +== A buffer
+         11 +.id 4mQv7ZtRk2XcW9sLpY3bJd
+         12 +
+         13 +.code cinch name=module:buffer file=src/ldoc/buffer.cinch
+         14 +import data/bytes
+         15 +import data/machine
+         16 +import data/string
+         17 +import ldoc/ascii
+         18 +import ldoc/text
+         19 +
+         20 +export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
+         21 +
+         22 +<<type:Buffer>>
+         23 +<<f:new-buffer>>
+         24 +<<f:used>>
+         25 +<<f:with-room>>
+         26 +<<f:grown>>
+         27 +<<f:store>>
+         28 +<<f:store-eight>>
+         29 +<<f:store-byte>>
+         30 +<<f:copy>>
+         31 +<<f:copy-bytes>>
+         32 +<<f:add>>
+         33 +<<f:add-span>>
+         34 +<<f:add-bytes>>
+         35 +<<f:add-byte>>
+         36 +<<f:add-escaped>>
+         37 +<<f:escape>>
+         38 +<<f:escape-tail>>
+         39 +<<f:special-in>>
+         40 +<<f:is-special>>
+         41 +<<f:entity>>
+         42 +<<f:finished>>
+         43 +.end code
+         44 +
+         45 +A page is made of thousands of small pieces.
+         46 +Cinch has a `Builder` for this, which keeps all the pieces in a list, and puts them together at the end.
+         47 +But then every piece is an object that somebody has to make and to free, and its text is copied several times on the way.
+         48 +A buffer is a single piece of memory instead, and text goes from the document right to its place on the page.
+         49 +
+         50 +.code cinch name=type:Buffer
+         51 +type Buffer = Bytes
+         52 +.end code
+         53 +
+         54 +This is only another name, because a type of our own would need an object around the bytes, and a new one for every piece of the page.
+         55 +
+         56 +The first eight bytes hold the number of bytes in use, including these eight.
+         57 +The text comes after them, and then there is some free space.
+         58 +
+         59 +Adding something changes the memory, so a buffer is only good for one use.
+         60 +After `add s b`, only the result may be used, and never `b` again.
+         61 +That's how all of our functions work anyway, because each of them takes a buffer and gives back the longer one.
+         62 +
+         63 +.code cinch name=f:new-buffer
+         64 +new-buffer: Nat -> Buffer
+         65 +new-buffer size =
+         66 +  let bs = bytes-new (size + 8)
+         67 +      _ = store-eight bs 0 8
+         68 +  in bs
+         69 +.end code
+         70 +
+         71 +.code cinch name=f:used
+         72 +used: Bytes -> I64
+         73 +used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
+         74 +.end code
+         75 +
+         76 +.code cinch name=f:with-room
+         77 +with-room: I64 -> Bytes -> Bytes
+         78 +with-room n bs =
+         79 +  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
+         80 +.end code
+         81 +
+         82 +There are always 16 bytes more than we asked for.
+         83 +This is why the functions below may write eight bytes at once, even if fewer of them count.
+         84 +
+         85 +.code cinch name=f:grown
+         86 +grown: I64 -> Bytes -> Bytes
+         87 +grown n bs =
+         88 +  let size = bytes-len bs
+         89 +      out = bytes-new (size + size + natural n + 16)
+         90 +      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
+         91 +  in out
+         92 +.end code
+         93 +
+         94 +The size at least doubles each time.
+         95 +So a long page is only moved a few times.
+         96 +
+         97 +.code cinch name=f:store-eight
+         98 +store-eight: Bytes -> I64 -> U64 -> Unit
+         99 +store-eight bs at word =
+        100 +  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
+        101 +.end code
+        102 +
+        103 +.code cinch name=f:store-byte
+        104 +store-byte: Bytes -> I64 -> U8 -> Unit
+        105 +store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
+        106 +.end code
+        107 +
+        108 +Neither of them can write outside of the memory.
+        109 +The compiler wants a proof of that, and the condition is the proof.
+        110 +
+        111 +.code cinch name=f:store
+        112 +store: Bytes -> I64 -> Buffer
+        113 +store bs end =
+        114 +  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
+        115 +  in bs
+        116 +.end code
+        117 +
+        118 +=== Adding text
+        119 +.id 6pTn1YhVw8KdE3rGzA5cQx
+        120 +
+        121 +.code cinch name=f:add
+        122 +add: String -> Buffer -> Buffer
+        123 +add s b = add-span s 0 (text-length s) b
+        124 +.end code
+        125 +
+        126 +.code cinch name=f:add-span
+        127 +add-span: String -> I64 -> I64 -> Buffer -> Buffer
+        128 +add-span s at end b =
+        129 +  let bs = with-room (wrapping-sub-i64 end at) b
+        130 +      to = used bs
+        131 +      _ = copy s at end (text-length s) bs to
+        132 +  in store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+        133 +.end code
+        134 +
+        135 +.code cinch name=f:copy
+        136 +#[diverges]
+        137 +copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
+        138 +copy s at end size bs to = with (add = WrappingAddI64) in
+        139 +  if end <= at then ()
+        140 +  else if at + 8 <= size then
+        141 +    let _ = store-eight bs to (string-load-le64-at s at) in
+        142 +    copy s (at + 8) end size bs (to + 8)
+        143 +  else if 8 <= size then
+        144 +    let missing = wrapping-sub-i64 (at + 8) size
+        145 +        word = string-load-le64-at s (wrapping-sub-i64 size 8)
+        146 +    in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
+        147 +  else copy-bytes s at end bs to
+        148 +.end code
+        149 +
+        150 +.code cinch name=f:copy-bytes
+        151 +copy-bytes: String -> I64 -> I64 -> Bytes -> I64 -> Unit
+        152 +copy-bytes s at end bs to =
+        153 +  if end <= at then ()
+        154 +  else
+        155 +    let _ = store-byte bs to (byte-at s at) in
+        156 +    copy-bytes s (wrapping-add-i64 at 1) end bs (wrapping-add-i64 to 1)
+        157 +.end code
+        158 +
+        159 +A single character is the most common piece of all.
+        160 +
+        161 +.code cinch name=f:add-byte
+        162 +add-byte: U8 -> Buffer -> Buffer
+        163 +add-byte byte b =
+        164 +  let bs = with-room 1 b
+        165 +      to = used bs
+        166 +      _ = store-byte bs to byte
+        167 +  in store bs (wrapping-add-i64 to 1)
+        168 +.end code
+        169 +
+        170 +A piece of HTML that is finished already can go into another buffer.
+        171 +
+        172 +.code cinch name=f:add-bytes
+        173 +add-bytes: Bytes -> Buffer -> Buffer
+        174 +add-bytes piece b =
+        175 +  let n = bytes-len-i64 piece
+        176 +      bs = with-room n b
+        177 +      to = used bs
+        178 +      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
+        179 +  in store bs (wrapping-add-i64 to n)
+        180 +.end code
+        181 +
+        182 +<# ::f:copy #> reads eight bytes at a time, as long as there are that many before the end of the document.
+        183 +If the piece ends before a whole eight bytes, `copy` writes a few bytes too many.
+        184 +The next piece overwrites them.
+        185 +
+        186 +Fewer than eight bytes may be left at the end of the document.
+        187 +Then we read the last eight, and shift out those that we have already.
+        188 +Only a text that is shorter than that, such as the name of a tag, is copied byte by byte.
+        189 +
+        190 +=== Escaping
+        191 +.id 2sGx8NbUf6JmC4vHqT9yLa
+        192 +
+        193 +.code cinch name=f:add-escaped
+        194 +add-escaped: String -> I64 -> I64 -> Buffer -> Buffer
+        195 +add-escaped s at end b =
+        196 +  let bs = with-room (wrapping-sub-i64 end at) b in
+        197 +  escape s at end (wrapping-sub-i64 (text-length s) 8) bs (used bs)
+        198 +.end code
+        199 +
+        200 +This is `add-span` for text that isn't HTML yet, which must not have a `<` in it.
+        201 +
+        202 +.code cinch name=f:escape
+        203 +#[diverges]
+        204 +escape: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Buffer
+        205 +escape s at end last bs to =
+        206 +  if end <= at then store bs to
+        207 +  else if last < at then escape-tail s at end bs to
+        208 +  else
+        209 +    let word = string-load-le64-at s at
+        210 +        found = special-in word
+        211 +        n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
+        212 +        stop = wrapping-add-i64 at n
+        213 +        _ = store-eight bs to word
+        214 +    in if end <= stop then store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+        215 +      else if n == 8 then escape s stop end last bs (wrapping-add-i64 to 8)
+        216 +      else
+        217 +        let after = add (entity (byte-at s stop)) (store bs (wrapping-add-i64 to n))
+        218 +            more = with-room (wrapping-sub-i64 end stop) after
+        219 +        in escape s (wrapping-add-i64 stop 1) end last more (used more)
+        220 +.end code
+        221 +
+        222 +We copy eight bytes, and look for a special one in them at the same time.
+        223 +If there is one, the bytes before it are good, and we go on after it.
+        224 +
+        225 +.code cinch name=f:escape-tail
+        226 +#[diverges]
+        227 +escape-tail: String -> I64 -> I64 -> Bytes -> I64 -> Buffer
+        228 +escape-tail s at end bs to =
+        229 +  if end <= at then store bs to
+        230 +  else
+        231 +    let b = byte-at s at
+        232 +        next = wrapping-add-i64 at 1
+        233 +    in if is-special b then
+        234 +        let more = with-room (wrapping-sub-i64 end next) (add (entity b) (store bs to)) in
+        235 +        escape-tail s next end more (used more)
+        236 +      else let _ = store-byte bs to b in escape-tail s next end bs (wrapping-add-i64 to 1)
+        237 +.end code
+        238 +
+        239 +.code cinch name=f:special-in
+        240 +special-in: U64 -> U64
+        241 +special-in word = bit-or-u64
+        242 +  (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0101010101010101) 0x2727272727272727))
+        243 +  (bit-or-u64 (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0202020202020202) 0x3e3e3e3e3e3e3e3e))
+        244 +    (zero-bytes (bit-xor-u64 word 0x2222222222222222)))
+        245 +.end code
+        246 +
+        247 +There are five special characters.
+        248 +The codes of `&` and `'` differ only in the lowest bit, and those of `<` and `>` only in the one after it.
+        249 +So three comparisons are enough.
+        250 +
+        251 +.code cinch name=f:is-special
+        252 +is-special: U8 -> Bool
+        253 +is-special b = eq-u8 b 34 || eq-u8 b 38 || eq-u8 b 39 || eq-u8 b 60 || eq-u8 b 62
+        254 +.end code
+        255 +
+        256 +.code cinch name=f:entity
+        257 +entity: U8 -> String
+        258 +entity b =
+        259 +  if eq-u8 b 60 then "&lt;" else if eq-u8 b 62 then "&gt;" else if eq-u8 b 38 then "&amp;"
+        260 +  else if eq-u8 b 39 then "&#39;" else "&#34;"
+        261 +.end code
+        262 +
+        263 +.code cinch name=f:finished
+        264 +finished: Buffer -> Bytes
+        265 +finished b = slice b (span-of 8 (used b))
+        266 +.end code
+    8   267  
+    9   268  == Writing HTML
+   10   269  .id 5ciwDFg7WnWtFjyFUWPQCv
+
+@@ ldoc-html.ldoc @@
+   13   272  import data/bytes
+   14   273  import data/list
+   15   274  import data/string
+        275 +import ldoc/ascii
+        276 +import ldoc/buffer
+   16   277  import ldoc/text
+   17       -import text/builder
+   18       -import text/html
+   19   278  
+   20       -export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+        279 +export Buffer, raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+   21   280  
+   22   281  <<f:raw>>
+   23   282  <<f:words>>
+
+@@ ldoc-html.ldoc @@
+   31   290  <<f:html-of>>
+   32   291  .end code
+   33   292  
+   34       -A page is made of thousands of small pieces.
+   35       -If we joined two strings each time, we would copy the beginning of the page over and over.
+   36       -So all of these functions add something to the end of a `Builder`.
+   37       -It keeps a list of the pieces, and copies each of them once, at the very end.
+   38       -For the same reason, a tag isn't put together first, but added piece by piece.
+        293 +All of these functions add something to the end of <# ::type:Buffer a buffer #>.
+        294 +A tag isn't put together first, but added piece by piece, so that we don't have to make strings for it.
+   39   295  
+   40   296  .code cinch name=f:raw
+   41       -raw: String -> Builder -> Builder
+   42       -raw s b = builder-add-string s b
+        297 +raw: String -> Buffer -> Buffer
+        298 +raw s b = add s b
+   43   299  .end code
+   44   300  
+   45   301  .code cinch name=f:words
+   46       -words: String -> Builder -> Builder
+   47       -words s b = builder-add-string (html-escape s) b
+        302 +words: String -> Buffer -> Buffer
+        303 +words s b = add-escaped s 0 (text-length s) b
+   48   304  .end code
+   49   305  
+   50   306  .code cinch name=f:source
+   51       -source: String -> Span -> Builder -> Builder
+   52       -source bs at b = builder-add-string (html-escape (slice-string bs at)) b
+        307 +source: String -> Span -> Buffer -> Buffer
+        308 +source bs at b = if text-length bs < at.end then b else add-escaped bs at.start at.end b
+   53   309  .end code
+   54   310  
+   55   311  Only <# ::f:raw #> takes something that is HTML already.
+   56   312  Text from a document always goes through one of the other two, which turn a `<` into `&lt;`, and so on.
+   57   313  
+   58   314  .code cinch name=f:element
+   59       -element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+        315 +element: String -> List (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
+   60   316  element tag given inside b = close-tag tag (inside (open-tag tag given b))
+   61   317  .end code
+   62   318  
+   63   319  .code cinch name=f:open-tag
+   64       -open-tag: String -> List (String, String) -> Builder -> Builder
+   65       -open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+        320 +open-tag: String -> List (String, String) -> Buffer -> Buffer
+        321 +open-tag tag given b = add-byte ascii-greater-than (foldl attribute (raw tag (add-byte ascii-less-than b)) given)
+   66   322  .end code
+   67   323  
+   68   324  .code cinch name=f:close-tag
+   69       -close-tag: String -> Builder -> Builder
+   70       -close-tag tag b = raw ">" (raw tag (raw "</" b))
+        325 +close-tag: String -> Buffer -> Buffer
+        326 +close-tag tag b = add-byte ascii-greater-than (raw tag (add-byte ascii-slash (add-byte ascii-less-than b)))
+   71   327  .end code
+   72   328  
+   73   329  .code cinch name=f:wrapped
+   74       -wrapped: String -> List (String, String) -> String -> Builder -> Builder
+        330 +wrapped: String -> List (String, String) -> String -> Buffer -> Buffer
+   75   331  wrapped tag given text b = element tag given (words text) b
+   76   332  .end code
+   77   333  
+   78   334  .code cinch name=f:empty-element
+   79       -empty-element: String -> List (String, String) -> Builder -> Builder
+        335 +empty-element: String -> List (String, String) -> Buffer -> Buffer
+   80   336  empty-element tag given b = open-tag tag given b
+   81   337  .end code
+   82   338  
+
+@@ ldoc-html.ldoc @@
+   85   341  Some elements, such as `<img>`, have nothing inside and no closing tag at all.
+   86   342  
+   87   343  .code cinch name=f:attribute
+   88       -attribute: Builder -> (String, String) -> Builder
+        344 +attribute: Buffer -> (String, String) -> Buffer
+   89   345  attribute b a = case a of
+   90   346    (_, "") -> b
+   91       -  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+        347 +  (name, value) ->
+        348 +    let named = add-byte ascii-equals-sign (raw name (add-byte ascii-space b)) in
+        349 +    add-byte ascii-double-quote (words value (add-byte ascii-double-quote named))
+   92   350  .end code
+   93   351  
+   94   352  An attribute without a value is left out.
+   95   353  This saves a condition in all the places where an element only sometimes has an `id`.
+   96   354  
+   97   355  .code cinch name=f:html-of
+   98       -html-of: (Builder -> Builder) -> Bytes
+   99       -html-of f = builder-bytes (f builder-new)
+        356 +html-of: (Buffer -> Buffer) -> Bytes
+        357 +html-of f = finished (f (new-buffer 8000))
+  100   358  .end code
+  101   359  
+  102   360  == Addresses
+
+@@ ldoc-layout.ldoc @@
+   22    22  import ldoc/project (directory)
+   23    23  import ldoc/render
+   24    24  import ldoc/text
+   25       -import text/builder
+         25 +import ldoc/buffer
+   26    26  
+   27    27  export layout, PageList (..), page-lists
+   28    28  
+
+@@ ldoc-layout.ldoc @@
+   56    56  layout: String -> HashMap String PageList -> Page -> Bytes
+   57    57  layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   58    58    element "body" [] (\y ->
+   59       -    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+         59 +    element "main" [] (\z -> bottom page (render page (draft-mark page z)))
+   60    60        (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
+   61    61      (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+   62    62  .end code
+
+@@ ldoc-layout.ldoc @@
+   64    64  `style` is the path of the stylesheet, seen from the root of the site.
+   65    65  
+   66    66  .code cinch name=f:head
+   67       -head-of: String -> Page -> Builder -> Builder
+         67 +head-of: String -> Page -> Buffer -> Buffer
+   68    68  head-of style page b = element "head" [] (\x ->
+   69    69    let site = page.site
+   70    70        title = if page.title == site || site == "" then page.title
+
+@@ ldoc-layout.ldoc @@
+   79    79  .id 29Sk2hWFO456VpCOd3w94P
+   80    80  
+   81    81  .code cinch name=f:crumbs
+   82       -crumbs: Page -> Builder -> Builder
+         82 +crumbs: Page -> Buffer -> Buffer
+   83    83  crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+   84    84    if e.here then wrapped "span" [] e.title acc
+   85    85    else wrapped "a" [("href", e.href)] e.title acc)
+
+@@ ldoc-layout.ldoc @@
+   90    90  
+   91    91  .code cinch name=f:site-list
+   92    92  #[diverges]
+   93       -site-list: HashMap String PageList -> Page -> Builder -> Builder
+         93 +site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+   94    94  site-list lists page b = case page.tree of
+   95    95    Some top -> if is-empty top.inside then b else whole-list top b
+   96    96    None -> case page.shared of
+
+@@ ldoc-layout.ldoc @@
+  100   100  
+  101   101  .code cinch name=f:pages-title
+  102   102  #[diverges]
+  103       -whole-list: PageLink -> Builder -> Builder
+        103 +whole-list: PageLink -> Buffer -> Buffer
+  104   104  whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+  105   105  .end code
+  106   106  
+  107   107  .code cinch name=f:site-items
+  108   108  #[diverges]
+  109       -site-items: List PageLink -> Builder -> Builder
+        109 +site-items: List PageLink -> Buffer -> Buffer
+  110   110  site-items entries b = foldl site-item b entries
+  111   111  .end code
+  112   112  
+  113   113  .code cinch name=f:site-item
+  114   114  #[diverges]
+  115       -site-item: Builder -> PageLink -> Builder
+        115 +site-item: Buffer -> PageLink -> Buffer
+  116   116  site-item b e = element "li" [] (\x ->
+  117   117    let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+  118   118          else wrapped "a" [("href", e.href)] e.title x
+
+@@ ldoc-layout.ldoc @@
+  162   162  
+  163   163  .code cinch name=f:shared-list
+  164   164  #[diverges]
+  165       -shared-list: Page -> PageList -> Builder -> Builder
+        165 +shared-list: Page -> PageList -> Buffer -> Buffer
+  166   166  shared-list page l b =
+  167   167    let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+  168   168    raw l.after (foldl (\acc e -> case e of
+
+@@ ldoc-layout.ldoc @@
+  174   174  
+  175   175  .code cinch name=f:toc
+  176   176  #[diverges]
+  177       -toc: Page -> Builder -> Builder
+        177 +toc: Page -> Buffer -> Buffer
+  178   178  toc page b =
+  179   179    let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+  180   180    if is-empty sections then b
+
+@@ ldoc-layout.ldoc @@
+  183   183  
+  184   184  .code cinch name=f:toc-items
+  185   185  #[diverges]
+  186       -toc-items: List (Section, String) -> Builder -> Builder
+        186 +toc-items: List (Section, String) -> Buffer -> Buffer
+  187   187  toc-items sections b = case sections of
+  188   188    Nil -> b
+  189   189    Cons (s, number) rest ->
+
+@@ ldoc-layout.ldoc @@
+  208   208  .id 5W9rc36ydhwXdRwa5ggDfS
+  209   209  
+  210   210  .code cinch name=f:draft-mark
+  211       -draft-mark: Page -> Builder -> Builder
+        211 +draft-mark: Page -> Buffer -> Buffer
+  212   212  draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
+  213   213  .end code
+  214   214  
+  215   215  .code cinch name=f:bottom
+  216   216  #[diverges]
+  217       -bottom: Page -> Builder -> Builder
+        217 +bottom: Page -> Buffer -> Buffer
+  218   218  bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+  219   219  .end code
+  220   220  
+  221   221  .code cinch name=f:version-line
+  222       -version-line: Page -> Builder -> Builder
+        222 +version-line: Page -> Buffer -> Buffer
+  223   223  version-line page b =
+  224   224    if page.version == "" || not (page.path == "index.html") then b
+  225   225    else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
+
+@@ ldoc-layout.ldoc @@
+  230   230  
+  231   231  .code cinch name=f:backlinks
+  232   232  #[diverges]
+  233       -backlinks-list: Page -> Builder -> Builder
+        233 +backlinks-list: Page -> Buffer -> Buffer
+  234   234  backlinks-list page b =
+  235   235    if is-empty page.below then b
+  236   236    else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
+  237   237  .end code
+  238   238  
+  239   239  .code cinch name=f:one-below
+  240       -one-below: Builder -> Below -> Builder
+        240 +one-below: Buffer -> Below -> Buffer
+  241   241  one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+  242   242    (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+  243   243  .end code
+  244   244  
+  245   245  .code cinch name=f:one-place
+  246       -one-place: Builder -> (Address, Address) -> Builder
+        246 +one-place: Buffer -> (Address, Address) -> Buffer
+  247   247  one-place b p = case p of
+  248   248    (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
+  249   249  .end code
+  250   250  
+  251   251  .code cinch name=f:address-link
+  252       -address-link: Address -> Builder -> Builder
+        252 +address-link: Address -> Buffer -> Buffer
+  253   253  address-link to b = element "a" [("href", to.href)]
+  254   254    (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+  255   255  .end code
+
+@@ ldoc-layout.ldoc @@
+  257   257  Each entry names the thing on this page that the link leads to, and then the section that has the link.
+  258   258  
+  259   259  .code cinch name=f:files-list
+  260       -files-list: Page -> Builder -> Builder
+        260 +files-list: Page -> Buffer -> Buffer
+  261   261  files-list page b =
+  262   262    let files = filter-map (\v -> case v.chunk.file of
+  263   263          Some (file, _) -> Some (file, v.anchor)
+
+@@ ldoc-layout.ldoc @@
+  266   266    else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+  267   267      (wrapped "h2" [] "Files from this page" x)) b
+  268   268  
+  269       -one-name: Builder -> (String, String) -> Builder
+        269 +one-name: Buffer -> (String, String) -> Buffer
+  270   270  one-name b p = case p of
+  271   271    (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+  272   272      (wrapped "code" [] name)) b
+  273   273  .end code
+  274   274  
+  275   275  .code cinch name=f:names-list
+  276       -names-list: Page -> Builder -> Builder
+        276 +names-list: Page -> Buffer -> Buffer
+  277   277  names-list page b =
+  278   278    let names = filter-map (\v -> case v.chunk.name of
+  279   279          Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+
+@@ ldoc-render.ldoc @@
+   26    26  import ldoc/page
+   27    27  import ldoc/target
+   28    28  import ldoc/text
+   29       -import text/builder
+         29 +import ldoc/buffer
+   30    30  
+   31    31  export render
+   32    32  
+
+@@ ldoc-render.ldoc @@
+  108   108  
+  109   109  .code cinch name=data:State
+  110   110  data State =
+  111       -  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
+        111 +  { out: Buffer, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
+  112   112    , sections: List (Section, String), caption: Option (Bytes, String)
+  113   113    , notes: List (String, Bytes), note-refs: HashMap String I64 }
+  114   114  .end code
+
+@@ ldoc-render.ldoc @@
+  118   118  
+  119   119  .code cinch name=f:render
+  120   120  #[diverges]
+  121       -render: Page -> Bytes
+  122       -render page =
+        121 +render: Page -> Buffer -> Buffer
+        122 +render page b =
+  123   123    let d = page.document
+  124   124        c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
+  125       -      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
+        125 +      start = State { out = b, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
+  126   126          , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
+  127   127    in case nodes c page.events start of
+  128       -    (st, _) -> builder-bytes (notes-list c st).out
+        128 +    (st, _) -> (notes-list c st).out
+  129   129  .end code
+  130   130  
+  131   131  .code cinch name=f:write
+  132       -write: (Builder -> Builder) -> State -> State
+        132 +write: (Buffer -> Buffer) -> State -> State
+  133   133  write f st = State { ..st, out = f st.out }
+  134   134  .end code
+  135   135  
+
+@@ ldoc-render.ldoc @@
+  141   141  .code cinch name=f:captured
+  142   142  captured: (State -> State) -> State -> (Bytes, State)
+  143   143  captured inside st =
+  144       -  let after = inside (State { ..st, out = builder-new }) in
+  145       -  (builder-bytes after.out, State { ..after, out = st.out })
+        144 +  let after = inside (State { ..st, out = new-buffer 500 }) in
+        145 +  (finished after.out, State { ..after, out = st.out })
+  146   146  .end code
+  147   147  
+  148   148  <# ::f:captured #> runs something and gives us its HTML, instead of adding it to the page.
+
+@@ ldoc-render.ldoc @@
+  261   261  
+  262   262  .code cinch name=f:definition
+  263   263  #[diverges]
+  264       -definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
+        264 +definition: Context -> Option (Buffer -> Buffer) -> List Event -> State -> State
+  265   265  definition c extra es st =
+  266   266    let d = c.document
+  267   267        at = first-place (drop 1 es)
+
+@@ ldoc-render.ldoc @@
+  279   279  A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
+  280   280  
+  281   281  .code cinch name=f:self-link
+  282       -self-link: String -> Builder -> Builder
+        282 +self-link: String -> Buffer -> Buffer
+  283   283  self-link anchor = element "a"
+  284   284    [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+  285   285  .end code
+
+@@ ldoc-render.ldoc @@
+  311   311  .end code
+  312   312  
+  313   313  .code cinch name=f:link-text
+  314       -link-text: Address -> Builder -> Builder
+        314 +link-text: Address -> Buffer -> Buffer
+  315   315  link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
+  316   316  .end code
+  317   317  
+  318   318  .code cinch name=f:plain-link
+  319       -plain-link: Address -> Builder -> Builder
+        319 +plain-link: Address -> Buffer -> Buffer
+  320   320  plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
+  321   321  .end code
+  322   322  
+
+@@ ldoc-render.ldoc @@
+  358   358  
+  359   359  unused-note: (String, Bytes) -> State -> State
+  360   360  unused-note p st = case p of
+  361       -  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
+        361 +  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (add-bytes b)) st
+  362   362  .end code
+  363   363  
+  364   364  The numbers of the footnotes follow their first use, and so does this list.
+
+@@ ldoc-render.ldoc @@
+  371   371  one-note c n st =
+  372   372    let body = if n.ours then written-note n.name st else foreign-note c n st
+  373   373        times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
+  374       -  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
+        374 +  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (add-bytes body b))) st
+  375   375  
+  376       -links-back: NoteView -> I64 -> Builder -> Builder
+        376 +links-back: NoteView -> I64 -> Buffer -> Buffer
+  377   377  links-back n times b = foldl (\acc k ->
+  378   378    let there = string-concat "#" (ref-anchor n k) in
+  379   379    element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
+
+@@ ldoc-render.ldoc @@
+  496   496  .code cinch name=f:with-caption
+  497   497  with-caption: String -> String -> State -> State
+  498   498  with-caption tag label st = case st.caption of
+  499       -  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
+        499 +  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
+  500   500        (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
+  501   501    None -> if label == "" then st
+  502   502      else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
+
+@@ ldoc-render.ldoc @@
+  534   534  .end code
+  535   535  
+  536   536  .code cinch name=f:picture
+  537       -picture: Context -> List Given -> String -> Builder -> Builder
+        537 +picture: Context -> List Given -> String -> Buffer -> Buffer
+  538   538  picture c given alt b =
+  539   539    let written = from-option "" (map-option (\g -> g.value) (argument-in given))
+  540   540        there = from-option written (beside c.document.home written)
+
+@@ ldoc-render.ldoc @@
+  590   590  .end code
+  591   591  
+  592   592  .code cinch name=f:chunk-head
+  593       -chunk-head: String -> List Given -> Builder -> Builder
+        593 +chunk-head: String -> List Given -> Buffer -> Buffer
+  594   594  chunk-head anchor given b =
+  595   595    let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
+  596   596        language = from-option "" (map-option (\g -> g.value) (argument-in given))
+
+@@ ldoc-render.ldoc @@
+  604   604  As with a heading, the name is a link to the chunk itself.
+  605   605  
+  606   606  .code cinch name=f:used-by
+  607       -used-by: List Address -> Builder -> Builder
+        607 +used-by: List Address -> Buffer -> Buffer
+  608   608  used-by callers b = if is-empty callers then b
+  609   609    else element "p" [("class", "used-by")] (\x ->
+  610   610      foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
+
+@@ ldoc-render.ldoc @@
+  626   626  `calls` has one entry for each reference in the chunk, in the same order.
+  627   627  
+  628   628  .code cinch name=f:code-body
+  629       -code-body: String -> List Event -> Builder -> Builder
+        629 +code-body: String -> List Event -> Buffer -> Buffer
+  630   630  code-body bs es b = foldl (\acc e -> case e of
+  631   631    Raw s -> source bs s acc
+  632   632    _ -> acc) b es
+  633   633  .end code
+  634   634  
+  635   635  .code cinch name=f:call
+  636       -call: Context -> (String, Address) -> Builder -> Builder
+        636 +call: Context -> (String, Address) -> Buffer -> Buffer
+  637   637  call c to b = case to of
+  638   638    (anchor, address) -> element "a"
+  639   639      [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]
+
+@@ ldoc-source.ldoc @@
+   20    20  
+   21    21  export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+   22    22  export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+   23       -export line-of, count-lines, characters, is-continuation, line-end, trimmed-end, is-blank
+         23 +export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+   24    24  export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+   25    25  
+   26    26  <<data:Span>>
+
+@@ package.toml @@ 1 lines folded
+
+@@ src/ldoc/expand.cinch @@ 2 lines folded
+
+@@ src/ldoc/expand.cinch @@ 6 lines folded
+
+@@ src/ldoc/html.cinch @@ 42 lines folded
+
+@@ src/ldoc/layout.cinch @@ 2 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/layout.cinch @@ 16 lines folded
+
+@@ src/ldoc/layout.cinch @@ 4 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 12 lines folded
+
+@@ src/ldoc/render.cinch @@ 4 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 4 lines folded
+
+@@ src/ldoc/render.cinch @@ 6 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 4 lines folded
+
+@@ src/ldoc/text.cinch @@ 2 lines folded
+
+@@ src/ldoc/buffer.cinch (new file) @@ 138 lines folded
+
+commit 3 of 6: a53f4c6
+    1  text: compare a span without making a string
+    2  
+    3  There were a few places where we made a string from a span, only to
+    4  compare it with a name such as "code", and to throw it away again. Some
+    5  of them run for every event of a document.
+    6  
+    7  Add is-text, which compares the text where it is.
+    8  
+    9  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   10  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-expand.ldoc @@
+  286   286  is-only: Document -> Span -> String -> Bool
+  287   287  is-only d s text =
+  288   288    let start = skip-while is-blank-byte d.source s.start s.end in
+  289       -  slice-string d.source (span-of start (trimmed-end d.source start s.end)) == text
+        289 +  is-text d.source (span-of start (trimmed-end d.source start s.end)) text
+  290   290  .end code
+  291   291  
+  292   292  .code cinch name=f:shorter
+
+@@ ldoc-page.ldoc @@
+  397   397    Nil -> Nil
+  398   398    Cons (Open (Environment s)) rest ->
+  399   399      let (given, inside) = settings d.source rest Nil in
+  400       -    if slice-string d.source s == kind && any (\g -> eq-i64 g.at.start at.start) given
+        400 +    if is-text d.source s kind && any (\g -> eq-i64 g.at.start at.start) given
+  401   401        then case enclosed inside 0 Nil of (body, _) -> body
+  402   402      else environment-at d kind at inside
+  403   403    Cons _ rest -> environment-at d kind at rest
+
+@@ ldoc-page.ldoc @@
+  409   409  .code cinch name=f:used-in
+  410   410  used-in: Document -> List Event -> List String
+  411   411  used-in d es = filter-map (\p -> case p of
+  412       -  (Open (Environment s), Setting name) | slice-string d.source s == "use" ->
+        412 +  (Open (Environment s), Setting name) | is-text d.source s "use" ->
+  413   413      Some (slice-string d.source name)
+  414   414    _ -> None) (zip es (drop 1 es))
+  415   415  .end code
+
+@@ ldoc-page.ldoc @@
+  695   695  add-views: Site -> String -> HashMap String ChunkView -> Passage -> HashMap String ChunkView
+  696   696  add-views site path m p =
+  697   697    if not (any (\e -> case e of
+  698       -    Open (Environment s) -> slice-string p.document.source s == "code"
+        698 +    Open (Environment s) -> is-text p.document.source s "code"
+  699   699      _ -> False) p.events) then m
+  700   700    else foldl (\acc c -> case c of
+  701   701      (k, _) -> hash-map-insert-str (chunk-place p.document k.at.start) (view-chunk site path p.document c) acc)
+
+@@ ldoc-parser.ldoc @@
+  933   933  setting bs name ws = case ws of
+  934   934    Nil -> None
+  935   935    Cons w rest -> case w.key of
+  936       -    Some k | slice-string bs k == name -> Some w
+        936 +    Some k | is-text bs k name -> Some w
+  937   937      _ -> setting bs name rest
+  938   938  .end code
+  939   939  
+
+@@ ldoc-parser.ldoc @@
+ 1709  1709  metadata-problem bs name line value = case name of
+ 1710  1710    "draft" -> if span-length value == 0 then None else Some "\"draft\" takes no value"
+ 1711  1711    "date" -> if is-date bs value then None else Some "a date looks like 2026-12-23"
+ 1712       -  "pad" -> if slice-string bs value == "off" then None else Some "\"pad\" can only be \"off\""
+       1712 +  "pad" -> if is-text bs value "off" then None else Some "\"pad\" can only be \"off\""
+ 1713  1713    "alias" -> case line.words of
+ 1714  1714      Cons a (Cons b Nil) | is-none a.key && is-none b.key && is-id bs b.value
+ 1715  1715          && is-empty line.problems -> None
+
+@@ ldoc-parser.ldoc @@
+ 1807  1807            then bad "bad-setting" (string-concat-all [quoted-key, " takes no value"])
+ 1808  1808        else if not (is-switch key) && is-none w.key
+ 1809  1809            then bad "bad-setting" (string-concat-all [quoted-key, " needs a value"])
+ 1810       -      else if (key == "refs" || key == "pad") && not (slice-string bs w.value == "off") then
+       1810 +      else if (key == "refs" || key == "pad") && not (is-text bs w.value "off") then
+ 1811  1811          bad "bad-setting" (string-concat-all [quoted-key, " can only be \"off\""])
+ 1812  1812        else if key == "mode" && not (is-mode bs w.value) then
+ 1813  1813          bad "bad-setting" "\"mode\" is three digits from 0 to 7, such as 755"
+
+@@ ldoc-render.ldoc @@
+  460   460  tab-list: Context -> List Event -> State -> State
+  461   461  tab-list c es st = case es of
+  462   462    Nil -> st
+  463       -  Cons (Open (Environment s)) rest | slice-string c.document.source s == "code" ->
+        463 +  Cons (Open (Environment s)) rest | is-text c.document.source s "code" ->
+  464   464      case settings c.document.source rest Nil of
+  465   465        (given, _) ->
+  466   466          let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
+
+@@ ldoc-source.ldoc @@
+   19    19  import ldoc/ascii
+   20    20  
+   21    21  export Span (..), span-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
+   22       -export starts-with, matches, find-byte, find-any, find-text, skip-byte, skip-while
+         22 +export starts-with, matches, is-text, find-byte, find-any, find-text, skip-byte, skip-while
+   23    23  export line-of, count-lines, zero-bytes, characters, is-continuation, line-end, trimmed-end, is-blank
+   24    24  export is-blank-byte, is-digit, is-lower, is-name-byte, is-punctuation, is-base62
+   25    25  
+
+@@ ldoc-source.ldoc @@
+   33    33  <<f:cut>>
+   34    34  <<f:starts-with>>
+   35    35  <<f:matches>>
+         36 +<<f:is-text>>
+   36    37  <<f:find-byte>>
+   37    38  <<f:find-any>>
+   38    39  <<f:next-any>>
+
+@@ ldoc-source.ldoc @@
+  162   163      && matches a (wrapping-add-i64 i 1) b (wrapping-add-i64 j 1) (wrapping-sub-i64 n 1)
+  163   164  .end code
+  164   165  
+        166 +.code cinch name=f:is-text
+        167 +is-text: String -> Span -> String -> Bool
+        168 +is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs s.start text 0 (span-length s)
+        169 +.end code
+        170 +
+        171 +This tells if a span holds a certain text, without making a string of the span.
+        172 +
+  165   173  `matches` compares `n` bytes of two texts.
+  166   174  It does so one by one, because the texts that we look for are only a few bytes long.
+  167   175  
+
+@@ src/ldoc/directive.cinch @@ 2 lines folded
+
+@@ src/ldoc/expand.cinch @@ 2 lines folded
+
+@@ src/ldoc/page.cinch @@ 4 lines folded
+
+@@ src/ldoc/page.cinch @@ 2 lines folded
+
+@@ src/ldoc/parser.cinch @@ 2 lines folded
+
+@@ src/ldoc/parser.cinch @@ 2 lines folded
+
+@@ src/ldoc/render.cinch @@ 2 lines folded
+
+@@ src/ldoc/text.cinch @@ 2 lines folded
+
+@@ src/ldoc/text.cinch @@ 3 lines folded
+
+commit 4 of 6: 9bb733e
+    1  model: keep the events of each document
+    2  
+    3  A page needs the events of its document again, and to get them, we
+    4  parsed the document a second time. We had tried to keep the list of
+    5  events instead. But threads then share all of its objects, and counting
+    6  the references to them made it slower with twelve threads.
+    7  
+    8  Keep the events in a single string, with 16 bytes for each. This has
+    9  only one count, and the pages of 1000 documents now take 0.37 s instead
+   10  of 0.49 s with one thread, and 89 ms instead of 118 ms with twelve.
+   11  Packing the events makes the parse pass 20 ms longer with one thread,
+   12  and 3 ms with twelve.
+   13  
+   14  We also tried to let the parser write into the packed events directly.
+   15  That wasn't any faster, because Cinch still makes an object for each
+   16  event on the way, and it made the parser harder to follow.
+   17  
+   18  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   19  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-html.ldoc @@
+   17    17  import ldoc/ascii
+   18    18  import ldoc/text
+   19    19  
+   20       -export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
+         20 +export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished, used, with-room, store, store-eight
+   21    21  
+   22    22  <<type:Buffer>>
+   23    23  <<f:new-buffer>>
+
+@@ ldoc-model.ldoc @@
+   96    96  
+   97    97  .code cinch name=data:Document
+   98    98  data Document =
+   99       -  { path: String, home: String, original: String, source: String, usable: Bool, broken: Bool
+         99 +  { path: String, home: String, original: String, source: String, events: String, usable: Bool, broken: Bool
+  100   100    , names: List Named, table: HashMap String Named, chunks: List Chunk
+  101   101    , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
+  102   102    , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
+
+@@ ldoc-model.ldoc @@
+  108   108  `home` is the path seen from the project's directory.
+  109   109  It is the same wherever ldoc runs, so we use it to tell documents apart, and to look up the files that a document mentions.
+  110   110  
+        111 +`events` has everything that the parser found, for when we make a page.
+  111   112  `marks`, `names` and `chunks` are explained below.
+  112   113  `aliases`, `limits`, `images`, `prints`, `contents` and `entries` hold what the directives of these names say.
+  113   114  `lists` has the depth of each list.
+
+@@ ldoc-model.ldoc @@
+  232   233    let (text, wrong) = input
+  233   234        fixed = if is-empty wrong then text else repaired text
+  234   235        log = parse-document fixed
+        236 +      events = reverse log.events
+  235   237        other = any (\d -> not (d.code == "missing-id")) log.problems
+  236   238        empty = Document
+  237       -        { path = from.path, home = from.home, original = text, source = fixed
+        239 +        { path = from.path, home = from.home, original = text, source = fixed, events = packed (text-length fixed) events
+  238   240          , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+  239   241          , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
+  240   242          , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
+  241       -      draft = fill fixed (reverse log.events)
+        243 +      draft = fill fixed events
+  242   244          (Draft { document = empty, frames = Nil, outer = Nil, words = None, given = Nil, parts = Nil })
+  243   245        full = in-order draft.document
+  244   246        (table, repeats) = name-table full
+
+@@ ldoc-page.ldoc @@
+    1     1  = The record of a page
+    2     2  .id 0VnS69chUdqWiZlPTcBSit
+          3 +.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+    3     4  .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    4     5  .alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+    5     6  .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+
+@@ ldoc-page.ldoc @@
+   27    28  import ldoc/links
+   28    29  import ldoc/model
+   29    30  import ldoc/numbers
+   30       -import ldoc/parser
+   31    31  import ldoc/project
+   32    32  import ldoc/target
+   33    33  import ldoc/text
+
+@@ ldoc-page.ldoc @@
+  371   371  .code cinch name=f:events-of
+  372   372  #[diverges]
+  373   373  events-of: Document -> List Event
+  374       -events-of d = case parse d.source of
+  375       -  log -> reverse log.events
+        374 +events-of d = unpacked d.events
+  376   375  .end code
+  377   376  
+  378       -The model doesn't keep the events, because only this module needs them again.
+  379       -Parsing a second time is cheap.
+        377 +The document keeps its events <# ldoc-parser::f:packed in a packed form #>, so we don't have to parse it again.
+  380   378  
+  381   379  .code cinch name=f:enclosed
+  382   380  enclosed: List Event -> I64 -> List Event -> (List Event, List Event)
+
+@@ ldoc-parser.ldoc @@
+   32    32  The formatter is of the second kind.
+   33    33  
+   34    34  .code cinch name=module:event file=src/ldoc/event.cinch
+         35 +import data/bytes
+   35    36  import data/list
+   36    37  import data/machine
+         38 +import data/option
+         39 +import data/string
+         40 +import ldoc/buffer
+   37    41  import ldoc/text
+   38    42  import ldoc/diagnostic
+   39    43  
+   40       -export Event (..), Node (..), Log (..), empty-log, emit, report
+         44 +export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacked
+   41    45  
+   42    46  <<data:Node>>
+   43    47  <<data:Event>>
+
+@@ ldoc-parser.ldoc @@
+   45    49  <<f:empty-log>>
+   46    50  <<f:emit>>
+   47    51  <<f:report>>
+         52 +<<f:packed>>
+         53 +<<f:pack-event>>
+         54 +<<f:pack-node>>
+         55 +<<f:put>>
+         56 +<<f:spread>>
+         57 +<<f:gathered>>
+         58 +<<f:unpacked>>
+         59 +<<f:unpack>>
+         60 +<<f:event-at>>
+         61 +<<f:span-at>>
+         62 +<<f:number-at>>
+   48    63  .end code
+   49    64  
+   50    65  .code cinch name=data:Node
+
+@@ ldoc-parser.ldoc @@
+  138   153  report d log = Log { ..log, problems = Cons d log.problems }
+  139   154  .end code
+  140   155  
+        156 +=== Packed events
+        157 +.id 3kWd5RzPq7YtB1nHs8VmJc
+        158 +
+        159 +A page needs the events of its document again, long after the model has gone through them.
+        160 +Keeping the list would be expensive, because each event is several objects.
+        161 +And if threads share objects, counting the references to them gets slow.
+        162 +So a document keeps its events in a single string, with 16 bytes for each event.
+        163 +
+        164 +.code cinch name=f:packed
+        165 +packed: I64 -> List Event -> String
+        166 +packed size events =
+        167 +  let b = foldl pack-event (new-buffer (natural size)) events in
+        168 +  from-option "" (string-from-bytes (finished b))
+        169 +.end code
+        170 +
+        171 +The size is a guess at how many bytes it takes.
+        172 +
+        173 +.code cinch name=f:pack-event
+        174 +pack-event: Buffer -> Event -> Buffer
+        175 +pack-event b e = case e of
+        176 +  Open node -> pack-node node b
+        177 +  Close -> put 20 0 0 b
+        178 +  Text s -> put 21 s.start s.end b
+        179 +  Escaped at -> put 22 at 0 b
+        180 +  Break -> put 23 0 0 b
+        181 +  Code s -> put 24 s.start s.end b
+        182 +  Math s -> put 25 s.start s.end b
+        183 +  Equation s -> put 26 s.start s.end b
+        184 +  FootnoteRef s -> put 27 s.start s.end b
+        185 +  Parameter s -> put 28 s.start s.end b
+        186 +  Id s -> put 29 s.start s.end b
+        187 +  Meta key value -> put 31 value.start value.end (put 30 key.start key.end b)
+        188 +  Setting s -> put 32 s.start s.end b
+        189 +  Raw s -> put 33 s.start s.end b
+        190 +  Ref s -> put 34 s.start s.end b
+        191 +  Label s -> put 35 s.start s.end b
+        192 +  Separator -> put 36 0 0 b
+        193 +  Entry s -> put 37 s.start s.end b
+        194 +.end code
+        195 +
+        196 +.code cinch name=f:pack-node
+        197 +pack-node: Node -> Buffer -> Buffer
+        198 +pack-node node b = case node of
+        199 +  Paragraph -> put 1 0 0 b
+        200 +  Comment -> put 2 0 0 b
+        201 +  Heading level pos -> put 3 pos level b
+        202 +  UnorderedList -> put 4 0 0 b
+        203 +  OrderedList -> put 5 0 0 b
+        204 +  Glossary -> put 6 0 0 b
+        205 +  Item -> put 7 0 0 b
+        206 +  TermName -> put 8 0 0 b
+        207 +  Environment s -> put 9 s.start s.end b
+        208 +  Row -> put 10 0 0 b
+        209 +  Cell -> put 11 0 0 b
+        210 +  Bold -> put 12 0 0 b
+        211 +  Italic -> put 13 0 0 b
+        212 +  Link s -> put 14 s.start s.end b
+        213 +  Argument s -> put 15 s.start s.end b
+        214 +.end code
+        215 +
+        216 +`Meta` is the only event with two spans, so it takes two places.
+        217 +
+        218 +.code cinch name=f:put
+        219 +put: I64 -> I64 -> I64 -> Buffer -> Buffer
+        220 +put kind start end b = with (add = WrappingAddI64) in
+        221 +  let bs = with-room 16 b
+        222 +      at = used bs
+        223 +      _ = store-eight bs at (spread (wrapping-i64-to-u64 (wrapping-shl-i64 start 7 + kind)))
+        224 +      _ = store-eight bs (at + 8) (spread (wrapping-i64-to-u64 end))
+        225 +  in store bs (at + 16)
+        226 +.end code
+        227 +
+        228 +The first of the 16 bytes is the kind of the event.
+        229 +The next 7 are where it starts, and the last 8 are where it ends.
+        230 +
+        231 +There is one complication.
+        232 +Threads may not share the bytes of a buffer, because one of them could change them while another one reads them.
+        233 +But they may share a string, which never changes, and we can make one from any bytes that are valid UTF-8.
+        234 +That is the case if no byte is above 127.
+        235 +So we only use 7 of the 8 bits in each byte.
+        236 +
+        237 +.code cinch name=f:spread
+        238 +spread: U64 -> U64
+        239 +spread x =
+        240 +  let a = bit-or-u64 (bit-and-u64 x 0x0fffffff) (bit-and-u64 (wrapping-shl-u64 x 4) 0x0fffffff00000000)
+        241 +      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shl-u64 a 2) 0x3fff00003fff0000)
+        242 +  in bit-or-u64 (bit-and-u64 b 0x007f007f007f007f) (bit-and-u64 (wrapping-shl-u64 b 1) 0x7f007f007f007f00)
+        243 +.end code
+        244 +
+        245 +This makes room for the unused bits.
+        246 +The number has up to 56 bits.
+        247 +The first line cuts it into two halves with 28 bits each, and moves the upper half to where the next 4 bytes start.
+        248 +The second line does the same with each half, and the third with each quarter.
+        249 +
+        250 +.code cinch name=f:gathered
+        251 +gathered: U64 -> U64
+        252 +gathered x =
+        253 +  let a = bit-or-u64 (bit-and-u64 x 0x007f007f007f007f) (bit-and-u64 (wrapping-shr-u64 x 1) 0x3f803f803f803f80)
+        254 +      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shr-u64 a 2) 0x0fffc0000fffc000)
+        255 +  in bit-or-u64 (bit-and-u64 b 0x0fffffff) (bit-and-u64 (wrapping-shr-u64 b 4) 0x00fffffff0000000)
+        256 +.end code
+        257 +
+        258 +And this puts the bits together again.
+        259 +
+        260 +.code cinch name=f:unpacked
+        261 +#[diverges]
+        262 +unpacked: String -> List Event
+        263 +unpacked bs = unpack bs (wrapping-sub-i64 (text-length bs) 16) Nil
+        264 +.end code
+        265 +
+        266 +.code cinch name=f:unpack
+        267 +#[diverges]
+        268 +unpack: String -> I64 -> List Event -> List Event
+        269 +unpack bs at after =
+        270 +  if at < 0 then after
+        271 +  else case event-at bs at of
+        272 +    Meta key value -> unpack bs (wrapping-sub-i64 at 32) (Cons (Meta key value) after)
+        273 +    e -> unpack bs (wrapping-sub-i64 at 16) (Cons e after)
+        274 +.end code
+        275 +
+        276 +We start at the end, because then we can add at the front of the list.
+        277 +
+        278 +.code cinch name=f:event-at
+        279 +event-at: String -> I64 -> Event
+        280 +event-at bs at = case u8-to-i64 (byte-at bs at) of
+        281 +    1 -> Open Paragraph
+        282 +    2 -> Open Comment
+        283 +    3 -> Open (Heading (span-at bs at).end (span-at bs at).start)
+        284 +    4 -> Open UnorderedList
+        285 +    5 -> Open OrderedList
+        286 +    6 -> Open Glossary
+        287 +    7 -> Open Item
+        288 +    8 -> Open TermName
+        289 +    9 -> Open (Environment (span-at bs at))
+        290 +    10 -> Open Row
+        291 +    11 -> Open Cell
+        292 +    12 -> Open Bold
+        293 +    13 -> Open Italic
+        294 +    14 -> Open (Link (span-at bs at))
+        295 +    15 -> Open (Argument (span-at bs at))
+        296 +    20 -> Close
+        297 +    21 -> Text (span-at bs at)
+        298 +    22 -> Escaped (span-at bs at).start
+        299 +    23 -> Break
+        300 +    24 -> Code (span-at bs at)
+        301 +    25 -> Math (span-at bs at)
+        302 +    26 -> Equation (span-at bs at)
+        303 +    27 -> FootnoteRef (span-at bs at)
+        304 +    28 -> Parameter (span-at bs at)
+        305 +    29 -> Id (span-at bs at)
+        306 +    31 -> Meta (span-at bs (wrapping-sub-i64 at 16)) (span-at bs at)
+        307 +    32 -> Setting (span-at bs at)
+        308 +    33 -> Raw (span-at bs at)
+        309 +    34 -> Ref (span-at bs at)
+        310 +    35 -> Label (span-at bs at)
+        311 +    36 -> Separator
+        312 +    _ -> Entry (span-at bs at)
+        313 +.end code
+        314 +
+        315 +This is `pack-event` the other way around, so the numbers have to be the same.
+        316 +For a `Meta`, `at` is the second of its two places.
+        317 +
+        318 +.code cinch name=f:span-at
+        319 +span-at: String -> I64 -> Span
+        320 +span-at bs at = span-of (wrapping-shr-i64 (number-at bs at) 7) (number-at bs (wrapping-add-i64 at 8))
+        321 +.end code
+        322 +
+        323 +.code cinch name=f:number-at
+        324 +number-at: String -> I64 -> I64
+        325 +number-at bs at = wrapping-u64-to-i64 (gathered (string-load-le64-at bs at))
+        326 +.end code
+        327 +
+  141   328  == Outline
+  142   329  .id 49qbtqltvodtNhSiYbyaPX
+  143   330  
+
+@@ rust/weave.ldoc @@
+  341   341  .end code
+  342   342  
+  343   343  The model keeps the events of each document, and a page borrows them.
+  344       -In Cinch, a page parses its document again, because it's faster there to make the events twice than to share them between threads.
+        344 +In Cinch, a document keeps its events in a packed form, and a page makes a list of them again, because it's slow there to share many objects between threads.
+  345   345  `views` starts with the chunks of the document itself.
+  346   346  After that come those of other documents that are shown on the page.
+  347   347  
+
+@@ src/ldoc/buffer.cinch @@ 2 lines folded
+
+@@ src/ldoc/event.cinch @@ 6 lines folded
+
+@@ src/ldoc/event.cinch @@ 117 lines folded
+
+@@ src/ldoc/model.cinch @@ 2 lines folded
+
+@@ src/ldoc/model.cinch @@ 5 lines folded
+
+@@ src/ldoc/page.cinch @@ 1 lines folded
+
+@@ src/ldoc/page.cinch @@ 3 lines folded
+
+commit 5 of 6: 702d6dd
+    1  map: write the source map into a buffer
+    2  
+    3  For each line of a tangled file, we made about ten small strings, and
+    4  joined them into the line for the source map. This took 17% of the time
+    5  to tangle 1000 documents.
+    6  
+    7  Write the fields into a buffer instead. Also leave a name as it is if it
+    8  has no tab in it, instead of taking it apart into characters each time,
+    9  and count the characters of ASCII text eight at a time.
+   10  
+   11  The "tangle" pass of 1000 documents now takes 90 ms instead of 115 ms
+   12  with one thread. This makes up for the time that packing the events
+   13  takes, which tangling has no use for.
+   14  
+   15  There was already a function named "finished" in the module, so give it
+   16  a more fitting name.
+   17  
+   18  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   19  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.ldoc @@
+  826   826  .end code
+  827   827  
+  828   828  .code cinch name=data:TangledFile
+  829       -data TangledFile = { wanted: Wanted, map: String }
+        829 +data TangledFile = { wanted: Wanted, map: Bytes }
+  830   830  .end code
+  831   831  
+  832   832  .code cinch name=f:tangle-all
+
+@@ ldoc-code.ldoc @@
+  863   863  #[diverges]
+  864   864  save-map: String -> List TangledFile -> [IO] Bool
+  865   865  save-map root files =
+  866       -  save-own root "tangle.map" (string-to-bytes (map-file (map (\f -> f.map) files)))
+        866 +  save-own root "tangle.map" (map-file (map (\f -> f.map) files))
+  867   867  .end code
+  868   868  
+  869   869  The <# ldoc-map source map #> goes next to the manifest.
+
+@@ ldoc-map.ldoc @@
+   50    50  We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
+   51    51  
+   52    52  .code cinch name=module:source-map file=src/ldoc/source-map.cinch
+         53 +import data/bytes
+   53    54  import data/hash-map
+   54    55  import data/list
+   55    56  import data/machine
+   56    57  import data/option
+   57    58  import data/string
+   58    59  import ldoc/ascii
+         60 +import ldoc/buffer
+   59    61  import ldoc/expand
+   60    62  import ldoc/model
+   61    63  import ldoc/text
+
+@@ ldoc-map.ldoc @@
+   92    94  <<data:Mapped>>
+   93    95  <<data:Reading>>
+   94    96  <<f:read-map>>
+   95       -<<f:finished>>
+         97 +<<f:files-of>>
+   96    98  <<f:read-line>>
+   97    99  <<f:read-shift>>
+   98   100  <<f:is-cell>>
+
+@@ ldoc-map.ldoc @@
+  196   198  
+  197   199  .code cinch name=f:map-part
+  198   200  #[diverges]
+  199       -map-part: Tangled -> String -> String
+        201 +map-part: Tangled -> String -> Bytes
+  200   202  map-part t digest =
+  201       -  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+        203 +  let start = Drawing { line = 1, run = None, out = fields ["F", t.path, digest] (new-buffer 1000) }
+  202   204        done = foldl draw start t.rows
+  203       -  in string-concat-all (reverse (append-list (show-run done.run) done.out))
+        205 +  in finished (show-run done.run done.out)
+  204   206  .end code
+  205   207  
+  206   208  .code cinch name=f:map-file
+  207       -map-file: List String -> String
+  208       -map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
+        209 +map-file: List Bytes -> Bytes
+        210 +map-file parts =
+        211 +  let start = add-byte ascii-newline (add map-header (new-buffer 9000)) in
+        212 +  finished (foldl (\b part -> add-bytes part b) start parts)
+  209   213  .end code
+  210   214  
+  211   215  The parts of the map don't depend on each other, so each of them can be made together with the file that it describes.
+
+@@ ldoc-map.ldoc @@
+  216   220  .end code
+  217   221  
+  218   222  .code cinch name=data:Drawing
+  219       -data Drawing = { line: I64, run: Option Run, out: List String }
+        223 +data Drawing = { line: I64, run: Option Run, out: Buffer }
+  220   224  .end code
+  221   225  
+  222   226  .code cinch name=f:draw
+
+@@ ldoc-map.ldoc @@
+  226   230        empty = is-empty row.pieces
+  227   231        line = d.line
+  228   232        start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
+  229       -      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
+        233 +      cells = \rest out -> foldl (show-cell line) out rest
+  230   234    in case here of
+  231   235      Nil -> d
+  232   236      Cons s rest -> case d.run of
+
+@@ ldoc-map.ldoc @@
+  235   239          , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
+  236   240              , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
+  237   241        _ -> Drawing
+  238       -        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
+        242 +        { line = line + 1, run = Some (start s), out = cells rest (show-run d.run d.out) }
+  239   243  .end code
+  240   244  
+  241   245  .code cinch name=f:continues
+
+@@ ldoc-map.ldoc @@
+  250   254  If a run starts with an empty line, it takes its shift from the next one.
+  251   255  
+  252   256  .code cinch name=f:show-run
+  253       -show-run: Option Run -> List String
+  254       -show-run run = case run of
+  255       -  None -> Nil
+  256       -  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
+        257 +show-run: Option Run -> Buffer -> Buffer
+        258 +show-run run b = case run of
+        259 +  None -> b
+        260 +  Some r -> fields ["R", string-from-i64 r.first, string-from-i64 r.count
+  257   261      , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
+  258       -    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
+        262 +    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number] b
+  259   263  .end code
+  260   264  
+  261   265  .code cinch name=f:show-cell
+  262       -show-cell: I64 -> Spot -> String
+  263       -show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
+        266 +show-cell: I64 -> Buffer -> Spot -> Buffer
+        267 +show-cell line b s = fields ["C", string-from-i64 line, string-from-i64 s.column
+  264   268    , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
+  265       -  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
+        269 +  , plain (chunk-title s.use.chunk), string-from-i64 s.number] b
+  266   270  .end code
+  267   271  
+  268   272  .code cinch name=f:fields
+  269       -fields: List String -> String
+  270       -fields parts = string-concat (string-join parts "\t") "\n"
+        273 +fields: List String -> Buffer -> Buffer
+        274 +fields parts b = case parts of
+        275 +  Nil -> b
+        276 +  Cons last Nil -> add-byte ascii-newline (add last b)
+        277 +  Cons part rest -> fields rest (add-byte ascii-tab (add part b))
+  271   278  .end code
+  272   279  
+  273   280  .code cinch name=f:plain
+  274   281  plain: String -> String
+  275       -plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+        282 +plain name =
+        283 +  if not (string-has-substring "\t" name || string-has-substring "\n" name) then name
+        284 +  else pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+  276   285  .end code
+  277   286  
+  278   287  .code cinch name=f:chunk-title
+
+@@ ldoc-map.ldoc @@
+  304   313  read-map text = case string-split-on "\n" text of
+  305   314    Cons header rest | header == map-header ->
+  306   315      let end = foldl read-line (Reading { done = Nil, current = None }) rest in
+  307       -    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
+        316 +    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (files-of end)
+  308   317    _ -> hash-map-empty
+  309   318  .end code
+  310   319  
+
+@@ ldoc-map.ldoc @@
+  312   321  data Reading = { done: List Mapped, current: Option Mapped }
+  313   322  .end code
+  314   323  
+  315       -.code cinch name=f:finished
+  316       -finished: Reading -> List Mapped
+  317       -finished r = case r.current of
+        324 +.code cinch name=f:files-of
+        325 +files-of: Reading -> List Mapped
+        326 +files-of r = case r.current of
+  318   327    Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
+  319   328    None -> r.done
+  320   329  .end code
+
+@@ ldoc-map.ldoc @@
+  324   333  read-line: Reading -> String -> Reading
+  325   334  read-line r line = case (string-split-on "\t" line, r.current) of
+  326   335    (Cons "F" (Cons path (Cons digest _)), _) ->
+  327       -    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+        336 +    Reading { done = files-of r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+  328   337    (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
+  329   338      case (read-number first, read-number extent, read-number at, read-shift shift) of
+  330   339        (Some a, Some b, Some n, Some s) ->
+
+@@ ldoc-source.ldoc @@
+  308   308  That is a message that names a second place, such as "already the name of a chunk in line 12".
+  309   309  
+  310   310  .code cinch name=f:characters
+        311 +#[diverges]
+  311   312  characters: String -> I64 -> I64 -> I64 -> I64
+  312   313  characters bs pos end n =
+  313   314    if end <= pos then n
+        315 +  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
+        316 +    then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
+  314   317    else characters bs (wrapping-add-i64 pos 1) end
+  315   318      (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
+  316   319  .end code
+  317   320  
+        321 +Most text is ASCII, where each byte is a character.
+        322 +So we first look whether the next eight bytes are all below 128.
+        323 +
+  318   324  .code cinch name=f:is-continuation
+  319   325  is-continuation: U8 -> Bool
+  320   326  is-continuation b = 128 <= b && b < 192
+
+@@ src/main.cinch @@ 2 lines folded
+
+@@ src/main.cinch @@ 2 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 2 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 14 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 2 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 29 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 6 lines folded
+
+@@ src/ldoc/source-map.cinch @@ 2 lines folded
+
+@@ src/ldoc/text.cinch @@ 3 lines folded
+
+commit 6 of 6: 108bff2
+    1  rust: measure both versions again
+    2  
+    3  The Cinch version got faster in the last few commits, so the tables that
+    4  compare it with the Rust version were wrong. Measure all of the
+    5  workloads again, for both versions, and describe what helped in Cinch.
+    6  
+    7  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+    8  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ rust/index.ldoc @@
+    1     1  = ldoc in Rust
+    2     2  .id 3cVGf4Qzqg5CMSe60JzAPk
+          3 +.alias ldoc-html 6ya2k0YDXy00eIBuwgRuQ8
+          4 +.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+    3     5  .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    4     6  .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+    5     7  .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+
+@@ rust/index.ldoc @@
+  170   172  .table name=tbl:both
+  171   173  | Workload | Command | Cinch, 1 thread | Rust, 1 thread | Cinch, 12 threads | Rust, 12 threads |
+  172   174  |-
+  173       -| Our own documents | `tangle` | 108 | 18 | 72 | 20 |
+  174       -|  | `weave` | 187 | 28 | 98 | 24 |
+  175       -| 1000 documents, 5 MB | `tangle` | 390 | 55 | 245 | 35 |
+  176       -|  | `weave` | 932 | 128 | 391 | 50 |
+  177       -| 10000 documents, 47 MB | `tangle` | 4425 | 543 | 2828 | 274 |
+  178       -|  | `weave` | 11021 | 1349 | 4237 | 466 |
+  179       -| 10 documents, 49 MB | `tangle` | 3785 | 411 | 2949 | 191 |
+  180       -|  | `weave` | 7268 | 749 | 4194 | 289 |
+        175 +| Our own documents | `tangle` | 100 | 18 | 69 | 20 |
+        176 +|  | `weave` | 142 | 28 | 84 | 25 |
+        177 +| 1000 documents, 5 MB | `tangle` | 381 | 55 | 237 | 34 |
+        178 +|  | `weave` | 702 | 118 | 322 | 49 |
+        179 +| 10000 documents, 47 MB | `tangle` | 4121 | 533 | 2763 | 269 |
+        180 +|  | `weave` | 7914 | 1350 | 3767 | 464 |
+        181 +| 10 documents, 49 MB | `tangle` | 3600 | 409 | 2516 | 193 |
+        182 +|  | `weave` | 5545 | 758 | 3511 | 290 |
+  181   183  .end table
+  182   184  
+  183       -Rust is 6 to 10 times as fast with one thread, and 4 to 15 times with twelve.
+        185 +Rust is 5 to 9 times as fast with one thread, and 3 to 13 times with twelve.
+  184   186  The numbers for the first two workloads are the median of seven runs.
+  185       -A run with one of the large ones takes longer, so we only did one of each.
+        187 +A run with one of the large ones takes longer, so we did three of each in Rust, and only one in Cinch.
+  186   188  
+  187   189  These are the passes for 1000 documents.
+  188   190  
+
+@@ rust/index.ldoc @@
+  192   194  .table name=tbl:both-passes
+  193   195  | Pass | Cinch, 1 thread | Rust, 1 thread | Cinch, 12 threads | Rust, 12 threads |
+  194   196  |-
+  195       -| `find` | 9.6 | 1.8 | 9.9 | 1.8 |
+  196       -| `read` | 9.1 | 5.7 | 9.5 | 2.5 |
+  197       -| `parse` | 131.3 | 14.4 | 33.8 | 9.8 |
+  198       -| `index` | 9.5 | 1.6 | 10.5 | 1.4 |
+  199       -| `graph` | 24.0 | 1.7 | 26.5 | 1.9 |
+  200       -| `plans` | 39.6 | 6.0 | 50.1 | 5.7 |
+  201       -| `check` | 38.4 | 3.4 | 45.3 | 0.6 |
+  202       -| `files` | 1.1 | 0.3 | 1.3 | 0.2 |
+  203       -| `linked files` | 0.8 | 0.1 | 0.9 | 0.1 |
+  204       -| `site` | 24.1 | 4.3 | 28.3 | 4.3 |
+  205       -| `pages` | 624.0 | 77.5 | 144.3 | 14.9 |
+  206       -| `write` | 7.0 | 2.4 | 7.4 | 1.1 |
+        197 +| `find` | 9.6 | 1.7 | 9.7 | 1.7 |
+        198 +| `read` | 9.0 | 5.5 | 9.0 | 3.7 |
+        199 +| `parse` | 148.7 | 13.9 | 34.9 | 9.8 |
+        200 +| `index` | 10.1 | 1.3 | 10.2 | 1.4 |
+        201 +| `graph` | 24.1 | 1.5 | 24.2 | 1.9 |
+        202 +| `plans` | 39.6 | 5.3 | 48.6 | 5.4 |
+        203 +| `check` | 37.9 | 3.2 | 40.9 | 0.6 |
+        204 +| `files` | 1.1 | 0.2 | 1.1 | 0.2 |
+        205 +| `linked files` | 0.8 | 0.1 | 0.8 | 0.1 |
+        206 +| `site` | 24.5 | 3.8 | 26.0 | 3.9 |
+        207 +| `pages` | 373.2 | 73.9 | 90.0 | 14.0 |
+        208 +| `write` | 6.9 | 2.0 | 7.1 | 1.0 |
+  207   209  |-
+  208       -| `tangle` | 118.3 | 15.0 | 54.8 | 3.3 |
+        210 +| `tangle` | 90.0 | 14.9 | 45.3 | 3.2 |
+  209   211  .end table
+  210   212  
+  211   213  The two that read and write files are closest, because most of that work is done by the operating system.
+  212   214  
+  213       -Rust needs more memory: 88 MB instead of 28 MB for weaving our own documents, and 762 MB instead of 396 MB for the 10000 documents.
+  214       -It keeps the events of all documents, and each thread keeps some memory for itself.
+  215       -The program is smaller, with 2.3 MB instead of 8.5 MB.
+        215 +Rust needs more memory: 86 MB instead of 21 MB for weaving our own documents, and 754 MB instead of 423 MB for the 10000 documents.
+        216 +Its events take more space, and each thread keeps some memory for itself.
+        217 +The program is smaller, with 2.3 MB instead of 8.2 MB.
+  216   218  
+  217   219  === The first build
+  218   220  .id 1FkstZE4pwN7CA2THrJOGN
+  219   221  
+  220   222  If no file is there yet, ldoc has to write all of them.
+  221       -With twelve threads, the Rust version tangles the 10000 documents in 307 ms and weaves them in 529 ms.
+        223 +With twelve threads, the Rust version tangles the 10000 documents in 304 ms and weaves them in 512 ms.
+  222   224  That meets the goal of the design, which wants <# 6lAKMAO64PTqcmY1Qq5kNb a first build in less than a second #>.
+  223       -The Cinch version needs 3097 ms and 4630 ms.
+        225 +The Cinch version needs 3061 ms and 4119 ms.
+  224   226  
+  225   227  === What we tuned
+  226   228  .id 4PAQmbiaxpfHF8bFW9fN8N
+
+@@ rust/index.ldoc @@
+  236   238    - Reading, checking and writing use all threads.
+  237   239      This matters most for a first build, where writing takes a fifth of the time that it took before.
+  238   240  
+  239       -In Cinch, what helped was to go through the events of a page only once, and to make fewer strings.
+  240       -That was 1371 ms before, with one thread, and 469 ms with twelve.
+        241 +In Cinch, the 1000 documents took 1371 ms at first, with one thread, and 469 ms with twelve.
+        242 +Most of what helped was to make fewer objects:
+        243 +
+        244 +  - A page goes through its events only once, and makes fewer strings.
+        245 +
+        246 +  - The text of a page goes right into <# ldoc-html::type:Buffer a buffer #>, instead of into a list of pieces.
+        247 +
+        248 +  - Pages don't parse their document again there either.
+        249 +    If threads share many objects, counting the references to them gets slow, so a document keeps its events <# ldoc-parser::f:packed in a single string #>.
+        250 +
+        251 +  - The fingerprints come from Cinch's runtime.
+  241   252  
+  242   253  Some of what helped in Rust doesn't help in Cinch.
+  243       -If threads share a value there, counting the references to it gets slower.
+  244       -So keeping the events saves a tenth of the time with one thread, but costs a little with twelve.
+  245   254  Files can't be read or written on several threads either, because a `Bytes` can't go from one thread to another.
+  246   255  
+  247   256  === What is left
+  248   257  .id 2HdM7iTwa20uYHzgHk5UNV
+  249   258  
+        259 +With twelve threads, more than half of the time in Cinch goes into passes that use only one of them.
+        260 +They look up names in tables, and the tables share their objects with everything else, so more threads made them slower when we tried.
+        261 +
+  250   262  For the 1000 documents, twelve threads are slower than six in Rust: 49 ms instead of 41 ms.
+  251   263  The computer only has six cores, so the other threads don't add much, and `parse` gets slower with them.
+  252   264  

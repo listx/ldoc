@@ -1,0 +1,81 @@
+From ff43b71301ce0131cfefa5b3607bb5bc926890f4 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 16:09:29 +1100
+Subject: [PATCH] manifest: use the SHA-256 of the runtime
+
+We hash every file that we write, so that the next run can see which
+files changed. Until now we did this with the SHA-256 of "text/digest",
+which took about 10% of the time to weave 1000 documents.
+
+The runtime of Cinch also has a SHA-256, which "data/bytes" exports. Use
+that one directly. The digests are the same, so the manifests that
+people already have stay valid.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-store.ldoc         | 4 ++--
+ src/ldoc/manifest.cinch | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/ldoc-store.ldoc b/ldoc-store.ldoc
+index e68260c..950b0b9 100644
+--- a/ldoc-store.ldoc
++++ b/ldoc-store.ldoc
+@@ -27,11 +27,11 @@ import data/list
+ import data/machine
+ import data/option
+ import data/string
+ import ldoc/project
+ import ldoc/text
+-import text/digest
++import text/hex (hex-encode)
+ import text/scan (string-split-on)
+ 
+ export Entry (..), read-manifest, show-manifest, fingerprint
+ 
+ <<data:Entry>>
+@@ -47,11 +47,11 @@ export Entry (..), read-manifest, show-manifest, fingerprint
+ data Entry = { path: String, digest: String, size: I64, changed: I64 }
+ .end code
+ 
+ .code cinch name=f:fingerprint
+ fingerprint: Bytes -> String
+-fingerprint bs = digest-hex DigestSha256 bs
++fingerprint bs = hex-encode (sha256-bytes bs)
+ .end code
+ 
+ `digest` is the SHA-256 of the file's text.
+ `changed` is the time of the last change, in nanoseconds.
+ If the size and the time are still the same, we don't have to read the file.
+diff --git a/src/ldoc/manifest.cinch b/src/ldoc/manifest.cinch
+index 8ef9c0f..8b01180 100644
+--- a/src/ldoc/manifest.cinch
++++ b/src/ldoc/manifest.cinch
+@@ -3,19 +3,19 @@ import data/list
+ import data/machine
+ import data/option
+ import data/string
+ import ldoc/project
+ import ldoc/text
+-import text/digest
++import text/hex (hex-encode)
+ import text/scan (string-split-on)
+ 
+ export Entry (..), read-manifest, show-manifest, fingerprint
+ 
+ data Entry = { path: String, digest: String, size: I64, changed: I64 }
+ 
+ fingerprint: Bytes -> String
+-fingerprint bs = digest-hex DigestSha256 bs
++fingerprint bs = hex-encode (sha256-bytes bs)
+ 
+ manifest-header: String
+ manifest-header = "ldoc-manifest 1"
+ 
+ show-manifest: List Entry -> String
+
+base-commit: cb528aa6e7d9431b94b4fdef7a616ee0dee7f1f7
+-- 
+2.56.1
+
