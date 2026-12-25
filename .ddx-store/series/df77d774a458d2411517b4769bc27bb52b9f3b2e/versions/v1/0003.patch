@@ -1,0 +1,124 @@
+From 2b892fdd4cce1bd0c90967b1b16242bc69062d44 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:52:09 +1100
+Subject: [PATCH] html: add a tag piece by piece
+
+We put each tag together as a string, and then copied it into the page.
+
+Add the pieces to the page directly. For a project with 1000 pages, on
+one thread, this makes the "pages" pass about 3% faster (1009 ms
+instead of 1039 ms).
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-html.ldoc      | 17 +++++++++--------
+ src/ldoc/html.cinch | 12 ++++++------
+ 2 files changed, 15 insertions(+), 14 deletions(-)
+
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+index 75abac3..a56a2d1 100644
+--- a/ldoc-html.ldoc
++++ b/ldoc-html.ldoc
+@@ -20,11 +20,11 @@ import text/html
+ export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+ 
+ <<f:raw>>
+ <<f:words>>
+ <<f:source>>
+-<<f:attributes>>
++<<f:attribute>>
+ <<f:element>>
+ <<f:open-tag>>
+ <<f:close-tag>>
+ <<f:wrapped>>
+ <<f:empty-element>>
+@@ -33,10 +33,11 @@ export raw, words, source, element, open-tag, close-tag, wrapped, empty-element,
+ 
+ A page is made of thousands of small pieces.
+ If we joined two strings each time, we would copy the beginning of the page over and over.
+ So all of these functions add something to the end of a `Builder`.
+ It keeps a list of the pieces, and copies each of them once, at the very end.
++For the same reason, a tag isn't put together first, but added piece by piece.
+ 
+ .code cinch name=f:raw
+ raw: String -> Builder -> Builder
+ raw s b = builder-add-string s b
+ .end code
+@@ -59,16 +60,16 @@ element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> B
+ element tag given inside b = close-tag tag (inside (open-tag tag given b))
+ .end code
+ 
+ .code cinch name=f:open-tag
+ open-tag: String -> List (String, String) -> Builder -> Builder
+-open-tag tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
++open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+ .end code
+ 
+ .code cinch name=f:close-tag
+ close-tag: String -> Builder -> Builder
+-close-tag tag b = raw (string-concat-all ["</", tag, ">"]) b
++close-tag tag b = raw ">" (raw tag (raw "</" b))
+ .end code
+ 
+ .code cinch name=f:wrapped
+ wrapped: String -> List (String, String) -> String -> Builder -> Builder
+ wrapped tag given text b = element tag given (words text) b
+@@ -81,15 +82,15 @@ empty-element tag given b = open-tag tag given b
+ 
+ <# ::f:element #> gets a function for what is inside of the element.
+ So it is impossible to forget the closing tag.
+ Some elements, such as `<img>`, have nothing inside and no closing tag at all.
+ 
+-.code cinch name=f:attributes
+-attributes: List (String, String) -> String
+-attributes given = string-concat-all (concat-map (\a -> case a of
+-  (_, "") -> Nil
+-  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
++.code cinch name=f:attribute
++attribute: Builder -> (String, String) -> Builder
++attribute b a = case a of
++  (_, "") -> b
++  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+ .end code
+ 
+ An attribute without a value is left out.
+ This saves a condition in all the places where an element only sometimes has an `id`.
+ 
+diff --git a/src/ldoc/html.cinch b/src/ldoc/html.cinch
+index b757578..7957488 100644
+--- a/src/ldoc/html.cinch
++++ b/src/ldoc/html.cinch
+@@ -14,23 +14,23 @@ words: String -> Builder -> Builder
+ words s b = builder-add-string (html-escape s) b
+ 
+ source: String -> Span -> Builder -> Builder
+ source bs at b = builder-add-string (html-escape (slice-string bs at)) b
+ 
+-attributes: List (String, String) -> String
+-attributes given = string-concat-all (concat-map (\a -> case a of
+-  (_, "") -> Nil
+-  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
++attribute: Builder -> (String, String) -> Builder
++attribute b a = case a of
++  (_, "") -> b
++  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+ 
+ element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+ element tag given inside b = close-tag tag (inside (open-tag tag given b))
+ 
+ open-tag: String -> List (String, String) -> Builder -> Builder
+-open-tag tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
++open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+ 
+ close-tag: String -> Builder -> Builder
+-close-tag tag b = raw (string-concat-all ["</", tag, ">"]) b
++close-tag tag b = raw ">" (raw tag (raw "</" b))
+ 
+ wrapped: String -> List (String, String) -> String -> Builder -> Builder
+ wrapped tag given text b = element tag given (words text) b
+ 
+ empty-element: String -> List (String, String) -> Builder -> Builder
+-- 
+2.56.1
+

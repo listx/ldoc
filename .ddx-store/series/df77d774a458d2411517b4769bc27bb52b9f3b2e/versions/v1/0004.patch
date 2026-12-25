@@ -1,0 +1,61 @@
+From 10b098364a84377d2a8c6e3dbd174f702667fee0 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:52:09 +1100
+Subject: [PATCH] address: keep a string that needs no encoding
+
+Most names and paths in a link have nothing that we must encode, but we
+still took them apart and put them together again.
+
+Look for the first character to encode, and return the string itself if
+there is none. For a project with 1000 pages, on 12 threads, this makes
+the "pages" pass about 3% faster (216 ms instead of 223 ms). On one
+thread it's about 1%.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-html.ldoc         | 4 +++-
+ src/ldoc/address.cinch | 4 +++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/ldoc-html.ldoc b/ldoc-html.ldoc
+index a56a2d1..cbf8f5b 100644
+--- a/ldoc-html.ldoc
++++ b/ldoc-html.ldoc
+@@ -219,11 +219,13 @@ anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
+ .end code
+ 
+ .code cinch name=f:encoded
+ encoded: String -> (U8 -> Bool) -> String -> String
+ encoded sign stays s =
+-  string-concat-all (encode sign (\b -> is-base62 b || stays b) s 0 (text-length s) Nil)
++  let kept = \b -> is-base62 b || stays b
++      n = text-length s
++  in if eq-i64 (skip-while kept s 0 n) n then s else string-concat-all (encode sign kept s 0 n Nil)
+ .end code
+ 
+ .code cinch name=f:encode
+ #[diverges]
+ encode: String -> (U8 -> Bool) -> String -> I64 -> I64 -> List String -> List String
+diff --git a/src/ldoc/address.cinch b/src/ldoc/address.cinch
+index ce0c93e..f9efe48 100644
+--- a/src/ldoc/address.cinch
++++ b/src/ldoc/address.cinch
+@@ -38,11 +38,13 @@ slashes s pos n = case find-byte s pos (text-length s) ascii-slash of
+ anchor-part: String -> String
+ anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
+ 
+ encoded: String -> (U8 -> Bool) -> String -> String
+ encoded sign stays s =
+-  string-concat-all (encode sign (\b -> is-base62 b || stays b) s 0 (text-length s) Nil)
++  let kept = \b -> is-base62 b || stays b
++      n = text-length s
++  in if eq-i64 (skip-while kept s 0 n) n then s else string-concat-all (encode sign kept s 0 n Nil)
+ 
+ #[diverges]
+ encode: String -> (U8 -> Bool) -> String -> I64 -> I64 -> List String -> List String
+ encode sign stays bs pos end acc =
+   if end <= pos then reverse acc
+-- 
+2.56.1
+

@@ -1,0 +1,825 @@
+series df77d774a458d2411517b4769bc27bb52b9f3b2e
+author noreply@anthropic.com
+
+v1 on e1a87c1
+  cover letter:
+    weave: do less work for each page
+    
+    This is step 5 of 7: make the Cinch version faster, before there is a
+    Rust version that copies its algorithms. There is no cache here, only
+    less work.
+    
+    [patch 5] is what this series is for. It makes the list of pages in the
+    margin once per directory, and it gives almost all of the speed. Look
+    hardest there: it cuts the finished HTML of a list at a mark, and puts
+    the entry of the current page in that place.
+    
+    [patch 2] fixes a case where the time grew with the square of the
+    nesting. [patch 3], [patch 4] and [patch 6] are small, 1% to 3% each.
+    [patch 1] only adds a line to the timings.
+    
+    For a project with 1000 pages, all of "ldoc weave" went from 1363 ms to
+    939 ms on one thread, and from 464 ms to 374 ms on 12 threads.
+    
+    I tried three more things and left them out:
+    
+      1) Sizing the chunks on several threads made that pass faster (31 ms
+         instead of 50 ms), but not the whole run.
+    
+      2) Doing the same in most other passes was a bit faster on both
+         counts (350 ms instead of 369 ms on 12 threads), but it needs a
+         second version of the loop in five more places.
+    
+      3) Keeping what the parser found, instead of parsing each document
+         again for its page, helped on one thread (850 ms) but not on 12
+         (391 ms), and it needs 10 MB more memory.
+    
+    The output is the same as before, byte for byte: on three large
+    projects, and on 9900 random ones with "tests/compare.bb". All tests
+    pass at every commit, with a faster build of the compiler.
+    
+    The series is based on the one with the shared tests (d836b8f). Merge
+    that one first.
+    
+      [patch 1] weave: time the work before the pages
+      [patch 2] render: go through the events only once
+      [patch 3] html: add a tag piece by piece
+      [patch 4] address: keep a string that needs no encoding
+      [patch 5] layout: make the list of pages once per directory
+      [patch 6] target: check for an ID without a list
+  1 1ca9b5a
+  2 8d38715
+  3 2b892fd
+  4 10b0983
+  5 17e1f58
+  6 6677397
+
+v1 of df77d77, by noreply@anthropic.com
+
+cover letter
+    1  weave: do less work for each page
+    2  
+    3  This is step 5 of 7: make the Cinch version faster, before there is a
+    4  Rust version that copies its algorithms. There is no cache here, only
+    5  less work.
+    6  
+    7  [patch 5] is what this series is for. It makes the list of pages in the
+    8  margin once per directory, and it gives almost all of the speed. Look
+    9  hardest there: it cuts the finished HTML of a list at a mark, and puts
+   10  the entry of the current page in that place.
+   11  
+   12  [patch 2] fixes a case where the time grew with the square of the
+   13  nesting. [patch 3], [patch 4] and [patch 6] are small, 1% to 3% each.
+   14  [patch 1] only adds a line to the timings.
+   15  
+   16  For a project with 1000 pages, all of "ldoc weave" went from 1363 ms to
+   17  939 ms on one thread, and from 464 ms to 374 ms on 12 threads.
+   18  
+   19  I tried three more things and left them out:
+   20  
+   21    1) Sizing the chunks on several threads made that pass faster (31 ms
+   22       instead of 50 ms), but not the whole run.
+   23  
+   24    2) Doing the same in most other passes was a bit faster on both
+   25       counts (350 ms instead of 369 ms on 12 threads), but it needs a
+   26       second version of the loop in five more places.
+   27  
+   28    3) Keeping what the parser found, instead of parsing each document
+   29       again for its page, helped on one thread (850 ms) but not on 12
+   30       (391 ms), and it needs 10 MB more memory.
+   31  
+   32  The output is the same as before, byte for byte: on three large
+   33  projects, and on 9900 random ones with "tests/compare.bb". All tests
+   34  pass at every commit, with a faster build of the compiler.
+   35  
+   36  The series is based on the one with the shared tests (d836b8f). Merge
+   37  that one first.
+   38  
+   39    [patch 1] weave: time the work before the pages
+   40    [patch 2] render: go through the events only once
+   41    [patch 3] html: add a tag piece by piece
+   42    [patch 4] address: keep a string that needs no encoding
+   43    [patch 5] layout: make the list of pages once per directory
+   44    [patch 6] target: check for an ID without a list
+
+commit 1 of 6: 1ca9b5a
+    1  weave: time the work before the pages
+    2  
+    3  "LDOC_TIMINGS" had no line for the work between reading the linked
+    4  files and making the pages, such as numbering the figures. So the
+    5  passes didn't add up to the total.
+    6  
+    7  Make it a pass of its own, called "site". The pages themselves don't
+    8  change.
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.ldoc @@
+  124   124  import ldoc/manifest (fingerprint)
+  125   125  import ldoc/model
+  126   126  import ldoc/outline
+        127 +import ldoc/page
+  127   128  import ldoc/parser
+  128   129  import ldoc/project
+  129   130  import ldoc/references
+
+@@ ldoc-weave.ldoc @@
+   42    42  
+   43    43  .code cinch name=f:site-files
+   44    44  #[diverges]
+   45       -site-files: Bool -> Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+   46       -site-files alone published settings index linked =
+   47       -  let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
+   48       -      site = make-site published settings index present
+   49       -      css = string-to-bytes stylesheet
+         45 +site-files: Bool -> Site -> List (String, Bytes) -> List Wanted
+         46 +site-files alone site linked =
+         47 +  let css = string-to-bytes stylesheet
+   50    48        style = style-path css
+   51       -      file = \path bs -> wanted (join settings.site path) None bs
+         49 +      file = \path bs -> wanted (join site.settings.site path) None bs
+   52    50        page = \d -> file (page-path d.home) (layout style (make-page site d))
+   53       -      shown = shown-documents published index
+         51 +      shown = shown-documents site.published site.index
+   54    52        pages = if alone then map page shown else parMap (\d -> page d) shown
+   55    53    in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+   56    54  .end code
+   57    55  
+   58       -This is a pure function from the documents to the files of the site.
+         56 +This is a pure function from the <# ldoc-page::data:Site record of the site #> to its files.
+   59    57  `linked` has the images and all the other files that the documents link to, together with what is in them.
+   60    58  
+   61    59  Every thread that makes pages reads the same `site`, and nobody changes it.
+
+@@ ldoc-weave.ldoc @@
+  153   151        case linked of
+  154   152          Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+  155   153          Ok contents -> do
+  156       -          files <- timed w.passes "pages" (\u ->
+  157       -            site-files (is-alone w.passes "pages") published project.settings index contents)
+        154 +          let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) contents)
+        155 +          site <- timed w.passes "site" (\u -> make-site published project.settings index present)
+        156 +          files <- timed w.passes "pages" (\u -> site-files (is-alone w.passes "pages") site contents)
+  158   157            case clash-in files of
+  159   158              Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+  160   159              None -> Ok files
+
+@@ src/main.cinch @@ 1 lines folded
+
+@@ src/main.cinch @@ 5 lines folded
+
+@@ src/ldoc/weave.cinch @@ 12 lines folded
+
+commit 2 of 6: 8d38715
+    1  render: go through the events only once
+    2  
+    3  For most elements, we first copied all the events inside of them into a
+    4  new list, and then rendered that list. An event that is inside of 2000
+    5  elements was copied 2000 times.
+    6  
+    7  Render the events as they come, up to the one that closes the element.
+    8  Only the few kinds that need to look at their whole inside still make a
+    9  copy, such as tables and tabs.
+   10  
+   11  For a document with 2000 quotes inside of each other, making the page
+   12  took 234 ms, and now takes 6 ms. For normal documents, it makes no
+   13  difference that we could measure.
+   14  
+   15  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   16  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-render.ldoc @@
+  211   211  .code cinch name=f:around
+  212   212  #[diverges]
+  213   213  around: Context -> String -> List (String, String) -> List Event -> State -> (State, List Event)
+  214       -around c tag given rest st = case enclosed rest 0 Nil of
+  215       -  (inside, after) -> (within tag given (all-of c inside) st, after)
+        214 +around c tag given rest st = around-after c tag given (\x -> x) rest st
+        215 +
+        216 +#[diverges]
+        217 +around-after: Context -> String -> List (String, String) -> (State -> State) -> List Event -> State -> (State, List Event)
+        218 +around-after c tag given first rest st = case nodes c rest (first (write (open-tag tag given) st)) of
+        219 +  (after, more) -> (write (close-tag tag) after, more)
+  216   220  
+  217   221  #[diverges]
+  218   222  all-of: Context -> List Event -> State -> State
+  219   223  all-of c es st = case nodes c es st of (after, _) -> after
+  220   224  .end code
+  221   225  
+        226 +An element is closed when <# ::f:nodes #> gives us the events that are left.
+        227 +So we go through the events once, no matter how deep the elements are inside of each other.
+        228 +`around-after` can write something in front of the inside, such as a label.
+        229 +
+        230 +If something needs all the events of a node before it writes anything, it can take them out with <# ldoc-page::f:enclosed #>.
+        231 +But this makes a copy of them, so we only do it where we must.
+        232 +
+  222   233  == Headings and lists
+  223   234  .id 22lIkSs4NNoOTHigNKcb3T
+  224   235  
+  225   236  .code cinch name=f:heading
+  226   237  #[diverges]
+  227   238  heading: Context -> I64 -> I64 -> List Event -> State -> (State, List Event)
+  228       -heading c level _ rest st = case enclosed rest 0 Nil of
+  229       -  (inside, after) -> case st.sections of
+  230       -    Nil -> (st, after)
+  231       -    Cons (s, number) more ->
+  232       -      let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
+  233       -          anchor = section-anchor s
+  234       -          top = anchor == ""
+  235       -          self = if top then \b -> b
+  236       -            else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
+  237       -          title = \x -> all-of c inside (write self x)
+  238       -      in (within tag [("id", if top then "top" else anchor)] title (State { ..st, sections = more }), after)
+        239 +heading c level _ rest st = case st.sections of
+        240 +  Nil -> case enclosed rest 0 Nil of (_, after) -> (st, after)
+        241 +  Cons (s, number) more ->
+        242 +    let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
+        243 +        anchor = section-anchor s
+        244 +        top = anchor == ""
+        245 +        self = if top then \b -> b
+        246 +          else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
+        247 +    in around-after c tag [("id", if top then "top" else anchor)] (write self) rest (State { ..st, sections = more })
+  239   248  .end code
+  240   249  
+  241   250  The number of a heading is also a link to the heading.
+
+@@ ldoc-render.ldoc @@
+  284   293  .code cinch name=f:link
+  285   294  #[diverges]
+  286   295  link: Context -> String -> List Event -> State -> (State, List Event)
+  287       -link c written rest st = case enclosed rest 0 Nil of
+  288       -  (inside, after) ->
+  289       -    let to = target-in c.page c.document written
+  290       -        counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
+  291       -        anchor = if c.counting then link-anchor counted.links else ""
+  292       -        text = if is-empty inside then write (link-text to) else all-of c inside
+  293       -        (tag, given) = link-parts to anchor
+  294       -    in (within tag given text counted, after)
+        296 +link c written rest st =
+        297 +  let to = target-in c.page c.document written
+        298 +      counted = if c.counting then State { ..st, links = wrapping-add-i64 st.links 1 } else st
+        299 +      anchor = if c.counting then link-anchor counted.links else ""
+        300 +      (tag, given) = link-parts to anchor
+        301 +  in case rest of
+        302 +    Cons Close after -> (write (element tag given (link-text to)) counted, after)
+        303 +    _ -> around c tag given rest counted
+  295   304  .end code
+  296   305  
+  297   306  .code cinch name=f:link-parts
+
+@@ ldoc-render.ldoc @@
+  395   404  .code cinch name=f:environment
+  396   405  #[diverges]
+  397   406  environment: Context -> String -> Span -> List Event -> State -> (State, List Event)
+  398       -environment c kind at rest st = case enclosed rest 0 Nil of
+  399       -  (all, after) -> case settings c.document.source all Nil of
+  400       -    (given, inside) ->
+  401       -      let done = case kind of
+  402       -            "quote" -> within "blockquote" [] (all-of c inside) st
+  403       -            "aside" -> within "aside" [] (all-of c inside) st
+  404       -            "note" -> admonition c kind "Note" inside st
+  405       -            "tip" -> admonition c kind "Tip" inside st
+  406       -            "important" -> admonition c kind "Important" inside st
+  407       -            "warning" -> admonition c kind "Warning" inside st
+  408       -            "caution" -> admonition c kind "Caution" inside st
+  409       -            "tabs" -> tabs c inside st
+  410       -            "tab" -> one-tab (from-option "" (map-option (\g -> g.value) (setting-of "label" given)))
+  411       -              (all-of c inside) st
+  412       -            "caption" -> caption c inside st
+  413       -            "code" -> chunk c at given inside st
+  414       -            "figure" -> figure c given st
+  415       -            "table" -> table c given inside st
+  416       -            "math" -> math c given inside st
+  417       -            "footnote" -> case argument-in given of
+  418       -              Some g -> case captured (all-of c inside) st of
+  419       -                (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
+  420       -              None -> st
+  421       -            "use" -> use c given inside st
+  422       -            "print" -> print c given st
+  423       -            _ -> st
+  424       -      in (done, after)
+        407 +environment c kind at rest st = case settings c.document.source rest Nil of
+        408 +  (given, inside) -> case kind of
+        409 +    "quote" -> around c "blockquote" [] inside st
+        410 +    "aside" -> around c "aside" [] inside st
+        411 +    "note" -> admonition c kind "Note" inside st
+        412 +    "tip" -> admonition c kind "Tip" inside st
+        413 +    "important" -> admonition c kind "Important" inside st
+        414 +    "warning" -> admonition c kind "Warning" inside st
+        415 +    "caution" -> admonition c kind "Caution" inside st
+        416 +    "tab" -> around-after c "section" [("class", "tab")] (write (wrapped "p" [("class", "label")]
+        417 +      (from-option "" (map-option (\g -> g.value) (setting-of "label" given))))) inside st
+        418 +    _ -> case enclosed inside 0 Nil of
+        419 +      (body, after) -> (whole-environment c kind at given body st, after)
+        420 +
+        421 +#[diverges]
+        422 +whole-environment: Context -> String -> Span -> List Given -> List Event -> State -> State
+        423 +whole-environment c kind at given inside st = case kind of
+        424 +  "tabs" -> tabs c inside st
+        425 +  "caption" -> caption c inside st
+        426 +  "code" -> chunk c at given inside st
+        427 +  "figure" -> figure c given st
+        428 +  "table" -> table c given inside st
+        429 +  "math" -> math c given inside st
+        430 +  "footnote" -> case argument-in given of
+        431 +    Some g -> case captured (all-of c inside) st of
+        432 +      (b, x) -> State { ..x, notes = Cons (g.value, b) x.notes }
+        433 +    None -> st
+        434 +  "use" -> use c given inside st
+        435 +  "print" -> print c given st
+        436 +  _ -> st
+  425   437  .end code
+  426   438  
+  427   439  The last case is for `fragment` and `contents`.
+
+@@ ldoc-render.ldoc @@
+  429   441  
+  430   442  .code cinch name=f:admonition
+  431   443  #[diverges]
+  432       -admonition: Context -> String -> String -> List Event -> State -> State
+  433       -admonition c kind title inside st = within "div" [("class", string-concat "admonition " kind)] (\x ->
+  434       -  all-of c inside (write (wrapped "p" [("class", "label")] title) x)) st
+        444 +admonition: Context -> String -> String -> List Event -> State -> (State, List Event)
+        445 +admonition c kind title inside st = around-after c "div" [("class", string-concat "admonition " kind)]
+        446 +  (write (wrapped "p" [("class", "label")] title)) inside st
+  435   447  .end code
+  436   448  
+  437   449  === Tabs
+
+@@ src/ldoc/render.cinch @@ 8 lines folded
+
+@@ src/ldoc/render.cinch @@ 20 lines folded
+
+@@ src/ldoc/render.cinch @@ 16 lines folded
+
+@@ src/ldoc/render.cinch @@ 63 lines folded
+
+commit 3 of 6: 2b892fd
+    1  html: add a tag piece by piece
+    2  
+    3  We put each tag together as a string, and then copied it into the page.
+    4  
+    5  Add the pieces to the page directly. For a project with 1000 pages, on
+    6  one thread, this makes the "pages" pass about 3% faster (1009 ms
+    7  instead of 1039 ms).
+    8  
+    9  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   10  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-html.ldoc @@
+   22    22  <<f:raw>>
+   23    23  <<f:words>>
+   24    24  <<f:source>>
+   25       -<<f:attributes>>
+         25 +<<f:attribute>>
+   26    26  <<f:element>>
+   27    27  <<f:open-tag>>
+   28    28  <<f:close-tag>>
+
+@@ ldoc-html.ldoc @@
+   35    35  If we joined two strings each time, we would copy the beginning of the page over and over.
+   36    36  So all of these functions add something to the end of a `Builder`.
+   37    37  It keeps a list of the pieces, and copies each of them once, at the very end.
+         38 +For the same reason, a tag isn't put together first, but added piece by piece.
+   38    39  
+   39    40  .code cinch name=f:raw
+   40    41  raw: String -> Builder -> Builder
+
+@@ ldoc-html.ldoc @@
+   61    62  
+   62    63  .code cinch name=f:open-tag
+   63    64  open-tag: String -> List (String, String) -> Builder -> Builder
+   64       -open-tag tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
+         65 +open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+   65    66  .end code
+   66    67  
+   67    68  .code cinch name=f:close-tag
+   68    69  close-tag: String -> Builder -> Builder
+   69       -close-tag tag b = raw (string-concat-all ["</", tag, ">"]) b
+         70 +close-tag tag b = raw ">" (raw tag (raw "</" b))
+   70    71  .end code
+   71    72  
+   72    73  .code cinch name=f:wrapped
+
+@@ ldoc-html.ldoc @@
+   83    84  So it is impossible to forget the closing tag.
+   84    85  Some elements, such as `<img>`, have nothing inside and no closing tag at all.
+   85    86  
+   86       -.code cinch name=f:attributes
+   87       -attributes: List (String, String) -> String
+   88       -attributes given = string-concat-all (concat-map (\a -> case a of
+   89       -  (_, "") -> Nil
+   90       -  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
+         87 +.code cinch name=f:attribute
+         88 +attribute: Builder -> (String, String) -> Builder
+         89 +attribute b a = case a of
+         90 +  (_, "") -> b
+         91 +  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+   91    92  .end code
+   92    93  
+   93    94  An attribute without a value is left out.
+
+@@ src/ldoc/html.cinch @@ 12 lines folded
+
+commit 4 of 6: 10b0983
+    1  address: keep a string that needs no encoding
+    2  
+    3  Most names and paths in a link have nothing that we must encode, but we
+    4  still took them apart and put them together again.
+    5  
+    6  Look for the first character to encode, and return the string itself if
+    7  there is none. For a project with 1000 pages, on 12 threads, this makes
+    8  the "pages" pass about 3% faster (216 ms instead of 223 ms). On one
+    9  thread it's about 1%.
+   10  
+   11  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   12  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-html.ldoc @@
+  221   221  .code cinch name=f:encoded
+  222   222  encoded: String -> (U8 -> Bool) -> String -> String
+  223   223  encoded sign stays s =
+  224       -  string-concat-all (encode sign (\b -> is-base62 b || stays b) s 0 (text-length s) Nil)
+        224 +  let kept = \b -> is-base62 b || stays b
+        225 +      n = text-length s
+        226 +  in if eq-i64 (skip-while kept s 0 n) n then s else string-concat-all (encode sign kept s 0 n Nil)
+  225   227  .end code
+  226   228  
+  227   229  .code cinch name=f:encode
+
+@@ src/ldoc/address.cinch @@ 4 lines folded
+
+commit 5 of 6: 17e1f58
+    1  layout: make the list of pages once per directory
+    2  
+    3  Every page has a list of the other pages in its margin. We made it from
+    4  scratch for each page, so for n pages in one directory, we made n times
+    5  n entries. In a project with 1000 pages, this was more than a third of
+    6  the time for making the pages.
+    7  
+    8  Pages with the same parent have almost the same list. Only the entry
+    9  of the page itself is different. So make the HTML of the list once for
+   10  each document that has contents, and only put in that one entry for
+   11  each page.
+   12  
+   13  These are the times for the project with 1000 pages, in ms:
+   14  
+   15                  1 thread    12 threads
+   16      pages     999 -> 632    216 -> 140
+   17      total    1316 -> 954    449 -> 377
+   18  
+   19  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   20  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-layout.ldoc @@
+    9     9  
+   10    10  .code cinch name=module:layout file=src/ldoc/layout.cinch
+   11    11  import data/bytes
+         12 +import data/hash-map
+   12    13  import data/list
+   13    14  import data/machine
+   14    15  import data/option
+
+@@ ldoc-layout.ldoc @@
+   18    19  import ldoc/model
+   19    20  import ldoc/numbers
+   20    21  import ldoc/page
+         22 +import ldoc/project (directory)
+   21    23  import ldoc/render
+         24 +import ldoc/text
+   22    25  import text/builder
+   23    26  
+   24       -export layout
+         27 +export layout, PageList (..), page-lists
+   25    28  
+         29 +<<data:PageList>>
+   26    30  <<f:layout>>
+   27    31  <<f:head>>
+   28    32  <<f:crumbs>>
+   29    33  <<f:site-list>>
+         34 +<<f:pages-title>>
+         35 +<<f:shared-list>>
+   30    36  <<f:site-items>>
+         37 +<<f:site-item>>
+         38 +<<f:page-lists>>
+         39 +<<f:page-list>>
+   31    40  <<f:toc>>
+   32    41  <<f:toc-items>>
+   33    42  <<f:deeper>>
+
+@@ ldoc-layout.ldoc @@
+   44    53  
+   45    54  .code cinch name=f:layout
+   46    55  #[diverges]
+   47       -layout: String -> Page -> Bytes
+   48       -layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+         56 +layout: String -> HashMap String PageList -> Page -> Bytes
+         57 +layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+   49    58    element "body" [] (\y ->
+   50    59      element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+   51       -      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+         60 +      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
+   52    61      (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+   53    62  .end code
+   54    63  
+
+@@ ldoc-layout.ldoc @@
+   81    90  
+   82    91  .code cinch name=f:site-list
+   83    92  #[diverges]
+   84       -site-list: Page -> Builder -> Builder
+   85       -site-list page b = case page.tree of
+   86       -  Some top | not (is-empty top.inside) ->
+   87       -    element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+   88       -  _ -> b
+         93 +site-list: HashMap String PageList -> Page -> Builder -> Builder
+         94 +site-list lists page b = case page.tree of
+         95 +  Some top -> if is-empty top.inside then b else whole-list top b
+         96 +  None -> case page.shared of
+         97 +    Some up -> from-option b (map-option (\l -> shared-list page l b) (hash-map-lookup-str up lists))
+         98 +    None -> b
+         99 +.end code
+        100 +
+        101 +.code cinch name=f:pages-title
+        102 +#[diverges]
+        103 +whole-list: PageLink -> Builder -> Builder
+        104 +whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
+   89   105  .end code
+   90   106  
+   91   107  .code cinch name=f:site-items
+   92   108  #[diverges]
+   93   109  site-items: List PageLink -> Builder -> Builder
+   94       -site-items entries b = foldl (\acc e -> element "li" [] (\x ->
+        110 +site-items entries b = foldl site-item b entries
+        111 +.end code
+        112 +
+        113 +.code cinch name=f:site-item
+        114 +#[diverges]
+        115 +site-item: Builder -> PageLink -> Builder
+        116 +site-item b e = element "li" [] (\x ->
+   95   117    let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
+   96   118          else wrapped "a" [("href", e.href)] e.title x
+   97       -  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) acc) b entries
+        119 +  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) b
+   98   120  .end code
+   99   121  
+        122 +=== Lists that pages share
+        123 +.id 6WMecevVQ0JhmjOjvYLSXr
+        124 +
+        125 +.code cinch name=data:PageList
+        126 +data PageList = { before: String, entries: List (String, String), after: String }
+        127 +.end code
+        128 +
+        129 +.code cinch name=f:page-lists
+        130 +#[diverges]
+        131 +page-lists: Site -> HashMap String PageList
+        132 +page-lists site = hash-map-from-pairs (filter-map (\p -> case p of
+        133 +  (home, below) -> case hash-map-lookup-str home site.index.homes of
+        134 +    Some up | any (\c -> is-some (shares-list site c)) below -> Some (home, page-list site up below)
+        135 +    _ -> None) (hash-map-to-list site.children))
+        136 +.end code
+        137 +
+        138 +There is one list for each document with `contents`.
+        139 +It has the HTML of the entries below that document, and all the HTML around them.
+        140 +
+        141 +.code cinch name=f:page-list
+        142 +#[diverges]
+        143 +page-list: Site -> Document -> List Document -> PageList
+        144 +page-list site up below =
+        145 +  let path = string-concat (directory up.home) "\u{0}"
+        146 +      gap = PageLink { title = "\u{0}", href = "", here = False, inside = Nil }
+        147 +      tree = tree-of site path (ancestors site up Nil) [gap]
+        148 +      text = \f -> from-option "" (string-from-bytes (html-of f))
+        149 +      whole = text (from-option (\b -> b) (map-option whole-list tree))
+        150 +      mark = text (\b -> site-item b gap)
+        151 +      end = text-length whole
+        152 +      at = from-option 0 (find-text whole 0 end mark)
+        153 +  in PageList
+        154 +    { before = slice-string whole (span-of 0 at)
+        155 +    , entries = map (\c -> (c.home, text (\b -> site-item b (entry-of site path c Nil)))) below
+        156 +    , after = slice-string whole (span-of (wrapping-add-i64 at (text-length mark)) end) }
+        157 +.end code
+        158 +
+        159 +We make the list for a page that doesn't exist, with one entry in the place of all the others.
+        160 +Then we cut the HTML where that entry is.
+        161 +A document can't have a NUL byte in it, so we can't mistake anything else for the mark.
+        162 +
+        163 +.code cinch name=f:shared-list
+        164 +#[diverges]
+        165 +shared-list: Page -> PageList -> Builder -> Builder
+        166 +shared-list page l b =
+        167 +  let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+        168 +  raw l.after (foldl (\acc e -> case e of
+        169 +    (home, html) -> if home == page.document.home then site-item acc current else raw html acc)
+        170 +      (raw l.before b) l.entries)
+        171 +.end code
+        172 +
+        173 +A page has its own entry, which says that this is where the reader is.
+        174 +
+  100   175  .code cinch name=f:toc
+  101   176  #[diverges]
+  102   177  toc: Page -> Builder -> Builder
+
+@@ ldoc-page.ldoc @@
+    1     1  = The record of a page
+    2     2  .id 0VnS69chUdqWiZlPTcBSit
+    3     3  .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+          4 +.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+    4     5  .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+    5     6  
+    6     7  A page shows more than its own document.
+
+@@ ldoc-page.ldoc @@
+   33    34  
+   34    35  export Site (..), make-site, shown-documents, Page (..), make-page
+   35    36  export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
+         37 +export ancestors, tree-of, below-in, entry-of, shares-list
+   36    38  
+   37    39  <<data:Site>>
+   38    40  <<data:Caller>>
+
+@@ ldoc-page.ldoc @@
+   74    76  <<data:PageLink>>
+   75    77  <<f:ancestors>>
+   76    78  <<f:tree-of>>
+         79 +<<f:below-in>>
+         80 +<<f:shares-list>>
+   77    81  <<f:entry-of>>
+   78    82  <<data:Below>>
+   79    83  <<f:backlink-groups>>
+
+@@ ldoc-page.ldoc @@
+  527   531  
+  528   532  .code cinch name=f:tree-of
+  529   533  #[diverges]
+  530       -tree-of: Site -> String -> List Document -> Option PageLink
+  531       -tree-of site path chain = case chain of
+        534 +tree-of: Site -> String -> List Document -> List PageLink -> Option PageLink
+        535 +tree-of site path chain lowest = case chain of
+  532   536    Nil -> None
+        537 +  Cons d Nil -> Some (entry-of site path d lowest)
+  533   538    Cons d rest ->
+  534       -    let below = from-option Nil (hash-map-lookup-str d.home site.children)
+  535       -        next = from-option "" (map-option (\x -> x.home) (head rest))
+        539 +    let next = from-option "" (map-option (\x -> x.home) (head rest))
+  536   540          inside = map (\c ->
+  537       -          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest)
+  538       -          else entry-of site path c Nil) below
+        541 +          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest lowest)
+        542 +          else entry-of site path c Nil) (below-in site d)
+  539   543      in Some (entry-of site path d inside)
+  540   544  .end code
+  541   545  
+        546 +`lowest` is what goes below the last document of the chain.
+        547 +
+        548 +.code cinch name=f:below-in
+        549 +below-in: Site -> Document -> List Document
+        550 +below-in site d = from-option Nil (hash-map-lookup-str d.home site.children)
+        551 +.end code
+        552 +
+  542   553  .code cinch name=f:entry-of
+  543   554  entry-of: Site -> String -> Document -> List PageLink -> PageLink
+  544   555  entry-of site path d inside =
+
+@@ ldoc-page.ldoc @@
+  551   562  <# 4MD2yCHhz0Z6clHkvdP1uI Otherwise #> every page would grow with the size of the site.
+  552   563  
+  553   564  Still, a directory with 100 documents has 100 pages that each show all 100 of them.
+  554       -So the titles and the lists of children are ready in the `Site`, and each entry only has to look them up.
+        565 +These lists only differ in the entry of the page itself, and so we <# ldoc-layout::f:page-lists make each of them once #>.
+        566 +A page that uses such a list has it in `shared`, and no `tree` of its own.
+        567 +
+        568 +.code cinch name=f:shares-list
+        569 +shares-list: Site -> Document -> Option Document
+        570 +shares-list site d = case hash-map-lookup-str d.home site.parents of
+        571 +  Some up | is-empty (below-in site d) && directory d.home == directory up.home -> Some up
+        572 +  _ -> None
+        573 +.end code
+        574 +
+        575 +The addresses in a list start at the directory of the page.
+        576 +So a page can only share the list with documents in the same directory, and here we ask for the directory of the parent.
+  555   577  
+  556   578  == The bottom of the page
+  557   579  .id 7N4eI6OFivmk8IIyeh9XNr
+
+@@ ldoc-page.ldoc @@
+  622   644    { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
+  623   645    , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+  624   646    , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+  625       -  , chain: List PageLink, tree: Option PageLink, below: List Below }
+        647 +  , chain: List PageLink, tree: Option PageLink, shared: Option String, below: List Below }
+  626   648  .end code
+  627   649  
+  628   650  .code cinch name=f:make-page
+
+@@ ldoc-page.ldoc @@
+  640   662        passages = concat [ [Passage { document = d, title = "", events = events }]
+  641   663          , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
+  642   664        chain = ancestors site d Nil
+        665 +      shared = map-option (\up -> up.home) (shares-list site d)
+  643   666        entry = entry-of site path d Nil
+  644   667        views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+  645   668        own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
+
+@@ ldoc-page.ldoc @@
+  649   672      , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+  650   673      , views = views
+  651   674      , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+  652       -    , chain = map (\a -> entry-of site path a Nil) chain, tree = tree-of site path chain
+        675 +    , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
+        676 +    , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
+  653   677      , below = backlink-groups site path d }
+  654   678  .end code
+  655   679  
+
+@@ ldoc-weave.ldoc @@
+   46    46  site-files alone site linked =
+   47    47    let css = string-to-bytes stylesheet
+   48    48        style = style-path css
+         49 +      lists = page-lists site
+   49    50        file = \path bs -> wanted (join site.settings.site path) None bs
+   50       -      page = \d -> file (page-path d.home) (layout style (make-page site d))
+         51 +      page = \d -> file (page-path d.home) (layout style lists (make-page site d))
+   51    52        shown = shown-documents site.published site.index
+   52    53        pages = if alone then map page shown else parMap (\d -> page d) shown
+   53    54    in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+
+@@ ldoc-weave.ldoc @@
+   56    57  This is a pure function from the <# ldoc-page::data:Site record of the site #> to its files.
+   57    58  `linked` has the images and all the other files that the documents link to, together with what is in them.
+   58    59  
+   59       -Every thread that makes pages reads the same `site`, and nobody changes it.
+         60 +Every thread that makes pages reads the same `site` and the same `lists`, and nobody changes them.
+   60    61  The <# ldoc-store fingerprint #> of a page is made together with the page, because that is also work for one page alone.
+   61    62  
+   62    63  .code cinch name=f:style-path
+
+@@ src/ldoc/layout.cinch @@ 1 lines folded
+
+@@ src/ldoc/layout.cinch @@ 12 lines folded
+
+@@ src/ldoc/layout.cinch @@ 54 lines folded
+
+@@ src/ldoc/page.cinch @@ 1 lines folded
+
+@@ src/ldoc/page.cinch @@ 20 lines folded
+
+@@ src/ldoc/page.cinch @@ 2 lines folded
+
+@@ src/ldoc/page.cinch @@ 1 lines folded
+
+@@ src/ldoc/page.cinch @@ 3 lines folded
+
+@@ src/ldoc/weave.cinch @@ 3 lines folded
+
+commit 6 of 6: 6677397
+    1  target: check for an ID without a list
+    2  
+    3  To see whether a target is an ID, we made a list of its characters, and
+    4  we do this for each link, in several passes.
+    5  
+    6  Look at the bytes of the string instead. For a project with 1000 pages,
+    7  on one thread, this makes the whole run about 2% faster (939 ms instead
+    8  of 954 ms).
+    9  
+   10  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   11  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-links.ldoc @@
+   16    16  import data/string
+   17    17  import ldoc/index
+   18    18  import ldoc/model
+         19 +import ldoc/text
+   19    20  
+   20    21  export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
+   21    22  
+
+@@ ldoc-links.ldoc @@
+   26    27  <<f:has-scheme>>
+   27    28  <<f:is-reserved>>
+   28    29  <<f:is-id-text>>
+   29       -<<f:is-id-char>>
+   30    30  <<f:find-section>>
+   31    31  <<f:find-id>>
+   32    32  <<f:resolve-name>>
+
+@@ ldoc-links.ldoc @@
+   95    95  
+   96    96  .code cinch name=f:is-id-text
+   97    97  is-id-text: String -> Bool
+   98       -is-id-text s = string-length s == 22 && all is-id-char (unpack s)
+   99       -.end code
+  100       -
+  101       -.code cinch name=f:is-id-char
+  102       -is-id-char: Char -> Bool
+  103       -is-id-char c = let n = char-code c in
+  104       -  (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
+         98 +is-id-text s = eq-i64 (text-length s) 22 && eq-i64 (skip-while is-base62 s 0 22) 22
+  105    99  .end code
+  106   100  
+  107   101  An alias must not look like any other kind of target.
+
+@@ src/ldoc/target.cinch @@ 1 lines folded
+
+@@ src/ldoc/target.cinch @@ 6 lines folded

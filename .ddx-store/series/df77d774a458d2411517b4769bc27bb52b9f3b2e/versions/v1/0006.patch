@@ -1,0 +1,101 @@
+From 6677397375def336ca048d105ef41e785add54ef Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:52:09 +1100
+Subject: [PATCH] target: check for an ID without a list
+
+To see whether a target is an ID, we made a list of its characters, and
+we do this for each link, in several passes.
+
+Look at the bytes of the string instead. For a project with 1000 pages,
+on one thread, this makes the whole run about 2% faster (939 ms instead
+of 954 ms).
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-links.ldoc       | 10 ++--------
+ src/ldoc/target.cinch |  7 ++-----
+ 2 files changed, 4 insertions(+), 13 deletions(-)
+
+diff --git a/ldoc-links.ldoc b/ldoc-links.ldoc
+index 314a673..1474627 100644
+--- a/ldoc-links.ldoc
++++ b/ldoc-links.ldoc
+@@ -14,21 +14,21 @@ import data/hash-map
+ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
++import ldoc/text
+ 
+ export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
+ 
+ <<data:Target>>
+ <<f:resolve>>
+ <<f:file-target>>
+ <<f:is-outside>>
+ <<f:has-scheme>>
+ <<f:is-reserved>>
+ <<f:is-id-text>>
+-<<f:is-id-char>>
+ <<f:find-section>>
+ <<f:find-id>>
+ <<f:resolve-name>>
+ <<f:named-in>>
+ .end code
+@@ -93,17 +93,11 @@ is-reserved name =
+   is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
+ .end code
+ 
+ .code cinch name=f:is-id-text
+ is-id-text: String -> Bool
+-is-id-text s = string-length s == 22 && all is-id-char (unpack s)
+-.end code
+-
+-.code cinch name=f:is-id-char
+-is-id-char: Char -> Bool
+-is-id-char c = let n = char-code c in
+-  (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
++is-id-text s = eq-i64 (text-length s) 22 && eq-i64 (skip-while is-base62 s 0 22) 22
+ .end code
+ 
+ An alias must not look like any other kind of target.
+ Otherwise it would depend on the order of our checks what a link means.
+ 
+diff --git a/src/ldoc/target.cinch b/src/ldoc/target.cinch
+index 4791983..5231bae 100644
+--- a/src/ldoc/target.cinch
++++ b/src/ldoc/target.cinch
+@@ -2,10 +2,11 @@ import data/hash-map
+ import data/list
+ import data/option
+ import data/string
+ import ldoc/index
+ import ldoc/model
++import ldoc/text
+ 
+ export Target (..), resolve, resolve-name, find-id, file-target, is-reserved
+ 
+ data Target
+   | Outside
+@@ -35,15 +36,11 @@ has-scheme target scheme = string-has-prefix scheme target
+ is-reserved: String -> Bool
+ is-reserved name =
+   is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
+ 
+ is-id-text: String -> Bool
+-is-id-text s = string-length s == 22 && all is-id-char (unpack s)
+-
+-is-id-char: Char -> Bool
+-is-id-char c = let n = char-code c in
+-  (48 <= n && n <= 57) || (65 <= n && n <= 90) || (97 <= n && n <= 122)
++is-id-text s = eq-i64 (text-length s) 22 && eq-i64 (skip-while is-base62 s 0 22) 22
+ 
+ find-section: Index -> Document -> String -> Target
+ find-section index d written =
+   if is-id-text written then find-id index written
+   else case find (\a -> a.name == written) d.aliases of
+-- 
+2.56.1
+
