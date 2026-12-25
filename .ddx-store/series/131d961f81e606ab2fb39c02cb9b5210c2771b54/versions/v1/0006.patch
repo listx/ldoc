@@ -1,0 +1,1323 @@
+From f9b6dc64d352e53485f908135838dc8068a674af Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 10:07:59 +1100
+Subject: [PATCH] rust: read a project
+
+Find "ldoc.toml" and the documents, and run the passes. The passes have
+the same names as in the Cinch version, and LDOC_TIMINGS and
+LDOC_ONE_THREAD do the same.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc          |   1 +
+ ldoc.toml           |   1 +
+ rust/Cargo.lock     | 190 +++++++++++++++++
+ rust/Cargo.toml     |   3 +
+ rust/index.ldoc     |   9 +
+ rust/project.ldoc   | 489 ++++++++++++++++++++++++++++++++++++++++++++
+ rust/src/lib.rs     |   2 +
+ rust/src/project.rs | 116 +++++++++++
+ rust/src/world.rs   | 222 ++++++++++++++++++++
+ 9 files changed, 1033 insertions(+)
+ create mode 100644 rust/project.ldoc
+ create mode 100644 rust/src/project.rs
+ create mode 100644 rust/src/world.rs
+
+diff --git a/index.ldoc b/index.ldoc
+index 849c018..b1ffdd0 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -87,10 +87,11 @@ sources = [
+   "rust/index.ldoc",
+   "rust/parser.ldoc",
+   "rust/model.ldoc",
+   "rust/check.ldoc",
+   "rust/tangle.ldoc",
++  "rust/project.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+ If you forget to add a new document here, but add it to the contents above, `ldoc check` says so.
+diff --git a/ldoc.toml b/ldoc.toml
+index 6253f5b..2747895 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -34,6 +34,7 @@ sources = [
+   "rust/index.ldoc",
+   "rust/parser.ldoc",
+   "rust/model.ldoc",
+   "rust/check.ldoc",
+   "rust/tangle.ldoc",
++  "rust/project.ldoc",
+ ]
+diff --git a/rust/Cargo.lock b/rust/Cargo.lock
+index 7c73e04..3a8cbc0 100644
+--- a/rust/Cargo.lock
++++ b/rust/Cargo.lock
+@@ -9,10 +9,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
+ dependencies = [
+  "hybrid-array",
+ ]
+ 
++[[package]]
++name = "cc"
++version = "1.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
++dependencies = [
++ "find-msvc-tools",
++ "shlex",
++]
++
+ [[package]]
+ name = "cfg-if"
+ version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+@@ -30,10 +40,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
+ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "crossbeam-deque"
++version = "0.8.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
++dependencies = [
++ "crossbeam-epoch",
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-epoch"
++version = "0.9.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
++dependencies = [
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-utils"
++version = "0.8.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
++
+ [[package]]
+ name = "crypto-common"
+ version = "0.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+@@ -50,16 +85,28 @@ dependencies = [
+  "block-buffer",
+  "const-oid",
+  "crypto-common",
+ ]
+ 
++[[package]]
++name = "either"
++version = "1.19.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
++
+ [[package]]
+ name = "equivalent"
+ version = "1.0.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+ 
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
++
+ [[package]]
+ name = "foldhash"
+ version = "0.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+@@ -99,13 +146,16 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+ name = "ldoc"
+ version = "0.1.0"
+ dependencies = [
+  "memchr",
+  "path-clean",
++ "rayon",
+  "rustc-hash",
+  "serde_json",
+  "sha2",
++ "toml",
++ "walkdir",
+ ]
+ 
+ [[package]]
+ name = "libc"
+ version = "0.2.192"
+@@ -140,16 +190,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+ dependencies = [
+  "proc-macro2",
+ ]
+ 
++[[package]]
++name = "rayon"
++version = "1.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
++dependencies = [
++ "either",
++ "rayon-core",
++]
++
++[[package]]
++name = "rayon-core"
++version = "1.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
++dependencies = [
++ "crossbeam-deque",
++ "crossbeam-utils",
++]
++
+ [[package]]
+ name = "rustc-hash"
+ version = "2.1.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
+ 
++[[package]]
++name = "same-file"
++version = "1.0.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
++dependencies = [
++ "winapi-util",
++]
++
+ [[package]]
+ name = "serde"
+ version = "1.0.230"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
+@@ -190,10 +269,19 @@ dependencies = [
+  "serde",
+  "serde_core",
+  "zmij",
+ ]
+ 
++[[package]]
++name = "serde_spanned"
++version = "1.1.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
++dependencies = [
++ "serde_core",
++]
++
+ [[package]]
+ name = "sha2"
+ version = "0.11.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+@@ -201,10 +289,16 @@ dependencies = [
+  "cfg-if",
+  "cpufeatures",
+  "digest",
+ ]
+ 
++[[package]]
++name = "shlex"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
++
+ [[package]]
+ name = "syn"
+ version = "3.0.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+@@ -212,10 +306,49 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "toml"
++version = "1.2.3+spec-1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
++dependencies = [
++ "indexmap",
++ "serde_core",
++ "serde_spanned",
++ "toml_datetime",
++ "toml_parser",
++ "toml_writer",
++ "winnow",
++]
++
++[[package]]
++name = "toml_datetime"
++version = "1.1.3+spec-1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
++dependencies = [
++ "serde_core",
++]
++
++[[package]]
++name = "toml_parser"
++version = "1.1.7+spec-1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
++dependencies = [
++ "winnow",
++]
++
++[[package]]
++name = "toml_writer"
++version = "1.2.0+spec-1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
++
+ [[package]]
+ name = "typenum"
+ version = "1.20.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+@@ -224,10 +357,67 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+ name = "unicode-ident"
+ version = "1.0.27"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+ 
++[[package]]
++name = "walkdir"
++version = "3.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
++dependencies = [
++ "cc",
++ "libc",
++ "same-file",
++ "windows-sys 0.101.0",
++]
++
++[[package]]
++name = "winapi-util"
++version = "0.1.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
++dependencies = [
++ "windows-sys 0.61.2",
++]
++
++[[package]]
++name = "windows-link"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
++
++[[package]]
++name = "windows-link"
++version = "0.101.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
++
++[[package]]
++name = "windows-sys"
++version = "0.61.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
++dependencies = [
++ "windows-link 0.2.1",
++]
++
++[[package]]
++name = "windows-sys"
++version = "0.101.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
++dependencies = [
++ "windows-link 0.101.0",
++]
++
++[[package]]
++name = "winnow"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
++
+ [[package]]
+ name = "zmij"
+ version = "1.0.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+diff --git a/rust/Cargo.toml b/rust/Cargo.toml
+index d5108ab..0dc30aa 100644
+--- a/rust/Cargo.toml
++++ b/rust/Cargo.toml
+@@ -5,8 +5,11 @@ edition = "2024"
+ publish = false
+ 
+ [dependencies]
+ memchr = "2.8"
+ path-clean = "1.0"
++rayon = "1.12"
+ rustc-hash = "2.1"
+ serde_json = { version = "1.0", features = ["preserve_order"] }
+ sha2 = "0.11"
++toml = { version = "1.2", features = ["preserve_order"] }
++walkdir = "3.1"
+diff --git a/rust/index.ldoc b/rust/index.ldoc
+index 117bc7b..a462343 100644
+--- a/rust/index.ldoc
++++ b/rust/index.ldoc
+@@ -4,10 +4,11 @@
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias rust-check 3GmoQW5QSxRepO4WBXdZcK
+ .alias rust-model 0G2ZvXQKIrCZFWtx12fP6B
+ .alias rust-parser 4Oza0iIEgzONyBC6CjNUCQ
++.alias rust-project 3pMgZCX2FfKvIyKuWMRYWq
+ .alias rust-tangle 3hSxIH3Ltv7IePB2IoGWB5
+ 
+ This directory holds a second ldoc, which is written in Rust.
+ It does the same as <# ldoc-code the one in Cinch #>, and its output is the same in every byte.
+ We have both to find out how fast each of them can be at the same work.
+@@ -23,10 +24,11 @@ The parser is <# 7iuhWIhOSgzkdSj4m6PX4c an exception #>.
+ .contents
+ parser.ldoc
+ model.ldoc
+ check.ldoc
+ tangle.ldoc
++project.ldoc
+ .end contents
+ 
+ == The package
+ .id 3bxYFvPmm37MQ3XZ3eh90T
+ 
+@@ -38,13 +40,16 @@ edition = "2024"
+ publish = false
+ 
+ [dependencies]
+ memchr = "2.8"
+ path-clean = "1.0"
++rayon = "1.12"
+ rustc-hash = "2.1"
+ serde_json = { version = "1.0", features = ["preserve_order"] }
+ sha2 = "0.11"
++toml = { version = "1.2", features = ["preserve_order"] }
++walkdir = "3.1"
+ .end code
+ 
+ `Cargo.lock` has the exact version of every crate.
+ Cargo writes this file, so it's in no document.
+ 
+@@ -64,17 +69,19 @@ pub mod links;
+ pub mod locate;
+ pub mod model;
+ pub mod numbers;
+ pub mod parser;
+ pub mod path;
++pub mod project;
+ pub mod references;
+ pub mod report;
+ pub mod source_map;
+ pub mod store;
+ pub mod target;
+ pub mod text;
+ pub mod translate;
++pub mod world;
+ .end code
+ 
+ Each document explains some of these modules:
+ 
+   - <# rust-parser The parser #>.
+@@ -83,10 +90,12 @@ Each document explains some of these modules:
+ 
+   - <# rust-check The checks and their messages #>.
+ 
+   - <# rust-tangle Tangling, and the way back from a tangled file to its document #>.
+ 
++  - <# rust-project Reading a project #>.
++
+ == Building it
+ .id 690ljFrM6Bjii980LRGLBC
+ 
+ .code makefile name=make:rust
+ CARGO ?= cargo
+diff --git a/rust/project.ldoc b/rust/project.ldoc
+new file mode 100644
+index 0000000..ee4923c
+--- /dev/null
++++ b/rust/project.ldoc
+@@ -0,0 +1,489 @@
++= Projects in Rust
++.id 3pMgZCX2FfKvIyKuWMRYWq
++.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
++.alias ldoc-project 476PknRprEmB8HnaWAyHmW
++
++This document has the modules that find and read a project, and run the passes on it.
++<# ldoc-project Projects #> and <# ldoc-code The ldoc program #> explain the design.
++
++== Projects
++.id 7lcRdhGysfmVfKMwMf0yyW
++
++.code rust name=rust/src/project.rs file=rust/src/project.rs
++use std::fs;
++use std::io::{self, ErrorKind};
++use std::path::Path;
++
++use toml::{Table, Value};
++use walkdir::{DirEntry, WalkDir};
++
++use crate::path::{join, normal_path};
++
++<<data:Project>>
++<<data:Settings>>
++<<const:SETTINGS_FILE>>
++<<f:read_settings>>
++<<f:source_path>>
++<<f:find_project>>
++<<impl:Project>>
++<<f:add_documents>>
++.end code
++
++.code rust name=data:Project
++pub struct Project {
++    pub root: String,
++    pub settings: Settings,
++}
++.end code
++
++.code rust name=data:Settings
++pub struct Settings {
++    pub sources: Vec<String>,
++    pub name: String,
++    pub site: String,
++    pub commits: String,
++    pub version: String,
++}
++.end code
++
++.code rust name=const:SETTINGS_FILE
++const SETTINGS_FILE: &str = "ldoc.toml";
++.end code
++
++.code rust name=f:read_settings
++pub fn read_settings(text: &str) -> Result<Settings, String> {
++    let entries: Table = text.parse().map_err(|e: toml::de::Error| {
++        let at = e.span().map_or(0, |s| s.start);
++        format!("line {}: {}", crate::text::line_of(text, at), e.message())
++    })?;
++    let mut settings = Settings {
++        sources: vec![".".into()],
++        name: String::new(),
++        site: "site".into(),
++        commits: String::new(),
++        version: String::new(),
++    };
++    for (key, value) in entries {
++        match (&*key, value) {
++            ("sources", Value::Array(values)) => {
++                settings.sources = values.iter().map(source_path).collect::<Result<_, _>>()?;
++            }
++            ("sources", _) => return Err("\"sources\" must be a list of directories".into()),
++            ("name", Value::String(s)) => settings.name = s,
++            ("site", Value::String(s)) => {
++                settings.site = normal_path(&s).ok_or_else(|| format!("the site \"{s}\" is outside of the project"))?;
++            }
++            ("commits", Value::String(s)) if s.starts_with("http://") || s.starts_with("https://") => {
++                settings.commits = s;
++            }
++            ("commits", Value::String(_)) => {
++                return Err("\"commits\" must start with http:// or https://".into());
++            }
++            ("version", Value::String(s)) => settings.version = s,
++            ("name" | "site" | "commits" | "version", _) => return Err(format!("\"{key}\" must be a string")),
++            _ => return Err(format!("unknown setting \"{key}\"")),
++        }
++    }
++    Ok(settings)
++}
++.end code
++
++The `toml` crate finds mistakes in the syntax, and the message after the line number is its own.
++Everything else about the settings is up to us, and has the same messages as in the Cinch version.
++
++.code rust name=f:source_path
++fn source_path(value: &Value) -> Result<String, String> {
++    let s = value.as_str().ok_or("\"sources\" must hold only strings")?;
++    normal_path(s).ok_or_else(|| format!("the source \"{s}\" is outside of the project"))
++}
++.end code
++
++.code rust name=f:find_project
++pub fn find_project() -> Result<Option<Project>, String> {
++    let mut root = String::from(".");
++    loop {
++        let file = join(&root, SETTINGS_FILE);
++        match fs::read(&file) {
++            Ok(bs) => {
++                let text = String::from_utf8(bs).map_err(|_| format!("{file} is not valid UTF-8"))?;
++                let settings = read_settings(&text).map_err(|e| format!("{file}: {e}"))?;
++                return Ok(Some(Project { root, settings }));
++            }
++            Err(e) if e.kind() == ErrorKind::NotFound => {}
++            Err(_) => return Err(format!("can't read {file}")),
++        }
++        let here = fs::canonicalize(&root).map_err(|_| format!("can't read the directory {root}"))?;
++        if here == Path::new("/") {
++            return Ok(None);
++        }
++        root = if root == "." { "..".into() } else { format!("../{root}") };
++    }
++}
++.end code
++
++.code rust name=impl:Project
++impl Project {
++    pub fn find_documents(&self) -> Result<Vec<String>, String> {
++        let site = format!("{}/", join(&self.root, &self.settings.site));
++        let mut found = Vec::new();
++        for source in &self.settings.sources {
++            let path = join(&self.root, source);
++            add_documents(&path, &mut found).map_err(|_| format!("can't read {path}"))?;
++        }
++        found.retain(|f| !f.starts_with(&site));
++        found.sort_unstable();
++        found.dedup();
++        Ok(found)
++    }
++}
++.end code
++
++A document in the site is a copy, so we leave it out.
++
++.code rust name=f:add_documents
++fn add_documents(source: &str, found: &mut Vec<String>) -> io::Result<()> {
++    if fs::symlink_metadata(source)?.is_symlink() {
++        return Err(ErrorKind::NotFound.into());
++    }
++    let is_shown = |e: &DirEntry| e.depth() == 0 || !e.file_name().as_encoded_bytes().starts_with(b".");
++    for entry in WalkDir::new(source).into_iter().filter_entry(is_shown) {
++        let entry = entry?;
++        let path = entry.path().to_string_lossy();
++        if entry.file_type().is_file() && path.ends_with(".ldoc") {
++            let short = if source == "." { path.strip_prefix("./") } else { None };
++            found.push(short.unwrap_or(&path).into());
++        }
++    }
++    Ok(())
++}
++.end code
++
++`walkdir` doesn't follow links, so it can't go around in circles.
++
++== Reading a project
++.id 3kPErskwWYOE9z03mpHm6j
++
++.code rust name=rust/src/world.rs file=rust/src/world.rs
++use std::fs;
++use std::time::Instant;
++
++use rayon::prelude::*;
++
++use crate::chunks::Graph;
++use crate::diagnostic::{Diagnostic, problem};
++use crate::expand::Plans;
++use crate::index::Index;
++use crate::input::{read_text, repaired};
++use crate::links::{FileUse, files_of, link_problems};
++use crate::model::{Document, Input, read_document};
++use crate::path::{join, normal_path};
++use crate::project::{Project, find_project};
++use crate::references::reference_problems;
++
++<<data:Passes>>
++<<impl:Passes>>
++<<const:NO_PROJECT>>
++<<data:Choice>>
++<<data:Sources>>
++<<f:find_choices>>
++<<f:home_in>>
++<<f:canonical>>
++<<f:real_home>>
++<<f:can_not_read>>
++<<impl:Sources>>
++<<f:problems_in>>
++<<f:missing_file>>
++<<data:Base>>
++<<impl:Base>>
++.end code
++
++.code rust name=data:Passes
++pub struct Passes {
++    timings: bool,
++    alone: Vec<String>,
++}
++.end code
++
++Both versions have the same passes with the same names, so that we can compare their times.
++
++.code rust name=impl:Passes
++impl Passes {
++    <<f:Passes.read>>
++    <<f:Passes.timed>>
++    <<f:Passes.map>>
++}
++.end code
++
++.code rust name=f:Passes.read
++pub fn read() -> Passes {
++    let names = std::env::var("LDOC_ONE_THREAD").unwrap_or_default();
++    Passes {
++        timings: std::env::var_os("LDOC_TIMINGS").is_some_and(|v| !v.is_empty()),
++        alone: names.split(' ').map(String::from).collect(),
++    }
++}
++.end code
++
++.code rust name=f:Passes.timed
++pub fn timed<T>(&self, name: &str, work: impl FnOnce() -> T) -> T {
++    let before = Instant::now();
++    let result = work();
++    if self.timings {
++        eprintln!("{name} {} us", before.elapsed().as_micros());
++    }
++    result
++}
++.end code
++
++.code rust name=f:Passes.map
++pub fn map<'t, T: Sync, R: Send>(&self, name: &str, xs: &'t [T], f: impl Fn(&'t T) -> R + Sync + Send) -> Vec<R> {
++    if self.alone.iter().any(|a| a == name || a == "all") {
++        xs.iter().map(f).collect()
++    } else {
++        xs.par_iter().map(f).collect()
++    }
++}
++.end code
++
++Like `map`, on all threads unless the pass has to run alone.
++Rayon gives each thread some of the work, and threads that are done take some from the others.
++
++.code rust name=const:NO_PROJECT
++pub const NO_PROJECT: &str = "there is no ldoc.toml in this directory or in one above it";
++.end code
++
++.code rust name=data:Choice
++struct Choice {
++    path: String,
++    home: String,
++    chosen: bool,
++}
++.end code
++
++.code rust name=data:Sources
++pub struct Sources {
++    pub passes: Passes,
++    pub project: Option<Project>,
++    pub inputs: Vec<Input>,
++    /// Whether we could read all of the files.
++    whole: bool,
++    /// Whether we could read all of the files that were asked for.
++    pub complete: bool,
++}
++.end code
++
++The files that we read, and the project that they're in.
++This owns the text of all files.
++The documents and the index borrow from it, so it can't hold them itself.
++
++.code rust name=f:find_choices
++fn find_choices(files: &[String]) -> Result<(Option<Project>, Vec<Choice>), String> {
++    let Some(project) = find_project()? else {
++        if files.is_empty() {
++            return Err(NO_PROJECT.into());
++        }
++        let choice = |f: &String| Choice { path: f.clone(), home: f.clone(), chosen: true };
++        return Ok((None, files.iter().map(choice).collect()));
++    };
++    let found = project.find_documents()?;
++    let given: Vec<_> = files.iter().map(|f| (f, real_home(&project.root, f))).collect();
++    let mut choices = Vec::new();
++    for path in found {
++        let home = home_in(&project.root, &path).to_string();
++        choices.push(match given.iter().find(|g| g.1 == home) {
++            Some((f, _)) => Choice { path: f.to_string(), home, chosen: true },
++            None => Choice { path, home, chosen: files.is_empty() },
++        });
++    }
++    let known = choices.len();
++    for (path, home) in given {
++        if !choices[..known].iter().any(|c| c.home == home) {
++            choices.push(Choice { path: path.clone(), home, chosen: true });
++        }
++    }
++    Ok((Some(project), choices))
++}
++.end code
++
++.code rust name=f:home_in
++pub fn home_in<'p>(root: &str, path: &'p str) -> &'p str {
++    if root == "." { path } else { &path[root.len() + 1..] }
++}
++.end code
++
++.code rust name=f:canonical
++fn canonical(path: &str) -> Option<String> {
++    Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
++}
++.end code
++
++.code rust name=f:real_home
++pub fn real_home(root: &str, path: &str) -> String {
++    let inside = || Some(canonical(path)?.strip_prefix(&format!("{}/", canonical(root)?))?.to_string());
++    inside().unwrap_or(path.into())
++}
++.end code
++
++.code rust name=f:can_not_read
++pub fn can_not_read(path: &str) {
++    eprintln!("ldoc: can't read {path}");
++}
++.end code
++
++.code rust name=impl:Sources
++impl Sources {
++    <<f:Sources.open>>
++    <<f:Sources.root>>
++    <<f:Sources.documents>>
++    <<f:Sources.index>>
++    <<f:Sources.plan>>
++    <<f:Sources.problems>>
++}
++.end code
++
++.code rust name=f:Sources.open
++pub fn open(files: &[String]) -> Result<Sources, String> {
++    let passes = Passes::read();
++    let (project, choices) = passes.timed("find", || find_choices(files))?;
++    let (mut whole, mut complete) = (project.is_some(), true);
++    let mut inputs = Vec::with_capacity(choices.len());
++    passes.timed("read", || {
++        for c in choices {
++            let Ok(bs) = fs::read(&c.path) else {
++                can_not_read(&c.path);
++                whole = false;
++                complete &= !c.chosen;
++                continue;
++            };
++            let (original, problems) = read_text(bs);
++            let repaired = (!problems.is_empty()).then(|| repaired(&original));
++            inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
++        }
++    });
++    Ok(Sources { passes, project, inputs, whole, complete })
++}
++.end code
++
++.code rust name=f:Sources.root
++pub fn root(&self) -> &str {
++    self.project.as_ref().map_or(".", |p| &p.root)
++}
++.end code
++
++.code rust name=f:Sources.documents
++pub fn documents(&self) -> Vec<Document<'_>> {
++    self.passes.timed("parse", || {
++        let mut documents = self.passes.map("parse", &self.inputs, read_document);
++        crate::index::number_documents(&mut documents);
++        documents
++    })
++}
++.end code
++
++.code rust name=f:Sources.index
++pub fn index<'a>(&self, documents: &'a [Document<'a>]) -> Index<'a> {
++    self.passes.timed("index", || Index::new(self.whole, documents))
++}
++.end code
++
++.code rust name=f:Sources.plan
++pub fn plan<'a>(&self, index: &Index<'a>) -> (Graph<'a>, Plans<'a>) {
++    let graph = self.passes.timed("graph", || Graph::new(index));
++    let plans = self.passes.timed("plans", || Plans::new(index, &graph));
++    (graph, plans)
++}
++.end code
++
++.code rust name=f:Sources.problems
++pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
++    documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
++    let mut found: Vec<_> = self.passes.timed("check", || {
++        documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
++    });
++    self.passes.timed("files", || {
++        let Some(root) = root else { return };
++        let top = canonical(root);
++        for (d, found) in documents.iter().zip(&mut found).filter(|(d, _)| d.usable) {
++            let uses = files_of(d);
++            let missing = uses.iter().filter_map(|u| missing_file(root, top.as_deref(), index, u));
++            found.splice(0..0, missing.collect::<Vec<_>>());
++        }
++    });
++    found
++}
++.end code
++
++The problems of each document.
++Without a root, we don't look for the files that they link to.
++`ldoc tangle` gives no root, because it doesn't care about missing images.
++
++.code rust name=f:problems_in
++fn problems_in<'a>(index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>, d: &'a Document<'a>) -> Vec<Diagnostic> {
++    let mut found = d.problems.clone();
++    if d.usable {
++        found.extend(index.repeated_ids(d));
++        found.extend(index.repeated_outputs(d));
++        found.extend(graph.problems(index, d));
++        found.extend_from_slice(plans.problems(d));
++        found.extend(link_problems(index, d));
++        found.extend(reference_problems(index, d));
++    }
++    found
++}
++.end code
++
++.code rust name=f:missing_file
++fn missing_file(root: &str, top: Option<&str>, index: &Index, u: &FileUse) -> Option<Diagnostic> {
++    let bad = |code, message: &str| Some(problem(code, u.at.start, u.at.end, message));
++    let outside = "this path doesn't lead to a file of the project";
++    let Some(path) = &u.path else { return bad("bad-path", outside) };
++    let (Some(top), Some(file)) = (top, canonical(&join(root, path))) else {
++        if index.is_tangled(path) {
++            return None;
++        }
++        return bad("unknown-file", &format!("there is no file \"{path}\" in the project"));
++    };
++    if file != top && !file.strip_prefix(top).is_some_and(|rest| rest.starts_with('/')) {
++        bad("bad-path", outside)
++    } else if u.is_image && fs::metadata(&file).is_ok_and(|m| m.is_dir()) {
++        bad("unknown-file", "this is a directory, not an image")
++    } else {
++        None
++    }
++}
++.end code
++
++.code rust name=data:Base
++pub struct Base {
++    top: String,
++    here: String,
++}
++.end code
++
++The directory of the project, and the current directory inside of it.
++
++.code rust name=impl:Base
++impl Base {
++    <<f:Base.new>>
++    <<f:Base.home_of>>
++}
++.end code
++
++.code rust name=f:Base.new
++pub fn new(root: &str) -> Base {
++    Base { top: canonical(root).unwrap_or(root.into()), here: real_home(root, ".") }
++}
++.end code
++
++.code rust name=f:Base.home_of
++pub fn home_of(&self, path: &str) -> Option<String> {
++    match path.strip_prefix(&self.top).and_then(|rest| rest.strip_prefix('/')) {
++        Some(rest) => normal_path(rest),
++        None if path.starts_with('/') => None,
++        None => normal_path(&join(&self.here, path)),
++    }
++}
++.end code
++
++A path that someone gave us, from the root of the project.
++Other programs may print an absolute path, or one from the current directory.
+diff --git a/rust/src/lib.rs b/rust/src/lib.rs
+index 78946fa..4773027 100644
+--- a/rust/src/lib.rs
++++ b/rust/src/lib.rs
+@@ -10,12 +10,14 @@ pub mod links;
+ pub mod locate;
+ pub mod model;
+ pub mod numbers;
+ pub mod parser;
+ pub mod path;
++pub mod project;
+ pub mod references;
+ pub mod report;
+ pub mod source_map;
+ pub mod store;
+ pub mod target;
+ pub mod text;
+ pub mod translate;
++pub mod world;
+diff --git a/rust/src/project.rs b/rust/src/project.rs
+new file mode 100644
+index 0000000..a2eef1a
+--- /dev/null
++++ b/rust/src/project.rs
+@@ -0,0 +1,116 @@
++use std::fs;
++use std::io::{self, ErrorKind};
++use std::path::Path;
++
++use toml::{Table, Value};
++use walkdir::{DirEntry, WalkDir};
++
++use crate::path::{join, normal_path};
++
++pub struct Project {
++    pub root: String,
++    pub settings: Settings,
++}
++
++pub struct Settings {
++    pub sources: Vec<String>,
++    pub name: String,
++    pub site: String,
++    pub commits: String,
++    pub version: String,
++}
++
++const SETTINGS_FILE: &str = "ldoc.toml";
++
++pub fn read_settings(text: &str) -> Result<Settings, String> {
++    let entries: Table = text.parse().map_err(|e: toml::de::Error| {
++        let at = e.span().map_or(0, |s| s.start);
++        format!("line {}: {}", crate::text::line_of(text, at), e.message())
++    })?;
++    let mut settings = Settings {
++        sources: vec![".".into()],
++        name: String::new(),
++        site: "site".into(),
++        commits: String::new(),
++        version: String::new(),
++    };
++    for (key, value) in entries {
++        match (&*key, value) {
++            ("sources", Value::Array(values)) => {
++                settings.sources = values.iter().map(source_path).collect::<Result<_, _>>()?;
++            }
++            ("sources", _) => return Err("\"sources\" must be a list of directories".into()),
++            ("name", Value::String(s)) => settings.name = s,
++            ("site", Value::String(s)) => {
++                settings.site = normal_path(&s).ok_or_else(|| format!("the site \"{s}\" is outside of the project"))?;
++            }
++            ("commits", Value::String(s)) if s.starts_with("http://") || s.starts_with("https://") => {
++                settings.commits = s;
++            }
++            ("commits", Value::String(_)) => {
++                return Err("\"commits\" must start with http:// or https://".into());
++            }
++            ("version", Value::String(s)) => settings.version = s,
++            ("name" | "site" | "commits" | "version", _) => return Err(format!("\"{key}\" must be a string")),
++            _ => return Err(format!("unknown setting \"{key}\"")),
++        }
++    }
++    Ok(settings)
++}
++
++fn source_path(value: &Value) -> Result<String, String> {
++    let s = value.as_str().ok_or("\"sources\" must hold only strings")?;
++    normal_path(s).ok_or_else(|| format!("the source \"{s}\" is outside of the project"))
++}
++
++pub fn find_project() -> Result<Option<Project>, String> {
++    let mut root = String::from(".");
++    loop {
++        let file = join(&root, SETTINGS_FILE);
++        match fs::read(&file) {
++            Ok(bs) => {
++                let text = String::from_utf8(bs).map_err(|_| format!("{file} is not valid UTF-8"))?;
++                let settings = read_settings(&text).map_err(|e| format!("{file}: {e}"))?;
++                return Ok(Some(Project { root, settings }));
++            }
++            Err(e) if e.kind() == ErrorKind::NotFound => {}
++            Err(_) => return Err(format!("can't read {file}")),
++        }
++        let here = fs::canonicalize(&root).map_err(|_| format!("can't read the directory {root}"))?;
++        if here == Path::new("/") {
++            return Ok(None);
++        }
++        root = if root == "." { "..".into() } else { format!("../{root}") };
++    }
++}
++
++impl Project {
++    pub fn find_documents(&self) -> Result<Vec<String>, String> {
++        let site = format!("{}/", join(&self.root, &self.settings.site));
++        let mut found = Vec::new();
++        for source in &self.settings.sources {
++            let path = join(&self.root, source);
++            add_documents(&path, &mut found).map_err(|_| format!("can't read {path}"))?;
++        }
++        found.retain(|f| !f.starts_with(&site));
++        found.sort_unstable();
++        found.dedup();
++        Ok(found)
++    }
++}
++
++fn add_documents(source: &str, found: &mut Vec<String>) -> io::Result<()> {
++    if fs::symlink_metadata(source)?.is_symlink() {
++        return Err(ErrorKind::NotFound.into());
++    }
++    let is_shown = |e: &DirEntry| e.depth() == 0 || !e.file_name().as_encoded_bytes().starts_with(b".");
++    for entry in WalkDir::new(source).into_iter().filter_entry(is_shown) {
++        let entry = entry?;
++        let path = entry.path().to_string_lossy();
++        if entry.file_type().is_file() && path.ends_with(".ldoc") {
++            let short = if source == "." { path.strip_prefix("./") } else { None };
++            found.push(short.unwrap_or(&path).into());
++        }
++    }
++    Ok(())
++}
+diff --git a/rust/src/world.rs b/rust/src/world.rs
+new file mode 100644
+index 0000000..46ea7f2
+--- /dev/null
++++ b/rust/src/world.rs
+@@ -0,0 +1,222 @@
++use std::fs;
++use std::time::Instant;
++
++use rayon::prelude::*;
++
++use crate::chunks::Graph;
++use crate::diagnostic::{Diagnostic, problem};
++use crate::expand::Plans;
++use crate::index::Index;
++use crate::input::{read_text, repaired};
++use crate::links::{FileUse, files_of, link_problems};
++use crate::model::{Document, Input, read_document};
++use crate::path::{join, normal_path};
++use crate::project::{Project, find_project};
++use crate::references::reference_problems;
++
++pub struct Passes {
++    timings: bool,
++    alone: Vec<String>,
++}
++
++impl Passes {
++    pub fn read() -> Passes {
++        let names = std::env::var("LDOC_ONE_THREAD").unwrap_or_default();
++        Passes {
++            timings: std::env::var_os("LDOC_TIMINGS").is_some_and(|v| !v.is_empty()),
++            alone: names.split(' ').map(String::from).collect(),
++        }
++    }
++
++    pub fn timed<T>(&self, name: &str, work: impl FnOnce() -> T) -> T {
++        let before = Instant::now();
++        let result = work();
++        if self.timings {
++            eprintln!("{name} {} us", before.elapsed().as_micros());
++        }
++        result
++    }
++
++    pub fn map<'t, T: Sync, R: Send>(&self, name: &str, xs: &'t [T], f: impl Fn(&'t T) -> R + Sync + Send) -> Vec<R> {
++        if self.alone.iter().any(|a| a == name || a == "all") {
++            xs.iter().map(f).collect()
++        } else {
++            xs.par_iter().map(f).collect()
++        }
++    }
++}
++
++pub const NO_PROJECT: &str = "there is no ldoc.toml in this directory or in one above it";
++
++struct Choice {
++    path: String,
++    home: String,
++    chosen: bool,
++}
++
++pub struct Sources {
++    pub passes: Passes,
++    pub project: Option<Project>,
++    pub inputs: Vec<Input>,
++    /// Whether we could read all of the files.
++    whole: bool,
++    /// Whether we could read all of the files that were asked for.
++    pub complete: bool,
++}
++
++fn find_choices(files: &[String]) -> Result<(Option<Project>, Vec<Choice>), String> {
++    let Some(project) = find_project()? else {
++        if files.is_empty() {
++            return Err(NO_PROJECT.into());
++        }
++        let choice = |f: &String| Choice { path: f.clone(), home: f.clone(), chosen: true };
++        return Ok((None, files.iter().map(choice).collect()));
++    };
++    let found = project.find_documents()?;
++    let given: Vec<_> = files.iter().map(|f| (f, real_home(&project.root, f))).collect();
++    let mut choices = Vec::new();
++    for path in found {
++        let home = home_in(&project.root, &path).to_string();
++        choices.push(match given.iter().find(|g| g.1 == home) {
++            Some((f, _)) => Choice { path: f.to_string(), home, chosen: true },
++            None => Choice { path, home, chosen: files.is_empty() },
++        });
++    }
++    let known = choices.len();
++    for (path, home) in given {
++        if !choices[..known].iter().any(|c| c.home == home) {
++            choices.push(Choice { path: path.clone(), home, chosen: true });
++        }
++    }
++    Ok((Some(project), choices))
++}
++
++pub fn home_in<'p>(root: &str, path: &'p str) -> &'p str {
++    if root == "." { path } else { &path[root.len() + 1..] }
++}
++
++fn canonical(path: &str) -> Option<String> {
++    Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
++}
++
++pub fn real_home(root: &str, path: &str) -> String {
++    let inside = || Some(canonical(path)?.strip_prefix(&format!("{}/", canonical(root)?))?.to_string());
++    inside().unwrap_or(path.into())
++}
++
++pub fn can_not_read(path: &str) {
++    eprintln!("ldoc: can't read {path}");
++}
++
++impl Sources {
++    pub fn open(files: &[String]) -> Result<Sources, String> {
++        let passes = Passes::read();
++        let (project, choices) = passes.timed("find", || find_choices(files))?;
++        let (mut whole, mut complete) = (project.is_some(), true);
++        let mut inputs = Vec::with_capacity(choices.len());
++        passes.timed("read", || {
++            for c in choices {
++                let Ok(bs) = fs::read(&c.path) else {
++                    can_not_read(&c.path);
++                    whole = false;
++                    complete &= !c.chosen;
++                    continue;
++                };
++                let (original, problems) = read_text(bs);
++                let repaired = (!problems.is_empty()).then(|| repaired(&original));
++                inputs.push(Input { path: c.path, home: c.home, original, repaired, problems, chosen: c.chosen });
++            }
++        });
++        Ok(Sources { passes, project, inputs, whole, complete })
++    }
++
++    pub fn root(&self) -> &str {
++        self.project.as_ref().map_or(".", |p| &p.root)
++    }
++
++    pub fn documents(&self) -> Vec<Document<'_>> {
++        self.passes.timed("parse", || {
++            let mut documents = self.passes.map("parse", &self.inputs, read_document);
++            crate::index::number_documents(&mut documents);
++            documents
++        })
++    }
++
++    pub fn index<'a>(&self, documents: &'a [Document<'a>]) -> Index<'a> {
++        self.passes.timed("index", || Index::new(self.whole, documents))
++    }
++
++    pub fn plan<'a>(&self, index: &Index<'a>) -> (Graph<'a>, Plans<'a>) {
++        let graph = self.passes.timed("graph", || Graph::new(index));
++        let plans = self.passes.timed("plans", || Plans::new(index, &graph));
++        (graph, plans)
++    }
++
++    pub fn problems<'a>(&self, root: Option<&str>, index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>,
++        documents: &[&'a Document<'a>]) -> Vec<Vec<Diagnostic>> {
++        let mut found: Vec<_> = self.passes.timed("check", || {
++            documents.iter().map(|d| problems_in(index, graph, plans, d)).collect()
++        });
++        self.passes.timed("files", || {
++            let Some(root) = root else { return };
++            let top = canonical(root);
++            for (d, found) in documents.iter().zip(&mut found).filter(|(d, _)| d.usable) {
++                let uses = files_of(d);
++                let missing = uses.iter().filter_map(|u| missing_file(root, top.as_deref(), index, u));
++                found.splice(0..0, missing.collect::<Vec<_>>());
++            }
++        });
++        found
++    }
++}
++
++fn problems_in<'a>(index: &Index<'a>, graph: &Graph<'a>, plans: &Plans<'a>, d: &'a Document<'a>) -> Vec<Diagnostic> {
++    let mut found = d.problems.clone();
++    if d.usable {
++        found.extend(index.repeated_ids(d));
++        found.extend(index.repeated_outputs(d));
++        found.extend(graph.problems(index, d));
++        found.extend_from_slice(plans.problems(d));
++        found.extend(link_problems(index, d));
++        found.extend(reference_problems(index, d));
++    }
++    found
++}
++
++fn missing_file(root: &str, top: Option<&str>, index: &Index, u: &FileUse) -> Option<Diagnostic> {
++    let bad = |code, message: &str| Some(problem(code, u.at.start, u.at.end, message));
++    let outside = "this path doesn't lead to a file of the project";
++    let Some(path) = &u.path else { return bad("bad-path", outside) };
++    let (Some(top), Some(file)) = (top, canonical(&join(root, path))) else {
++        if index.is_tangled(path) {
++            return None;
++        }
++        return bad("unknown-file", &format!("there is no file \"{path}\" in the project"));
++    };
++    if file != top && !file.strip_prefix(top).is_some_and(|rest| rest.starts_with('/')) {
++        bad("bad-path", outside)
++    } else if u.is_image && fs::metadata(&file).is_ok_and(|m| m.is_dir()) {
++        bad("unknown-file", "this is a directory, not an image")
++    } else {
++        None
++    }
++}
++
++pub struct Base {
++    top: String,
++    here: String,
++}
++
++impl Base {
++    pub fn new(root: &str) -> Base {
++        Base { top: canonical(root).unwrap_or(root.into()), here: real_home(root, ".") }
++    }
++
++    pub fn home_of(&self, path: &str) -> Option<String> {
++        match path.strip_prefix(&self.top).and_then(|rest| rest.strip_prefix('/')) {
++            Some(rest) => normal_path(rest),
++            None if path.starts_with('/') => None,
++            None => normal_path(&join(&self.here, path)),
++        }
++    }
++}
+-- 
+2.56.1
+
