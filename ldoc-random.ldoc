@@ -26,6 +26,7 @@ One of them <# 5JqvccKQTHdQOjZOPhKLAn plants mistakes #>, and the other one <# :
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 <<random:arguments>>
 <<random:pick>>
@@ -132,7 +133,10 @@ But the formatter leaves a file with errors alone.
 So we need a second kind, which is mostly correct:
 
 .code clojure name=random:soup
-(def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
+(def top (text "
+    | = T
+    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+    "))
 
 (defn soup []
   (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
@@ -142,16 +146,51 @@ So we need a second kind, which is mostly correct:
 (defn environment [depth]
   (let [inside #(if (and (< depth 3) (chance 0.4))
                   (environment (inc depth))
-                  (pick ["Some words here.\nMore words." "\nText with `code`.  \n" ""
-                         "  - an item\n\n  -  another" "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
+                  (pick [(text "
+                      | Some words here.
+                      | More words.") "\nText with `code`.  \n" ""
+                         (text "
+                             |   - an item
+                             |
+                             |   -  another") "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
         body #(str/join (pick ["\n\n" "\n\n\n"]) (some-of 3 inside))]
     (case (.nextInt random 7)
       0 (str ".quote\n" (body) "\n.end quote")
       1 (str ".aside\n\n" (body) "\n\n\n.end aside")
-      2 ".caption\nWords.\n.end caption\n\n\n.table\n|a| b |\n|--|\n| c |  |\n.end table"
-      3 (str ".code c\n" (prose 0) "\n\n  x  \n.end code  ")
-      4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
-      5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
+      2 (text "
+          | .caption
+          | Words.
+          | .end caption
+          |
+          |
+          | .table
+          | |a| b |
+          | |--|
+          | | c |  |
+          | .end table")
+      3 (text "
+          | .code c
+          | {prose}
+          |
+          | {spaces}x{spaces}
+          | .end code{spaces}" {:prose (prose 0) :spaces "  "})
+      4 (text "
+          | .tabs
+          | .tab label=x
+          | a
+          | .end tab
+          | .code c
+          | .end code
+          | .end tabs")
+      5 (text "
+          |   + one
+          |     more
+          |
+          |     para
+          |
+          |       - deep
+          |
+          |   + two")
       6 (str "== Heading\n\n" (body)))))
 .end code
 
@@ -300,6 +339,7 @@ But one mistake often looks like many, as we say in <# 2pZMQPf5eKKOXxYeju3wQM A 
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 <<planted:arguments>>
 <<planted:pick>>
@@ -391,21 +431,42 @@ So they form a chain through the whole project, and never a circle.
    "an alias for an unknown ID"
    (fn [i j] [#(update % i str/replace (str ".alias d" i " " (id i 0)) (str ".alias d" i " " (id 9 9))) i "unknown-id"])
    "a second document with the same ID"
-   (fn [i j] [(add i (str "== Copy\n.id " (id j 0))) (max i j) "duplicate-id"])
+   (fn [i j] [(add i (text "
+      | == Copy
+      | .id {id}" {:id (id j 0)})) (max i j) "duplicate-id"])
    "a reference to nothing" (fn [i j] [(code i "<<nothing>>") i "unknown-name"])
    "a reference to a table" (fn [i j] [(code i "<<t>>") i "wrong-kind"])
    "a cycle"
-   (fn [i j] [#(update % (max i j) str/replace "x();" (str "x();\n<<d" (min i j) "::two>>")) (max i j) "chunk-cycle"])
+   (fn [i j] [#(update % (max i j) str/replace "x();" (text "
+      | x();
+      | <<d{d}::two>>" {:d (min i j)})) (max i j) "chunk-cycle"])
    "a chunk with two lines in the middle of a line"
-   (fn [i j] [(code i "f(<<two>>, <<pair>>)\n.end code\n\n.code c name=pair\na\nb") i "bad-reference"])
-   "an unused chunk" (fn [i j] [(add i ".code c name=extra\n.end code") i "unused-chunk"])
-   "a name that is taken" (fn [i j] [(add i ".table name=one\n.end table") i "duplicate-name"])
+   (fn [i j] [(code i (text "
+       | f(<<two>>, <<pair>>)
+       | .end code
+       |
+       | .code c name=pair
+       | a
+       | b")) i "bad-reference"])
+   "an unused chunk" (fn [i j] [(add i (text "
+       | .code c name=extra
+       | .end code")) i "unused-chunk"])
+   "a name that is taken" (fn [i j] [(add i (text "
+       | .table name=one
+       | .end table")) i "duplicate-name"])
    "a file that is written twice"
-   (fn [i j] [(add i (str ".code c file=out/" j ".c\n.end code")) (max i j) "duplicate-file"])
-   "a file outside of the project" (fn [i j] [(add i ".code c file=../x.c\n.end code") i "bad-path"])
+   (fn [i j] [(add i (text "
+      | .code c file=out/{j}.c
+      | .end code" {:j j})) (max i j) "duplicate-file"])
+   "a file outside of the project" (fn [i j] [(add i (text "
+       | .code c file=../x.c
+       | .end code")) i "bad-path"])
    "an image that isn't there" (fn [i j] [(add i ".figure none.svg") i "unknown-file"])
    "a missing footnote" (fn [i j] [(add i "<#fn nothing #>") i "unknown-footnote"])
-   "an unused footnote" (fn [i j] [(add i ".footnote extra\nText.\n.end footnote") i "unused-footnote"])
+   "an unused footnote" (fn [i j] [(add i (text "
+       | .footnote extra
+       | Text.
+       | .end footnote")) i "unused-footnote"])
    "a missing parameter" (fn [i j] [(add i (str ".use d" j "::f")) i "missing-parameter"])
    "an environment that is left open"
    (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])
@@ -619,7 +680,12 @@ If a chunk with several lines would end up in the wrong place, we try no further
   (str "= Document " d "\n.id " (id d) "\n"
        (apply str (for [other (range 3)] (str ".alias d" other " " (id other) "\n")))
        (apply str (for [[n {:keys [document file lines]}] (sort-by key chunks) :when (= document d)]
-                    (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
+                    (str (text "
+                      |
+                      | Some words about it.
+                      |
+                      | .code c name=c{n}{file}
+                      " {:n n :file (when file (str " file=" file))})
                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
                          ".end code\n")))))
 .end code

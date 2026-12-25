@@ -21,22 +21,39 @@
 (def tangle (partial tangle-in "p"))
 
 (defn chunk [settings body]
-  (str ".code c " settings "\n" body "\n.end code\n\n"))
+  (text "
+    | .code c {settings}
+    | {body}
+    | .end code
+    |
+    " {:settings settings :body body}))
 
 (defn write-document [& chunks]
-  (write-file "p/doc/a.ldoc" (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" (apply str chunks))))
+  (write-file "p/doc/a.ldoc" (str (text "
+      | = Title
+      | .id 3fK9aLm2QxZ8vR1tB7nYc0
+      |
+      ") (apply str chunks))))
 
 (defn refused? [path [exit out err]]
   (and (= exit 1) (= out "") (str/includes? err (str "  " path ": "))))
 
 (def main-chunk (chunk "file=src/main.c" "main();"))
-(def run-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 0"))
+(def run-chunk (chunk "file=bin/run mode=755" (text "
+    | #!/bin/sh
+    | exit 0")))
 
 (write-file "p/ldoc.toml" "sources = [\"doc\"]\n")
 (write-document main-chunk run-chunk)
 
-(check "the first run writes the files" [0 "wrote src/main.c\nwrote bin/run\n" ""] (tangle))
-(check "the text" ["main();\n" "#!/bin/sh\nexit 0\n"] [(slurp (at "p/src/main.c")) (slurp (at "p/bin/run"))])
+(check "the first run writes the files" [0 (text "
+    | wrote src/main.c
+    | wrote bin/run
+    ") ""] (tangle))
+(check "the text" ["main();\n" (text "
+    | #!/bin/sh
+    | exit 0
+    ")] [(slurp (at "p/src/main.c")) (slurp (at "p/bin/run"))])
 (check "the mode" "rwxr-xr-x" (fs/posix->str (fs/posix-file-permissions (at "p/bin/run"))))
 (check "nothing is left over" #{"main.c"} (set (map fs/file-name (fs/list-dir (at "p/src")))))
 
@@ -70,9 +87,24 @@
 (defn lint [dir input]
   (let [{:keys [exit out]} (p/sh {:dir (at dir) :in input} "timeout" "20" program "lint")] [exit out]))
 
-(check "files that belong to the project" [0 ""] (lint "p" "ldoc.toml\ndoc/a.ldoc\nsrc/main.c\nbin/run\n"))
-(check "files that nothing is tangled to" [1 "src/b.c\nsrc\n"] (lint "p" "src/b.c\nsrc/main.c\nsrc\n"))
-(check "zero bytes, and another directory" [1 "b\nc.c\n"] (lint "p/src" "main.c\u0000b\nc.c\u0000../ldoc.toml\u0000"))
+(check "files that belong to the project" [0 ""] (lint "p" (text "
+    | ldoc.toml
+    | doc/a.ldoc
+    | src/main.c
+    | bin/run
+    ")))
+(check "files that nothing is tangled to" [1 (text "
+    | src/b.c
+    | src
+    ")] (lint "p" (text "
+    | src/b.c
+    | src/main.c
+    | src
+    ")))
+(check "zero bytes, and another directory" [1 (text "
+    | b
+    | c.c
+    ")] (lint "p/src" "main.c\u0000b\nc.c\u0000../ldoc.toml\u0000"))
 
 (write-document (chunk "file=src/main.c" "other();") run-chunk)
 (check "a file that is too old" [0 true]
@@ -86,11 +118,19 @@
        [(tangle) (fs/posix->str (fs/posix-file-permissions (at "p/bin/run")))])
 
 (write-file "p/src/main.c" "by hand();\n")
-(write-document main-chunk (chunk "file=bin/run mode=755" "#!/bin/sh\nexit 1"))
+(write-document main-chunk (chunk "file=bin/run mode=755" (text "
+    | #!/bin/sh
+    | exit 1")))
 (check "a file that was edited by hand" true (refused? "src/main.c" (tangle)))
 (check "it is still there" "by hand();\n" (slurp (at "p/src/main.c")))
-(check "and nothing else was written" "#!/bin/sh\nexit 0\n" (slurp (at "p/bin/run")))
-(check "--force overwrites it" [0 "wrote src/main.c\nwrote bin/run\n" ""] (tangle "--force"))
+(check "and nothing else was written" (text "
+    | #!/bin/sh
+    | exit 0
+    ") (slurp (at "p/bin/run")))
+(check "--force overwrites it" [0 (text "
+    | wrote src/main.c
+    | wrote bin/run
+    ") ""] (tangle "--force"))
 
 (write-file "p/src/main.c" "changed();\n")
 (write-document (chunk "file=src/main.c" "changed();") run-chunk)
@@ -155,7 +195,10 @@
        [(refused? "doc" (tangle)) (refused? "doc" (tangle "--force"))])
 
 (write-document main-chunk run-chunk (chunk "file=x.c/y.c" "y"))
-(check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
+(check "a file becomes a directory" [0 (text "
+    | wrote x.c/y.c
+    | deleted x.c
+    ") ""] (tangle))
 
 (fs/delete-tree workspace)
 (finish)

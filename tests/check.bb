@@ -19,3 +19,14 @@
 (defn finish []
   (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
   (System/exit (if (zero? @failures) 0 1)))
+
+(defn text
+  "Takes the text to the right of the bars, and replaces each {name} in it."
+  [written & [values]]
+  (let [[start & lines] (str/split written #"\n" -1)
+        line (fn [l] (cond (str/blank? l) ""
+                           (re-find #"^ *\|" l) (str/replace l #"^ *\| ?" "")
+                           :else (throw (ex-info (str "a line without a bar: " l) {}))))]
+    (assert (= "" start) "the text starts on the line after the quote")
+    (reduce-kv (fn [t k v] (str/replace t (str "{" (name k) "}") (str v)))
+      (str/join "\n" (map line lines)) (or values {}))))

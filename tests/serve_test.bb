@@ -12,13 +12,27 @@
   (fs/create-dirs (fs/parent (fs/path workspace name)))
   (spit (str workspace "/" name) text))
 
-(defn start-page [text]
-  (write-file "index.ldoc" (str "= Start\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n" text "\n\n.contents\nguide/index.ldoc\n.end contents\n")))
+(defn start-page [words]
+  (write-file "index.ldoc" (text "
+    | = Start
+    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+    |
+    | {words}
+    |
+    | .contents
+    | guide/index.ldoc
+    | .end contents
+    " {:words words})))
 
 (write-file "ldoc.toml" "name = \"Example\"\n")
 (write-file "data.txt" "<b>")
 (write-file "secret.txt" "secret")
-(write-file "guide/index.ldoc" "= Guide\n.id 1aB2cD3eF4gH5iJ6kL7mN8\n\nSee <# file:../data.txt #>.\n")
+(write-file "guide/index.ldoc" (text "
+    | = Guide
+    | .id 1aB2cD3eF4gH5iJ6kL7mN8
+    |
+    | See <# file:../data.txt #>.
+    "))
 (start-page "First.")
 
 (def server (p/process [program "serve" "--port" "0"] {:dir workspace :err :inherit}))

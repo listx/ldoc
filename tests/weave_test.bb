@@ -20,39 +20,48 @@
 (def index-id "3fK9aLm2QxZ8vR1tB7nYc0")
 (def guide-id "1aB2cD3eF4gH5iJ6kL7mN8")
 
-(write-file "ldoc.toml" "name = \"Example\"\nsite = \"out\"\n")
+(write-file "ldoc.toml" (text "
+    | name = \"Example\"
+    | site = \"out\"
+    "))
 (write-file "pic.svg" "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
-(write-file "index.ldoc" (str "= Start\n.id " index-id "\n.alias guide " guide-id "
-
-Read <# guide #>, or <# guide::one #> at once.
-
-.contents
-doc/guide.ldoc
-.end contents
-"))
-(write-file "doc/guide.ldoc" (str "= The <guide>\n.id " guide-id "\n.alias start " index-id "
-
-Back to <# start the start #>.
-
-.caption
-A <#b small #> picture.
-.end caption
-.figure ../pic.svg name=pic
-
-.code sh name=one file=run.sh
-<<two>> (ref:here)
-.end code
-
-.code sh name=two
-echo \"<\"
-.end code
-
-See <# ::here #>, <# ::pic #> and a note.<#fn n #>
-
-.footnote n
-The note.
-.end footnote
-"))
+(write-file "index.ldoc" (text "
+    | = Start
+    | .id {index-id}
+    | .alias guide {guide-id}
+    |
+    | Read <# guide #>, or <# guide::one #> at once.
+    |
+    | .contents
+    | doc/guide.ldoc
+    | .end contents
+    " {:index-id index-id :guide-id guide-id}))
+(write-file "doc/guide.ldoc" (text "
+    | = The <guide>
+    | .id {guide-id}
+    | .alias start {index-id}
+    |
+    | Back to <# start the start #>.
+    |
+    | .caption
+    | A <#b small #> picture.
+    | .end caption
+    | .figure ../pic.svg name=pic
+    |
+    | .code sh name=one file=run.sh
+    | <<two>> (ref:here)
+    | .end code
+    |
+    | .code sh name=two
+    | echo \"<\"
+    | .end code
+    |
+    | See <# ::here #>, <# ::pic #> and a note.<#fn n #>
+    |
+    | .footnote n
+    | The note.
+    | .end footnote
+    " {:guide-id guide-id :index-id index-id}))
 
 (let [{:keys [exit out err]} (weave)]
   (check "weaving works" [0 ""] [exit err])
@@ -83,10 +92,18 @@ The note.
       guide (slurp (str workspace "/doc/guide.ldoc"))
       start (slurp (str workspace "/index.ldoc"))]
   (write-file "doc/plans.txt" "secret")
-  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
-                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
+  (write-file "doc/draft.ldoc" (text "
+      | = Not ready
+      | .id {draft-id}
+      | .draft
+      | .alias start {index-id}
+      |
+      | See <# start #> and <# file:plans.txt #>.
+      " {:draft-id draft-id :index-id index-id}))
   (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
-  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
+  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" (text "
+      | doc/guide.ldoc
+      | doc/draft.ldoc")))
   (check "a draft is on the site" [0 true true]
          [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
           (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])

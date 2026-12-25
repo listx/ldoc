@@ -3,6 +3,7 @@
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def rounds (parse-long (or (second *command-line-args*) "8")))
@@ -57,21 +58,42 @@
    "an alias for an unknown ID"
    (fn [i j] [#(update % i str/replace (str ".alias d" i " " (id i 0)) (str ".alias d" i " " (id 9 9))) i "unknown-id"])
    "a second document with the same ID"
-   (fn [i j] [(add i (str "== Copy\n.id " (id j 0))) (max i j) "duplicate-id"])
+   (fn [i j] [(add i (text "
+      | == Copy
+      | .id {id}" {:id (id j 0)})) (max i j) "duplicate-id"])
    "a reference to nothing" (fn [i j] [(code i "<<nothing>>") i "unknown-name"])
    "a reference to a table" (fn [i j] [(code i "<<t>>") i "wrong-kind"])
    "a cycle"
-   (fn [i j] [#(update % (max i j) str/replace "x();" (str "x();\n<<d" (min i j) "::two>>")) (max i j) "chunk-cycle"])
+   (fn [i j] [#(update % (max i j) str/replace "x();" (text "
+      | x();
+      | <<d{d}::two>>" {:d (min i j)})) (max i j) "chunk-cycle"])
    "a chunk with two lines in the middle of a line"
-   (fn [i j] [(code i "f(<<two>>, <<pair>>)\n.end code\n\n.code c name=pair\na\nb") i "bad-reference"])
-   "an unused chunk" (fn [i j] [(add i ".code c name=extra\n.end code") i "unused-chunk"])
-   "a name that is taken" (fn [i j] [(add i ".table name=one\n.end table") i "duplicate-name"])
+   (fn [i j] [(code i (text "
+       | f(<<two>>, <<pair>>)
+       | .end code
+       |
+       | .code c name=pair
+       | a
+       | b")) i "bad-reference"])
+   "an unused chunk" (fn [i j] [(add i (text "
+       | .code c name=extra
+       | .end code")) i "unused-chunk"])
+   "a name that is taken" (fn [i j] [(add i (text "
+       | .table name=one
+       | .end table")) i "duplicate-name"])
    "a file that is written twice"
-   (fn [i j] [(add i (str ".code c file=out/" j ".c\n.end code")) (max i j) "duplicate-file"])
-   "a file outside of the project" (fn [i j] [(add i ".code c file=../x.c\n.end code") i "bad-path"])
+   (fn [i j] [(add i (text "
+      | .code c file=out/{j}.c
+      | .end code" {:j j})) (max i j) "duplicate-file"])
+   "a file outside of the project" (fn [i j] [(add i (text "
+       | .code c file=../x.c
+       | .end code")) i "bad-path"])
    "an image that isn't there" (fn [i j] [(add i ".figure none.svg") i "unknown-file"])
    "a missing footnote" (fn [i j] [(add i "<#fn nothing #>") i "unknown-footnote"])
-   "an unused footnote" (fn [i j] [(add i ".footnote extra\nText.\n.end footnote") i "unused-footnote"])
+   "an unused footnote" (fn [i j] [(add i (text "
+       | .footnote extra
+       | Text.
+       | .end footnote")) i "unused-footnote"])
    "a missing parameter" (fn [i j] [(add i (str ".use d" j "::f")) i "missing-parameter"])
    "an environment that is left open"
    (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])

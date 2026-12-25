@@ -3,6 +3,7 @@
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def total (parse-long (or (second *command-line-args*) "600")))
@@ -57,7 +58,10 @@
       18 (str "| " some-prose " | " (prose 0) " |")
       19 (str (apply str (repeat (.nextInt random 8) " ")) (pick ["- " "+ " ""]) some-prose))))
 
-(def top "= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n")
+(def top (text "
+    | = T
+    | .id 3fK9aLm2QxZ8vR1tB7nYc0
+    "))
 
 (defn soup []
   (str top "\n" (str/join "\n" (some-of 12 line)) "\n"))
@@ -65,16 +69,51 @@
 (defn environment [depth]
   (let [inside #(if (and (< depth 3) (chance 0.4))
                   (environment (inc depth))
-                  (pick ["Some words here.\nMore words." "\nText with `code`.  \n" ""
-                         "  - an item\n\n  -  another" "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
+                  (pick [(text "
+                      | Some words here.
+                      | More words.") "\nText with `code`.  \n" ""
+                         (text "
+                             |   - an item
+                             |
+                             |   -  another") "  - t  ::  d" "\\.x and <##b <#i y #> ##>"]))
         body #(str/join (pick ["\n\n" "\n\n\n"]) (some-of 3 inside))]
     (case (.nextInt random 7)
       0 (str ".quote\n" (body) "\n.end quote")
       1 (str ".aside\n\n" (body) "\n\n\n.end aside")
-      2 ".caption\nWords.\n.end caption\n\n\n.table\n|a| b |\n|--|\n| c |  |\n.end table"
-      3 (str ".code c\n" (prose 0) "\n\n  x  \n.end code  ")
-      4 ".tabs\n.tab label=x\na\n.end tab\n.code c\n.end code\n.end tabs"
-      5 "  + one\n    more\n\n    para\n\n      - deep\n\n  + two"
+      2 (text "
+          | .caption
+          | Words.
+          | .end caption
+          |
+          |
+          | .table
+          | |a| b |
+          | |--|
+          | | c |  |
+          | .end table")
+      3 (text "
+          | .code c
+          | {prose}
+          |
+          | {spaces}x{spaces}
+          | .end code{spaces}" {:prose (prose 0) :spaces "  "})
+      4 (text "
+          | .tabs
+          | .tab label=x
+          | a
+          | .end tab
+          | .code c
+          | .end code
+          | .end tabs")
+      5 (text "
+          |   + one
+          |     more
+          |
+          |     para
+          |
+          |       - deep
+          |
+          |   + two")
       6 (str "== Heading\n\n" (body)))))
 
 (defn proper []

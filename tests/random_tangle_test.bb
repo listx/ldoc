@@ -71,7 +71,12 @@
   (str "= Document " d "\n.id " (id d) "\n"
        (apply str (for [other (range 3)] (str ".alias d" other " " (id other) "\n")))
        (apply str (for [[n {:keys [document file lines]}] (sort-by key chunks) :when (= document d)]
-                    (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
+                    (str (text "
+                      |
+                      | Some words about it.
+                      |
+                      | .code c name=c{n}{file}
+                      " {:n n :file (when file (str " file=" file))})
                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
                          ".end code\n")))))
 

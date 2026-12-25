@@ -51,10 +51,20 @@
        {:exit 0 :out ""}
        (select-keys (ldoc "fmt" "a.ldoc") [:exit :out]))
 
-(write-file "bad.ldoc" "= Title\n\n\n<#b open\n")
+(write-file "bad.ldoc" (text "
+    | = Title
+    |
+    |
+    | <#b open
+    "))
 (let [{:keys [exit out err]} (ldoc "fmt" "bad.ldoc")]
   (check "a file with errors is left alone"
-         [1 "= Title\n\n\n<#b open\n"]
+         [1 (text "
+             | = Title
+             |
+             |
+             | <#b open
+             ")]
          [exit (read-file "bad.ldoc")])
   (check "fmt says why on the standard error stream"
          ["" true]
@@ -76,7 +86,12 @@
   (check "fmt --check - prints no text"
          [{:exit 1 :out "- is not formatted\n" :err ""} {:exit 0 :out "" :err ""}]
          [(ldoc-on untidy "fmt" "--check" "-") (ldoc-on out "fmt" "--check" "-")]))
-(let [{:keys [exit out err]} (ldoc-on "= Title\n\n\n<#b open\n" "fmt" "-")]
+(let [{:keys [exit out err]} (ldoc-on (text "
+    | = Title
+    |
+    |
+    | <#b open
+    ") "fmt" "-")]
   (check "fmt - prints only errors for a text that has any"
          [1 "" true] [exit out (str/starts-with? err "-:4:1: error[unclosed-element]")]))
 
@@ -90,7 +105,11 @@
 (fs/create-dirs (str workspace "/other"))
 
 (defn document [digit body]
-  (str "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc" digit "\n\n" body))
+  (text "
+    | = Title
+    | .id 3fK9aLm2QxZ8vR1tB7nYc{digit}
+    |
+    | {body}" {:digit digit :body body}))
 
 (def good (document 0 "Text.\n"))
 
@@ -110,8 +129,18 @@
 (check "check finds the project from a directory inside of it" 0
        (:exit (p/sh [program "check"] {:dir (str workspace "/doc/part")})))
 
-(write-file "doc/z.ldoc" (document 1 "Text.\n\n<#b x\n"))
-(write-file "doc/b.ldoc" (document 2 "Text.\n\n<#zz x #>\n\n.quote\n"))
+(write-file "doc/z.ldoc" (document 1 (text "
+    | Text.
+    |
+    | <#b x
+    ")))
+(write-file "doc/b.ldoc" (document 2 (text "
+    | Text.
+    |
+    | <#zz x #>
+    |
+    | .quote
+    ")))
 (write-file "doc/part/.hidden.ldoc" "text\n")
 (let [{:keys [exit out]} (ldoc "check")]
   (check "check with errors" 1 exit)
@@ -123,14 +152,22 @@
 (write-file "secret" "")
 (fs/create-sym-link (str workspace "/doc/way-out") "/etc/passwd")
 (write-file "doc/z.ldoc"
-            (document 1 (str ".figure pic.svg\n.figure part\n.figure none.svg\n"
-                             "\n<# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>\n")))
+            (document 1 (text "
+              | .figure pic.svg
+              | .figure part
+              | .figure none.svg
+              |
+              | <# file:../secret #> <# file:part #> <# file:way-out #> <# file:../../x #>
+              ")))
 (fs/delete (str workspace "/doc/b.ldoc"))
 (check "files that a document mentions"
        ["doc/z.ldoc:5:9: error[unknown-file]" "doc/z.ldoc:6:9: error[unknown-file]"
         "doc/z.ldoc:8:41: error[bad-path]" "doc/z.ldoc:8:60: error[bad-path]"]
        (codes "."))
-(write-file "doc/z.ldoc" (document 1 ".code c name=x\n.end code\n"))
+(write-file "doc/z.ldoc" (document 1 (text "
+    | .code c name=x
+    | .end code
+    ")))
 (check "a warning is shown, but it isn't a failure"
        [0 true]
        (let [{:keys [exit out]} (ldoc "check")]
