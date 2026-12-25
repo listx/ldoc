@@ -13,7 +13,7 @@ import ldoc/numbers
 import ldoc/page
 import ldoc/target
 import ldoc/text
-import text/builder
+import ldoc/buffer
 
 export render
 
@@ -21,21 +21,21 @@ data Context =
   { page: Page, document: Document, foreign: Bool, counting: Bool, given: List (String, List Event), reader: Option Document }
 
 data State =
-  { out: Builder, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
+  { out: Buffer, links: I64, figures: I64, tables: I64, equations: I64, labels: I64
   , sections: List (Section, String), caption: Option (Bytes, String)
   , notes: List (String, Bytes), note-refs: HashMap String I64 }
 
 #[diverges]
-render: Page -> Bytes
-render page =
+render: Page -> Buffer -> Buffer
+render page b =
   let d = page.document
       c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
-      start = State { out = builder-new, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
+      start = State { out = b, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
         , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
   in case nodes c page.events start of
-    (st, _) -> builder-bytes (notes-list c st).out
+    (st, _) -> (notes-list c st).out
 
-write: (Builder -> Builder) -> State -> State
+write: (Buffer -> Buffer) -> State -> State
 write f st = State { ..st, out = f st.out }
 
 within: String -> List (String, String) -> (State -> State) -> State -> State
@@ -43,8 +43,8 @@ within tag given inside st = write (close-tag tag) (inside (write (open-tag tag 
 
 captured: (State -> State) -> State -> (Bytes, State)
 captured inside st =
-  let after = inside (State { ..st, out = builder-new }) in
-  (builder-bytes after.out, State { ..after, out = st.out })
+  let after = inside (State { ..st, out = new-buffer 500 }) in
+  (finished after.out, State { ..after, out = st.out })
 
 #[diverges]
 nodes: Context -> List Event -> State -> (State, List Event)
@@ -125,7 +125,7 @@ item c rest st = case rest of
   _ -> around c "li" [] rest st
 
 #[diverges]
-definition: Context -> Option (Builder -> Builder) -> List Event -> State -> State
+definition: Context -> Option (Buffer -> Buffer) -> List Event -> State -> State
 definition c extra es st =
   let d = c.document
       at = first-place (drop 1 es)
@@ -138,7 +138,7 @@ definition c extra es st =
           name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
       in within "dd" [] (all-of c body) name
 
-self-link: String -> Builder -> Builder
+self-link: String -> Buffer -> Buffer
 self-link anchor = element "a"
   [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
 
@@ -158,10 +158,10 @@ link-parts to anchor =
   if to.href == "" then ("span", [("id", anchor)])
   else ("a", [("id", anchor), ("class", if to.outside then "outside" else ""), ("href", to.href)])
 
-link-text: Address -> Builder -> Builder
+link-text: Address -> Buffer -> Buffer
 link-text to = if to.is-code then wrapped "code" [] to.shown else words to.shown
 
-plain-link: Address -> Builder -> Builder
+plain-link: Address -> Buffer -> Buffer
 plain-link to = case link-parts to "" of (tag, given) -> element tag given (link-text to)
 
 note-ref: Context -> String -> State -> State
@@ -193,16 +193,16 @@ notes-list c st =
 
 unused-note: (String, Bytes) -> State -> State
 unused-note p st = case p of
-  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (builder-add-bytes b)) st
+  (name, b) -> write (element "li" [("id", name-anchor FootnoteName 0 name)] (add-bytes b)) st
 
 #[diverges]
 one-note: Context -> NoteView -> State -> State
 one-note c n st =
   let body = if n.ours then written-note n.name st else foreign-note c n st
       times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
-  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (builder-add-bytes body b))) st
+  in write (element "li" [("id", n.anchor)] (\b -> links-back n times (add-bytes body b))) st
 
-links-back: NoteView -> I64 -> Builder -> Builder
+links-back: NoteView -> I64 -> Buffer -> Buffer
 links-back n times b = foldl (\acc k ->
   let there = string-concat "#" (ref-anchor n k) in
   element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
@@ -288,7 +288,7 @@ caption c inside st = case captured (all-of c inside) st of
 
 with-caption: String -> String -> State -> State
 with-caption tag label st = case st.caption of
-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> builder-add-bytes b
+  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
       (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
   None -> if label == "" then st
     else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
@@ -318,7 +318,7 @@ figure c given st =
       (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
     (State { ..st, figures = n })
 
-picture: Context -> List Given -> String -> Builder -> Builder
+picture: Context -> List Given -> String -> Buffer -> Buffer
 picture c given alt b =
   let written = from-option "" (map-option (\g -> g.value) (argument-in given))
       there = from-option written (beside c.document.home written)
@@ -361,7 +361,7 @@ chunk c at given inside st =
   in within "div" [("class", "chunk"), ("id", anchor)]
     (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
 
-chunk-head: String -> List Given -> Builder -> Builder
+chunk-head: String -> List Given -> Buffer -> Buffer
 chunk-head anchor given b =
   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
       language = from-option "" (map-option (\g -> g.value) (argument-in given))
@@ -370,7 +370,7 @@ chunk-head anchor given b =
         else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string-concat "#" anchor)] name b
   in part "language" language (part "file" (value-of "file" given) link)
 
-used-by: List Address -> Builder -> Builder
+used-by: List Address -> Buffer -> Buffer
 used-by callers b = if is-empty callers then b
   else element "p" [("class", "used-by")] (\x ->
     foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
@@ -386,12 +386,12 @@ code-lines c es calls st =
     Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
     Cons _ rest -> code-lines c rest calls st
 
-code-body: String -> List Event -> Builder -> Builder
+code-body: String -> List Event -> Buffer -> Buffer
 code-body bs es b = foldl (\acc e -> case e of
   Raw s -> source bs s acc
   _ -> acc) b es
 
-call: Context -> (String, Address) -> Builder -> Builder
+call: Context -> (String, Address) -> Buffer -> Buffer
 call c to b = case to of
   (anchor, address) -> element "a"
     [("class", "call"), ("id", if c.foreign then "" else anchor), ("href", address.href)]

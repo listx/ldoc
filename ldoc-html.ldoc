@@ -4,7 +4,266 @@
 .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
 
 This document has the two modules that know what HTML looks like.
-The first one writes it, and the second one decides on the addresses in it.
+One of them writes it, and the other one decides on the addresses in it.
+Before them comes the buffer that the HTML goes into.
+
+== A buffer
+.id 4mQv7ZtRk2XcW9sLpY3bJd
+
+.code cinch name=module:buffer file=src/ldoc/buffer.cinch
+import data/bytes
+import data/machine
+import data/string
+import ldoc/ascii
+import ldoc/text
+
+export Buffer, new-buffer, add, add-span, add-bytes, add-escaped, add-byte, finished
+
+<<type:Buffer>>
+<<f:new-buffer>>
+<<f:used>>
+<<f:with-room>>
+<<f:grown>>
+<<f:store>>
+<<f:store-eight>>
+<<f:store-byte>>
+<<f:copy>>
+<<f:copy-bytes>>
+<<f:add>>
+<<f:add-span>>
+<<f:add-bytes>>
+<<f:add-byte>>
+<<f:add-escaped>>
+<<f:escape>>
+<<f:escape-tail>>
+<<f:special-in>>
+<<f:is-special>>
+<<f:entity>>
+<<f:finished>>
+.end code
+
+A page is made of thousands of small pieces.
+Cinch has a `Builder` for this, which keeps all the pieces in a list, and puts them together at the end.
+But then every piece is an object that somebody has to make and to free, and its text is copied several times on the way.
+A buffer is a single piece of memory instead, and text goes from the document right to its place on the page.
+
+.code cinch name=type:Buffer
+type Buffer = Bytes
+.end code
+
+This is only another name, because a type of our own would need an object around the bytes, and a new one for every piece of the page.
+
+The first eight bytes hold the number of bytes in use, including these eight.
+The text comes after them, and then there is some free space.
+
+Adding something changes the memory, so a buffer is only good for one use.
+After `add s b`, only the result may be used, and never `b` again.
+That's how all of our functions work anyway, because each of them takes a buffer and gives back the longer one.
+
+.code cinch name=f:new-buffer
+new-buffer: Nat -> Buffer
+new-buffer size =
+  let bs = bytes-new (size + 8)
+      _ = store-eight bs 0 8
+  in bs
+.end code
+
+.code cinch name=f:used
+used: Bytes -> I64
+used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
+.end code
+
+.code cinch name=f:with-room
+with-room: I64 -> Bytes -> Bytes
+with-room n bs =
+  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
+.end code
+
+There are always 16 bytes more than we asked for.
+This is why the functions below may write eight bytes at once, even if fewer of them count.
+
+.code cinch name=f:grown
+grown: I64 -> Bytes -> Bytes
+grown n bs =
+  let size = bytes-len bs
+      out = bytes-new (size + size + natural n + 16)
+      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
+  in out
+.end code
+
+The size at least doubles each time.
+So a long page is only moved a few times.
+
+.code cinch name=f:store-eight
+store-eight: Bytes -> I64 -> U64 -> Unit
+store-eight bs at word =
+  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
+.end code
+
+.code cinch name=f:store-byte
+store-byte: Bytes -> I64 -> U8 -> Unit
+store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
+.end code
+
+Neither of them can write outside of the memory.
+The compiler wants a proof of that, and the condition is the proof.
+
+.code cinch name=f:store
+store: Bytes -> I64 -> Buffer
+store bs end =
+  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
+  in bs
+.end code
+
+=== Adding text
+.id 6pTn1YhVw8KdE3rGzA5cQx
+
+.code cinch name=f:add
+add: String -> Buffer -> Buffer
+add s b = add-span s 0 (text-length s) b
+.end code
+
+.code cinch name=f:add-span
+add-span: String -> I64 -> I64 -> Buffer -> Buffer
+add-span s at end b =
+  let bs = with-room (wrapping-sub-i64 end at) b
+      to = used bs
+      _ = copy s at end (text-length s) bs to
+  in store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+.end code
+
+.code cinch name=f:copy
+#[diverges]
+copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
+copy s at end size bs to = with (add = WrappingAddI64) in
+  if end <= at then ()
+  else if at + 8 <= size then
+    let _ = store-eight bs to (string-load-le64-at s at) in
+    copy s (at + 8) end size bs (to + 8)
+  else if 8 <= size then
+    let missing = wrapping-sub-i64 (at + 8) size
+        word = string-load-le64-at s (wrapping-sub-i64 size 8)
+    in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
+  else copy-bytes s at end bs to
+.end code
+
+.code cinch name=f:copy-bytes
+copy-bytes: String -> I64 -> I64 -> Bytes -> I64 -> Unit
+copy-bytes s at end bs to =
+  if end <= at then ()
+  else
+    let _ = store-byte bs to (byte-at s at) in
+    copy-bytes s (wrapping-add-i64 at 1) end bs (wrapping-add-i64 to 1)
+.end code
+
+A single character is the most common piece of all.
+
+.code cinch name=f:add-byte
+add-byte: U8 -> Buffer -> Buffer
+add-byte byte b =
+  let bs = with-room 1 b
+      to = used bs
+      _ = store-byte bs to byte
+  in store bs (wrapping-add-i64 to 1)
+.end code
+
+A piece of HTML that is finished already can go into another buffer.
+
+.code cinch name=f:add-bytes
+add-bytes: Bytes -> Buffer -> Buffer
+add-bytes piece b =
+  let n = bytes-len-i64 piece
+      bs = with-room n b
+      to = used bs
+      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
+  in store bs (wrapping-add-i64 to n)
+.end code
+
+<# ::f:copy #> reads eight bytes at a time, as long as there are that many before the end of the document.
+If the piece ends before a whole eight bytes, `copy` writes a few bytes too many.
+The next piece overwrites them.
+
+Fewer than eight bytes may be left at the end of the document.
+Then we read the last eight, and shift out those that we have already.
+Only a text that is shorter than that, such as the name of a tag, is copied byte by byte.
+
+=== Escaping
+.id 2sGx8NbUf6JmC4vHqT9yLa
+
+.code cinch name=f:add-escaped
+add-escaped: String -> I64 -> I64 -> Buffer -> Buffer
+add-escaped s at end b =
+  let bs = with-room (wrapping-sub-i64 end at) b in
+  escape s at end (wrapping-sub-i64 (text-length s) 8) bs (used bs)
+.end code
+
+This is `add-span` for text that isn't HTML yet, which must not have a `<` in it.
+
+.code cinch name=f:escape
+#[diverges]
+escape: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Buffer
+escape s at end last bs to =
+  if end <= at then store bs to
+  else if last < at then escape-tail s at end bs to
+  else
+    let word = string-load-le64-at s at
+        found = special-in word
+        n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
+        stop = wrapping-add-i64 at n
+        _ = store-eight bs to word
+    in if end <= stop then store bs (wrapping-add-i64 to (wrapping-sub-i64 end at))
+      else if n == 8 then escape s stop end last bs (wrapping-add-i64 to 8)
+      else
+        let after = add (entity (byte-at s stop)) (store bs (wrapping-add-i64 to n))
+            more = with-room (wrapping-sub-i64 end stop) after
+        in escape s (wrapping-add-i64 stop 1) end last more (used more)
+.end code
+
+We copy eight bytes, and look for a special one in them at the same time.
+If there is one, the bytes before it are good, and we go on after it.
+
+.code cinch name=f:escape-tail
+#[diverges]
+escape-tail: String -> I64 -> I64 -> Bytes -> I64 -> Buffer
+escape-tail s at end bs to =
+  if end <= at then store bs to
+  else
+    let b = byte-at s at
+        next = wrapping-add-i64 at 1
+    in if is-special b then
+        let more = with-room (wrapping-sub-i64 end next) (add (entity b) (store bs to)) in
+        escape-tail s next end more (used more)
+      else let _ = store-byte bs to b in escape-tail s next end bs (wrapping-add-i64 to 1)
+.end code
+
+.code cinch name=f:special-in
+special-in: U64 -> U64
+special-in word = bit-or-u64
+  (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0101010101010101) 0x2727272727272727))
+  (bit-or-u64 (zero-bytes (bit-xor-u64 (bit-or-u64 word 0x0202020202020202) 0x3e3e3e3e3e3e3e3e))
+    (zero-bytes (bit-xor-u64 word 0x2222222222222222)))
+.end code
+
+There are five special characters.
+The codes of `&` and `'` differ only in the lowest bit, and those of `<` and `>` only in the one after it.
+So three comparisons are enough.
+
+.code cinch name=f:is-special
+is-special: U8 -> Bool
+is-special b = eq-u8 b 34 || eq-u8 b 38 || eq-u8 b 39 || eq-u8 b 60 || eq-u8 b 62
+.end code
+
+.code cinch name=f:entity
+entity: U8 -> String
+entity b =
+  if eq-u8 b 60 then "&lt;" else if eq-u8 b 62 then "&gt;" else if eq-u8 b 38 then "&amp;"
+  else if eq-u8 b 39 then "&#39;" else "&#34;"
+.end code
+
+.code cinch name=f:finished
+finished: Buffer -> Bytes
+finished b = slice b (span-of 8 (used b))
+.end code
 
 == Writing HTML
 .id 5ciwDFg7WnWtFjyFUWPQCv
@@ -13,11 +272,11 @@ The first one writes it, and the second one decides on the addresses in it.
 import data/bytes
 import data/list
 import data/string
+import ldoc/ascii
+import ldoc/buffer
 import ldoc/text
-import text/builder
-import text/html
 
-export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+export Buffer, raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
 
 <<f:raw>>
 <<f:words>>
@@ -31,52 +290,49 @@ export raw, words, source, element, open-tag, close-tag, wrapped, empty-element,
 <<f:html-of>>
 .end code
 
-A page is made of thousands of small pieces.
-If we joined two strings each time, we would copy the beginning of the page over and over.
-So all of these functions add something to the end of a `Builder`.
-It keeps a list of the pieces, and copies each of them once, at the very end.
-For the same reason, a tag isn't put together first, but added piece by piece.
+All of these functions add something to the end of <# ::type:Buffer a buffer #>.
+A tag isn't put together first, but added piece by piece, so that we don't have to make strings for it.
 
 .code cinch name=f:raw
-raw: String -> Builder -> Builder
-raw s b = builder-add-string s b
+raw: String -> Buffer -> Buffer
+raw s b = add s b
 .end code
 
 .code cinch name=f:words
-words: String -> Builder -> Builder
-words s b = builder-add-string (html-escape s) b
+words: String -> Buffer -> Buffer
+words s b = add-escaped s 0 (text-length s) b
 .end code
 
 .code cinch name=f:source
-source: String -> Span -> Builder -> Builder
-source bs at b = builder-add-string (html-escape (slice-string bs at)) b
+source: String -> Span -> Buffer -> Buffer
+source bs at b = if text-length bs < at.end then b else add-escaped bs at.start at.end b
 .end code
 
 Only <# ::f:raw #> takes something that is HTML already.
 Text from a document always goes through one of the other two, which turn a `<` into `&lt;`, and so on.
 
 .code cinch name=f:element
-element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+element: String -> List (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
 element tag given inside b = close-tag tag (inside (open-tag tag given b))
 .end code
 
 .code cinch name=f:open-tag
-open-tag: String -> List (String, String) -> Builder -> Builder
-open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+open-tag: String -> List (String, String) -> Buffer -> Buffer
+open-tag tag given b = add-byte ascii-greater-than (foldl attribute (raw tag (add-byte ascii-less-than b)) given)
 .end code
 
 .code cinch name=f:close-tag
-close-tag: String -> Builder -> Builder
-close-tag tag b = raw ">" (raw tag (raw "</" b))
+close-tag: String -> Buffer -> Buffer
+close-tag tag b = add-byte ascii-greater-than (raw tag (add-byte ascii-slash (add-byte ascii-less-than b)))
 .end code
 
 .code cinch name=f:wrapped
-wrapped: String -> List (String, String) -> String -> Builder -> Builder
+wrapped: String -> List (String, String) -> String -> Buffer -> Buffer
 wrapped tag given text b = element tag given (words text) b
 .end code
 
 .code cinch name=f:empty-element
-empty-element: String -> List (String, String) -> Builder -> Builder
+empty-element: String -> List (String, String) -> Buffer -> Buffer
 empty-element tag given b = open-tag tag given b
 .end code
 
@@ -85,18 +341,20 @@ So it is impossible to forget the closing tag.
 Some elements, such as `<img>`, have nothing inside and no closing tag at all.
 
 .code cinch name=f:attribute
-attribute: Builder -> (String, String) -> Builder
+attribute: Buffer -> (String, String) -> Buffer
 attribute b a = case a of
   (_, "") -> b
-  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+  (name, value) ->
+    let named = add-byte ascii-equals-sign (raw name (add-byte ascii-space b)) in
+    add-byte ascii-double-quote (words value (add-byte ascii-double-quote named))
 .end code
 
 An attribute without a value is left out.
 This saves a condition in all the places where an element only sometimes has an `id`.
 
 .code cinch name=f:html-of
-html-of: (Builder -> Builder) -> Bytes
-html-of f = builder-bytes (f builder-new)
+html-of: (Buffer -> Buffer) -> Bytes
+html-of f = finished (f (new-buffer 8000))
 .end code
 
 == Addresses

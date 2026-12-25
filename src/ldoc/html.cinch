@@ -1,40 +1,42 @@
 import data/bytes
 import data/list
 import data/string
+import ldoc/ascii
+import ldoc/buffer
 import ldoc/text
-import text/builder
-import text/html
 
-export raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
+export Buffer, raw, words, source, element, open-tag, close-tag, wrapped, empty-element, html-of
 
-raw: String -> Builder -> Builder
-raw s b = builder-add-string s b
+raw: String -> Buffer -> Buffer
+raw s b = add s b
 
-words: String -> Builder -> Builder
-words s b = builder-add-string (html-escape s) b
+words: String -> Buffer -> Buffer
+words s b = add-escaped s 0 (text-length s) b
 
-source: String -> Span -> Builder -> Builder
-source bs at b = builder-add-string (html-escape (slice-string bs at)) b
+source: String -> Span -> Buffer -> Buffer
+source bs at b = if text-length bs < at.end then b else add-escaped bs at.start at.end b
 
-attribute: Builder -> (String, String) -> Builder
+attribute: Buffer -> (String, String) -> Buffer
 attribute b a = case a of
   (_, "") -> b
-  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
+  (name, value) ->
+    let named = add-byte ascii-equals-sign (raw name (add-byte ascii-space b)) in
+    add-byte ascii-double-quote (words value (add-byte ascii-double-quote named))
 
-element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
+element: String -> List (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
 element tag given inside b = close-tag tag (inside (open-tag tag given b))
 
-open-tag: String -> List (String, String) -> Builder -> Builder
-open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
+open-tag: String -> List (String, String) -> Buffer -> Buffer
+open-tag tag given b = add-byte ascii-greater-than (foldl attribute (raw tag (add-byte ascii-less-than b)) given)
 
-close-tag: String -> Builder -> Builder
-close-tag tag b = raw ">" (raw tag (raw "</" b))
+close-tag: String -> Buffer -> Buffer
+close-tag tag b = add-byte ascii-greater-than (raw tag (add-byte ascii-slash (add-byte ascii-less-than b)))
 
-wrapped: String -> List (String, String) -> String -> Builder -> Builder
+wrapped: String -> List (String, String) -> String -> Buffer -> Buffer
 wrapped tag given text b = element tag given (words text) b
 
-empty-element: String -> List (String, String) -> Builder -> Builder
+empty-element: String -> List (String, String) -> Buffer -> Buffer
 empty-element tag given b = open-tag tag given b
 
-html-of: (Builder -> Builder) -> Bytes
-html-of f = builder-bytes (f builder-new)
+html-of: (Buffer -> Buffer) -> Bytes
+html-of f = finished (f (new-buffer 8000))

@@ -22,7 +22,7 @@ import ldoc/page
 import ldoc/project (directory)
 import ldoc/render
 import ldoc/text
-import text/builder
+import ldoc/buffer
 
 export layout, PageList (..), page-lists
 
@@ -56,7 +56,7 @@ export layout, PageList (..), page-lists
 layout: String -> HashMap String PageList -> Page -> Bytes
 layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
+    element "main" [] (\z -> bottom page (render page (draft-mark page z)))
       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
 .end code
@@ -64,7 +64,7 @@ layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
 `style` is the path of the stylesheet, seen from the root of the site.
 
 .code cinch name=f:head
-head-of: String -> Page -> Builder -> Builder
+head-of: String -> Page -> Buffer -> Buffer
 head-of style page b = element "head" [] (\x ->
   let site = page.site
       title = if page.title == site || site == "" then page.title
@@ -79,7 +79,7 @@ head-of style page b = element "head" [] (\x ->
 .id 29Sk2hWFO456VpCOd3w94P
 
 .code cinch name=f:crumbs
-crumbs: Page -> Builder -> Builder
+crumbs: Page -> Buffer -> Buffer
 crumbs page b = element "header" [] (\x -> foldl (\acc e ->
   if e.here then wrapped "span" [] e.title acc
   else wrapped "a" [("href", e.href)] e.title acc)
@@ -90,7 +90,7 @@ The bar at the top shows the way from the start of the site to this page.
 
 .code cinch name=f:site-list
 #[diverges]
-site-list: HashMap String PageList -> Page -> Builder -> Builder
+site-list: HashMap String PageList -> Page -> Buffer -> Buffer
 site-list lists page b = case page.tree of
   Some top -> if is-empty top.inside then b else whole-list top b
   None -> case page.shared of
@@ -100,19 +100,19 @@ site-list lists page b = case page.tree of
 
 .code cinch name=f:pages-title
 #[diverges]
-whole-list: PageLink -> Builder -> Builder
+whole-list: PageLink -> Buffer -> Buffer
 whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
 .end code
 
 .code cinch name=f:site-items
 #[diverges]
-site-items: List PageLink -> Builder -> Builder
+site-items: List PageLink -> Buffer -> Buffer
 site-items entries b = foldl site-item b entries
 .end code
 
 .code cinch name=f:site-item
 #[diverges]
-site-item: Builder -> PageLink -> Builder
+site-item: Buffer -> PageLink -> Buffer
 site-item b e = element "li" [] (\x ->
   let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
         else wrapped "a" [("href", e.href)] e.title x
@@ -162,7 +162,7 @@ A document can't have a NUL byte in it, so we can't mistake anything else for th
 
 .code cinch name=f:shared-list
 #[diverges]
-shared-list: Page -> PageList -> Builder -> Builder
+shared-list: Page -> PageList -> Buffer -> Buffer
 shared-list page l b =
   let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
   raw l.after (foldl (\acc e -> case e of
@@ -174,7 +174,7 @@ A page has its own entry, which says that this is where the reader is.
 
 .code cinch name=f:toc
 #[diverges]
-toc: Page -> Builder -> Builder
+toc: Page -> Buffer -> Buffer
 toc page b =
   let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
   if is-empty sections then b
@@ -183,7 +183,7 @@ toc page b =
 
 .code cinch name=f:toc-items
 #[diverges]
-toc-items: List (Section, String) -> Builder -> Builder
+toc-items: List (Section, String) -> Buffer -> Buffer
 toc-items sections b = case sections of
   Nil -> b
   Cons (s, number) rest ->
@@ -208,18 +208,18 @@ This splits off the sections that belong to the one before them.
 .id 5W9rc36ydhwXdRwa5ggDfS
 
 .code cinch name=f:draft-mark
-draft-mark: Page -> Builder -> Builder
+draft-mark: Page -> Buffer -> Buffer
 draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
 .end code
 
 .code cinch name=f:bottom
 #[diverges]
-bottom: Page -> Builder -> Builder
+bottom: Page -> Buffer -> Buffer
 bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
 .end code
 
 .code cinch name=f:version-line
-version-line: Page -> Builder -> Builder
+version-line: Page -> Buffer -> Buffer
 version-line page b =
   if page.version == "" || not (page.path == "index.html") then b
   else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
@@ -230,26 +230,26 @@ If all of them did, a new version would change every page.
 
 .code cinch name=f:backlinks
 #[diverges]
-backlinks-list: Page -> Builder -> Builder
+backlinks-list: Page -> Buffer -> Buffer
 backlinks-list page b =
   if is-empty page.below then b
   else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
 .end code
 
 .code cinch name=f:one-below
-one-below: Builder -> Below -> Builder
+one-below: Buffer -> Below -> Buffer
 one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
   (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
 .end code
 
 .code cinch name=f:one-place
-one-place: Builder -> (Address, Address) -> Builder
+one-place: Buffer -> (Address, Address) -> Buffer
 one-place b p = case p of
   (to, place) -> element "li" [] (\x -> address-link place (raw " from " (address-link to x))) b
 .end code
 
 .code cinch name=f:address-link
-address-link: Address -> Builder -> Builder
+address-link: Address -> Buffer -> Buffer
 address-link to b = element "a" [("href", to.href)]
   (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
 .end code
@@ -257,7 +257,7 @@ address-link to b = element "a" [("href", to.href)]
 Each entry names the thing on this page that the link leads to, and then the section that has the link.
 
 .code cinch name=f:files-list
-files-list: Page -> Builder -> Builder
+files-list: Page -> Buffer -> Buffer
 files-list page b =
   let files = filter-map (\v -> case v.chunk.file of
         Some (file, _) -> Some (file, v.anchor)
@@ -266,14 +266,14 @@ files-list page b =
   else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
     (wrapped "h2" [] "Files from this page" x)) b
 
-one-name: Builder -> (String, String) -> Builder
+one-name: Buffer -> (String, String) -> Buffer
 one-name b p = case p of
   (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
     (wrapped "code" [] name)) b
 .end code
 
 .code cinch name=f:names-list
-names-list: Page -> Builder -> Builder
+names-list: Page -> Buffer -> Buffer
 names-list page b =
   let names = filter-map (\v -> case v.chunk.name of
         Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
