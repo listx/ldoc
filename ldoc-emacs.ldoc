@@ -1,0 +1,1529 @@
+= Emacs mode
+.id 6tiAnrEVi8TYNPRQe2W8Ey
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-design 3nV0RhyD8Im4VpgjKQ01ox
+.alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+.alias ldoc-manual 6INakPbFXvl02m9Q4LlKAS
+
+`ldoc-mode` shows ldoc documents in Emacs in a way that is easy to read.
+It hides the marks around bold text and links, shows a number in front of each heading, and gives code the colors of its language.
+It also folds sections, and follows links to other documents.
+
+<# ldoc-manual::tbl:emacs-keys The manual #> lists the keys.
+The mode is a part of what <# 4THvoU70YgnfaOnzRrFETm the design #> plans, and it does without a language server.
+
+== The file
+.id 2xa9ExcJZaVaPlpmWSyBMx
+
+.code elisp name=module:ldoc-mode file=emacs/ldoc-mode.el
+;;; ldoc-mode.el --- Major mode for ldoc documents  -*- lexical-binding: t; -*-
+
+;; Package-Requires: ((emacs "31.1"))
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'outline)
+(require 'seq)
+(require 'subr-x)
+(require 'xref)
+
+<<options>>
+<<faces>>
+<<shape>>
+<<folding>>
+<<links>>
+<<colors>>
+<<updates>>
+<<f:ldoc-format>>
+<<mode>>
+
+(provide 'ldoc-mode)
+;;; ldoc-mode.el ends here
+.end code
+
+It is a single file without any dependencies, so it's enough to put it into a directory of the `load-path`.
+
+.code elisp name=options
+(defgroup ldoc nil "Writing ldoc documents." :group 'text)
+
+(defcustom ldoc-program "ldoc" "The ldoc program." :type 'string)
+
+(defcustom ldoc-number-headings t "Whether to show the number of each heading." :type 'boolean)
+
+(defcustom ldoc-hide-markup t "Whether to hide the marks around bold text, links and so on." :type 'boolean)
+
+(defcustom ldoc-heading-bullet "\N{BLACK SQUARE}" "What to show for the `=' signs of a heading." :type 'string)
+
+(defcustom ldoc-item-bullet "\N{BLACK CIRCLE}" "What to show for the `-' of a list item." :type 'string)
+
+(defcustom ldoc-language-modes
+  '(("c" . c-mode) ("clojure" . clojure-mode) ("elisp" . emacs-lisp-mode) ("js" . js-mode)
+    ("json" . js-json-mode) ("makefile" . makefile-gmake-mode) ("make" . makefile-gmake-mode)
+    ("sh" . sh-mode) ("bash" . sh-mode) ("toml" . conf-toml-mode) ("html" . html-mode))
+  "The major modes for the languages of chunks.
+Any other language LANG uses `LANG-mode', if there is one."
+  :type '(alist :key-type string :value-type function))
+.end code
+
+These are the options that you can change with `M-x customize-group`.
+
+.code elisp name=faces
+(defface ldoc-title '((t :inherit outline-1 :height 1.2)) "The title of a document.")
+
+(defface ldoc-id '((t :inherit shadow)) "IDs and metadata.")
+
+(defface ldoc-directive '((t :inherit font-lock-preprocessor-face)) "Lines with a directive.")
+
+(defface ldoc-name '((t :inherit font-lock-function-name-face)) "Names of chunks, tables and so on.")
+
+(defface ldoc-block '((((background dark)) :background "#222222" :extend t)
+                      (t :background "#f3f3f3" :extend t))
+  "The body of a chunk.")
+
+(defface ldoc-code '((t :inherit font-lock-constant-face)) "Code within a line.")
+
+(defface ldoc-math '((t :inherit font-lock-string-face)) "Math within a line.")
+
+(defface ldoc-table '((t :inherit fixed-pitch)) "The rows of a table.")
+
+(defface ldoc-broken-link '((t :inherit (warning link))) "A link to an ID that nothing has.")
+.end code
+
+The headings below the title have the faces `outline-1` to `outline-8`, which every theme has.
+
+== The shape of a document
+.id 3TJGbbDD2MjOjghFe7EAe4
+
+.code elisp name=shape
+<<data:ldoc-block>>
+<<data:ldoc-heading>>
+<<v:ldoc--heading-regexp>>
+<<v:ldoc--reference-regexp>>
+<<v:ldoc--id-regexp>>
+<<v:ldoc--shape>>
+<<f:ldoc--shape>>
+<<f:ldoc--scan>>
+<<f:ldoc--scan-heading>>
+<<f:ldoc--scan-block>>
+<<f:ldoc--setting>>
+<<f:ldoc--last-before>>
+<<f:ldoc--block-at>>
+<<f:ldoc--heading-at>>
+<<f:ldoc--refs-at-p>>
+.end code
+
+A line such as `== Usage` is a heading, unless it's inside of a chunk.
+So before we can do anything else, we need to know where the chunks are.
+
+We search the whole document for headings and for <# 1wa7MY7iiuaCpl6PKxsYxb verbatim environments #>, and call the result its <#i shape #>.
+
+.code elisp name=data:ldoc-block
+(cl-defstruct ldoc-block start body end language refs)
+.end code
+
+The `body` is where the line below `.code` starts, and the `end` is where the line `.end code` starts.
+`refs` is nil if `<<name>>` isn't a reference in this chunk.
+
+.code elisp name=data:ldoc-heading
+(cl-defstruct ldoc-heading start level number title id)
+.end code
+
+.code elisp name=f:ldoc--scan
+(defun ldoc--scan ()
+  "Return the verbatim blocks and the headings of this buffer, as two vectors."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (let ((case-fold-search nil) (counts (make-vector 32 0)) blocks headings)
+        (while (re-search-forward "^\\(?:\\(=+\\) \\(.*\\)\\|\\.\\(code\\|math\\)\\(?: .*\\)?\\)$" nil t)
+          (if (match-beginning 1)
+              (push (ldoc--scan-heading counts) headings)
+            (push (ldoc--scan-block) blocks)))
+        (cons (vconcat (nreverse blocks)) (vconcat (nreverse headings)))))))
+.end code
+
+The search always goes to the next heading or environment.
+When it finds an environment, <# ::f:ldoc--scan-block #> moves to its end, so we never look inside of it.
+
+.code elisp name=f:ldoc--scan-heading
+(defun ldoc--scan-heading (counts)
+  "Return the heading that was just matched, and count it in COUNTS."
+  (let* ((start (match-beginning 0))
+         (level (min 31 (- (match-end 1) (match-beginning 1))))
+         (title (match-string-no-properties 2)))
+    (cl-incf (aref counts level))
+    (cl-loop for deeper from (1+ level) below 32 do (aset counts deeper 0))
+    (make-ldoc-heading
+     :start start :level level :title title
+     :number (mapconcat (lambda (n) (number-to-string (aref counts n))) (number-sequence 2 level) ".")
+     :id (save-excursion
+           (forward-line 1)
+           (and (looking-at (concat "\\.id \\(" ldoc--id-regexp "\\)[ \t]*$"))
+                (match-string-no-properties 1))))))
+.end code
+
+`counts` holds how many headings of each level we have seen since the last one of a lower level.
+The title has level 1 and no number, so the numbers start at level 2.
+
+.code elisp name=f:ldoc--scan-block
+(defun ldoc--scan-block ()
+  "Return the verbatim block that was just matched, and move behind it."
+  (let* ((start (match-beginning 0))
+         (body (min (point-max) (1+ (match-end 0))))
+         (kind (match-string-no-properties 3))
+         (line (match-string-no-properties 0))
+         (language (and (equal kind "code") (cadr (split-string line " " t))))
+         (refs (and language (not (equal (ldoc--setting "refs" line) "off"))))
+         (end (or (ldoc--setting "end" line) kind)))
+    (if (re-search-forward (concat "^\\.end " (regexp-quote end) "[ \t]*$") nil t)
+        (make-ldoc-block :start start :body body :end (match-beginning 0)
+                         :language language :refs refs)
+      (goto-char (point-max))
+      (make-ldoc-block :start start :body body :end (point-max) :language language :refs refs))))
+.end code
+
+An environment that is never closed runs to the end of the document, as it does in ldoc.
+
+We have to take `body` before we look at the settings.
+They search too, and after that Emacs has forgotten what we matched.
+
+.code elisp name=f:ldoc--setting
+(defun ldoc--setting (key line)
+  "Return the value of the setting KEY in the directive LINE."
+  (and (string-match (concat " " key "=\\(?:\"\\(\\(?:[^\"\\]\\|\\\\.\\)*\\)\"\\|\\([^ \"]+\\)\\)") line)
+       (or (match-string 2 line)
+           (replace-regexp-in-string "\\\\\\(.\\)" "\\1" (match-string 1 line)))))
+.end code
+
+.code elisp name=v:ldoc--heading-regexp
+(defconst ldoc--heading-regexp "^\\(=+\\) \\(.*\\)$")
+.end code
+
+.code elisp name=v:ldoc--reference-regexp refs=off
+(defconst ldoc--reference-regexp "<<\\([^ >\n]\\(?:.*?[^ \n]\\)??\\)>>")
+.end code
+
+.code elisp name=v:ldoc--id-regexp
+(defconst ldoc--id-regexp "[0-9A-Za-z]\\{22\\}")
+.end code
+
+.code elisp name=v:ldoc--shape
+(defvar-local ldoc--shape nil "The result of `ldoc--shape' and the tick that it belongs to.")
+.end code
+
+.code elisp name=f:ldoc--shape
+(defun ldoc--shape ()
+  "Return the blocks and headings of this buffer, from memory if nothing changed."
+  (let ((tick (buffer-chars-modified-tick)))
+    (unless (eql tick (car ldoc--shape))
+      (setq ldoc--shape (cons tick (ldoc--scan))))
+    (cdr ldoc--shape)))
+.end code
+
+Many functions need the shape, and some of them for every line.
+So we remember it until the text changes.
+It takes about 2 ms for a document of 100 KB, so we can afford to do all of it again after every change.
+
+.code elisp name=f:ldoc--last-before
+(defun ldoc--last-before (vector key position)
+  "Return the last element of VECTOR whose KEY is at most POSITION."
+  (let ((low 0) (high (length vector)))
+    (while (< low high)
+      (let ((middle (/ (+ low high) 2)))
+        (if (<= (funcall key (aref vector middle)) position)
+            (setq low (1+ middle))
+          (setq high middle))))
+    (and (> low 0) (aref vector (1- low)))))
+.end code
+
+The blocks and headings are in the order of the text, so we can use a binary search.
+
+.code elisp name=f:ldoc--block-at
+(defun ldoc--block-at (position)
+  "Return the verbatim block whose body holds POSITION."
+  (let ((block (ldoc--last-before (car (ldoc--shape)) #'ldoc-block-body position)))
+    (and block (< position (ldoc-block-end block)) block)))
+.end code
+
+.code elisp name=f:ldoc--heading-at
+(defun ldoc--heading-at (position)
+  "Return the heading that starts at POSITION."
+  (let ((heading (ldoc--last-before (cdr (ldoc--shape)) #'ldoc-heading-start position)))
+    (and heading (= position (ldoc-heading-start heading)) heading)))
+.end code
+
+.code elisp name=f:ldoc--refs-at-p
+(defun ldoc--refs-at-p (position)
+  "Return whether chunk references mean something at POSITION."
+  (let ((block (ldoc--block-at position)))
+    (and block (ldoc-block-refs block))))
+.end code
+
+== Folding
+.id 2EPtXjQU9KL9w0coLEZuxh
+
+.code elisp name=folding
+<<f:ldoc--outline-search>>
+<<f:ldoc--outline-level>>
+<<f:ldoc--at-heading-p>>
+<<f:ldoc-cycle>>
+<<v:ldoc--folded>>
+<<f:ldoc-cycle-buffer>>
+<<f:ldoc--reveal>>
+.end code
+
+Emacs can fold sections itself, with `outline-minor-mode`.
+We only have to tell it what a heading is.
+
+.code elisp name=f:ldoc--outline-search
+(defun ldoc--outline-search (&optional bound move backward looking-at)
+  "Find a heading for `outline-search-function', but not one inside of code."
+  (if looking-at
+      (and (ldoc--heading-at (point)) (looking-at ldoc--heading-regexp))
+    (let (found)
+      (while (and (not found)
+                  (if backward
+                      (re-search-backward ldoc--heading-regexp bound (if move 'move t))
+                    (re-search-forward ldoc--heading-regexp bound (if move 'move t))))
+        (setq found (save-match-data (ldoc--heading-at (match-beginning 0)))))
+      (and found t))))
+.end code
+
+Outline calls this in place of its own search.
+The search ignores whatever looks like a heading inside of a chunk.
+
+.code elisp name=f:ldoc--outline-level
+(defun ldoc--outline-level ()
+  "Return the level of the heading that was just matched."
+  (- (match-end 1) (match-beginning 1)))
+.end code
+
+.code elisp name=f:ldoc--at-heading-p
+(defun ldoc--at-heading-p ()
+  "Return whether point is on the line of a heading."
+  (ldoc--heading-at (line-beginning-position)))
+.end code
+
+.code elisp name=f:ldoc-cycle
+(defun ldoc-cycle ()
+  "Fold the section at point, show its headings, or show all of it."
+  (interactive)
+  (save-excursion
+    (beginning-of-line)
+    (outline-cycle)))
+.end code
+
+.code elisp name=v:ldoc--folded
+(defvar-local ldoc--folded nil "How much of the buffer `ldoc-cycle-buffer' showed last.")
+.end code
+
+.code elisp name=f:ldoc-cycle-buffer
+(defun ldoc-cycle-buffer ()
+  "Show only the top sections, then all the headings, then everything."
+  (interactive)
+  (setq ldoc--folded (pcase (and (eq last-command this-command) ldoc--folded)
+                       ('nil 'top) ('top 'headings) (_ nil)))
+  (pcase ldoc--folded
+    ('top (outline-hide-sublevels 2) (message "Top sections"))
+    ('headings (outline-show-all)
+               (outline-hide-region-body (point-min) (point-max))
+               (message "All headings"))
+    (_ (outline-show-all) (message "Everything"))))
+.end code
+
+Emacs has such a command too, but it starts with the headings of the lowest level.
+Here that would be the title alone, and nothing else.
+
+.code elisp name=f:ldoc--reveal
+(defun ldoc--reveal ()
+  "Unfold the sections around point."
+  (when (outline-invisible-p)
+    (save-excursion
+      (ignore-errors
+        (outline-back-to-heading t)
+        (outline-show-entry)
+        (while (outline-invisible-p)
+          (outline-up-heading 1 t)
+          (outline-show-entry)
+          (outline-show-children))))
+    (when (outline-invisible-p) (outline-show-all))))
+.end code
+
+When we follow a link, its target can be inside of a section that is folded.
+So we open that section, and all the ones around it.
+
+== Links
+.id 6XEmg0jqGjugBbK2u0tJn1
+
+.code elisp name=links
+<<data:ldoc-file>>
+<<v:ldoc--projects>>
+<<v:ldoc--targets>>
+<<v:ldoc--root>>
+<<f:ldoc--root>>
+<<f:ldoc--documents>>
+<<f:ldoc--ids-in-buffer>>
+<<f:ldoc--plain>>
+<<f:ldoc--refresh>>
+<<f:ldoc--find-id>>
+<<f:ldoc--own-heading>>
+<<f:ldoc--alias>>
+<<f:ldoc--title>>
+<<f:ldoc--target-at>>
+<<f:ldoc--name-regexp>>
+<<f:ldoc--goto-name>>
+<<f:ldoc--locate>>
+<<f:ldoc-follow-link>>
+<<f:ldoc--show>>
+<<f:ldoc--show-commit>>
+<<f:ldoc--xref-backend>>
+<<m:xref-backend-identifier-at-point>>
+<<m:xref-backend-identifier-completion-table>>
+<<m:xref-backend-definitions>>
+<<f:ldoc--choose-heading>>
+<<f:ldoc-insert-link>>
+<<f:ldoc-goto-heading>>
+.end code
+
+A link like `<# 4THvoU70YgnfaOnzRrFETm #>` doesn't say which file it leads to.
+We have to know every ID in the project, both to follow such a link and to show the title of its target.
+
+=== Finding every ID
+.id 7hES1eRGrqOnkjktKeS2qu
+
+So we read all documents of the project once, and remember their IDs and titles.
+Later we only read those again that changed.
+
+.code elisp name=data:ldoc-file
+(cl-defstruct ldoc-file stamp ids)
+.end code
+
+The `stamp` is the time when the file was last changed, and `ids` has an ID and a title for each heading.
+
+.code elisp name=v:ldoc--projects
+(defvar ldoc--projects (make-hash-table :test #'equal)
+  "The `ldoc-file' of each path, in a table for each project's directory.")
+.end code
+
+.code elisp name=v:ldoc--targets
+(defvar ldoc--targets (make-hash-table :test #'equal)
+  "The (PATH . TITLE) of each ID, in a table for each project's directory.")
+.end code
+
+.code elisp name=f:ldoc--refresh
+(defun ldoc--refresh (root)
+  "Read the documents under ROOT that changed since the last time."
+  (let ((old (gethash root ldoc--projects)) (changed nil)
+        (new (make-hash-table :test #'equal)))
+    (dolist (path (ldoc--documents root))
+      (let* ((stamp (file-attribute-modification-time (file-attributes path)))
+             (file (and old (gethash path old))))
+        (unless (and file (equal stamp (ldoc-file-stamp file)))
+          (setq changed t
+                file (make-ldoc-file :stamp stamp
+                                     :ids (with-temp-buffer
+                                            (ignore-errors (insert-file-contents path))
+                                            (ldoc--ids-in-buffer)))))
+        (puthash path file new)))
+    (when (or changed (null old) (/= (hash-table-count old) (hash-table-count new)))
+      (puthash root new ldoc--projects)
+      (let ((targets (make-hash-table :test #'equal)))
+        (maphash (lambda (path file)
+                   (dolist (id (ldoc-file-ids file))
+                     (puthash (car id) (cons path (cdr id)) targets)))
+                 new)
+        (puthash root targets ldoc--targets)))))
+.end code
+
+For the 40 documents of ldoc itself, this takes 50 ms the first time and 2 ms after that.
+We call it when a link has to be shown for the first time, when you follow a link, and when you save a document.
+
+We don't remember where in its file a heading is, because that changes all the time.
+It's quick to search for the ID once the file is open.
+
+.code elisp name=f:ldoc--documents
+(defun ldoc--documents (root)
+  "Return the paths of all documents under ROOT."
+  (if (file-exists-p (expand-file-name "ldoc.toml" root))
+      (directory-files-recursively
+       root "\\`[^.].*\\.ldoc\\'" nil
+       (lambda (directory) (not (string-prefix-p "." (file-name-nondirectory directory)))))
+    (directory-files root t "\\`[^.].*\\.ldoc\\'")))
+.end code
+
+We don't read the `sources` in `ldoc.toml`, and take every document below the project's directory.
+A few too many do no harm, because IDs are unique.
+Without a project, we only look in the document's own directory.
+
+.code elisp name=v:ldoc--root
+(defvar-local ldoc--root nil "The directory of this document's project.")
+.end code
+
+.code elisp name=f:ldoc--root
+(defun ldoc--root ()
+  "Return the directory of the project that this document belongs to."
+  (or ldoc--root
+      (setq ldoc--root (expand-file-name (or (locate-dominating-file default-directory "ldoc.toml")
+                                             default-directory)))))
+.end code
+
+.code elisp name=f:ldoc--ids-in-buffer
+(defun ldoc--ids-in-buffer ()
+  "Return a list of (ID . TITLE) for the headings of this buffer."
+  (seq-keep (lambda (heading)
+              (and (ldoc-heading-id heading)
+                   (cons (ldoc-heading-id heading) (ldoc--plain (ldoc-heading-title heading)))))
+            (cdr (ldoc--scan))))
+.end code
+
+.code elisp name=f:ldoc--plain
+(defun ldoc--plain (text)
+  "Return TEXT without the marks of its markup."
+  (let ((element "<\\(#+\\)\\([a-z]*\\) \\(.*?\\) \\1>") (last nil))
+    (while (not (equal text last))
+      (setq last text
+            text (replace-regexp-in-string element "\\3" text t)))
+    (replace-regexp-in-string "\\\\\\([[:punct:]]\\)" "\\1" (string-replace "`" "" text))))
+.end code
+
+Elements can be inside of each other, so we remove them until nothing changes.
+
+.code elisp name=f:ldoc--find-id
+(defun ldoc--find-id (id &optional refresh)
+  "Return (PATH . TITLE) for ID.  With REFRESH, look for changed documents first."
+  (let ((root (ldoc--root)))
+    (when (or refresh (not (gethash root ldoc--targets)))
+      (ldoc--refresh root))
+    (gethash id (gethash root ldoc--targets))))
+.end code
+
+=== Finding a target
+.id 572MTKvkliwSaKe1Ki3cET
+
+.code elisp name=f:ldoc--target-at
+(defun ldoc--target-at (position)
+  "Return the target of the link or the chunk reference at POSITION."
+  (or (get-text-property position 'ldoc-target)
+      (and (ldoc--refs-at-p position)
+           (save-excursion
+             (goto-char position)
+             (let ((end (line-end-position)) found)
+               (beginning-of-line)
+               (while (and (not found) (re-search-forward ldoc--reference-regexp end t))
+                 (when (<= (match-beginning 0) position (1- (match-end 0)))
+                   (setq found (match-string-no-properties 1))))
+               (and found (if (string-search "::" found) found (concat "::" found))))))))
+.end code
+
+The links in the text get the property `ldoc-target` when <# ::f:ldoc--fontify-link we color them #>.
+References to chunks don't have it, so we look for them in the line.
+In a chunk, `<<name>>` means the same as the link `::name`.
+
+.code elisp name=f:ldoc--locate
+(defun ldoc--locate (target)
+  "Return a marker for TARGET, which is an ID, an alias, or either with a name."
+  (pcase-let* ((`(,document ,name)
+                (if (string-match "\\`\\(.*?\\)::\\(.*\\)\\'" target)
+                    (list (match-string 1 target) (match-string 2 target))
+                  (list target nil)))
+               (id (and (not (string-empty-p document)) (or (ldoc--alias document) document)))
+               (buffer (cond ((or (null id) (ldoc--own-heading id)) (current-buffer))
+                             ((ldoc--find-id id t) (find-file-noselect (car (ldoc--find-id id))))
+                             (t (user-error "Nothing has the ID or alias \"%s\"" document)))))
+    (with-current-buffer buffer
+      (save-excursion
+        (save-restriction
+          (widen)
+          (cond (name (unless (ldoc--goto-name name)
+                        (user-error "There is nothing with the name \"%s\" in %s" name (buffer-name))))
+                ((ldoc--own-heading id) (goto-char (ldoc-heading-start (ldoc--own-heading id))))
+                (t (user-error "Nothing has the ID \"%s\"" id)))
+          (point-marker))))))
+.end code
+
+If the target is in another document, we open that one, but don't show it yet.
+
+.code elisp name=f:ldoc--own-heading
+(defun ldoc--own-heading (id)
+  "Return the heading of this buffer that has the ID."
+  (seq-find (lambda (heading) (equal id (ldoc-heading-id heading))) (cdr (ldoc--shape))))
+.end code
+
+.code elisp name=f:ldoc--alias
+(defun ldoc--alias (name)
+  "Return the ID that the alias NAME stands for in this document."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (let ((case-fold-search nil)
+            (limit (if (> (length (cdr (ldoc--shape))) 1)
+                       (ldoc-heading-start (aref (cdr (ldoc--shape)) 1))
+                     (point-max))))
+        (and (re-search-forward (concat "^\\.alias " (regexp-quote name) " \\(" ldoc--id-regexp "\\)") limit t)
+             (match-string-no-properties 1))))))
+.end code
+
+Aliases stand under the title, so we stop at the second heading.
+
+.code elisp name=f:ldoc--name-regexp refs=off
+(defun ldoc--name-regexp (name)
+  "Return a regexp for the places that can define NAME."
+  (let ((name (regexp-quote name)))
+    (concat "^\\.[a-z]+ .*\\bname=\\(?:" name "\\|\"" name "\"\\)\\(?: \\|$\\)"
+            "\\|^\\.footnote " name "[ \t]*$"
+            "\\|^ *- " name " ::\\(?: \\|$\\)"
+            "\\|(ref:" name ")")))
+.end code
+
+These are the four ways to give something a name: a setting, a footnote, a term of a glossary, and a label in a line of code.
+
+.code elisp name=f:ldoc--goto-name
+(defun ldoc--goto-name (name)
+  "Move to the definition of NAME in this buffer.
+Return whether there is one."
+  (let ((case-fold-search nil) (start (point)))
+    (goto-char (point-min))
+    (let (found)
+      (while (and (not found) (re-search-forward (ldoc--name-regexp name) nil t))
+        (setq found (if (eq (char-before) ?\))
+                        (ldoc--refs-at-p (match-beginning 0))
+                      (not (ldoc--block-at (match-beginning 0))))))
+      (if found (beginning-of-line) (goto-char start))
+      found)))
+.end code
+
+A label only counts inside of a chunk, and everything else only counts outside.
+
+.code elisp name=f:ldoc--title
+(defun ldoc--title (target)
+  "Return the text to show for a link to TARGET that has none of its own.
+Return nil if there is no such document or heading."
+  (cond
+   ((string-match "\\`\\(?:https?\\|mailto\\|file\\|commit\\):[^:]" target) target)
+   ((string-match "\\`\\(.*?\\)::\\(.*\\)\\'" target) (match-string 2 target))
+   (t (let ((id (or (ldoc--alias target) target)))
+        (if-let* ((heading (ldoc--own-heading id)))
+            (ldoc--plain (ldoc-heading-title heading))
+          (cdr (ldoc--find-id id)))))))
+.end code
+
+=== Following a link
+.id 21elIfEThOJMgZSrjFzkP0
+
+.code elisp name=f:ldoc-follow-link
+(defun ldoc-follow-link (&optional event)
+  "Follow the link at point, or at the mouse EVENT.
+`xref-go-back' goes back."
+  (interactive (list last-nonmenu-event))
+  (when (mouse-event-p event) (mouse-set-point event))
+  (let ((target (or (ldoc--target-at (point)) (user-error "There is no link here"))))
+    (cond
+     ((string-match "\\`\\(?:https?\\|mailto\\):[^:]" target) (browse-url target))
+     ((string-match "\\`file:\\([^:].*\\)" target) (find-file (match-string 1 target)))
+     ((string-match "\\`commit:\\([^:].*\\)" target) (ldoc--show-commit (match-string 1 target)))
+     (t (let ((place (ldoc--locate target)))
+          (xref-push-marker-stack)
+          (ldoc--show place))))))
+.end code
+
+Before we leave, we store the position where Emacs keeps those of all such jumps.
+So `M-,` goes back, as it does everywhere else.
+
+.code elisp name=f:ldoc--show
+(defun ldoc--show (place)
+  "Go to the marker PLACE, and unfold what is around it."
+  (switch-to-buffer (marker-buffer place))
+  (unless (<= (point-min) place (point-max)) (widen))
+  (goto-char place)
+  (ldoc--reveal))
+.end code
+
+.code elisp name=f:ldoc--show-commit
+(declare-function magit-show-commit "magit-diff")
+(defun ldoc--show-commit (commit)
+  "Show COMMIT with Magit."
+  (if (fboundp 'magit-show-commit)
+      (magit-show-commit commit)
+    (user-error "Showing the commit %s needs Magit" commit)))
+.end code
+
+.code elisp name=f:ldoc--xref-backend
+(defun ldoc--xref-backend () "Let `xref-find-definitions' follow links." 'ldoc)
+.end code
+
+.code elisp name=m:xref-backend-identifier-at-point
+(cl-defmethod xref-backend-identifier-at-point ((_ (eql 'ldoc)))
+  (ldoc--target-at (point)))
+.end code
+
+.code elisp name=m:xref-backend-identifier-completion-table
+(cl-defmethod xref-backend-identifier-completion-table ((_ (eql 'ldoc)))
+  nil)
+.end code
+
+.code elisp name=m:xref-backend-definitions
+(cl-defmethod xref-backend-definitions ((_ (eql 'ldoc)) target)
+  (let ((place (ldoc--locate target)))
+    (list (xref-make target (xref-make-buffer-location (marker-buffer place) (marker-position place))))))
+.end code
+
+This is all that Emacs needs to make `M-.` work on links.
+Other commands that go to a definition use it too, such as `g d` in Doom Emacs.
+
+=== Choosing a heading
+.id 3TftCU2KzPPUgs5bgmRS5e
+
+.code elisp name=f:ldoc--choose-heading
+(defun ldoc--choose-heading ()
+  "Ask for a heading of the project, and return its ID."
+  (let ((root (ldoc--root)) (choices (make-hash-table :test #'equal)))
+    (ldoc--refresh root)
+    (maphash (lambda (id place)
+               (puthash (format "%s  (%s)" (cdr place) (file-relative-name (car place) root)) id choices))
+             (gethash root ldoc--targets))
+    (gethash (completing-read "Heading: " choices nil t) choices)))
+.end code
+
+Two headings can have the same title in the same document, and then only the last one is in the list.
+
+.code elisp name=f:ldoc-insert-link
+(defun ldoc-insert-link ()
+  "Choose a heading of the project by its title, and insert a link to it."
+  (interactive)
+  (insert "<# " (ldoc--choose-heading) " #>"))
+.end code
+
+.code elisp name=f:ldoc-goto-heading
+(defun ldoc-goto-heading ()
+  "Choose a heading of the project by its title, and go there."
+  (interactive)
+  (let ((place (ldoc--locate (ldoc--choose-heading))))
+    (xref-push-marker-stack)
+    (ldoc--show place)))
+.end code
+
+== Colors
+.id 6IBWsQHborNyt7v2uehGUf
+
+.code elisp name=colors
+<<v:ldoc--keywords>>
+<<v:ldoc--shown>>
+<<d:font-lock-beg>>
+<<d:font-lock-end>>
+<<f:ldoc--extend-region>>
+<<f:ldoc--prose-p>>
+<<f:ldoc--put>>
+<<f:ldoc--hide>>
+<<f:ldoc--marks-shown-p>>
+<<f:ldoc--mark-element>>
+<<f:ldoc--element-at>>
+<<f:ldoc--fontify-blocks>>
+<<f:ldoc--fontify-block>>
+<<f:ldoc--language-mode>>
+<<f:ldoc--copy-colors>>
+<<f:ldoc--fontify-lines>>
+<<f:ldoc--fontify-inline>>
+<<f:ldoc--fontify-line>>
+<<f:ldoc--fontify-element>>
+<<v:ldoc-link-map>>
+<<f:ldoc--fontify-link>>
+<<f:ldoc--fontify-headings>>
+<<f:ldoc--heading-prefix>>
+.end code
+
+.code elisp name=v:ldoc--keywords
+(defconst ldoc--keywords
+  '((ldoc--fontify-blocks) (ldoc--fontify-lines) (ldoc--fontify-inline) (ldoc--fontify-headings))
+  "The functions that color a document, in this order.")
+.end code
+
+Emacs calls each of these functions for a part of the document, and usually only for what is on the screen.
+They return nil, because they do all the work themselves.
+
+.code elisp name=d:font-lock-beg
+(defvar font-lock-beg)
+.end code
+
+.code elisp name=d:font-lock-end
+(defvar font-lock-end)
+.end code
+
+.code elisp name=f:ldoc--extend-region
+(defun ldoc--extend-region ()
+  "Let a block or a comment always be colored as a whole."
+  (let ((start font-lock-beg) (end font-lock-end))
+    (dolist (position (list font-lock-beg (max (point-min) (1- font-lock-end))))
+      (when-let* ((block (ldoc--block-at position)))
+        (setq font-lock-beg (min font-lock-beg (ldoc-block-start block))
+              font-lock-end (max font-lock-end (ldoc-block-end block)))))
+    (save-excursion
+      (goto-char font-lock-beg)
+      (unless (ldoc--block-at (point))
+        (while (and (not (bobp)) (save-excursion (forward-line -1) (looking-at-p ".")))
+          (forward-line -1))
+        (when (looking-at-p ";") (setq font-lock-beg (point)))))
+    (not (and (= start font-lock-beg) (= end font-lock-end)))))
+.end code
+
+A string in a program can run over several lines, so its language has to see the whole chunk to find the right colors.
+The same goes for a comment, which only starts with a `;` in its first line.
+
+.code elisp name=f:ldoc--put
+(defun ldoc--put (start end &rest properties)
+  "Add PROPERTIES to the text from START to END.
+A `face' is added to the faces that the text has already."
+  (when-let* ((face (plist-get properties 'face)))
+    (add-face-text-property start end face)
+    (setq properties (cl-loop for (key value) on properties by #'cddr
+                              unless (eq key 'face) append (list key value))))
+  (add-text-properties start end properties))
+.end code
+
+.code elisp name=f:ldoc--hide
+(defun ldoc--hide (start end)
+  "Hide the marks from START to END."
+  (unless (ldoc--marks-shown-p start)
+    (put-text-property start end 'invisible 'ldoc-markup)))
+.end code
+
+.code elisp name=f:ldoc--marks-shown-p
+(defun ldoc--marks-shown-p (position)
+  "Return whether the marks at POSITION are meant to be seen."
+  (or (not ldoc-hide-markup)
+      (and ldoc--shown (<= (car ldoc--shown) position (cdr ldoc--shown)))))
+.end code
+
+We show them in <# ::f:ldoc--update-shown the element at the cursor #>.
+
+.code elisp name=f:ldoc--mark-element
+(defun ldoc--mark-element (start end)
+  "Remember that the text from START to END is one element."
+  (unless (get-text-property start 'ldoc-element)
+    (put-text-property start end 'ldoc-element (list t))))
+.end code
+
+.code elisp name=f:ldoc--element-at
+(defun ldoc--element-at (position)
+  "Return the start and the end of the element at POSITION, or nil."
+  (and (get-text-property position 'ldoc-element)
+       (cons (previous-single-property-change (1+ position) 'ldoc-element nil (point-min))
+             (next-single-property-change position 'ldoc-element nil (point-max)))))
+.end code
+
+Each element gets a new list, so Emacs can tell two elements apart that are next to each other.
+An element inside of another one doesn't get a list of its own, because we show the marks of both together.
+We don't store positions, because they would be wrong as soon as you type something above.
+
+=== Chunks
+.id 1qXHLIOuLf8TxsuBll46OQ
+
+.code elisp name=f:ldoc--fontify-blocks
+(defun ldoc--fontify-blocks (limit)
+  "Color the bodies of the verbatim blocks from point to LIMIT."
+  (let ((position (point)) block)
+    (while (< position limit)
+      (setq block (ldoc--block-at position))
+      (if (null block)
+          (setq position (or (cl-loop for next across (car (ldoc--shape))
+                                      when (> (ldoc-block-body next) position)
+                                      return (ldoc-block-body next))
+                             limit))
+        (ldoc--fontify-block block)
+        (setq position (max (1+ position) (ldoc-block-end block))))))
+  nil)
+.end code
+
+.code elisp name=f:ldoc--fontify-block refs=off
+(defun ldoc--fontify-block (block)
+  "Color the body of BLOCK as its language does it, and the references in it."
+  (let ((start (ldoc-block-body block)) (end (ldoc-block-end block)))
+    (when-let* ((mode (ldoc--language-mode (ldoc-block-language block))))
+      (ldoc--copy-colors mode start end))
+    (add-face-text-property start end 'ldoc-block t)
+    (goto-char start)
+    (when (ldoc-block-refs block)
+      (while (re-search-forward (concat ldoc--reference-regexp "\\|(ref:[^)\n]+)") end t)
+        (put-text-property (match-beginning 0) (match-end 0) 'face
+                           (list (if (match-beginning 1) 'link 'ldoc-name) 'ldoc-block))))))
+.end code
+
+.code elisp name=f:ldoc--language-mode
+(defun ldoc--language-mode (language)
+  "Return the major mode for LANGUAGE, or nil."
+  (when language
+    (let ((mode (or (cdr (assoc language ldoc-language-modes)) (intern (concat language "-mode")))))
+      (and (fboundp mode) mode))))
+.end code
+
+.code elisp name=f:ldoc--copy-colors
+(defun ldoc--copy-colors (mode start end)
+  "Give the text from START to END the colors that it has in MODE."
+  (let ((text (buffer-substring-no-properties start end)) (target (current-buffer)))
+    (with-current-buffer (get-buffer-create (format " *ldoc %s*" mode))
+      (let ((inhibit-modification-hooks nil) (inhibit-message t))
+        (erase-buffer)
+        (insert text)
+        (unless (eq major-mode mode)
+          (ignore-errors (delay-mode-hooks (funcall mode))))
+        (ignore-errors (font-lock-ensure)))
+      (let ((position (point-min)))
+        (while (< position (point-max))
+          (let ((next (next-single-property-change position 'face nil (point-max)))
+                (face (get-text-property position 'face)))
+            (when face
+              (put-text-property (+ start position -1) (+ start next -1) 'face face target))
+            (setq position next)))))))
+.end code
+
+We put the code into a hidden buffer that is in the mode of its language, and copy the colors from there.
+There is one such buffer for each mode, so that we only have to start each mode once.
+
+=== Lines
+.id 7YeaidM8Ou1SiAoDwi4Pft
+
+.code elisp name=f:ldoc--fontify-lines
+(defun ldoc--fontify-lines (limit)
+  "Color the directives, comments, list items and tables from point to LIMIT."
+  (while (< (point) limit)
+    (unless (ldoc--block-at (point))
+      (cond
+       ((looking-at "\\.\\(?:id\\|date\\|tags\\|alias\\|draft\\|heading-depth\\|list-depth\\|pad\\)\\_>.*")
+        (ldoc--put (match-beginning 0) (match-end 0) 'face 'ldoc-id))
+       ((looking-at "\\.[a-z].*")
+        (let ((end (match-end 0)))
+          (ldoc--put (match-beginning 0) end 'face 'ldoc-directive)
+          (when (re-search-forward " name=\\(\"[^\"\n]*\"\\|[^ \n]+\\)" end t)
+            (put-text-property (match-beginning 1) (match-end 1) 'face 'ldoc-name))))
+       ((looking-at ";.*\\(?:\n.+\\)*")
+        (ldoc--put (match-beginning 0) (match-end 0) 'face 'font-lock-comment-face)
+        (goto-char (match-end 0)))
+       ((looking-at " +\\([-+]\\) ")
+        (ldoc--put (match-beginning 1) (match-end 1) 'face 'font-lock-builtin-face)
+        (when (eq (char-after (match-beginning 1)) ?-)
+          (put-text-property (match-beginning 1) (match-end 1) 'display ldoc-item-bullet)))
+       ((looking-at "|.*")
+        (add-face-text-property (match-beginning 0) (match-end 0) 'ldoc-table t))))
+    (forward-line 1))
+  nil)
+.end code
+
+=== Text
+.id 5IKPFi22IgGjPjjH2cVqgN
+
+.code elisp name=f:ldoc--prose-p
+(defun ldoc--prose-p (position)
+  "Return whether markup means something at POSITION."
+  (not (or (ldoc--block-at position)
+           (save-excursion (goto-char position) (beginning-of-line) (looking-at-p "[.;]")))))
+.end code
+
+.code elisp name=f:ldoc--fontify-inline
+(defun ldoc--fontify-inline (limit)
+  "Color the markup within lines from point to LIMIT."
+  (while (< (point) limit)
+    (when (ldoc--prose-p (point))
+      (ldoc--fontify-line (min limit (line-end-position))))
+    (forward-line 1))
+  nil)
+.end code
+
+.code elisp name=f:ldoc--fontify-line
+(defun ldoc--fontify-line (end)
+  "Color the markup from point to END, which is in the same line."
+  (let ((case-fold-search nil))
+    (while (re-search-forward "\\\\[[:punct:]]\\|`\\([^`\n]*\\)`\\|<\\(#+\\)\\([a-z]*\\) " end t)
+      (cond
+       ((match-beginning 1)
+        (ldoc--put (match-beginning 0) (match-end 0) 'face 'ldoc-code)
+        (ldoc--mark-element (match-beginning 0) (match-end 0))
+        (ldoc--hide (match-beginning 0) (match-beginning 1))
+        (ldoc--hide (match-end 1) (match-end 0)))
+       ((match-beginning 2)
+        (ldoc--fontify-element (match-beginning 0) (match-end 0) end
+                               (match-string-no-properties 2) (match-string-no-properties 3)))))))
+.end code
+
+A backslash comes first in the search, so that the character behind it doesn't start anything.
+
+.code elisp name=f:ldoc--fontify-element
+(defun ldoc--fontify-element (start content end signs tag)
+  "Color the element from START, whose CONTENT has to close before END.
+SIGNS and TAG are what it starts with."
+  (goto-char content)
+  (when (search-forward (concat " " signs ">") end t)
+    (let* ((close (match-beginning 0)) (after (match-end 0))
+           (face (pcase tag ("b" 'bold) ("i" 'italic) ("code" 'ldoc-code) ((or "m" "eq") 'ldoc-math)
+                        ("" nil) (_ 'ldoc-name))))
+      (ldoc--mark-element start after)
+      (cond
+       ((equal tag "") (ldoc--fontify-link start content close after))
+       (t (ldoc--put content close 'face face)
+          (ldoc--hide start content)
+          (ldoc--hide close after)
+          (when (member tag '("b" "i"))
+            (goto-char content)
+            (ldoc--fontify-line close))))
+      (goto-char after))))
+.end code
+
+An element ends at the first place that has as many signs as its start, like <# 3Q1Wy1t9CVUFH7V52Aujui in the grammar #>.
+Only bold and italic text can have other elements inside.
+
+.code elisp name=f:ldoc--fontify-link
+(defun ldoc--fontify-link (start content close after)
+  "Color the link from START to AFTER, with its CONTENT up to CLOSE."
+  (goto-char content)
+  (when (looking-at "{\\([^}\n]*\\)}\\|[^ \n]+")
+    (let* ((target (or (match-string-no-properties 1) (match-string-no-properties 0)))
+           (target-end (min close (match-end 0)))
+           (own-text (< target-end close))
+           (title (ldoc--title target)))
+      (ldoc--put start after 'face (if title 'link 'ldoc-broken-link)
+                 'ldoc-target target 'mouse-face 'highlight 'keymap ldoc-link-map
+                 'help-echo (if title (format "%s\n%s" title target) (format "Not found: %s" target)))
+      (ldoc--hide start content)
+      (ldoc--hide close after)
+      (cond
+       (own-text (ldoc--hide content (1+ target-end))
+                 (goto-char (1+ target-end))
+                 (ldoc--fontify-line close))
+       ((and title (not (ldoc--marks-shown-p content))) (put-text-property content close 'display title))))))
+.end code
+
+A link without a text of its own shows the title of its target.
+If nothing has the ID or alias, the link looks different, and the text at the mouse pointer says so.
+We don't check names here, because that would mean opening the other document.
+
+.code elisp name=v:ldoc-link-map
+(defvar ldoc-link-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-2] #'ldoc-follow-link)
+    (define-key map [follow-link] 'mouse-face)
+    map)
+  "What the mouse does on a link.")
+.end code
+
+=== Headings
+.id 4i0724UHmvurmnFMUWfeJw
+
+.code elisp name=f:ldoc--fontify-headings
+(defun ldoc--fontify-headings (limit)
+  "Color the headings from point to LIMIT, and show their numbers."
+  (while (re-search-forward ldoc--heading-regexp limit t)
+    (when-let* ((heading (ldoc--heading-at (match-beginning 0)))
+                (level (ldoc-heading-level heading)))
+      (add-face-text-property (match-beginning 0) (match-end 0)
+                              (if (= level 1) 'ldoc-title
+                                (intern (format "outline-%d" (1+ (mod (- level 2) 8)))))
+                              t)
+      (put-text-property (match-beginning 0) (match-beginning 2) 'display (ldoc--heading-prefix heading))))
+  nil)
+.end code
+
+.code elisp name=f:ldoc--heading-prefix
+(defun ldoc--heading-prefix (heading)
+  "Return what to show for the signs in front of the title of HEADING."
+  (concat ldoc-heading-bullet " "
+          (and ldoc-number-headings (> (ldoc-heading-level heading) 1)
+               (concat (ldoc-heading-number heading) " "))))
+.end code
+
+The number is only there to look at.
+It replaces the `=` signs on the screen, and the text in the buffer stays the same.
+
+== After each command
+.id 1DItT3FWJta2xlRsk5Riym
+
+.code elisp name=updates
+<<v:ldoc--outline>>
+<<f:ldoc--after-command>>
+<<f:ldoc--update-numbers>>
+<<f:ldoc--editing-p>>
+<<f:ldoc--update-shown>>
+<<f:ldoc-toggle-markup>>
+.end code
+
+.code elisp name=f:ldoc--after-command
+(defun ldoc--after-command ()
+  "Update the numbers of the headings, and show the marks around point."
+  (unless (eql (buffer-chars-modified-tick) (car ldoc--shape))
+    (ldoc--update-numbers))
+  (ldoc--update-shown))
+.end code
+
+.code elisp name=v:ldoc--outline
+(defvar-local ldoc--outline nil "The levels and the blocks that the buffer was last colored with.")
+.end code
+
+.code elisp name=f:ldoc--update-numbers
+(defun ldoc--update-numbers ()
+  "Color the buffer again if a heading or a block came or went."
+  (let ((outline (cons (mapcar #'ldoc-heading-level (cdr (ldoc--shape)))
+                       (mapcar #'ldoc-block-language (car (ldoc--shape))))))
+    (unless (equal outline ldoc--outline)
+      (when ldoc--outline (font-lock-flush))
+      (setq ldoc--outline outline))))
+.end code
+
+A new heading changes the numbers of the ones after it, but Emacs only colors the text again that you changed.
+So we compare the levels of all headings with the last ones, and if they are different, everything has to be colored again.
+Emacs still does this only for what is on the screen.
+
+.code elisp name=v:ldoc--shown
+(defvar-local ldoc--shown nil "The markers around the element whose marks are shown.")
+.end code
+
+.code elisp name=f:ldoc--update-shown
+(defun ldoc--update-shown ()
+  "Show the marks of the element at point, and hide those of the last one."
+  (let ((wanted (and ldoc-hide-markup (ldoc--editing-p))))
+    (unless (and wanted ldoc--shown
+                 (<= (car ldoc--shown) (point)) (< (point) (cdr ldoc--shown)))
+      (when ldoc--shown
+        (font-lock-flush (car ldoc--shown) (cdr ldoc--shown))
+        (set-marker (car ldoc--shown) nil)
+        (set-marker (cdr ldoc--shown) nil)
+        (setq ldoc--shown nil))
+      (when-let* ((element (and wanted (ldoc--element-at (point)))))
+        (setq ldoc--shown (cons (copy-marker (car element)) (copy-marker (cdr element))))
+        (font-lock-flush (car element) (cdr element))))))
+.end code
+
+It's hard to edit marks that you can't see.
+So we show those of the element at the cursor, and hide them again when the cursor leaves.
+We only store where the element is, and let the functions that color it do the rest.
+If we changed the text ourselves, Emacs would hide the marks again as soon as you type.
+
+.code elisp name=f:ldoc--editing-p
+(defun ldoc--editing-p ()
+  "Return whether the user is typing, as far as we can tell."
+  (or (not (bound-and-true-p evil-local-mode))
+      (memq (bound-and-true-p evil-state) '(insert replace emacs))))
+.end code
+
+With Evil, we only show them in insert mode.
+In normal mode, the text would jump around whenever the cursor moves over a link.
+
+.code elisp name=f:ldoc-toggle-markup
+(defun ldoc-toggle-markup ()
+  "Hide or show the marks around bold text, links and so on."
+  (interactive)
+  (setq-local ldoc-hide-markup (not ldoc-hide-markup))
+  (font-lock-flush))
+.end code
+
+== Formatting
+.id 7B3qusdbwgRKEdZUR9ZRpg
+
+.code elisp name=f:ldoc-format
+(defun ldoc-format ()
+  "Format this document with \"ldoc fmt\", which also gives new headings an ID."
+  (interactive)
+  (let ((source (current-buffer)) (errors (make-temp-file "ldoc")))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((output (current-buffer)))
+            (if (eql 0 (with-current-buffer source
+                         (save-restriction
+                           (widen)
+                           (call-process-region nil nil ldoc-program nil (list output errors) nil "fmt" "-"))))
+                (with-current-buffer source
+                  (save-restriction (widen) (replace-region-contents (point-min) (point-max) output)))
+              (erase-buffer)
+              (insert-file-contents errors)
+              (user-error "%s" (string-trim (buffer-string))))))
+      (delete-file errors))))
+.end code
+
+This runs `ldoc fmt`.
+It only replaces the parts of the text that are different, so the cursor stays where it is.
+
+== The mode
+.id 3ctvan1W20tGbNIY4fCaUZ
+
+.code elisp name=mode
+<<f:ldoc--imenu>>
+<<f:ldoc--when>>
+<<f:ldoc--at-link-p>>
+<<v:ldoc-mode-map>>
+<<evil>>
+<<f:ldoc--after-save>>
+<<v:ldoc-mode-syntax-table>>
+<<ldoc-mode>>
+<<auto-mode>>
+.end code
+
+.code elisp name=ldoc-mode
+;;;###autoload
+(define-derived-mode ldoc-mode text-mode "ldoc"
+  "Major mode for ldoc documents.
+
+\\{ldoc-mode-map}"
+  (setq-local indent-tabs-mode nil
+              comment-start "; "
+              comment-start-skip "^;+ *"
+              outline-regexp "=+ "
+              outline-search-function #'ldoc--outline-search
+              outline-level #'ldoc--outline-level
+              imenu-create-index-function #'ldoc--imenu
+              font-lock-defaults '(ldoc--keywords t)
+              font-lock-multiline nil
+              font-lock-extra-managed-props
+              '(display invisible keymap mouse-face help-echo ldoc-target ldoc-element))
+  (add-to-invisibility-spec 'ldoc-markup)
+  (add-hook 'font-lock-extend-region-functions #'ldoc--extend-region t t)
+  (add-hook 'post-command-hook #'ldoc--after-command nil t)
+  (add-hook 'after-save-hook #'ldoc--after-save nil t)
+  (add-hook 'xref-backend-functions #'ldoc--xref-backend nil t)
+  (outline-minor-mode 1))
+.end code
+
+.code elisp name=v:ldoc-mode-syntax-table
+(defvar ldoc-mode-syntax-table
+  (let ((table (make-syntax-table text-mode-syntax-table)))
+    (modify-syntax-entry ?\" "." table)
+    (modify-syntax-entry ?= "." table)
+    table)
+  "The syntax table of `ldoc-mode'.")
+.end code
+
+By default, a quote starts a string, and a single one in the text would then color everything after it.
+
+.code elisp name=auto-mode
+;;;###autoload
+(add-to-list 'auto-mode-alist '("\\.ldoc\\'" . ldoc-mode))
+.end code
+
+.code elisp name=f:ldoc--imenu
+(defun ldoc--imenu ()
+  "Return the headings for Imenu."
+  (mapcar (lambda (heading)
+            (cons (string-trim (concat (ldoc-heading-number heading) " "
+                                       (ldoc--plain (ldoc-heading-title heading))))
+                  (ldoc-heading-start heading)))
+          (cdr (ldoc--shape))))
+.end code
+
+.code elisp name=f:ldoc--after-save
+(defun ldoc--after-save ()
+  "Learn the IDs and titles that were just saved."
+  (ldoc--refresh (ldoc--root)))
+.end code
+
+.code elisp name=v:ldoc-mode-map
+(defvar-keymap ldoc-mode-map
+  :doc "The keys of `ldoc-mode'."
+  "TAB" (ldoc--when #'ldoc--at-heading-p #'ldoc-cycle)
+  "<tab>" (ldoc--when #'ldoc--at-heading-p #'ldoc-cycle)
+  "<backtab>" #'ldoc-cycle-buffer
+  "C-c C-o" #'ldoc-follow-link
+  "C-c C-l" #'ldoc-insert-link
+  "C-c C-j" #'ldoc-goto-heading
+  "C-c C-f" #'ldoc-format
+  "C-c C-v" #'ldoc-toggle-markup)
+.end code
+
+.code elisp name=f:ldoc--when
+(defun ldoc--when (test command)
+  "Return a key binding for COMMAND that only exists where TEST returns non-nil."
+  `(menu-item "" ,command :filter ,(lambda (command) (and (funcall test) command))))
+.end code
+
+`TAB` should only fold when the cursor is on a heading.
+If the filter returns nil, Emacs acts as if we hadn't bound the key at all, and does what the key does elsewhere.
+
+.code elisp name=f:ldoc--at-link-p
+(defun ldoc--at-link-p () "Return whether point is on a link." (ldoc--target-at (point)))
+.end code
+
+.code elisp name=evil
+(declare-function evil-define-key* "ext:evil-core")
+(with-eval-after-load 'evil
+  (evil-define-key* '(normal visual motion) ldoc-mode-map
+    (kbd "TAB") (ldoc--when #'ldoc--at-heading-p #'ldoc-cycle)
+    [tab] (ldoc--when #'ldoc--at-heading-p #'ldoc-cycle)
+    [backtab] #'ldoc-cycle-buffer
+    (kbd "RET") (ldoc--when #'ldoc--at-link-p #'ldoc-follow-link)
+    [return] (ldoc--when #'ldoc--at-link-p #'ldoc-follow-link)))
+.end code
+
+Evil has its own keys for normal mode, and they come before those of a major mode.
+So we have to bind ours again there.
+
+== Tests
+.id 61q4tHoHtw1rSdqoNQv7M2
+
+.code clojure name=tests/emacs_test.bb file=tests/emacs_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+
+(if-not (fs/which "emacs")
+  (println "skipped, because there is no Emacs here")
+  (let [{:keys [exit err]} (p/sh {:extra-env {"LDOC" program}}
+                                 "emacs -Q --batch -L emacs -l tests/ldoc-mode-tests.el -f ert-run-tests-batch-and-exit")]
+    (println err)
+    (println (or (re-find #"Ran \d+ tests.*" err) "Emacs didn't run the tests"))
+    (System/exit exit)))
+.end code
+
+The tests are written in Emacs Lisp, and run in an Emacs without a window.
+Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
+
+.code elisp name=module:ldoc-mode-tests file=tests/ldoc-mode-tests.el
+;;; ldoc-mode-tests.el --- Tests for ldoc-mode  -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'ldoc-mode)
+
+<<f:ldoc-tests-lines>>
+<<f:ldoc-tests-seen>>
+<<f:ldoc-tests-with-project>>
+<<ti:ldoc-one>>
+<<ti:ldoc-two>>
+<<t:ldoc-headings>>
+<<t:ldoc-markup>>
+<<t:ldoc-new-heading>>
+<<t:ldoc-shown-marks>>
+<<t:ldoc-folding>>
+<<t:ldoc-follow>>
+<<t:ldoc-renamed>>
+<<t:ldoc-refs-off>>
+<<t:ldoc-format>>
+.end code
+
+=== What you would see
+.id 1ciEv98OiPiiW5Cn4ZPphC
+
+.code elisp name=f:ldoc-tests-lines
+(defun ldoc-tests-lines (&rest lines)
+  "Return LINES as one text."
+  (mapconcat (lambda (line) (concat line "\n")) lines))
+.end code
+
+.code elisp name=f:ldoc-tests-seen
+(defun ldoc-tests-seen ()
+  "Return the lines of this buffer as they are on the screen."
+  (font-lock-ensure)
+  (let ((position (point-min)) (parts nil))
+    (while (< position (point-max))
+      (let ((next (next-char-property-change position (point-max)))
+            (display (get-char-property position 'display)))
+        (unless (invisible-p position)
+          (push (if (stringp display) display (buffer-substring-no-properties position next)) parts))
+        (setq position next)))
+    (split-string (apply #'concat (nreverse parts)) "\n" t)))
+.end code
+
+Most tests compare what is on the screen.
+This function leaves out the text that is hidden, and puts in what is shown in place of something else.
+
+=== A small project
+.id 0Bxq7e3sZyDZXaQI9JbOjj
+
+.code elisp name=f:ldoc-tests-with-project
+(defmacro ldoc-tests-with-project (&rest body)
+  "Run BODY in the document one.ldoc of a small project."
+  (declare (indent 0))
+  `(let ((directory (file-name-as-directory (make-temp-file "ldoc" t))))
+     (unwind-protect
+         (progn
+           (with-temp-file (concat directory "ldoc.toml"))
+           (with-temp-file (concat directory "one.ldoc") (insert ldoc-tests-one))
+           (with-temp-file (concat directory "two.ldoc") (insert ldoc-tests-two))
+           (find-file (concat directory "one.ldoc"))
+           ,@body)
+       (dolist (buffer (buffer-list))
+         (when (string-prefix-p directory (or (buffer-file-name buffer) ""))
+           (with-current-buffer buffer (set-buffer-modified-p nil))
+           (kill-buffer buffer)))
+       (delete-directory directory t))))
+.end code
+
+.code elisp name=ti:ldoc-one refs=off end=SAMPLE
+(defconst ldoc-tests-one
+  "= One
+.id 1111111111111111111111
+.alias two 2222222222222222222222
+
+It has <#b bold <##i and italic ##> text #>, `code` and <# 3333333333333333333333 #>.
+
+== First
+.id 1111111111111111111112
+
+See <# two::f:greet the greeting #>, <# ::main #> or <# 9999999999999999999999 #>.
+
+.code sh name=main
+<<two::f:greet>>
+== not a heading
+.end code
+
+=== Inside
+.id 1111111111111111111113
+
+  - An item.
+
+== Second
+.id 1111111111111111111114
+")
+.end SAMPLE
+
+.code elisp name=ti:ldoc-two refs=off end=SAMPLE
+(defconst ldoc-tests-two
+  "= Two
+.id 2222222222222222222222
+
+== The `other` one
+.id 3333333333333333333333
+
+.code sh name=f:greet
+echo '<<f:greet>>' # (ref:hello)
+.end code
+")
+.end SAMPLE
+
+.code elisp name=t:ldoc-headings
+(ert-deftest ldoc-headings ()
+  (ldoc-tests-with-project
+    (should (equal (mapcar #'car (ldoc--imenu)) '("One" "1 First" "1.1 Inside" "2 Second")))))
+.end code
+
+The line in the chunk that looks like a heading isn't in the list, and doesn't change the numbers.
+
+.code elisp name=t:ldoc-markup
+(ert-deftest ldoc-markup ()
+  (ldoc-tests-with-project
+    (let ((ldoc-heading-bullet "#") (ldoc-item-bullet "*"))
+      (let ((lines (ldoc-tests-seen)))
+        (dolist (line '("# One"
+                        "It has bold and italic text, code and The other one."
+                        "See the greeting, main or 9999999999999999999999."
+                        "# 1.1 Inside"
+                        "  * An item."))
+          (should (member line lines)))))
+    (goto-char (point-min))
+    (search-forward "9999")
+    (should (memq 'ldoc-broken-link (ensure-list (get-text-property (point) 'face))))))
+.end code
+
+.code elisp name=t:ldoc-new-heading
+(ert-deftest ldoc-new-heading ()
+  (ldoc-tests-with-project
+    (let ((ldoc-heading-bullet "#"))
+      (ldoc-tests-seen)
+      (ldoc--after-command)
+      (goto-char (point-min))
+      (search-forward "== First")
+      (beginning-of-line)
+      (insert "== New\n\n")
+      (ldoc--after-command)
+      (let ((lines (ldoc-tests-seen)))
+        (dolist (line '("# 1 New" "# 2 First" "# 2.1 Inside" "# 3 Second"))
+          (should (member line lines)))))))
+.end code
+
+.code elisp name=t:ldoc-shown-marks
+(ert-deftest ldoc-shown-marks ()
+  (ldoc-tests-with-project
+    (cl-flet ((seen-p (text)
+                (ldoc--after-command)
+                (seq-some (lambda (line) (string-search text line)) (ldoc-tests-seen))))
+      (ldoc-tests-seen)
+      (goto-char (point-min))
+      (search-forward "It ")
+      (insert "really ")
+      (search-forward "`co")
+      (should (seen-p "text, `code` and The"))
+      (insert "mmon co")
+      (should (seen-p "text, `common code` and The"))
+      (goto-char (point-min))
+      (should (seen-p "text, common code and The")))))
+.end code
+
+We type something in front of the element, and then something inside of it.
+
+.code elisp name=t:ldoc-folding
+(ert-deftest ldoc-folding ()
+  (ldoc-tests-with-project
+    (let ((ldoc-heading-bullet "#") (this-command 'ldoc-cycle-buffer) (last-command nil))
+      (ldoc-cycle-buffer)
+      (should (equal (ldoc-tests-seen) '("# One" "# 1 First" "# 2 Second")))
+      (setq last-command 'ldoc-cycle-buffer)
+      (ldoc-cycle-buffer)
+      (should (equal (ldoc-tests-seen) '("# One" "# 1 First" "# 1.1 Inside" "# 2 Second")))
+      (ldoc-cycle-buffer)
+      (should (member "== not a heading" (ldoc-tests-seen)))
+      (goto-char (point-min))
+      (search-forward "== First")
+      (ldoc-cycle)
+      (should-not (member "== not a heading" (ldoc-tests-seen)))
+      (should (member "# 2 Second" (ldoc-tests-seen))))))
+.end code
+
+.code elisp name=t:ldoc-follow refs=off
+(ert-deftest ldoc-follow ()
+  (pcase-dolist (`(,link ,file ,line)
+                 '(("<# 33333" "two.ldoc" "== The `other` one")
+                   ("<# two::f:greet" "two.ldoc" ".code sh name=f:greet")
+                   ("<# ::main" "one.ldoc" ".code sh name=main")
+                   ("<<two::f:greet" "two.ldoc" ".code sh name=f:greet")))
+    (ldoc-tests-with-project
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward link)
+      (goto-char (match-beginning 0))
+      (let ((start (point)))
+        (ldoc-follow-link)
+        (should (equal (buffer-name) file))
+        (should (equal (buffer-substring-no-properties (point) (line-end-position)) line))
+        (xref-go-back)
+        (should (equal (list (buffer-name) (point)) (list "one.ldoc" start))))))
+  (ldoc-tests-with-project
+    (font-lock-ensure)
+    (search-forward "<# 9999")
+    (should-error (ldoc-follow-link) :type 'user-error)))
+.end code
+
+.code elisp name=t:ldoc-renamed
+(ert-deftest ldoc-renamed ()
+  (ldoc-tests-with-project
+    (should (equal (ldoc--title "3333333333333333333333") "The other one"))
+    (with-temp-file (concat directory "three.ldoc")
+      (insert (ldoc-tests-lines "= Three" ".id 9999999999999999999999")))
+    (ldoc--refresh (ldoc--root))
+    (should (equal (ldoc--title "9999999999999999999999") "Three"))
+    (delete-file (concat directory "three.ldoc"))
+    (ldoc--refresh (ldoc--root))
+    (should-not (ldoc--title "9999999999999999999999"))))
+.end code
+
+.code elisp name=t:ldoc-refs-off refs=off end=SAMPLE
+(ert-deftest ldoc-refs-off ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code sh" "<<name>>" ".end code" ".code sh refs=off" "<<name>>" ".end code"))
+    (ldoc-mode)
+    (goto-char (point-min))
+    (search-forward "<<")
+    (should (equal (ldoc--target-at (point)) "::name"))
+    (search-forward "<<")
+    (should-not (ldoc--target-at (point)))))
+.end SAMPLE
+
+.code elisp name=t:ldoc-format
+(ert-deftest ldoc-format ()
+  (ldoc-tests-with-project
+    (let ((ldoc-program (getenv "LDOC")))
+      (goto-char (point-max))
+      (insert "\n== Third\n")
+      (ldoc-format)
+      (goto-char (point-min))
+      (should (re-search-forward (concat "^== Third\n\\.id " ldoc--id-regexp "$") nil t))
+      (insert "\nThis is <#b not closed.\n")
+      (should-error (ldoc-format) :type 'user-error))))
+.end code
