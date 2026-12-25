@@ -12,14 +12,15 @@ import ldoc/links
 import ldoc/model
 import ldoc/numbers
 import ldoc/parser
+import ldoc/project
 import ldoc/target
 import ldoc/text
 
-export Site (..), make-site, Page (..), make-page
+export Site (..), make-site, shown-documents, Page (..), make-page
 export Address (..), Passage (..), ChunkView (..), NoteView (..), PageLink (..), Group (..), Below (..), target-in, chunk-at, fragment-in, enclosed
 
 data Site =
-  { name: String, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
+  { settings: Settings, published: Bool, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
   , things: HashMap String I64, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
@@ -28,23 +29,29 @@ data Site =
 data Caller = { document: Document, chunk: Chunk, anchor: String }
 
 #[diverges]
-make-site: String -> Index -> HashMap String Bool -> Site
-make-site name index files =
+make-site: Bool -> Settings -> Index -> HashMap String Bool -> Site
+make-site published settings index files =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       wants-all = any (\d -> not (is-empty d.prints)) index.documents
-      with-children = map (\d -> (d, children-of index d)) (filter (\d -> not (is-empty d.entries)) index.documents)
+      shown = shown-documents published index
+      is-shown = \d -> not (published && d.is-draft)
+      with-children = map (\d -> (d, filter is-shown (children-of index d))) (filter (\d -> not (is-empty d.entries)) shown)
   in Site
-    { name = name, index = index, files = files
+    { settings = settings, published = published, index = index, files = files
     , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
     , things = foldl add-numbers hash-map-empty numbered
     , labels = foldl add-labels hash-map-empty index.documents
-    , links = backlinks index numbered
-    , callers = foldl (add-callers index) hash-map-empty index.documents
+    , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
+    , callers = foldl (add-callers index) hash-map-empty shown
     , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
     , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
     , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
     , parents = foldl add-parents hash-map-empty with-children
-    , glossary = if wants-all then concat-map terms-in index.documents else Nil }
+    , glossary = if wants-all then concat-map terms-in shown else Nil }
+
+shown-documents: Bool -> Index -> List Document
+shown-documents published index =
+  if published then filter (\d -> not d.is-draft) index.documents else index.documents
 
 add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
 add-numbers m p = case p of
@@ -87,7 +94,7 @@ data Address = { shown: String, is-code: Bool, href: String, outside: Bool }
 address-of: Site -> String -> Document -> String -> Address
 address-of site path d written = case resolve site.index d written of
   Outside -> outside-address site path d written
-  ToSection e s -> section-address path e s
+  ToSection e s -> section-address site path e s
   ToName e n -> name-address site path d e n
   _ -> Address { shown = written, is-code = True, href = "", outside = False }
 
@@ -100,15 +107,25 @@ outside-address site path d written = case file-target written of
     in Address { shown = file, is-code = True, href = href, outside = False }
   None ->
     if string-has-prefix "commit:" written
-      then Address { shown = string-slice written 7 (string-length written), is-code = True, href = "", outside = False }
+      then commit-address site (string-slice written 7 (string-length written))
     else if string-has-prefix "mailto:" written
       then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
     else Address { shown = written, is-code = False, href = written, outside = True }
 
-section-address: String -> Document -> Section -> Address
-section-address path d s = Address
+commit-address: Site -> String -> Address
+commit-address site hash =
+  let start = site.settings.commits in
+  Address { shown = hash, is-code = True, outside = not (start == "")
+    , href = if start == "" then "" else string-concat start hash }
+
+section-address: Site -> String -> Document -> Section -> Address
+section-address site path d s = Address
   { shown = s.title, is-code = False, outside = False
-  , href = with-anchor (relative path (page-path d.home)) (section-anchor s) }
+  , href = place-on site path d (section-anchor s) }
+
+place-on: Site -> String -> Document -> String -> String
+place-on site path d anchor =
+  if site.published && d.is-draft then "" else with-anchor (relative path (page-path d.home)) anchor
 
 name-address: Site -> String -> Document -> Document -> Named -> Address
 name-address site path from d n =
@@ -122,7 +139,7 @@ name-address site path from d n =
         LineLabel -> (label-text site from d n.name, True)
         _ -> (n.name, False)
   in Address { shown = shown, is-code = is-code, outside = False
-      , href = with-anchor (relative path (page-path d.home)) (name-anchor n.kind number n.name) }
+      , href = place-on site path d (name-anchor n.kind number n.name) }
 
 label-text: Site -> Document -> Document -> String -> String
 label-text site from d name = case hash-map-lookup-str (name-key d name) site.labels of
@@ -300,7 +317,7 @@ data Group = { title: String, items: List Address }
 #[diverges]
 backlink-groups: Site -> String -> Document -> List Below
 backlink-groups site path d =
-  let of-section = \s -> map (\b -> (section-address path d s, b))
+  let of-section = \s -> map (\b -> (section-address site path d s, b))
           (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
       of-name = \n -> map (\b -> (name-address site path d d n, b))
           (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
@@ -331,7 +348,7 @@ place-in path b =
   in Address { shown = shown, is-code = False, href = there, outside = False }
 
 data Page =
-  { site: String, document: Document, path: String, title: String, numbers: Numbers
+  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
   , chain: List PageLink, tree: Option PageLink, below: List Below }
@@ -354,7 +371,7 @@ make-page site d =
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
       own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d v.chunk.at.start, v)) views)
   in Page
-    { site = site.name, document = d, path = path, title = entry.title, numbers = numbers
+    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map-empty passages
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views

@@ -42,15 +42,16 @@ export site-files, linked-files, clash-in
 
 .code cinch name=f:site-files
 #[diverges]
-site-files: Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
-site-files alone settings index linked =
+site-files: Bool -> Bool -> Settings -> Index -> List (String, Bytes) -> List Wanted
+site-files alone published settings index linked =
   let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) linked)
-      site = make-site settings.name index present
+      site = make-site published settings index present
       css = string-to-bytes stylesheet
       style = style-path css
       file = \path bs -> wanted (join settings.site path) None bs
       page = \d -> file (page-path d.home) (layout style (make-page site d))
-      pages = if alone then map page index.documents else parMap (\d -> page d) index.documents
+      shown = shown-documents published index
+      pages = if alone then map page shown else parMap (\d -> page d) shown
   in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
 .end code
 
@@ -70,9 +71,9 @@ So a browser can keep it forever, and never shows a new page with an old stylesh
 
 .code cinch name=f:linked-files
 #[diverges]
-linked-files: Index -> List String
-linked-files index =
-  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) index.documents
+linked-files: Bool -> Index -> List String
+linked-files published index =
+  let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) (shown-documents published index)
       distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
   in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
 .end code
@@ -101,10 +102,22 @@ Upper and lower case count as the same here, because they are the same to some f
 
 .code cinch name=f:weave
 #[diverges]
-weave: Bool -> List String -> [IO] Int
-weave force files = case files of
+weave: List String -> [IO] Int
+weave args =
+  let published = elem "--publish" args
+      others = filter (\a -> not (a == "--publish")) args
+  in with-flag "--force" others (weave-all published)
+.end code
+
+With `--publish`, the site has no <# ldoc-page::f:shown-documents drafts #>.
+You would use it to make the site that other people see.
+
+.code cinch name=f:weave-all
+#[diverges]
+weave-all: Bool -> Bool -> List String -> [IO] Int
+weave-all published force files = case files of
   Nil -> with-world Nil (\w -> case w.project of
-    Some p -> weave-project force p w
+    Some p -> weave-project published force p w
     None -> False)
   _ -> do
     _ <- warn "ldoc: weaving always works on the whole project\n"
@@ -113,9 +126,9 @@ weave force files = case files of
 
 .code cinch name=f:weave-project
 #[diverges]
-weave-project: Bool -> Project -> World -> [IO] Bool
-weave-project force project w = do
-  made <- make-files project w
+weave-project: Bool -> Bool -> Project -> World -> [IO] Bool
+weave-project published force project w = do
+  made <- make-files published project w
   case made of
     Err e -> do
       _ <- warn e
@@ -127,8 +140,8 @@ weave-project force project w = do
 
 .code cinch name=f:make-files
 #[diverges]
-make-files: Project -> World -> [IO] Result String (List Wanted)
-make-files project w = do
+make-files: Bool -> Project -> World -> [IO] Result String (List Wanted)
+make-files published project w = do
   let index = w.index
   p <- planned w
   found <- all-problems (Some project.root) w p index.documents
@@ -136,12 +149,12 @@ make-files project w = do
   if not (errors == "") then Err errors
     else if not index.whole then Err "ldoc: without these files, there is no site\n"
     else do
-      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files index) Nil)
+      linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files published index) Nil)
       case linked of
         Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
         Ok contents -> do
           files <- timed w.passes "pages" (\u ->
-            site-files (is-alone w.passes "pages") project.settings index contents)
+            site-files (is-alone w.passes "pages") published project.settings index contents)
           case clash-in files of
             Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
             None -> Ok files
@@ -194,6 +207,7 @@ These tests run the whole program on a small project.
 <<t:weave-project>>
 <<t:weave-pages>>
 <<t:weave-again>>
+<<t:weave-draft>>
 <<t:weave-refuses>>
 <<t:weave-clash>>
 <<t:weave-this>>
@@ -285,6 +299,31 @@ The note.
 .code clojure name=t:weave-again
 (check "weaving again changes nothing" {:exit 0 :out "" :err ""}
        (select-keys (weave) [:exit :out :err]))
+.end code
+
+.code clojure name=t:weave-draft
+(let [page #(str workspace "/out/doc/" %)
+      draft-id "7Hq2pXw9LmA4cE6tR0zK1s"
+      guide (slurp (str workspace "/doc/guide.ldoc"))
+      start (slurp (str workspace "/index.ldoc"))]
+  (write-file "doc/plans.txt" "secret")
+  (write-file "doc/draft.ldoc" (str "= Not ready\n.id " draft-id "\n.draft\n.alias start " index-id
+                                    "\n\nSee <# start #> and <# file:plans.txt #>.\n"))
+  (write-file "doc/guide.ldoc" (str guide "\nSee <# " draft-id " the draft #>.\n"))
+  (write-file "index.ldoc" (str/replace start "doc/guide.ldoc" "doc/guide.ldoc\ndoc/draft.ldoc"))
+  (check "a draft is on the site" [0 true true]
+         [(:exit (weave)) (str/includes? (slurp (page "draft.html")) ">Draft</p>")
+          (str/includes? (slurp (page "guide.html")) "href=\"draft.html\"")])
+  (check "but not if it is published" [0 false false]
+         [(:exit (weave "--publish")) (fs/exists? (page "draft.html")) (fs/exists? (page "plans.txt"))])
+  (check "and nothing leads to it" ["" ""]
+         (for [name ["guide.html" "../index.html"]]
+           (str/join " " (re-seq #"draft\.html|Not ready" (slurp (page name))))))
+  (check "but the text of the link is still there" true (str/includes? (slurp (page "guide.html")) "the draft</span>"))
+  (fs/delete (str workspace "/doc/draft.ldoc"))
+  (write-file "doc/guide.ldoc" guide)
+  (write-file "index.ldoc" start)
+  (check "without it, the site is as before" 0 (:exit (weave))))
 .end code
 
 .code clojure name=t:weave-refuses

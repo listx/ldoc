@@ -17,7 +17,7 @@ export layout
 layout: String -> Page -> Bytes
 layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
-    element "main" [] (\z -> bottom page (builder-add-bytes (render page) z))
+    element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
 
@@ -75,9 +75,17 @@ deeper level sections acc = case sections of
   Cons (s, number) rest | level < s.level -> deeper level rest (Cons (s, number) acc)
   _ -> (reverse acc, sections)
 
+draft-mark: Page -> Builder -> Builder
+draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
+
 #[diverges]
 bottom: Page -> Builder -> Builder
-bottom page b = names-list page (files-list page (backlinks-list page b))
+bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
+
+version-line: Page -> Builder -> Builder
+version-line page b =
+  if page.version == "" || not (page.path == "index.html") then b
+  else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
 
 #[diverges]
 backlinks-list: Page -> Builder -> Builder
