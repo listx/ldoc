@@ -74,7 +74,7 @@
                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
                          ".end code\n")))))
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
 

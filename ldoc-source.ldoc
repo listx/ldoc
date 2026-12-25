@@ -1,5 +1,6 @@
 = Sources and errors
 .id 6LCHuKuLCgz4N4p3fzawi5
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 
 Every command of ldoc starts by reading files, and most runs of it end by telling someone what is wrong in them.
@@ -820,87 +821,7 @@ A reader that sees a key it doesn't know should ignore it, so that we can add mo
 === Tests
 .id 5htSv7pxwD6WPl1lkn44gk
 
-.code cinch name=module:report_test file=tests/report_test.cinch
-import data/list
-import data/string
-import ldoc/diagnostic
-import ldoc/report
-import ldoc/testing
-
-<<t:report-tests>>
-<<ti:file>>
-<<t:terminal>>
-<<t:warning>>
-<<t:order>>
-<<f:early>>
-<<f:late>>
-<<t:json>>
-<<t:long-line>>
-.end code
-
-.code cinch name=t:report-tests
-main: [IO] Int
-main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
-.end code
-
-.code cinch name=ti:file
-ti-file: String
-ti-file = "first line\nna\u{ef}ve <#b text\n"
-.end code
-
-The second line has a letter that takes two bytes.
-If we counted bytes, the column in the next two tests would be 8, and the carets would be one place too far to the right.
-
-.code cinch name=t:terminal
-t-terminal: Check
-t-terminal = expect "a problem in the terminal"
-  (terminal-report "a.ldoc" ti-file [problem "unclosed-element" 18 27 "not closed"])
-  (string-join
-    [ "a.ldoc:2:7: error[unclosed-element]: not closed"
-    , "  |"
-    , "2 | na\u{ef}ve <#b text"
-    , "  |       ^^^^^^^^"
-    , ""
-    , ""
-    ] "\n")
-.end code
-
-.code cinch name=t:warning
-t-warning: Check
-t-warning = expect-that "a warning says that it is one"
-  (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
-      (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
-.end code
-
-.code cinch name=t:json
-t-json: Check
-t-json = expect "a problem as JSON"
-  (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
-  "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
-.end code
-
-.code cinch name=t:order
-t-order: Check
-t-order = expect-that "problems are sorted by position"
-  (terminal-report "a" ti-file [late, early] == terminal-report "a" ti-file [early, late])
-.end code
-
-.code cinch name=f:early
-early: Diagnostic
-early = problem "early" 0 5 "x"
-.end code
-
-.code cinch name=f:late
-late: Diagnostic
-late = problem "late" 18 20 "x"
-.end code
-
-.code cinch name=t:long-line
-t-long-line: Check
-t-long-line = expect-that "the source of a long line is cut"
-  (string-length (terminal-report "a" (string-repeat 5000 "word ")
-    [problem "x" 20000 20004 "x"]) < 500)
-.end code
+What we expect here is in <# file:cases/report.txt #>, with the other <# ldoc-cases cases #>.
 
 == Input rules
 .id 1wrMwttabd5nWjgH3mIy9K
@@ -1004,49 +925,4 @@ One that stands anywhere else is probably damage, so it stays, and the user hear
 === Tests
 .id 3l4xFQMqo0LSpt4xAWSZS1
 
-.code cinch name=module:input_test file=tests/input_test.cinch
-import data/bytes
-import data/list
-import data/machine
-import data/string
-import ldoc/diagnostic
-import ldoc/input
-import ldoc/testing
-
-<<t:input-tests>>
-<<f:found>>
-<<t:input-rules>>
-<<t:conversion>>
-.end code
-
-.code cinch name=t:input-tests
-main: [IO] Int
-main = run-checks (concat [t-input-rules, [t-conversion]])
-.end code
-
-.code cinch name=f:found
-found: Bytes -> String
-found bs = case read-text bs of
-  (_, wrong) -> string-join
-    (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) wrong) ", "
-.end code
-
-.code cinch name=t:input-rules
-t-input-rules: List Check
-t-input-rules =
-  [ expect "a good file" (found (string-to-bytes "one\ntwo \u{e9}\n")) ""
-  , expect "a byte-order mark" (found (bytes-from-u8s [239, 187, 191, 97])) "byte-order-mark 0"
-  , expect "a stray byte" (found (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "invalid-utf-8 3"
-  , expect "a character cut short" (found (bytes-from-u8s [97, 195])) "invalid-utf-8 1"
-  , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
-      "nul-byte 3, carriage-return 1"
-  , expect "the text around a bad byte" (text-of (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "a\nb?c\n"
-  ]
-.end code
-
-.code cinch name=t:conversion
-t-conversion: Check
-t-conversion = expect "Windows line endings are converted"
-  (unix-line-endings "a\r\nb\r\n\r\nc")
-  "a\nb\n\nc"
-.end code
+What we expect here is in <# file:cases/input.txt #>, with the other <# ldoc-cases cases #>.

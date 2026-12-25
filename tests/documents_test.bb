@@ -2,12 +2,14 @@
 (require '[babashka.process :as p]
          '[clojure.string :as str])
 
+(def program (or (System/getenv "LDOC") "build/ldoc"))
+
 (defn command [& args]
   (:out (p/sh (into ["timeout" "60"] args))))
 
 (defn compare-outlines [file]
   (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
-        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
+        got (rest (str/split-lines (command program "outline" file)))
         lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
         [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
     (when (or wanted found)

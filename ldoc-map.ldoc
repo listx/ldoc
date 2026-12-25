@@ -1,5 +1,6 @@
 = From the tangled files back to the documents
 .id 2jpPRP6W197L4SqC674ZeJ
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
 
 A compiler only sees the tangled files.
@@ -376,106 +377,7 @@ Otherwise, the last `C` line that starts at the column or before it wins.
 === Tests
 .id 4WjYWz7FHyLqSOtlU4DnRH
 
-.code cinch name=module:map_test file=tests/map_test.cinch
-import data/hash-map
-import data/list
-import data/option
-import data/string
-import ldoc/chunks
-import ldoc/expand
-import ldoc/index
-import ldoc/model
-import ldoc/samples
-import ldoc/source-map
-import ldoc/testing
-
-<<t:map-tests>>
-<<f:example>>
-<<f:shown-map>>
-<<t:map>>
-<<f:place>>
-<<f:shown>>
-<<t:places>>
-<<t:damaged>>
-.end code
-
-.code cinch name=t:map-tests
-#[diverges]
-main: [IO] Int
-main = run-checks (concat [t-map, t-places, t-damaged])
-.end code
-
-.code cinch name=f:example refs=off
-example: String
-example = string-concat-all
-  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
-  , "\nMore.\n\n.code c name=greet\nif (y)\n  z();\n.end code\n"
-  , "\n.code c name=args\n1 + 2\n.end code\n"
-  , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
-.end code
-
-.code cinch name=f:shown-map
-#[diverges]
-shown-map: String
-shown-map =
-  let index = make-index True [sample "a.ldoc" id-a example]
-      files = expand-all (make-plans index (make-graph index)) index
-  in map-file (map (\t -> map-part t "abc") files)
-.end code
-
-.code cinch name=t:map
-#[diverges]
-t-map: List Check
-t-map =
-  [ expect "the map" shown-map (string-concat-all
-      [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
-      , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n", "C\t5\t6\ta.ldoc\t19\t5\targs\t1\n", "C\t5\t11\ta.ldoc\t8\t-3\tsrc/x.c\t4\n"
-      , "R\t4\t2\ta.ldoc\t7\t0\tsrc/x.c\t3\n"
-      , "F\tsrc/y.c\tabc\n", "C\t1\t3\ta.ldoc\t14\t2\tgreet\t1\n"
-      , "R\t1\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n", "C\t2\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n"
-      , "C\t2\t3\ta.ldoc\t15\t2\tgreet\t2\n", "C\t2\t9\ta.ldoc\t23\t-3\tsrc/y.c\t1\n"
-      , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
-.end code
-
-.code cinch name=f:place
-#[diverges]
-place: I64 -> I64 -> String
-place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
-  None -> "no file"
-  Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
-.end code
-
-.code cinch name=f:shown
-shown: Option Origin -> String
-shown p = case p of
-  None -> "nothing"
-  Some p -> string-join
-    [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
-.end code
-
-.code cinch name=t:places
-#[diverges]
-t-places: List Check
-t-places =
-  [ expect "a line" (place 3 0) "a.ldoc:15:-"
-  , expect "a column" (place 1 4) "a.ldoc:5:4"
-  , expect "a column behind a prefix" (place 3 5) "a.ldoc:15:3"
-  , expect "a column in the prefix" (place 3 1) "a.ldoc:15:1"
-  , expect "before the text of another chunk" (place 5 2) "a.ldoc:8:2"
-  , expect "in the text of another chunk" (place 5 8) "a.ldoc:19:3"
-  , expect "after the text of another chunk" (place 5 13) "a.ldoc:8:16"
-  , expect "an empty line" (place 4 0) "a.ldoc:7:-"
-  , expect "after the end" (place 6 1) "nothing" ]
-.end code
-
-.code cinch name=t:damaged
-#[diverges]
-t-damaged: List Check
-t-damaged =
-  [ expect "another version" (string-from-nat (hash-map-size (read-map "ldoc-map 2\nF\tx\ty\n"))) "0"
-  , expect "lines that make no sense" (string-from-nat (hash-map-size
-      (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]
-.end code
+What we expect here is in <# file:cases/map.txt #>, with the other <# ldoc-cases cases #>.
 
 == Looking up a position
 .id 1qHR0GhnpHwy1NitulE0Ts
@@ -659,112 +561,7 @@ For such a line, we show where the text of the other chunk starts.
 === Tests
 .id 1PbC3MJr644B7VrSjL3i0T
 
-.code cinch name=module:locate_test file=tests/locate_test.cinch
-import data/list
-import data/option
-import data/string
-import ldoc/chunks
-import ldoc/expand
-import ldoc/index
-import ldoc/locate
-import ldoc/model
-import ldoc/samples
-import ldoc/testing
-
-<<t:locate-tests>>
-<<t:read-position>>
-<<f:map-or-none>>
-<<f:documents>>
-<<f:files>>
-<<f:origins>>
-<<t:origins>>
-<<f:tangled>>
-<<t:tangled>>
-.end code
-
-.code cinch name=t:locate-tests
-#[diverges]
-main: [IO] Int
-main = run-checks (concat [t-read-position, t-origins, t-tangled])
-.end code
-
-.code cinch name=f:map-or-none
-map-or-none: forall a. (a -> String) -> Option a -> String
-map-or-none f x = case x of
-  Some y -> f y
-  None -> "none"
-.end code
-
-.code cinch name=t:read-position
-#[diverges]
-t-read-position: List Check
-t-read-position = map (\c -> case c of
-    (text, want) -> expect text (map-or-none show-position (read-position text)) want)
-  [ ("a.c:3", "a.c:3"), ("a.c:3:4", "a.c:3:4"), ("a.c:3:4:", "a.c:3:4"), ("a:b.c:3", "a:b.c:3")
-  , ("a.c", "none"), ("a.c:", "none"), (":3", "none"), ("3", "none"), ("a.c:0", "none"), ("a.c:x:3", "a.c:x:3") ]
-.end code
-
-.code cinch name=f:documents refs=off
-documents: String
-documents = string-concat-all
-  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
-  , "\nMore.\n\n.code c name=greet\nif (y)\n  z(<<args>>);\n.end code\n"
-  , "\n.code c name=args\n1 + 2\n.end code\n"
-  , "\n.code c file=src/y.c\nf(<<args>>);\n.end code\n" ]
-.end code
-
-.code cinch name=f:files
-#[diverges]
-files: Document -> List Tangled
-files d = let index = make-index True [d] in expand-all (make-plans index (make-graph index)) index
-.end code
-
-.code cinch name=f:origins
-#[diverges]
-origins: String -> String
-origins text =
-  let all = files (sample "a.ldoc" id-a documents) in
-  case read-position text of
-    None -> "no position"
-    Some p -> string-join (map (\o -> case o of
-      (at, chunk, line) -> string-concat-all [show-position at, " ", chunk, " ", string-from-i64 line])
-      (concat-map (origins-of p) (filter (\t -> t.path == p.path) all))) ", "
-.end code
-
-.code cinch name=t:origins
-#[diverges]
-t-origins: List Check
-t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want)
-  [ ("src/x.c:1", "a.ldoc:5 src/x.c 1")
-  , ("src/x.c:3:5", "a.ldoc:15:3 greet 2, a.ldoc:6:5 src/x.c 2")
-  , ("src/x.c:3:7", "a.ldoc:19:1 args 1, a.ldoc:15:7 greet 2, a.ldoc:6:5 src/x.c 2")
-  , ("src/x.c:5:13", "a.ldoc:8:16 src/x.c 4")
-  , ("src/x.c:6", "") ]
-.end code
-
-.code cinch name=f:tangled
-#[diverges]
-tangled: String -> String
-tangled text =
-  let d = sample "a.ldoc" id-a documents in
-  case read-position text of
-    None -> "no position"
-    Some p -> string-join (map show-position (tangled-from p d (files d))) ", "
-.end code
-
-.code cinch name=t:tangled
-#[diverges]
-t-tangled: List Check
-t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want)
-  [ ("a.ldoc:5:4", "src/x.c:1:4")
-  , ("a.ldoc:19", "src/x.c:3, src/x.c:5, src/y.c:1")
-  , ("a.ldoc:19:3", "src/x.c:3:9, src/x.c:5:8, src/y.c:1:5")
-  , ("a.ldoc:8:16", "src/x.c:5:13")
-  , ("a.ldoc:6", "src/x.c:2")
-  , ("a.ldoc:7", "src/x.c:4")
-  , ("a.ldoc:11", "")
-  , ("a.ldoc:4", "") ]
-.end code
+What we expect here is in <# file:cases/where.txt #>, with the other <# ldoc-cases cases #>.
 
 == Translating the messages of a compiler
 .id 3WCcvVn4xG7GcKVWJAmep8
@@ -951,64 +748,7 @@ A compiler could print something that isn't UTF-8.
 === Tests
 .id 4Qs2cpt55pnqpk5CvItAGb
 
-.code cinch name=module:translate_test file=tests/translate_test.cinch
-import data/bytes/build (bytes-concat)
-import data/hash-map
-import data/list
-import data/option
-import data/string
-import ldoc/source-map
-import ldoc/testing
-import ldoc/translate
-
-<<t:translate-tests>>
-<<f:small-map>>
-<<f:translate>>
-<<t:translation>>
-.end code
-
-.code cinch name=t:translate-tests
-#[diverges]
-main: [IO] Int
-main = run-checks t-translation
-.end code
-
-.code cinch name=f:small-map
-small-map: String
-small-map = string-concat-all
-  [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
-  , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n" ]
-.end code
-
-.code cinch name=f:translate
-#[diverges]
-translate: String -> String
-translate line =
-  let m = read-map small-map
-      find-one = \n -> case hash-map-lookup-str n.path m of
-        Some f -> (n, find-origin f n.line n.column)
-        None -> (n, None)
-  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated (string-to-bytes line) (map find-one (mentions line)))))
-.end code
-
-.code cinch name=t:translation
-#[diverges]
-t-translation: List Check
-t-translation = map (\c -> case c of (what, line, want) -> expect what (translate line) want)
-  [ ("gcc", "src/x.c:3:5: error: no z", "a.ldoc:15:3: error: no z")
-  , ("without a column", "src/x.c:3: error", "a.ldoc:15: error")
-  , ("rustc", "  --> src/x.c:1:4", "  --> a.ldoc:5:4")
-  , ("in brackets", "at f (src/x.c:1:4)", "at f (a.ldoc:5:4)")
-  , ("several", "src/x.c:1, src/x.c:3", "a.ldoc:5, a.ldoc:15")
-  , ("Cinch, a syntax error", "cinch: src/x.c: 3:5: expected", "cinch: a.ldoc: 15:3: expected")
-  , ("Cinch, any other error", "cinch: 3:5: bad (it) (in src/x.c)", "cinch: 15:3: bad (it) (in a.ldoc)")
-  , ("a line that isn't there", "src/x.c:9:1: x", "src/x.c:9:1: x")
-  , ("a file that isn't tangled", "src/y.c:1:1: src/x.c", "src/y.c:1:1: src/x.c")
-  , ("no numbers", "src/x.c: 3 errors, src/x.c:", "src/x.c: 3 errors, src/x.c:")
-  , ("a time and a URL", "12:30:10 http://x.c:80/", "12:30:10 http://x.c:80/")
-  , ("text that isn't ASCII", "\u{fc}ber \u{201c}src/x.c:1\u{201d}", "\u{fc}ber \u{201c}src/x.c:1\u{201d}")
-  , ("an empty line", "", "") ]
-.end code
+What we expect here is in <# file:cases/map.txt #>, with the other <# ldoc-cases cases #>.
 
 === Without ldoc
 .id 6UUog9gFswK7ZeK0p0vY7w
@@ -1139,7 +879,7 @@ The next test runs both, and compares them.
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def script (str (fs/absolutize "tools/ldoc-map.bb")))
 

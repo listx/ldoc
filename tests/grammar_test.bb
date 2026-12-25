@@ -19,8 +19,10 @@
   (concat (remove error-line? lines)
           (sort (map #(re-find #"^error \d+" %) (filter error-line? lines)))))
 
+(def program (or (System/getenv "LDOC") "build/ldoc"))
+
 (defn outlines [files]
-  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
+  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" program "outline"] files))]
     (when-not (zero? exit)
       (println "ldoc outline: exit status" exit))
     (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))

@@ -1,5 +1,6 @@
 = Writing the tangled files
 .id 1s8mb2TNkEOU0yOsQht2HS
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
 
 <# ldoc-expand Expanding the chunks #> gives us the text of every file.
@@ -487,40 +488,10 @@ The next run finds that they have the right text, and writes a correct manifest.
 == Tests
 .id 22zCH2ZHz7MmxIA6SHsV7J
 
-.code cinch name=module:manifest_test file=tests/manifest_test.cinch
-import data/list
-import data/string
-import ldoc/manifest
-import ldoc/testing
+What we expect here is in <# file:cases/tangle.txt #>, with the other <# ldoc-cases cases #>.
 
-<<t:manifest-tests>>
-<<t:manifest>>
-.end code
-
-.code cinch name=t:manifest-tests
-#[diverges]
-main: [IO] Int
-main = run-checks t-manifest
-.end code
-
-.code cinch name=t:manifest
-#[diverges]
-t-manifest: List Check
-t-manifest =
-  let entry = \path -> Entry { path = path, digest = "abc", size = 5, changed = 1784902713123456789 }
-      good = show-manifest [entry "src/a.c", entry "a\tb"]
-      paths = \text -> string-join (map (\e -> e.path) (read-manifest text)) ", "
-  in
-  [ expect "a manifest" good "ldoc-manifest 1\nabc\t5\t1784902713123456789\tsrc/a.c\nabc\t5\t1784902713123456789\ta\tb\n"
-  , expect "it can be read again" (show-manifest (read-manifest good)) good
-  , expect "another version" (paths "ldoc-manifest 2\nabc\t5\t5\ta.c\n") ""
-  , expect "bad lines" (paths "ldoc-manifest 1\nabc\nabc\tx\t5\tb.c\nabc\t5\t5\tc.c\n") "c.c"
-  , expect "paths outside of the project" (paths "ldoc-manifest 1\nabc\t5\t5\t../b.c\nabc\t5\t5\t/etc/passwd\n") ""
-  ]
-.end code
-
-Everything else needs a real disk.
-So this test runs the program in a project of its own.
+This one has more to say about files that somebody changed, and about links on the disk.
+It runs the program in a project of its own.
 
 .code clojure name=tests/tangle_test.bb file=tests/tangle_test.bb mode=755
 #!/usr/bin/env bb
@@ -542,7 +513,7 @@ The project is in the directory `p`, so that there is room for things outside of
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def program (str (fs/absolutize "build/ldoc")))
+(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
 
