@@ -1,0 +1,654 @@
+= Comparing versions
+.id 61EwFZR4X1nUIFeGvlPXuH
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
+.alias rust 3cVGf4Qzqg5CMSe60JzAPk
+
+There are two versions of ldoc, <# ldoc-code one in Cinch #> and <# rust one in Rust #>.
+They do the same work, so we can ask how long each of them takes for it.
+This document has a benchmark that answers this, and writes a report with the answers.
+
+.code sh
+make benchmark
+.end code
+
+This builds both versions, runs the benchmark, and writes `build/benchmark/report.html`.
+It takes about eight minutes, and other programs that are busy at the same time spoil the numbers.
+Afterwards, `build/benchmark/results.json` has everything that we measured.
+
+We don't write the results down in this document, because every change to one of the versions makes them wrong.
+
+== What we measure
+.id 1Zl4hqeSPYh5q2M25909GU
+
+No single project can tell how fast a program is.
+So the benchmark has three parts, and each of them answers a different question:
+
+  - <#b Sizes #> asks how the time grows with the project.
+    It has the usual mix of prose, links and code, in projects from 1 to 10000 documents.
+
+  - <#b Kinds #> asks what each version is good at.
+    Every project is about the same size, but has only one kind of content, such as tables or links.
+
+  - <#b Threads #> asks how much each version gains from more threads.
+
+To run only some of the parts, name them, as in `bb bench/versions.bb kinds threads`.
+
+== Kinds of projects
+.id 4TVbMLujijgFRf5SD4XSk0
+
+The mix for the first and the last part comes from <# ldoc-speed::module:workload the script for our workloads #>.
+This module has the projects with only one kind of content.
+
+.code clojure name=module:kinds file=bench/kinds.bb
+(require '[babashka.fs :as fs] '[clojure.string :as str])
+(load-file (str (fs/path (fs/parent *file*) "workload.bb")))
+
+<<k:kinds>>
+<<k:fill>>
+<<k:document>>
+<<k:write-kind>>
+.end code
+
+.code clojure name=k:kinds
+(def kinds
+  (for [file (sort (fs/glob (fs/path (fs/parent *file*) "kinds") "*.txt"))
+        :let [kind (fs/strip-ext (fs/file-name file))]]
+    {:name (str/replace kind "-" " ")
+     :section (slurp (str file))
+     :size (if (#{"nested-chunks" "short-sections"} kind) 10000 40000)}))
+.end code
+
+The text for each kind is a file in `bench/kinds`, which has one section.
+To add a kind, write another file.
+They aren't part of a document, because some of them have a line that ends a chunk.
+
+`size` is the length of each document.
+Two of the kinds are so much work that a quarter of the text is enough:
+
+  - In `nested chunks`, there are six levels of chunks, and each level uses the one below twice.
+    A few lines become a long file here, which is hard work for `ldoc tangle`.
+
+  - In `short sections`, the sections themselves are the work, because every one has an ID, a number, and a line in the list of contents.
+
+.code clojure name=k:fill
+(defn fill
+  "Replaces each {name} in a text with its value."
+  [text values]
+  (reduce-kv (fn [text k v] (str/replace text (str "{" (name k) "}") (str v))) text values))
+.end code
+
+The names in braces are for what changes from one section to the next.
+`s` is the number of the section, and `d` that of the document.
+`id` is the ID of the section, and `a`, `b` and `c` are those of three other documents.
+
+.code clojure name=k:document
+(defn kind-document [section]
+  (fn [documents size d]
+    (let [other (fn [s k] (id (mod (+ (* 7919 d) (* 31 s) k) documents) 0))
+          text (fn [s] (fill section {:s s :d d :id (id d s)
+                                      :a (other s 1) :b (other s 2) :c (other s 3)}))
+          title (fill "= Document {d}
+.id {id}
+
+" {:d d :id (id d 0)})]
+      (loop [s 1, out title]
+        (if (< size (count out)) out
+          (recur (inc s) (str out (text s))))))))
+.end code
+
+.code clojure name=k:write-kind
+(defn write-kind [dir documents {:keys [section size]}]
+  (write-project dir documents size (kind-document section)))
+.end code
+
+=== The projects have no mistakes
+.id 7STovqQ2su9MtYDfQ8Y1Zo
+
+A mistake in one of these texts would spoil the numbers, because ldoc stops early if there is an error.
+So we test that `ldoc check` has nothing to say about small projects of every kind.
+
+.code clojure name=module:kinds_test file=tests/kinds_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs] '[babashka.process :as p])
+(load-file (str (fs/path (fs/parent *file*) ".." "bench" "kinds.bb")))
+
+(let [program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))
+      workspace (str (fs/create-temp-dir {:prefix "ldoc-kinds"}))
+      failed (doall
+               (for [kind kinds
+                     :let [dir (str (fs/path workspace (:name kind)))
+                           _ (write-kind dir 5 (assoc kind :size 3000))
+                           {:keys [exit out err]} (p/sh {:dir dir} program "check")]
+                     :when (not= [0 "" ""] [exit out err])]
+                 (println "FAILED:" (:name kind) out err)))]
+  (fs/delete-tree workspace)
+  (println (count kinds) "kinds," (count failed) "failed")
+  (System/exit (if (empty? failed) 0 1)))
+.end code
+
+== Measuring
+.id 5AMy2tR2xzxqdzBQFw2r6V
+
+.code clojure name=module:versions file=bench/versions.bb mode=755
+#!/usr/bin/env bb
+;; Usage: bb bench/versions.bb [PART...]
+;; The parts are sizes, kinds and threads. CINCH_LDOC and RUST_LDOC can name other programs.
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+(load-file (str (fs/path (fs/parent *file*) "kinds.bb")))
+
+<<v:programs>>
+<<v:all-threads>>
+<<v:steps>>
+<<ldoc-speed::p:run>>
+<<ldoc-speed::p:median>>
+<<v:clean>>
+<<v:round>>
+<<v:rounds>>
+<<v:outputs>>
+<<v:memory>>
+<<v:summary>>
+<<v:measure>>
+<<v:sizes>>
+<<v:parts>>
+<<v:machine>>
+<<v:main>>
+.end code
+
+.code clojure name=v:programs
+(def programs
+  (into (sorted-map)
+    (for [[version variable default] [["Cinch" "CINCH_LDOC" "build/ldoc"]
+                                      ["Rust" "RUST_LDOC" "build/rust/release/ldoc"]]]
+      [version (str (fs/absolutize (or (System/getenv variable) default)))])))
+.end code
+
+To compare a version with an older one of itself, set these variables.
+The report still calls them Cinch and Rust.
+
+.code clojure name=v:all-threads
+(def all-threads (.availableProcessors (Runtime/getRuntime)))
+.end code
+
+.code clojure name=v:steps
+(def steps
+  [["first" "tangle"] ["first" "weave"] ["again" "check"] ["again" "tangle"] ["again" "weave"]])
+.end code
+
+In the first two steps, there are no output files yet, so ldoc writes all of them.
+In the others, everything is up to date.
+This is closer to daily work, where most of the files don't change.
+
+.code clojure name=v:clean
+(defn clean [dir]
+  (doseq [path ["src" "site" ".ldoc"]]
+    (fs/delete-tree (fs/path dir path))))
+.end code
+
+.code clojure name=v:round
+(defn one-round [program dir threads]
+  (clean dir)
+  (into {}
+    (for [[state command :as step] steps]
+      [step (into {} (run program dir command threads))])))
+.end code
+
+.code clojure name=v:rounds
+(defn rounds
+  "The rounds of each version. The first one is only for warming up."
+  [dir threads]
+  (let [round (fn [] (update-vals programs #(one-round % dir threads)))
+        start (System/nanoTime)
+        seconds #(/ (- (System/nanoTime) start) 1e9)]
+    (round)
+    (loop [done [(round)]]
+      (if (or (<= 5 (count done)) (and (<= 3 (count done)) (< 10 (seconds))))
+        done
+        (recur (conj done (round)))))))
+.end code
+
+The versions take turns.
+If the computer gets slower for a while, this hits both of them.
+We measure large projects only three times, because one round with them takes long enough.
+
+.code clojure name=v:outputs
+(defn outputs [program dir]
+  (one-round program dir all-threads)
+  (into {}
+    (for [f (concat (fs/glob dir "{src,site}/**") [(fs/path dir ".ldoc" "tangle.map")])
+          :when (fs/regular-file? f)]
+      [(str (fs/relativize dir f)) (hash (slurp (str f)))])))
+.end code
+
+A version that does less than the other one would win for the wrong reason.
+So for every project, we check that both make the same files.
+The manifests are the exception, because they have the time of each file in them.
+
+.code clojure name=v:memory
+(defn memory
+  "The most memory that the program needs for weaving, in MB."
+  [program dir]
+  (when-let [timer (some #(when (fs/exists? %) %) ["/usr/bin/time" "/run/current-system/sw/bin/time"])]
+    (let [{:keys [err]} (p/sh {:dir dir} timer "-f" "%M" program "weave")]
+      (/ (parse-long (last (str/split-lines err))) 1000.0))))
+.end code
+
+Only the program `time` can tell us this, and not every computer has it.
+Without it, the report leaves out the memory.
+
+.code clojure name=v:summary
+(defn summary [version threads all]
+  (for [[state command :as step] steps
+        :let [runs (map #(get-in % [version step]) all)]]
+    {:version version :threads threads :state state :command command
+     :runs (map #(get % "total") runs)
+     :passes (into {} (for [pass (keys (first runs))] [pass (median (map #(get % pass) runs))]))}))
+.end code
+
+`total` is the time from starting the program until it ends, so it's more than the sum of the passes.
+
+.code clojure name=v:measure
+(defn measure [project write threads]
+  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-benchmark"}))]
+    (try
+      (write dir)
+      (let [sources (fs/glob dir "**.ldoc")
+            bytes (reduce + (map fs/size sources))
+            found (update-vals programs #(outputs % dir))]
+        (when-not (apply = (vals found))
+          (println "The versions don't make the same files for" project)
+          (System/exit 1))
+        (let [used (update-vals programs #(memory % dir))
+              rows (doall (for [n threads
+                                :let [all (rounds dir n)]
+                                version (keys programs)
+                                row (summary version n all)]
+                            row))]
+          (println (format "%-16s %6d documents %7.1f MB" project (count sources) (/ bytes 1e6)))
+          {:project project :documents (count sources) :bytes bytes
+           :files (count (val (first found))) :memory used :rows rows}))
+      (finally (fs/delete-tree dir)))))
+.end code
+
+.code clojure name=v:sizes
+(def sizes [1 10 100 1000 10000])
+.end code
+
+Each of these documents has 5 kB.
+
+.code clojure name=v:parts
+(def parts
+  {"sizes" (fn [] (for [n sizes]
+                    (measure (str n) #(write-project % n 5000) [1 all-threads])))
+   "kinds" (fn [] (for [kind kinds]
+                    (measure (:name kind) #(write-kind % 50 kind) [1 all-threads])))
+   "threads" (fn [] [(measure "1000" #(write-project % 1000 5000)
+                       (filter #(<= % all-threads) [1 2 4 6 8 12 16 24 32]))])})
+.end code
+
+.code clojure name=v:machine
+(defn machine []
+  {:processor (second (re-find #"model name\s*: (.*)" (:out (p/sh "cat" "/proc/cpuinfo"))))
+   :threads all-threads
+   :date (str (java.time.LocalDate/now))
+   :commit (str/trim (:out (p/sh "git" "describe" "--always" "--exclude=*")))
+   :programs (update-vals programs fs/size)})
+.end code
+
+Java can't read the files in `/proc`, so we ask `cat`.
+
+.code clojure name=v:main
+(let [facts (machine)
+      chosen (or (seq *command-line-args*) (keys parts))
+      results (into {} (for [part chosen] [part (doall ((parts part)))]))
+      dir "build/benchmark"]
+  (fs/create-dirs dir)
+  (spit (str dir "/results.json") (json/generate-string (assoc facts :parts results) {:pretty true}))
+  (println "The results are in" (str dir "/results.json")))
+.end code
+
+== The report
+.id 7lzgGxOmQOAw7I6YjRbLtU
+
+The report is a single HTML file, so you can open it anywhere and keep it.
+
+.code clojure name=module:report file=bench/report.bb mode=755
+#!/usr/bin/env bb
+;; Usage: bb bench/report.bb RESULTS HTML
+(require '[babashka.fs :as fs]
+         '[cheshire.core :as json]
+         '[clojure.string :as str]
+         '[hiccup2.core :as h])
+
+<<r:results>>
+<<r:row>>
+<<r:ms>>
+<<r:ratio>>
+<<r:numbers>>
+<<r:table>>
+<<r:legend>>
+<<r:bars>>
+<<r:lines>>
+<<r:section>>
+<<r:comparison>>
+<<r:summary>>
+<<r:slower>>
+<<r:sizes>>
+<<r:kinds>>
+<<r:threads>>
+<<r:passes>>
+<<r:memory>>
+<<r:method>>
+<<r:main>>
+.end code
+
+.code clojure name=r:results
+(def results (json/parse-string (slurp (first *command-line-args*)) true))
+(def all-threads (:threads results))
+(def versions ["Cinch" "Rust"])
+.end code
+
+.code clojure name=r:row
+(defn row [project version threads step]
+  (first (filter #(= [version threads step] [(:version %) (:threads %) [(:state %) (:command %)]])
+                 (:rows project))))
+.end code
+
+.code clojure name=r:ms
+(defn ms [project version threads step]
+  (get-in (row project version threads step) [:passes :total]))
+.end code
+
+.code clojure name=r:ratio
+(defn ratio
+  "How many times as fast Rust is."
+  [project threads step]
+  (/ (ms project "Cinch" threads step) (ms project "Rust" threads step)))
+.end code
+
+.code clojure name=r:numbers
+(defn show [x] (cond (nil? x) "" (string? x) x (integer? x) (format "%,d" x) (< x 10) (format "%.1f" (double x)) :else (format "%,.0f" (double x))))
+(defn times [x] (str (format "%.1f" (double x)) "\u00d7"))
+(defn median [xs] (nth (sort xs) (quot (count xs) 2)))
+.end code
+
+.code clojure name=r:table
+(defn table [heads rows]
+  [:div.wide
+   [:table
+    [:thead [:tr (for [text heads] [:th text])]]
+    [:tbody (for [[title & cells] rows] [:tr [:th title] (for [cell cells] [:td (show cell)])])]]])
+.end code
+
+.code clojure name=r:legend
+(def legend
+  [:p.legend [:span [:i.cinch] "Cinch"] [:span [:i.rust] "Rust"]])
+.end code
+
+.code clojure name=r:bars
+(defn bars
+  "One bar for each pair of a name and a ratio, starting from zero."
+  [pairs]
+  (let [most (apply max (map second pairs))]
+    [:div.bars
+     (for [[title x] pairs]
+       [:div.bar {:title (str title ": Rust is " (times x) " as fast")}
+        [:span.name title]
+        [:span.track [:i.rust {:style (format "width:%.1f%%" (* 88 (/ x (double most))))}] [:b (times x)]]])]))
+.end code
+
+.code clojure name=r:lines
+(defn lines
+  "A line for each version. `scale` turns a value into a number between 0 and 1."
+  [{:keys [title xs ticks y-of scale tick-text value-text]}]
+  (let [left 56 top 14 width 560 height 250
+        x-at (fn [i] (+ left 20 (* i (/ (- width 40) (max 1 (dec (count xs)))))))
+        y-at (fn [v] (+ top (* height (- 1 (scale v)))))
+        [low high] (sort-by #(y-of % (last xs)) versions)
+        apart (max 0 (- 16 (- (y-at (y-of low (last xs))) (y-at (y-of high (last xs))))))
+        shift {low (/ apart 2) high (- (/ apart 2))}]
+    [:svg {:viewBox (str "0 0 " (+ left width 70) " " (+ top height 34)) :role "img" :aria-label title}
+     (for [t ticks]
+       [:g [:line.grid {:x1 left :x2 (+ left width) :y1 (y-at t) :y2 (y-at t)}]
+        [:text.tick {:x (- left 8) :y (+ 4 (y-at t)) :text-anchor "end"} (tick-text t)]])
+     (for [[i x] (map-indexed vector xs)]
+       [:text.tick {:x (x-at i) :y (+ top height 22) :text-anchor "middle"} (show x)])
+     (for [version versions
+           :let [points (map-indexed (fn [i x] [(x-at i) (y-at (y-of version x)) x]) xs)
+                 [end-x end-y] (last points)]]
+       [:g {:class (str/lower-case version)}
+        [:polyline {:points (str/join " " (map (fn [[x y]] (str (double x) "," (double y))) points))}]
+        (for [[x y value] points]
+          [:g [:circle {:cx x :cy y :r 4.5}]
+           [:circle.target {:cx x :cy y :r 16}
+            [:title (str version ", " (show value) ": " (value-text (y-of version value)))]]])
+        [:text.end {:x (+ end-x 12) :y (+ 4 end-y (shift version))} version]])]))
+.end code
+
+The names of the versions are at the ends of their lines.
+If the lines end close to each other, we move the names apart.
+
+.code clojure name=r:section
+(defn section [title text & content]
+  (into [:section [:h2 title] [:p text]] content))
+.end code
+
+.code clojure name=r:comparison
+(defn comparison
+  "A table with both versions for some steps of some projects."
+  [first-head projects threads steps]
+  (table (into [first-head] (mapcat (fn [[state command]] [(str command (when (= state "first") ", first build") ", Cinch") "Rust" "Ratio"]) steps))
+    (for [project projects]
+      (into [(:project project)]
+        (mapcat (fn [step] [(ms project "Cinch" threads step) (ms project "Rust" threads step)
+                            (times (ratio project threads step))])
+                steps)))))
+.end code
+
+.code clojure name=r:summary
+(defn summary []
+  (let [projects (mapcat val (:parts results))
+        ratios (fn [threads] (for [project projects command ["tangle" "weave"]
+                                   :when (row project "Rust" threads ["again" command])]
+                               (ratio project threads ["again" command])))
+        tile (fn [threads label]
+               (let [found (ratios threads)]
+                 [:div.tile [:span label] [:strong (times (median found))]
+                  [:span "from " (times (apply min found)) " to " (times (apply max found))]]))]
+    [:div.tiles
+     (tile 1 "Speed of Rust compared to Cinch, one thread")
+     (tile all-threads (str "Speed of Rust compared to Cinch, " all-threads " threads"))
+     [:div.tile [:span "Size of the program"]
+      [:strong (format "%.1f MB" (/ (get-in results [:programs :Rust]) 1e6))]
+      [:span (format "Cinch: %.1f MB" (/ (get-in results [:programs :Cinch]) 1e6))]]]))
+.end code
+
+The large number is the median of all projects, for `tangle` and `weave` when everything is up to date.
+
+.code clojure name=r:slower
+(defn slower
+  "A sentence about the projects for which Rust is slower."
+  []
+  (let [found (distinct (for [project (mapcat val (:parts results)) threads [1 all-threads] command ["check" "tangle" "weave"]
+                              :when (and (row project "Rust" threads ["again" command]) (< (ratio project threads ["again" command]) 0.95))]
+                          (str (:project project) (when (parse-long (:project project)) " documents") " (" threads (if (= threads 1) " thread" " threads") ")")))]
+    [:p (if (seq found)
+          (str "Cinch is faster for these projects: " (str/join ", " found) ".")
+          "Rust isn't slower for any project.")]))
+.end code
+
+We only count a difference of at least five percent, because two runs of the same program differ by that much.
+
+.code clojure name=r:sizes
+(defn sizes [projects]
+  (let [step ["again" "weave"]
+        by-name (into {} (map (juxt :documents identity) projects))
+        y-of (fn [version n] (ms (by-name n) version all-threads step))
+        log (fn [x] (Math/log10 x))
+        most (log (apply max (map #(y-of "Cinch" %) (keys by-name))))
+        ticks (take-while #(<= (log %) (+ 0.3 most)) [1 10 100 1000 10000])]
+    (section "How the time grows with the project"
+      (str "The time in milliseconds for weaving a project that is up to date, with " all-threads
+           " threads, by the number of documents. Each line of the grid is ten times the one below.")
+      legend
+      (lines {:title "Time for weaving, by number of documents" :xs (sort (keys by-name)) :ticks ticks
+              :y-of y-of :scale #(/ (max 0 (log %)) (+ 0.1 most)) :tick-text show
+              :value-text #(str (show %) " ms")})
+      [:h3 "Up to date, " all-threads " threads"]
+      (comparison "Documents" projects all-threads [["again" "check"] ["again" "tangle"] step])
+      [:h3 "Up to date, one thread"]
+      (comparison "Documents" projects 1 [["again" "check"] ["again" "tangle"] step])
+      [:h3 "The first build, " all-threads " threads"]
+      (comparison "Documents" projects all-threads [["first" "tangle"] ["first" "weave"]]))))
+.end code
+
+Both scales are logarithmic, because the largest project has 10000 times as many documents as the smallest one.
+The smallest one mostly shows how long it takes to start the program.
+
+.code clojure name=r:kinds
+(defn kinds [projects]
+  (section "Which content makes the difference"
+    (str "How many times as fast Rust is at weaving projects with only one kind of content, with one thread."
+         " A longer bar means that Cinch is further behind.")
+    (bars (sort-by (comp - second) (map (juxt :project #(ratio % 1 ["again" "weave"])) projects)))
+    [:h3 "One thread"]
+    (comparison "Kind" projects 1 [["again" "check"] ["again" "tangle"] ["again" "weave"]])
+    [:h3 all-threads " threads"]
+    (comparison "Kind" projects all-threads [["again" "check"] ["again" "tangle"] ["again" "weave"]])))
+.end code
+
+.code clojure name=r:threads
+(defn threads [[project]]
+  (let [step ["again" "weave"]
+        counts (sort (distinct (map :threads (:rows project))))
+        gain (fn [version n] (/ (ms project version 1 step) (ms project version n step)))
+        most (Math/ceil (apply max (for [v versions n counts] (gain v n))))]
+    (section "What more threads bring"
+      (str "How many times as fast each version weaves 1000 documents, compared to itself with one thread.")
+      legend
+      (lines {:title "Gain from threads" :xs counts :ticks (range 0 (inc most)) :y-of gain
+              :scale #(/ % most) :tick-text #(str (long %) "\u00d7") :value-text times})
+      (comparison "Threads"
+        (for [n counts]
+          {:project (str n) :rows (map #(assoc % :threads 0) (filter #(= n (:threads %)) (:rows project)))})
+        0 [["again" "tangle"] step]))))
+.end code
+
+.code clojure name=r:passes
+(defn passes [project]
+  (let [names [:find :read :parse :index :graph :plans :check :files (keyword "linked files") :site :pages :write :total]
+        cell (fn [step version threads pass] (get-in (row project version threads step) [:passes pass]))
+        rows (fn [step passes]
+               (for [pass passes]
+                 (into [(name pass)]
+                   (mapcat (fn [n] (let [c (cell step "Cinch" n pass) r (cell step "Rust" n pass)]
+                                     [c r (if (< 0 r) (times (/ c r)) "")]))
+                           [1 all-threads]))))]
+    (section "Where the time goes"
+      "The passes for 1000 documents that are up to date, in milliseconds."
+      (table ["Pass" "Cinch, 1 thread" "Rust" "Ratio" (str "Cinch, " all-threads " threads") "Rust" "Ratio"]
+        (concat (rows ["again" "weave"] names)
+                (map #(assoc % 0 "tangle (only in ldoc tangle)") (rows ["again" "tangle"] [:tangle])))))))
+.end code
+
+.code clojure name=r:memory
+(defn memory [projects]
+  (when (get-in (first projects) [:memory :Rust])
+    (section "Memory"
+      (str "The most memory that each version needs for weaving, in MB, with " all-threads " threads.")
+      (table ["Documents" "Size of the documents" "Cinch" "Rust"]
+        (for [{:keys [project bytes memory]} projects]
+          [project (format "%.2f" (/ bytes 1e6)) (:Cinch memory) (:Rust memory)])))))
+.end code
+
+.code clojure name=r:method
+(defn method []
+  (section "How we measured"
+    (str (:processor results) ", " all-threads " threads. " (:date results) ", commit " (:commit results) ".")
+    [:p "Every number is the median of three to five runs. The two versions take turns. "
+     "The time goes from starting the program until it ends. "
+     "For every project, we checked that both versions make the same files."]))
+.end code
+
+.code clojure name=r:main
+(let [parts (:parts results)
+      style (slurp (str (fs/path (fs/parent *file*) "report.css")))
+      page [:html {:lang "en"}
+            [:head [:meta {:charset "utf-8"}]
+             [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
+             [:title "ldoc in Cinch and in Rust"]
+             [:style (h/raw style)]]
+            [:body
+             [:h1 "ldoc in Cinch and in Rust"]
+             (summary)
+             (slower)
+             (some-> (:sizes parts) sizes)
+             (some-> (:kinds parts) kinds)
+             (some-> (:threads parts) threads)
+             (some-> (:threads parts) first passes)
+             (some-> (:sizes parts) memory)
+             (method)]]]
+  (spit (second *command-line-args*) (str "<!DOCTYPE html>\n" (h/html page)))
+  (println "The report is in" (second *command-line-args*)))
+.end code
+
+.code css name=bench/report.css file=bench/report.css
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff; --text: #191919; --quiet: #666666; --line: #e4e4e4;
+  --cinch: #257de0; --rust: #f47230;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --text: #efefef; --quiet: #9c9c9c; --line: #383838;
+    --cinch: #338ced; --rust: #e76624;
+  }
+}
+body { max-width: 56rem; margin: 2rem auto; padding: 0 1rem; background: var(--surface); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.8rem; }
+h2 { margin-top: 3rem; font-size: 1.3rem; }
+h3 { margin: 1.5rem 0 0.3rem; font-size: 1rem; }
+.tiles { display: flex; flex-wrap: wrap; gap: 1rem; }
+.tile { flex: 1 1 13rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; }
+.tile span { display: block; color: var(--quiet); font-size: 0.9rem; }
+.tile strong { font-size: 2.2rem; font-weight: 600; }
+.legend span { margin-right: 1.5rem; }
+.legend i { display: inline-block; width: 12px; height: 12px; margin-right: 0.4rem; border-radius: 3px; }
+i.cinch { background: var(--cinch); }
+i.rust { background: var(--rust); }
+.bar { display: flex; align-items: center; margin: 6px 0; }
+.bar .name { flex: 0 0 9rem; }
+.bar .track { flex: 1; display: flex; align-items: center; }
+.bar i { display: block; height: 18px; border-radius: 0 4px 4px 0; }
+.bar b { margin-left: 8px; font-weight: 500; }
+svg { width: 100%; height: auto; }
+.grid { stroke: var(--line); }
+.tick { fill: var(--quiet); font-size: 12px; }
+.end { fill: var(--text); font-size: 13px; }
+polyline { fill: none; stroke-width: 2; }
+.cinch polyline { stroke: var(--cinch); }
+.rust polyline { stroke: var(--rust); }
+circle { stroke: var(--surface); stroke-width: 2; }
+.cinch circle { fill: var(--cinch); }
+.rust circle { fill: var(--rust); }
+circle.target { fill: transparent; stroke: none; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
+th, td { padding: 4px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th { font-weight: 500; }
+th:first-child { text-align: left; }
+thead th { color: var(--quiet); }
+.end code
+
+The colors can be told apart by people who can't see all colors, in light and in dark mode.
+Each chart also has a table with its numbers.
+
+.code makefile name=make:benchmark
+benchmark: build rust
+	bb bench/versions.bb
+	bb bench/report.bb build/benchmark/results.json build/benchmark/report.html
+.PHONY: benchmark
+.end code

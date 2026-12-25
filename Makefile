@@ -24,7 +24,7 @@ weave: | $(TANGLER)
 .PHONY: weave
 
 lint: tangle
-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!rust/Cargo.lock' | $(TANGLER) lint
+	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!bench/kinds' ':!rust/Cargo.lock' | $(TANGLER) lint
 .PHONY: lint
 
 clean:
@@ -68,6 +68,11 @@ rust: tangle
 rust-test: rust
 	LDOC=build/rust/release/ldoc bb tests/run.bb _test.bb
 .PHONY: rust-test
+
+benchmark: build rust
+	bb bench/versions.bb
+	bb bench/report.bb build/benchmark/results.json build/benchmark/report.html
+.PHONY: benchmark
 
 gitconfig:
 	git config diff.orderfile .git-orderfile
