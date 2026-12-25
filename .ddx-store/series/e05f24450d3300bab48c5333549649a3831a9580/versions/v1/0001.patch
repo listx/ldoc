@@ -1,0 +1,645 @@
+From 804d2f89beaa96703711c5b4c5c373a1cfc33919 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 13:12:21 +1100
+Subject: [PATCH] bench: add projects with one kind of content
+
+"bench/workload.bb" writes projects in which every document has the same
+mix of content. That's good for finding out whether a change made ldoc
+faster, but it can't tell us which kind of content is slow.
+
+Add eight kinds of projects, such as one that has only tables, and one
+in which chunks are nested six levels deep. We need them to compare the
+two versions of ldoc in the next commit. The text of each kind is a file
+in "bench/kinds", because some of them have a line that would end the
+chunk around it.
+
+A new test makes sure that ldoc finds no mistakes in these projects.
+Otherwise we would measure how fast ldoc prints errors.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile                       |   2 +-
+ bench/kinds.bb                 |  30 ++++++++++
+ bench/kinds/code.txt           |  46 +++++++++++++++
+ bench/kinds/links.txt          |  15 +++++
+ bench/kinds/lists.txt          |  33 +++++++++++
+ bench/kinds/nested-chunks.txt  |  47 +++++++++++++++
+ bench/kinds/prose.txt          |  23 ++++++++
+ bench/kinds/short-sections.txt |   5 ++
+ bench/kinds/tables.txt         |  23 ++++++++
+ bench/kinds/terms.txt          |  18 ++++++
+ bench/workload.bb              |   4 +-
+ index.ldoc                     |   7 ++-
+ ldoc-benchmark.ldoc            | 102 +++++++++++++++++++++++++++++++++
+ ldoc-speed.ldoc                |   7 ++-
+ ldoc.toml                      |   1 +
+ tests/kinds_test.bb            |  16 ++++++
+ 16 files changed, 372 insertions(+), 7 deletions(-)
+ create mode 100644 bench/kinds.bb
+ create mode 100644 bench/kinds/code.txt
+ create mode 100644 bench/kinds/links.txt
+ create mode 100644 bench/kinds/lists.txt
+ create mode 100644 bench/kinds/nested-chunks.txt
+ create mode 100644 bench/kinds/prose.txt
+ create mode 100644 bench/kinds/short-sections.txt
+ create mode 100644 bench/kinds/tables.txt
+ create mode 100644 bench/kinds/terms.txt
+ create mode 100644 ldoc-benchmark.ldoc
+ create mode 100755 tests/kinds_test.bb
+
+diff --git a/Makefile b/Makefile
+index f7663c8..ef23bbd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -22,11 +22,11 @@ tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+ weave: | $(TANGLER)
+ 	$(TANGLER) weave
+ .PHONY: weave
+ 
+ lint: tangle
+-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!rust/Cargo.lock' | $(TANGLER) lint
++	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!bench/kinds' ':!rust/Cargo.lock' | $(TANGLER) lint
+ .PHONY: lint
+ 
+ clean:
+ 	rm -rf build tangle
+ .PHONY: clean
+diff --git a/bench/kinds.bb b/bench/kinds.bb
+new file mode 100644
+index 0000000..4b8970f
+--- /dev/null
++++ b/bench/kinds.bb
+@@ -0,0 +1,30 @@
++(require '[babashka.fs :as fs] '[clojure.string :as str])
++(load-file (str (fs/path (fs/parent *file*) "workload.bb")))
++
++(def kinds
++  (for [file (sort (fs/glob (fs/path (fs/parent *file*) "kinds") "*.txt"))
++        :let [kind (fs/strip-ext (fs/file-name file))]]
++    {:name (str/replace kind "-" " ")
++     :section (slurp (str file))
++     :size (if (#{"nested-chunks" "short-sections"} kind) 10000 40000)}))
++
++(defn fill
++  "Replaces each {name} in a text with its value."
++  [text values]
++  (reduce-kv (fn [text k v] (str/replace text (str "{" (name k) "}") (str v))) text values))
++
++(defn kind-document [section]
++  (fn [documents size d]
++    (let [other (fn [s k] (id (mod (+ (* 7919 d) (* 31 s) k) documents) 0))
++          text (fn [s] (fill section {:s s :d d :id (id d s)
++                                      :a (other s 1) :b (other s 2) :c (other s 3)}))
++          title (fill "= Document {d}
++.id {id}
++
++" {:d d :id (id d 0)})]
++      (loop [s 1, out title]
++        (if (< size (count out)) out
++          (recur (inc s) (str out (text s))))))))
++
++(defn write-kind [dir documents {:keys [section size]}]
++  (write-project dir documents size (kind-document section)))
+diff --git a/bench/kinds/code.txt b/bench/kinds/code.txt
+new file mode 100644
+index 0000000..0bcca16
+--- /dev/null
++++ b/bench/kinds/code.txt
+@@ -0,0 +1,46 @@
++== Section {s} of document {d}
++.id {id}
++
++.code c name=file{s} file=src/doc{d}/part{s}.c
++#include <stdio.h>
++
++<<helper{s}>>
++<<main{s}>>
++.end code
++
++.code c name=helper{s}
++static int helper(int n) {
++    n = n * 1 + 7 < 3 ? n : n - 1;  /* "line" 1 */
++    n = n * 2 + 7 < 3 ? n : n - 1;  /* "line" 2 */
++    n = n * 3 + 7 < 3 ? n : n - 1;  /* "line" 3 */
++    n = n * 4 + 7 < 3 ? n : n - 1;  /* "line" 4 */
++    n = n * 5 + 7 < 3 ? n : n - 1;  /* "line" 5 */
++    n = n * 6 + 7 < 3 ? n : n - 1;  /* "line" 6 */
++    n = n * 7 + 7 < 3 ? n : n - 1;  /* "line" 7 */
++    n = n * 8 + 7 < 3 ? n : n - 1;  /* "line" 8 */
++    n = n * 9 + 7 < 3 ? n : n - 1;  /* "line" 9 */
++    n = n * 10 + 7 < 3 ? n : n - 1;  /* "line" 10 */
++    n = n * 11 + 7 < 3 ? n : n - 1;  /* "line" 11 */
++    n = n * 12 + 7 < 3 ? n : n - 1;  /* "line" 12 */
++    return n;
++}
++.end code
++
++.code c name=main{s}
++int main(void) {
++    <<body{s}>>
++    return 0;
++}
++.end code
++
++.code c name=body{s}
++printf("%d\n", helper(1));
++printf("%d\n", helper(2));
++printf("%d\n", helper(3));
++printf("%d\n", helper(4));
++printf("%d\n", helper(5));
++printf("%d\n", helper(6));
++printf("%d\n", helper(7));
++printf("%d\n", helper(8));
++.end code
++
+diff --git a/bench/kinds/links.txt b/bench/kinds/links.txt
+new file mode 100644
+index 0000000..13715a1
+--- /dev/null
++++ b/bench/kinds/links.txt
+@@ -0,0 +1,15 @@
++== Section {s} of document {d}
++.id {id}
++
++First read <# {a} #>, because <# {b} the second document #> needs it.
++After that, <# {c} #> and <# {a} the first one #> are easier, and <# https://example.com/1 this page #> is too.
++
++First read <# {a} #>, because <# {b} the second document #> needs it.
++After that, <# {c} #> and <# {a} the first one #> are easier, and <# https://example.com/2 this page #> is too.
++
++First read <# {a} #>, because <# {b} the second document #> needs it.
++After that, <# {c} #> and <# {a} the first one #> are easier, and <# https://example.com/3 this page #> is too.
++
++First read <# {a} #>, because <# {b} the second document #> needs it.
++After that, <# {c} #> and <# {a} the first one #> are easier, and <# https://example.com/4 this page #> is too.
++
+diff --git a/bench/kinds/lists.txt b/bench/kinds/lists.txt
+new file mode 100644
+index 0000000..16a57c7
+--- /dev/null
++++ b/bench/kinds/lists.txt
+@@ -0,0 +1,33 @@
++== Section {s} of document {d}
++.id {id}
++
++  - The first item of list 1 has some text.
++
++      - An item inside of it has `code`.
++
++          + And this one is number one, two levels down.
++
++          + This one is number two.
++
++  - The second item is short.
++
++  - The first item of list 2 has some text.
++
++      - An item inside of it has `code`.
++
++          + And this one is number one, two levels down.
++
++          + This one is number two.
++
++  - The second item is short.
++
++  - The first item of list 3 has some text.
++
++      - An item inside of it has `code`.
++
++          + And this one is number one, two levels down.
++
++          + This one is number two.
++
++  - The second item is short.
++
+diff --git a/bench/kinds/nested-chunks.txt b/bench/kinds/nested-chunks.txt
+new file mode 100644
+index 0000000..121eeeb
+--- /dev/null
++++ b/bench/kinds/nested-chunks.txt
+@@ -0,0 +1,47 @@
++== Section {s} of document {d}
++.id {id}
++
++.code c name=file{s} file=src/doc{d}/part{s}.c
++<<level5-{s}>>
++.end code
++
++.code c name=level0-{s}
++x = x + 1;
++y = y * x;
++.end code
++
++.code c name=level1-{s}
++if (x < y) {
++    <<level0-{s}>>
++    <<level0-{s}>>
++}
++.end code
++
++.code c name=level2-{s}
++if (x < y) {
++    <<level1-{s}>>
++    <<level1-{s}>>
++}
++.end code
++
++.code c name=level3-{s}
++if (x < y) {
++    <<level2-{s}>>
++    <<level2-{s}>>
++}
++.end code
++
++.code c name=level4-{s}
++if (x < y) {
++    <<level3-{s}>>
++    <<level3-{s}>>
++}
++.end code
++
++.code c name=level5-{s}
++if (x < y) {
++    <<level4-{s}>>
++    <<level4-{s}>>
++}
++.end code
++
+diff --git a/bench/kinds/prose.txt b/bench/kinds/prose.txt
+new file mode 100644
+index 0000000..64641e0
+--- /dev/null
++++ b/bench/kinds/prose.txt
+@@ -0,0 +1,23 @@
++== Section {s} of document {d}
++.id {id}
++
++This is <#b sentence 1 #> of section {s}, and it has <#i two kinds #> of emphasis.
++Most of what people write is plain text, so this line and the next one have none at all.
++It could go on for a while, but every sentence has to stop somewhere, and this one stops here.
++The last one has `some code` in it, and an <##i element with <#b another one #> inside ##>.
++
++This is <#b sentence 2 #> of section {s}, and it has <#i two kinds #> of emphasis.
++Most of what people write is plain text, so this line and the next one have none at all.
++It could go on for a while, but every sentence has to stop somewhere, and this one stops here.
++The last one has `some code` in it, and an <##i element with <#b another one #> inside ##>.
++
++This is <#b sentence 3 #> of section {s}, and it has <#i two kinds #> of emphasis.
++Most of what people write is plain text, so this line and the next one have none at all.
++It could go on for a while, but every sentence has to stop somewhere, and this one stops here.
++The last one has `some code` in it, and an <##i element with <#b another one #> inside ##>.
++
++This is <#b sentence 4 #> of section {s}, and it has <#i two kinds #> of emphasis.
++Most of what people write is plain text, so this line and the next one have none at all.
++It could go on for a while, but every sentence has to stop somewhere, and this one stops here.
++The last one has `some code` in it, and an <##i element with <#b another one #> inside ##>.
++
+diff --git a/bench/kinds/short-sections.txt b/bench/kinds/short-sections.txt
+new file mode 100644
+index 0000000..3cebff1
+--- /dev/null
++++ b/bench/kinds/short-sections.txt
+@@ -0,0 +1,5 @@
++== Section {s} of document {d}
++.id {id}
++
++A short section.
++
+diff --git a/bench/kinds/tables.txt b/bench/kinds/tables.txt
+new file mode 100644
+index 0000000..aa5272a
+--- /dev/null
++++ b/bench/kinds/tables.txt
+@@ -0,0 +1,23 @@
++== Section {s} of document {d}
++.id {id}
++
++.caption
++Table {s} of document {d}.
++.end caption
++.table name=table{s}
++| Name | Size | Share | What it is | Ready |
++|-
++| part 1 | 140 | 1.5 | the part with `number 1` | yes |
++| part 2 | 240 | 2.5 | the part with `number 2` | yes |
++| part 3 | 340 | 3.5 | the part with `number 3` | yes |
++| part 4 | 440 | 4.5 | the part with `number 4` | yes |
++| part 5 | 540 | 5.5 | the part with `number 5` | yes |
++| part 6 | 640 | 6.5 | the part with `number 6` | yes |
++| part 7 | 740 | 7.5 | the part with `number 7` | yes |
++| part 8 | 840 | 8.5 | the part with `number 8` | yes |
++| part 9 | 940 | 9.5 | the part with `number 9` | yes |
++| part 10 | 1040 | 10.5 | the part with `number 10` | yes |
++| part 11 | 1140 | 11.5 | the part with `number 11` | yes |
++| part 12 | 1240 | 12.5 | the part with `number 12` | yes |
++.end table
++
+diff --git a/bench/kinds/terms.txt b/bench/kinds/terms.txt
+new file mode 100644
+index 0000000..f1039fc
+--- /dev/null
++++ b/bench/kinds/terms.txt
+@@ -0,0 +1,18 @@
++== Section {s} of document {d}
++.id {id}
++
++  - term {s}-1 :: What the term means, in one sentence.
++    It needs a second line to say all of it.
++
++  - term {s}-2 :: What the term means, in one sentence.
++    It needs a second line to say all of it.
++
++  - term {s}-3 :: What the term means, in one sentence.
++    It needs a second line to say all of it.
++
++  - term {s}-4 :: What the term means, in one sentence.
++    It needs a second line to say all of it.
++
++  - term {s}-5 :: What the term means, in one sentence.
++    It needs a second line to say all of it.
++
+diff --git a/bench/workload.bb b/bench/workload.bb
+index f1440e5..c4f9a74 100755
+--- a/bench/workload.bb
++++ b/bench/workload.bb
+@@ -40,11 +40,11 @@
+          (str/join sections))))
+ 
+ (defn contents [title id files]
+   (str "= " title "\n.id " id "\n\n.contents\n" (str/join (map #(str % "\n") files)) ".end contents\n"))
+ 
+-(defn write-project [dir documents size]
++(defn write-project [dir documents size & [make-document]]
+   (when (and (fs/exists? dir) (seq (fs/list-dir dir)))
+     (println dir "is not empty")
+     (System/exit 1))
+   (let [parts (partition-all 100 (range documents))
+         name (fn [d] (format "doc%05d.ldoc" d))
+@@ -53,11 +53,11 @@
+     (doseq [[p ds] (map-indexed vector parts)]
+       (fs/create-dirs (fs/path dir (part p)))
+       (spit (str (fs/path dir (part p) "index.ldoc"))
+         (contents (str "Part " p) (id (+ 1000000 p) 0) (map name ds)))
+       (doseq [d ds]
+-        (spit (str (fs/path dir (part p) (name d))) (document documents size d))))
++        (spit (str (fs/path dir (part p) (name d))) ((or make-document document) documents size d))))
+     (spit (str (fs/path dir "index.ldoc"))
+       (contents "Synthetic site" (id 2000000 0) (map #(str (part %) "/index.ldoc") (range (count parts)))))
+     (spit (str (fs/path dir "ldoc.toml")) "name = \"Synthetic\"\n")))
+ 
+ (when (= *file* (System/getProperty "babashka.file"))
+diff --git a/index.ldoc b/index.ldoc
+index dbe1fb1..b8ebd2f 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -1,7 +1,8 @@
+ = Introduction
+ .id 79kUPZ5zSB8nf5HnvlgGUp
++.alias ldoc-benchmark 61EwFZR4X1nUIFeGvlPXuH
+ .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+ .alias ldoc-manual 6INakPbFXvl02m9Q4LlKAS
+@@ -38,10 +39,11 @@ ldoc-page.ldoc
+ ldoc-render.ldoc
+ ldoc-layout.ldoc
+ ldoc-weave.ldoc
+ ldoc-serve.ldoc
+ ldoc-speed.ldoc
++ldoc-benchmark.ldoc
+ ldoc-random.ldoc
+ ldoc-cases.ldoc
+ rust/index.ldoc
+ .end contents
+ 
+@@ -80,10 +82,11 @@ sources = [
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
+   "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
++  "ldoc-benchmark.ldoc",
+   "ldoc-random.ldoc",
+   "ldoc-cases.ldoc",
+   "rust/index.ldoc",
+   "rust/parser.ldoc",
+   "rust/model.ldoc",
+@@ -153,17 +156,17 @@ The site ends up in `build/site`.
+ There is an older one in `site` if you have built these documents with Lilac.
+ ldoc leaves it alone, because it didn't write it.
+ 
+ .code makefile name=make:lint
+ lint: tangle
+-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!rust/Cargo.lock' | $(TANGLER) lint
++	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!bench/kinds' ':!rust/Cargo.lock' | $(TANGLER) lint
+ .PHONY: lint
+ .end code
+ 
+ This finds files that Git knows but no chunk is tangled to.
+ Usually that means that someone added a file and forgot to write it in a document.
+-The files that we leave out on purpose are the documents themselves, those in `experiments`, the <# ldoc-cases cases #>, and `rust/Cargo.lock`.
++The files that we leave out on purpose are the documents themselves, those in `experiments`, the <# ldoc-cases cases #>, the texts of <# ldoc-benchmark the benchmark #>, and `rust/Cargo.lock`.
+ 
+ .code makefile name=make:clean
+ clean:
+ 	rm -rf build tangle
+ .PHONY: clean
+diff --git a/ldoc-benchmark.ldoc b/ldoc-benchmark.ldoc
+new file mode 100644
+index 0000000..d858a26
+--- /dev/null
++++ b/ldoc-benchmark.ldoc
+@@ -0,0 +1,102 @@
++= Comparing versions
++.id 61EwFZR4X1nUIFeGvlPXuH
++.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
++.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
++.alias rust 3cVGf4Qzqg5CMSe60JzAPk
++
++There are two versions of ldoc, <# ldoc-code one in Cinch #> and <# rust one in Rust #>.
++They do the same work, so we can ask how long each of them takes for it.
++To find out which kind of content is slow for one of them, we need projects that have only that kind.
++
++== Kinds of projects
++.id 4TVbMLujijgFRf5SD4XSk0
++
++The mix for the first and the last part comes from <# ldoc-speed::module:workload the script for our workloads #>.
++This module has the projects with only one kind of content.
++
++.code clojure name=module:kinds file=bench/kinds.bb
++(require '[babashka.fs :as fs] '[clojure.string :as str])
++(load-file (str (fs/path (fs/parent *file*) "workload.bb")))
++
++<<k:kinds>>
++<<k:fill>>
++<<k:document>>
++<<k:write-kind>>
++.end code
++
++.code clojure name=k:kinds
++(def kinds
++  (for [file (sort (fs/glob (fs/path (fs/parent *file*) "kinds") "*.txt"))
++        :let [kind (fs/strip-ext (fs/file-name file))]]
++    {:name (str/replace kind "-" " ")
++     :section (slurp (str file))
++     :size (if (#{"nested-chunks" "short-sections"} kind) 10000 40000)}))
++.end code
++
++The text for each kind is a file in `bench/kinds`, which has one section.
++To add a kind, write another file.
++They aren't part of a document, because some of them have a line that ends a chunk.
++
++`size` is the length of each document.
++Two of the kinds are so much work that a quarter of the text is enough:
++
++  - In `nested chunks`, there are six levels of chunks, and each level uses the one below twice.
++    A few lines become a long file here, which is hard work for `ldoc tangle`.
++
++  - In `short sections`, the sections themselves are the work, because every one has an ID, a number, and a line in the list of contents.
++
++.code clojure name=k:fill
++(defn fill
++  "Replaces each {name} in a text with its value."
++  [text values]
++  (reduce-kv (fn [text k v] (str/replace text (str "{" (name k) "}") (str v))) text values))
++.end code
++
++The names in braces are for what changes from one section to the next.
++`s` is the number of the section, and `d` that of the document.
++`id` is the ID of the section, and `a`, `b` and `c` are those of three other documents.
++
++.code clojure name=k:document
++(defn kind-document [section]
++  (fn [documents size d]
++    (let [other (fn [s k] (id (mod (+ (* 7919 d) (* 31 s) k) documents) 0))
++          text (fn [s] (fill section {:s s :d d :id (id d s)
++                                      :a (other s 1) :b (other s 2) :c (other s 3)}))
++          title (fill "= Document {d}
++.id {id}
++
++" {:d d :id (id d 0)})]
++      (loop [s 1, out title]
++        (if (< size (count out)) out
++          (recur (inc s) (str out (text s))))))))
++.end code
++
++.code clojure name=k:write-kind
++(defn write-kind [dir documents {:keys [section size]}]
++  (write-project dir documents size (kind-document section)))
++.end code
++
++=== The projects have no mistakes
++.id 7STovqQ2su9MtYDfQ8Y1Zo
++
++A mistake in one of these texts would spoil the numbers, because ldoc stops early if there is an error.
++So we test that `ldoc check` has nothing to say about small projects of every kind.
++
++.code clojure name=module:kinds_test file=tests/kinds_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs] '[babashka.process :as p])
++(load-file (str (fs/path (fs/parent *file*) ".." "bench" "kinds.bb")))
++
++(let [program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))
++      workspace (str (fs/create-temp-dir {:prefix "ldoc-kinds"}))
++      failed (doall
++               (for [kind kinds
++                     :let [dir (str (fs/path workspace (:name kind)))
++                           _ (write-kind dir 5 (assoc kind :size 3000))
++                           {:keys [exit out err]} (p/sh {:dir dir} program "check")]
++                     :when (not= [0 "" ""] [exit out err])]
++                 (println "FAILED:" (:name kind) out err)))]
++  (fs/delete-tree workspace)
++  (println (count kinds) "kinds," (count failed) "failed")
++  (System/exit (if (empty? failed) 0 1)))
++.end code
+diff --git a/ldoc-speed.ldoc b/ldoc-speed.ldoc
+index f14e0a2..a9fbbf1 100644
+--- a/ldoc-speed.ldoc
++++ b/ldoc-speed.ldoc
+@@ -1,7 +1,8 @@
+ = Measuring
+ .id 4jy3syqqsCa6dJhrQ4k5fw
++.alias ldoc-benchmark 61EwFZR4X1nUIFeGvlPXuH
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-page 0VnS69chUdqWiZlPTcBSit
+ 
+ ldoc should be fast enough that nobody has to think about it.
+@@ -90,11 +91,11 @@ Each document is tangled to one file, which is made of the chunks in its section
+ (defn contents [title id files]
+   (str "= " title "\n.id " id "\n\n.contents\n" (str/join (map #(str % "\n") files)) ".end contents\n"))
+ .end code
+ 
+ .code clojure name=w:write
+-(defn write-project [dir documents size]
++(defn write-project [dir documents size & [make-document]]
+   (when (and (fs/exists? dir) (seq (fs/list-dir dir)))
+     (println dir "is not empty")
+     (System/exit 1))
+   (let [parts (partition-all 100 (range documents))
+         name (fn [d] (format "doc%05d.ldoc" d))
+@@ -103,16 +104,18 @@ Each document is tangled to one file, which is made of the chunks in its section
+     (doseq [[p ds] (map-indexed vector parts)]
+       (fs/create-dirs (fs/path dir (part p)))
+       (spit (str (fs/path dir (part p) "index.ldoc"))
+         (contents (str "Part " p) (id (+ 1000000 p) 0) (map name ds)))
+       (doseq [d ds]
+-        (spit (str (fs/path dir (part p) (name d))) (document documents size d))))
++        (spit (str (fs/path dir (part p) (name d))) ((or make-document document) documents size d))))
+     (spit (str (fs/path dir "index.ldoc"))
+       (contents "Synthetic site" (id 2000000 0) (map #(str (part %) "/index.ldoc") (range (count parts)))))
+     (spit (str (fs/path dir "ldoc.toml")) "name = \"Synthetic\"\n")))
+ .end code
+ 
++`make-document` is for <# ldoc-benchmark the benchmark #>, which has projects with other content.
++
+ There are never more than 100 documents in a directory.
+ This is about what people do, and it matters, because <# ldoc-page a page #> lists the documents next to it.
+ 
+ == Timing the passes
+ .id 4LRXtji0iadtBrK3ncFTCX
+diff --git a/ldoc.toml b/ldoc.toml
+index aa83217..1992f00 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -27,10 +27,11 @@ sources = [
+   "ldoc-render.ldoc",
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
+   "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
++  "ldoc-benchmark.ldoc",
+   "ldoc-random.ldoc",
+   "ldoc-cases.ldoc",
+   "rust/index.ldoc",
+   "rust/parser.ldoc",
+   "rust/model.ldoc",
+diff --git a/tests/kinds_test.bb b/tests/kinds_test.bb
+new file mode 100755
+index 0000000..9e265a6
+--- /dev/null
++++ b/tests/kinds_test.bb
+@@ -0,0 +1,16 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs] '[babashka.process :as p])
++(load-file (str (fs/path (fs/parent *file*) ".." "bench" "kinds.bb")))
++
++(let [program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))
++      workspace (str (fs/create-temp-dir {:prefix "ldoc-kinds"}))
++      failed (doall
++               (for [kind kinds
++                     :let [dir (str (fs/path workspace (:name kind)))
++                           _ (write-kind dir 5 (assoc kind :size 3000))
++                           {:keys [exit out err]} (p/sh {:dir dir} program "check")]
++                     :when (not= [0 "" ""] [exit out err])]
++                 (println "FAILED:" (:name kind) out err)))]
++  (fs/delete-tree workspace)
++  (println (count kinds) "kinds," (count failed) "failed")
++  (System/exit (if (empty? failed) 0 1)))
+
+base-commit: cb528aa6e7d9431b94b4fdef7a616ee0dee7f1f7
+-- 
+2.56.1
+
