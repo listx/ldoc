@@ -16,19 +16,19 @@ words s b = builder-add-string (html-escape s) b
 source: String -> Span -> Builder -> Builder
 source bs at b = builder-add-string (html-escape (slice-string bs at)) b
 
-attributes: List (String, String) -> String
-attributes given = string-concat-all (concat-map (\a -> case a of
-  (_, "") -> Nil
-  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
+attribute: Builder -> (String, String) -> Builder
+attribute b a = case a of
+  (_, "") -> b
+  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
 
 element: String -> List (String, String) -> (Builder -> Builder) -> Builder -> Builder
 element tag given inside b = close-tag tag (inside (open-tag tag given b))
 
 open-tag: String -> List (String, String) -> Builder -> Builder
-open-tag tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
+open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
 
 close-tag: String -> Builder -> Builder
-close-tag tag b = raw (string-concat-all ["</", tag, ">"]) b
+close-tag tag b = raw ">" (raw tag (raw "</" b))
 
 wrapped: String -> List (String, String) -> String -> Builder -> Builder
 wrapped tag given text b = element tag given (words text) b

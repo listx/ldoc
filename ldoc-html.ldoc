@@ -22,7 +22,7 @@ export raw, words, source, element, open-tag, close-tag, wrapped, empty-element,
 <<f:raw>>
 <<f:words>>
 <<f:source>>
-<<f:attributes>>
+<<f:attribute>>
 <<f:element>>
 <<f:open-tag>>
 <<f:close-tag>>
@@ -35,6 +35,7 @@ A page is made of thousands of small pieces.
 If we joined two strings each time, we would copy the beginning of the page over and over.
 So all of these functions add something to the end of a `Builder`.
 It keeps a list of the pieces, and copies each of them once, at the very end.
+For the same reason, a tag isn't put together first, but added piece by piece.
 
 .code cinch name=f:raw
 raw: String -> Builder -> Builder
@@ -61,12 +62,12 @@ element tag given inside b = close-tag tag (inside (open-tag tag given b))
 
 .code cinch name=f:open-tag
 open-tag: String -> List (String, String) -> Builder -> Builder
-open-tag tag given b = raw (string-concat-all ["<", tag, attributes given, ">"]) b
+open-tag tag given b = raw ">" (foldl attribute (raw tag (raw "<" b)) given)
 .end code
 
 .code cinch name=f:close-tag
 close-tag: String -> Builder -> Builder
-close-tag tag b = raw (string-concat-all ["</", tag, ">"]) b
+close-tag tag b = raw ">" (raw tag (raw "</" b))
 .end code
 
 .code cinch name=f:wrapped
@@ -83,11 +84,11 @@ empty-element tag given b = open-tag tag given b
 So it is impossible to forget the closing tag.
 Some elements, such as `<img>`, have nothing inside and no closing tag at all.
 
-.code cinch name=f:attributes
-attributes: List (String, String) -> String
-attributes given = string-concat-all (concat-map (\a -> case a of
-  (_, "") -> Nil
-  (name, value) -> [" ", name, "=\"", html-escape value, "\""]) given)
+.code cinch name=f:attribute
+attribute: Builder -> (String, String) -> Builder
+attribute b a = case a of
+  (_, "") -> b
+  (name, value) -> raw "\"" (words value (raw "=\"" (raw name (raw " " b))))
 .end code
 
 An attribute without a value is left out.
@@ -220,7 +221,9 @@ anchor-part s = encoded "_" (\b -> b == 45 || b == 46 || b == 58) s
 .code cinch name=f:encoded
 encoded: String -> (U8 -> Bool) -> String -> String
 encoded sign stays s =
-  string-concat-all (encode sign (\b -> is-base62 b || stays b) s 0 (text-length s) Nil)
+  let kept = \b -> is-base62 b || stays b
+      n = text-length s
+  in if eq-i64 (skip-while kept s 0 n) n then s else string-concat-all (encode sign kept s 0 n Nil)
 .end code
 
 .code cinch name=f:encode

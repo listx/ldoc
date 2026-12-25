@@ -9,6 +9,7 @@ This document adds everything around it, such as the list of pages, and also has
 
 .code cinch name=module:layout file=src/ldoc/layout.cinch
 import data/bytes
+import data/hash-map
 import data/list
 import data/machine
 import data/option
@@ -18,16 +19,24 @@ import ldoc/html
 import ldoc/model
 import ldoc/numbers
 import ldoc/page
+import ldoc/project (directory)
 import ldoc/render
+import ldoc/text
 import text/builder
 
-export layout
+export layout, PageList (..), page-lists
 
+<<data:PageList>>
 <<f:layout>>
 <<f:head>>
 <<f:crumbs>>
 <<f:site-list>>
+<<f:pages-title>>
+<<f:shared-list>>
 <<f:site-items>>
+<<f:site-item>>
+<<f:page-lists>>
+<<f:page-list>>
 <<f:toc>>
 <<f:toc-items>>
 <<f:deeper>>
@@ -44,11 +53,11 @@ export layout
 
 .code cinch name=f:layout
 #[diverges]
-layout: String -> Page -> Bytes
-layout style page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+layout: String -> HashMap String PageList -> Page -> Bytes
+layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
     element "main" [] (\z -> bottom page (builder-add-bytes (render page) (draft-mark page z)))
-      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list page z)) (crumbs page y)))
+      (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
     (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
 .end code
 
@@ -81,21 +90,87 @@ The bar at the top shows the way from the start of the site to this page.
 
 .code cinch name=f:site-list
 #[diverges]
-site-list: Page -> Builder -> Builder
-site-list page b = case page.tree of
-  Some top | not (is-empty top.inside) ->
-    element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
-  _ -> b
+site-list: HashMap String PageList -> Page -> Builder -> Builder
+site-list lists page b = case page.tree of
+  Some top -> if is-empty top.inside then b else whole-list top b
+  None -> case page.shared of
+    Some up -> from-option b (map-option (\l -> shared-list page l b) (hash-map-lookup-str up lists))
+    None -> b
+.end code
+
+.code cinch name=f:pages-title
+#[diverges]
+whole-list: PageLink -> Builder -> Builder
+whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
 .end code
 
 .code cinch name=f:site-items
 #[diverges]
 site-items: List PageLink -> Builder -> Builder
-site-items entries b = foldl (\acc e -> element "li" [] (\x ->
+site-items entries b = foldl site-item b entries
+.end code
+
+.code cinch name=f:site-item
+#[diverges]
+site-item: Builder -> PageLink -> Builder
+site-item b e = element "li" [] (\x ->
   let name = if e.here then wrapped "a" [("href", e.href), ("aria-current", "page")] e.title x
         else wrapped "a" [("href", e.href)] e.title x
-  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) acc) b entries
+  in if is-empty e.inside then name else element "ul" [] (site-items e.inside) name) b
 .end code
+
+=== Lists that pages share
+.id 6WMecevVQ0JhmjOjvYLSXr
+
+.code cinch name=data:PageList
+data PageList = { before: String, entries: List (String, String), after: String }
+.end code
+
+.code cinch name=f:page-lists
+#[diverges]
+page-lists: Site -> HashMap String PageList
+page-lists site = hash-map-from-pairs (filter-map (\p -> case p of
+  (home, below) -> case hash-map-lookup-str home site.index.homes of
+    Some up | any (\c -> is-some (shares-list site c)) below -> Some (home, page-list site up below)
+    _ -> None) (hash-map-to-list site.children))
+.end code
+
+There is one list for each document with `contents`.
+It has the HTML of the entries below that document, and all the HTML around them.
+
+.code cinch name=f:page-list
+#[diverges]
+page-list: Site -> Document -> List Document -> PageList
+page-list site up below =
+  let path = string-concat (directory up.home) "\u{0}"
+      gap = PageLink { title = "\u{0}", href = "", here = False, inside = Nil }
+      tree = tree-of site path (ancestors site up Nil) [gap]
+      text = \f -> from-option "" (string-from-bytes (html-of f))
+      whole = text (from-option (\b -> b) (map-option whole-list tree))
+      mark = text (\b -> site-item b gap)
+      end = text-length whole
+      at = from-option 0 (find-text whole 0 end mark)
+  in PageList
+    { before = slice-string whole (span-of 0 at)
+    , entries = map (\c -> (c.home, text (\b -> site-item b (entry-of site path c Nil)))) below
+    , after = slice-string whole (span-of (wrapping-add-i64 at (text-length mark)) end) }
+.end code
+
+We make the list for a page that doesn't exist, with one entry in the place of all the others.
+Then we cut the HTML where that entry is.
+A document can't have a NUL byte in it, so we can't mistake anything else for the mark.
+
+.code cinch name=f:shared-list
+#[diverges]
+shared-list: Page -> PageList -> Builder -> Builder
+shared-list page l b =
+  let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+  raw l.after (foldl (\acc e -> case e of
+    (home, html) -> if home == page.document.home then site-item acc current else raw html acc)
+      (raw l.before b) l.entries)
+.end code
+
+A page has its own entry, which says that this is where the reader is.
 
 .code cinch name=f:toc
 #[diverges]
