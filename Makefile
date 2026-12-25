@@ -24,7 +24,7 @@ weave: | $(TANGLER)
 .PHONY: weave
 
 lint: tangle
-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!rust/Cargo.lock' | $(TANGLER) lint
+	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' ':!bench/kinds' ':!rust/Cargo.lock' | $(TANGLER) lint
 .PHONY: lint
 
 clean:

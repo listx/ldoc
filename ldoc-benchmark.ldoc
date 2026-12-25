@@ -1,0 +1,102 @@
+= Comparing versions
+.id 61EwFZR4X1nUIFeGvlPXuH
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
+.alias rust 3cVGf4Qzqg5CMSe60JzAPk
+
+There are two versions of ldoc, <# ldoc-code one in Cinch #> and <# rust one in Rust #>.
+They do the same work, so we can ask how long each of them takes for it.
+To find out which kind of content is slow for one of them, we need projects that have only that kind.
+
+== Kinds of projects
+.id 4TVbMLujijgFRf5SD4XSk0
+
+The mix for the first and the last part comes from <# ldoc-speed::module:workload the script for our workloads #>.
+This module has the projects with only one kind of content.
+
+.code clojure name=module:kinds file=bench/kinds.bb
+(require '[babashka.fs :as fs] '[clojure.string :as str])
+(load-file (str (fs/path (fs/parent *file*) "workload.bb")))
+
+<<k:kinds>>
+<<k:fill>>
+<<k:document>>
+<<k:write-kind>>
+.end code
+
+.code clojure name=k:kinds
+(def kinds
+  (for [file (sort (fs/glob (fs/path (fs/parent *file*) "kinds") "*.txt"))
+        :let [kind (fs/strip-ext (fs/file-name file))]]
+    {:name (str/replace kind "-" " ")
+     :section (slurp (str file))
+     :size (if (#{"nested-chunks" "short-sections"} kind) 10000 40000)}))
+.end code
+
+The text for each kind is a file in `bench/kinds`, which has one section.
+To add a kind, write another file.
+They aren't part of a document, because some of them have a line that ends a chunk.
+
+`size` is the length of each document.
+Two of the kinds are so much work that a quarter of the text is enough:
+
+  - In `nested chunks`, there are six levels of chunks, and each level uses the one below twice.
+    A few lines become a long file here, which is hard work for `ldoc tangle`.
+
+  - In `short sections`, the sections themselves are the work, because every one has an ID, a number, and a line in the list of contents.
+
+.code clojure name=k:fill
+(defn fill
+  "Replaces each {name} in a text with its value."
+  [text values]
+  (reduce-kv (fn [text k v] (str/replace text (str "{" (name k) "}") (str v))) text values))
+.end code
+
+The names in braces are for what changes from one section to the next.
+`s` is the number of the section, and `d` that of the document.
+`id` is the ID of the section, and `a`, `b` and `c` are those of three other documents.
+
+.code clojure name=k:document
+(defn kind-document [section]
+  (fn [documents size d]
+    (let [other (fn [s k] (id (mod (+ (* 7919 d) (* 31 s) k) documents) 0))
+          text (fn [s] (fill section {:s s :d d :id (id d s)
+                                      :a (other s 1) :b (other s 2) :c (other s 3)}))
+          title (fill "= Document {d}
+.id {id}
+
+" {:d d :id (id d 0)})]
+      (loop [s 1, out title]
+        (if (< size (count out)) out
+          (recur (inc s) (str out (text s))))))))
+.end code
+
+.code clojure name=k:write-kind
+(defn write-kind [dir documents {:keys [section size]}]
+  (write-project dir documents size (kind-document section)))
+.end code
+
+=== The projects have no mistakes
+.id 7STovqQ2su9MtYDfQ8Y1Zo
+
+A mistake in one of these texts would spoil the numbers, because ldoc stops early if there is an error.
+So we test that `ldoc check` has nothing to say about small projects of every kind.
+
+.code clojure name=module:kinds_test file=tests/kinds_test.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs] '[babashka.process :as p])
+(load-file (str (fs/path (fs/parent *file*) ".." "bench" "kinds.bb")))
+
+(let [program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))
+      workspace (str (fs/create-temp-dir {:prefix "ldoc-kinds"}))
+      failed (doall
+               (for [kind kinds
+                     :let [dir (str (fs/path workspace (:name kind)))
+                           _ (write-kind dir 5 (assoc kind :size 3000))
+                           {:keys [exit out err]} (p/sh {:dir dir} program "check")]
+                     :when (not= [0 "" ""] [exit out err])]
+                 (println "FAILED:" (:name kind) out err)))]
+  (fs/delete-tree workspace)
+  (println (count kinds) "kinds," (count failed) "failed")
+  (System/exit (if (empty? failed) 0 1)))
+.end code

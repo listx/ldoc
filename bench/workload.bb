@@ -42,7 +42,7 @@
 (defn contents [title id files]
   (str "= " title "\n.id " id "\n\n.contents\n" (str/join (map #(str % "\n") files)) ".end contents\n"))
 
-(defn write-project [dir documents size]
+(defn write-project [dir documents size & [make-document]]
   (when (and (fs/exists? dir) (seq (fs/list-dir dir)))
     (println dir "is not empty")
     (System/exit 1))
@@ -55,7 +55,7 @@
       (spit (str (fs/path dir (part p) "index.ldoc"))
         (contents (str "Part " p) (id (+ 1000000 p) 0) (map name ds)))
       (doseq [d ds]
-        (spit (str (fs/path dir (part p) (name d))) (document documents size d))))
+        (spit (str (fs/path dir (part p) (name d))) ((or make-document document) documents size d))))
     (spit (str (fs/path dir "index.ldoc"))
       (contents "Synthetic site" (id 2000000 0) (map #(str (part %) "/index.ldoc") (range (count parts)))))
     (spit (str (fs/path dir "ldoc.toml")) "name = \"Synthetic\"\n")))
