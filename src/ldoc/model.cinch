@@ -51,9 +51,10 @@ data Mark
   | Used String Span (List (String, Span, List Mark))
   | Hole String Span
 
+#[repr(niche)]
 data Part
   | Written Span
-  | Referred String Span
+  | Referred (String, Span)
   | Labeled Span
 
 data Chunk =
@@ -62,7 +63,7 @@ data Chunk =
 
 refs-of: Chunk -> List (String, Span)
 refs-of c = filter-map (\p -> case p of
-  Referred name at -> Some (name, at)
+  Referred r -> Some r
   _ -> None) c.parts
 
 data Fragment = { at: Span, parameters: List String, marks: List Mark }
@@ -163,7 +164,7 @@ fill bs es draft = case es of
     Close -> fill bs rest (close-frame draft)
     Id s -> fill bs rest (give-id (slice-string bs s) draft)
     Raw s -> fill bs rest (add-part (Written s) draft)
-    Ref s -> fill bs rest (add-part (Referred (slice-string bs s) s) draft)
+    Ref s -> fill bs rest (add-part (Referred (slice-string bs s, s)) draft)
     Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s (add-part (Labeled s) draft))
     FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
     Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)

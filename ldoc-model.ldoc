@@ -3,6 +3,7 @@
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
 .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
 
 The parser gives us a long list of events.
 That is all we need to print a document again, but it's hard to ask questions of it, such as "which chunks are there, and what do they use?".
@@ -201,9 +202,10 @@ data Chunk =
 .end code
 
 .code cinch name=data:Part
+#[repr(niche)]
 data Part
   | Written Span
-  | Referred String Span
+  | Referred (String, Span)
   | Labeled Span
 .end code
 
@@ -211,12 +213,13 @@ The <#i parts #> of a chunk are its body in order.
 `Written` is text that is tangled as it is, and it can span many lines.
 `Referred` is a reference to another chunk.
 `Labeled` is a line label, which tangling removes.
+A reference has its name and its place in a pair, because then a part takes no more than <# ldoc-source::data:Span one machine word #>.
 `pad` says if a blank line goes between references that follow each other.
 
 .code cinch name=f:refs-of
 refs-of: Chunk -> List (String, Span)
 refs-of c = filter-map (\p -> case p of
-  Referred name at -> Some (name, at)
+  Referred r -> Some r
   _ -> None) c.parts
 .end code
 
@@ -313,7 +316,7 @@ fill bs es draft = case es of
     Close -> fill bs rest (close-frame draft)
     Id s -> fill bs rest (give-id (slice-string bs s) draft)
     Raw s -> fill bs rest (add-part (Written s) draft)
-    Ref s -> fill bs rest (add-part (Referred (slice-string bs s) s) draft)
+    Ref s -> fill bs rest (add-part (Referred (slice-string bs s, s)) draft)
     Label s -> fill bs rest (add-name LineLabel (slice-string bs s) s (add-part (Labeled s) draft))
     FootnoteRef s -> fill bs rest (add-mark (NoteRef (slice-string bs s) s) draft)
     Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
