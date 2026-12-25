@@ -1,0 +1,1229 @@
+= The program in Rust
+.id 4q9HrDb3ii3c2UBRT1c7Pm
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+.alias ldoc-format 7jyG4M30XZ9SXANuEe41Ma
+
+This document has the command line, and the modules that only one command needs.
+<# ldoc-code The ldoc program #>, <# ldoc-format Formatting #> and <# ldoc-dump Dump #> explain the design.
+
+== Formatting
+.id 65pYZCYVCxbFz6lMsxFOdg
+
+.code rust name=rust/src/format.rs file=rust/src/format.rs
+use crate::event::{Event, Node, enclosed};
+use crate::text::*;
+
+<<f:missing_ids>>
+<<f:format>>
+<<data:Formatter>>
+<<impl:Formatter>>
+<<f:without_arguments>>
+<<f:element>>
+.end code
+
+.code rust name=f:missing_ids
+pub fn missing_ids(es: &[Event]) -> usize {
+    es.iter().fold(0, |n: usize, e| match e {
+        Event::Open(Node::Heading(..)) => n + 1,
+        Event::Id(_) => n.saturating_sub(1),
+        _ => n,
+    })
+}
+.end code
+
+.code rust name=f:format
+pub fn format(bs: &str, es: &[Event], ids: Vec<String>) -> String {
+    let mut f = Formatter { bs, out: String::with_capacity(bs.len()), ids: ids.into_iter(), gap: false };
+    f.cells("", es);
+    f.out
+}
+.end code
+
+.code rust name=data:Formatter
+struct Formatter<'s> {
+    bs: &'s str,
+    out: String,
+    ids: std::vec::IntoIter<String>,
+    gap: bool,
+}
+.end code
+
+`gap` says if the next cell needs an empty line in front of it.
+
+.code rust name=impl:Formatter
+impl<'s> Formatter<'s> {
+    <<f:Formatter.cut>>
+    <<f:Formatter.put>>
+    <<f:Formatter.begin>>
+    <<f:Formatter.cells>>
+    <<f:Formatter.cell>>
+    <<f:Formatter.paragraph>>
+    <<f:Formatter.heading>>
+    <<f:Formatter.list>>
+    <<f:Formatter.environment>>
+    <<f:Formatter.verbatim>>
+    <<f:Formatter.row>>
+    <<f:Formatter.inline>>
+    <<f:Formatter.wrapped>>
+}
+.end code
+
+.code rust name=f:Formatter.cut
+fn cut(&self, s: Span) -> &'s str {
+    slice(self.bs, s)
+}
+.end code
+
+.code rust name=f:Formatter.put
+fn put(&mut self, s: &str) {
+    self.out.push_str(s);
+}
+.end code
+
+.code rust name=f:Formatter.begin
+fn begin(&mut self) {
+    if self.gap {
+        self.put("\n");
+    }
+}
+.end code
+
+.code rust name=f:Formatter.cells
+fn cells<'e>(&mut self, indent: &str, mut es: &'e [Event]) -> &'e [Event] {
+    while let [e, rest @ ..] = es {
+        es = rest;
+        match e {
+            Event::Close => return rest,
+            Event::Open(node) => es = self.cell(indent, *node, rest),
+            Event::Entry(s) => {
+                self.put(self.cut(*s));
+                self.put("\n");
+            }
+            Event::Separator => self.put("|-\n"),
+            _ => {}
+        }
+    }
+    es
+}
+.end code
+
+.code rust name=f:Formatter.cell
+fn cell<'e>(&mut self, indent: &str, node: Node, es: &'e [Event]) -> &'e [Event] {
+    match node {
+        Node::Row => {
+            self.put("|");
+            return self.row(es);
+        }
+        Node::Paragraph | Node::Comment | Node::Heading(..) | Node::Environment(_) => self.begin(),
+        _ => {}
+    }
+    match node {
+        Node::Paragraph => {
+            self.put(indent);
+            self.paragraph(indent, es)
+        }
+        Node::Comment => {
+            self.put("; ");
+            self.paragraph(indent, es)
+        }
+        Node::Heading(level, _) => self.heading(level, es),
+        Node::UnorderedList | Node::Glossary => self.list(indent, "  - ", es),
+        Node::OrderedList => self.list(indent, "  + ", es),
+        Node::Environment(name) => self.environment(self.cut(name), es),
+        _ => self.cells(indent, es),
+    }
+}
+.end code
+
+.code rust name=f:Formatter.paragraph
+fn paragraph<'e>(&mut self, indent: &str, es: &'e [Event]) -> &'e [Event] {
+    let (rest, text) = self.inline(&format!("\n{indent}"), es);
+    self.put(&text);
+    self.put("\n");
+    self.gap = true;
+    rest
+}
+.end code
+
+.code rust name=f:Formatter.heading
+fn heading<'e>(&mut self, level: usize, es: &'e [Event]) -> &'e [Event] {
+    let (mut rest, title) = self.inline(" ", es);
+    self.put(&format!("{} {title}\n", "=".repeat(level)));
+    self.gap = true;
+    if let [Event::Id(s), after @ ..] = rest {
+        self.put(&format!(".id {}\n", self.cut(*s)));
+        rest = after;
+        while let [Event::Meta(key, value), after @ ..] = rest {
+            let space = if value.length() == 0 { "" } else { " " };
+            self.put(&format!(".{}{space}{}\n", self.cut(*key), self.cut(*value)));
+            rest = after;
+        }
+    } else if let Some(id) = self.ids.next() {
+        self.put(&format!(".id {id}\n"));
+    }
+    rest
+}
+.end code
+
+.code rust name=f:Formatter.list
+fn list<'e>(&mut self, indent: &str, marker: &str, mut es: &'e [Event]) -> &'e [Event] {
+    let inner = format!("{indent}    ");
+    while let [Event::Open(Node::Item), rest @ ..] = es {
+        self.begin();
+        self.put(indent);
+        self.put(marker);
+        es = rest;
+        if let [Event::Open(Node::TermName), rest @ ..] = es {
+            let (rest, term) = self.inline(" ", rest);
+            self.put(&term);
+            self.put(" :: ");
+            es = rest;
+        }
+        if let [Event::Open(Node::Paragraph), rest @ ..] = es {
+            es = self.paragraph(&inner, rest);
+        }
+        es = self.cells(&inner, es);
+    }
+    es.get(1..).unwrap_or(&[])
+}
+.end code
+
+.code rust name=f:Formatter.environment
+fn environment<'e>(&mut self, name: &str, mut es: &'e [Event]) -> &'e [Event] {
+    self.put(".");
+    self.put(name);
+    let mut closer = name;
+    while let [Event::Setting(s), rest @ ..] = es {
+        let text = self.cut(*s);
+        self.put(" ");
+        self.put(text);
+        if let Some(end) = text.strip_prefix("end=") {
+            closer = end.strip_prefix('"').and_then(|e| e.strip_suffix('"')).unwrap_or(end);
+        }
+        es = without_arguments(rest);
+    }
+    self.put("\n");
+    match name {
+        "figure" | "use" | "print" => {
+            self.gap = true;
+            return es.strip_prefix(&[Event::Close]).unwrap_or(es);
+        }
+        "code" | "math" => {
+            es = self.verbatim(es);
+            self.gap = true;
+        }
+        _ => {
+            self.gap = false;
+            es = self.cells("", es);
+            self.gap = name != "caption";
+        }
+    }
+    self.put(&format!(".end {closer}\n"));
+    es
+}
+.end code
+
+.code rust name=f:Formatter.verbatim refs=off
+fn verbatim<'e>(&mut self, mut es: &'e [Event]) -> &'e [Event] {
+    while let [e, rest @ ..] = es {
+        es = rest;
+        match *e {
+            Event::Close => return rest,
+            Event::Raw(s) => self.put(self.cut(s)),
+            Event::Ref(s) => self.put(&format!("<<{}>>", self.cut(s))),
+            Event::Label(s) => self.put(&format!("(ref:{})", self.cut(s))),
+            _ => {}
+        }
+    }
+    es
+}
+.end code
+
+.code rust name=f:Formatter.row
+fn row<'e>(&mut self, mut es: &'e [Event]) -> &'e [Event] {
+    while let [Event::Open(Node::Cell), rest @ ..] = es {
+        let (rest, text) = self.inline(" ", rest);
+        self.put(&if text.is_empty() { "  |".into() } else { format!(" {text} |") });
+        es = rest;
+    }
+    self.put("\n");
+    es.get(1..).unwrap_or(&[])
+}
+.end code
+
+.code rust name=f:Formatter.inline
+fn inline<'e>(&self, line_break: &str, mut es: &'e [Event]) -> (&'e [Event], String) {
+    let mut out = String::new();
+    while let [e, rest @ ..] = es {
+        es = rest;
+        match *e {
+            Event::Close => break,
+            Event::Text(s) => out += self.cut(s),
+            Event::Escaped(at) => out += self.cut(span(at - 1, at + 1)),
+            Event::Break => out += line_break,
+            Event::Code(s) if byte_at(self.bs, s.start - 1) == b'`' => {
+                out += self.cut(span(s.start - 1, s.end + 1));
+            }
+            Event::Code(s) => out += &element("code", self.cut(s)),
+            Event::Math(s) => out += &element("m", self.cut(s)),
+            Event::Equation(s) => out += &element("eq", self.cut(s)),
+            Event::FootnoteRef(s) => out += &element("fn", self.cut(s)),
+            Event::Parameter(s) => out += &element("param", self.cut(s)),
+            Event::Open(node) => {
+                let (after, content) = self.inline(line_break, rest);
+                out += &self.wrapped(node, content);
+                es = after;
+            }
+            _ => {}
+        }
+    }
+    (es, out)
+}
+.end code
+
+.code rust name=f:Formatter.wrapped
+fn wrapped(&self, node: Node, content: String) -> String {
+    match node {
+        Node::Bold => element("b", &content),
+        Node::Italic => element("i", &content),
+        Node::Link(s) => {
+            let braces = byte_at(self.bs, s.start - 1) == b'{';
+            let target = self.cut(if braces { span(s.start - 1, s.end + 1) } else { s });
+            let space = if content.is_empty() { "" } else { " " };
+            element("", &format!("{target}{space}{content}"))
+        }
+        _ => content,
+    }
+}
+.end code
+
+.code rust name=f:without_arguments
+fn without_arguments(mut es: &[Event]) -> &[Event] {
+    while let [Event::Open(Node::Argument(_)), rest @ ..] = es {
+        es = enclosed(rest).1;
+    }
+    es
+}
+.end code
+
+.code rust name=f:element
+fn element(tag: &str, content: &str) -> String {
+    let inside = format!(" {content}");
+    let mut signs = String::from("#");
+    while inside.contains(&format!(" {signs}>")) {
+        signs.push('#');
+    }
+    format!("<{signs}{tag}{inside} {signs}>")
+}
+.end code
+
+The element with as many signs as it needs to hold its content.
+The content may have closing signs of its own, so we add `#` until it can't end early.
+
+== Outlines
+.id 1Tr9kgAZfVhLbRNHCl2uZo
+
+.code rust name=rust/src/outline.rs file=rust/src/outline.rs
+use crate::event::{Event, Log, Node};
+use crate::text::*;
+
+<<data:Tree>>
+<<f:quoted>>
+<<f:simple>>
+<<f:leaf>>
+<<f:outline>>
+<<f:render>>
+<<f:flush>>
+<<f:trees>>
+<<f:meta_tree>>
+<<f:raw_body>>
+<<f:only_text>>
+<<f:plain_text>>
+<<f:node_tree>>
+.end code
+
+.code rust name=data:Tree
+#[derive(Default)]
+struct Tree {
+    label: String,
+    plain: String,
+    kids: Vec<Tree>,
+}
+.end code
+
+.code rust name=f:quoted
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+.end code
+
+.code rust name=f:simple
+fn simple(label: impl Into<String>, kids: Vec<Tree>) -> Tree {
+    Tree { label: label.into(), plain: String::new(), kids }
+}
+.end code
+
+.code rust name=f:leaf
+fn leaf(kind: &str, text: &str) -> Tree {
+    Tree { label: format!("{kind} {}", quoted(text)), plain: text.into(), kids: Vec::new() }
+}
+.end code
+
+.code rust name=f:outline
+pub fn outline(bs: &str, log: &Log) -> String {
+    let mut out = String::new();
+    for tree in trees(bs, &mut &log.events[..]) {
+        render(0, &tree, &mut out);
+    }
+    let mut errors: Vec<_> = log.problems.iter().rev().collect();
+    errors.sort_by_key(|d| d.span.start);
+    out.extend(errors.iter().map(|d| format!("error {}: {}\n", line_of(bs, d.span.start), d.message)));
+    out
+}
+.end code
+
+What the parser found in a document, as text.
+We compare two of them to see if they mean the same.
+`ldoc fmt` compares the outlines from before and after.
+If they differ, we would have changed the meaning of the document.
+
+.code rust name=f:render
+fn render(depth: usize, tree: &Tree, out: &mut String) {
+    out.push_str(&"  ".repeat(depth));
+    out.push_str(&tree.label);
+    out.push('\n');
+    tree.kids.iter().for_each(|k| render(depth + 1, k, out));
+}
+.end code
+
+.code rust name=f:flush
+fn flush(text: &mut Option<String>, found: &mut Vec<Tree>) {
+    found.extend(text.take().map(|t| leaf("text", &t)));
+}
+.end code
+
+.code rust name=f:trees
+fn trees(bs: &str, es: &mut &[Event]) -> Vec<Tree> {
+    let mut found = Vec::new();
+    let mut text: Option<String> = None;
+    let mut caption = None;
+    while let [e, rest @ ..] = *es {
+        let raw = matches!(e, Event::Raw(_) | Event::Ref(_) | Event::Label(_));
+        if !raw {
+            *es = rest;
+        }
+        let words = match *e {
+            Event::Text(s) => Some(slice(bs, s)),
+            Event::Escaped(at) => Some(slice(bs, span(at, at + 1))),
+            Event::Break => Some(" "),
+            _ => None,
+        };
+        if let Some(words) = words {
+            text.get_or_insert_default().push_str(words);
+            continue;
+        }
+        if matches!(e, Event::Id(_) | Event::Meta(..)) {
+            text = None;
+        }
+        flush(&mut text, &mut found);
+        match *e {
+            Event::Close => return found,
+            Event::Code(s) => found.push(leaf("code", slice(bs, s))),
+            Event::Math(s) => found.push(leaf("math", slice(bs, s))),
+            Event::Equation(s) => found.push(leaf("equation", slice(bs, s))),
+            Event::FootnoteRef(s) => found.push(leaf("footnote-reference", slice(bs, s))),
+            Event::Parameter(s) => found.push(leaf("param", slice(bs, s))),
+            Event::Entry(s) => found.push(leaf("path", slice(bs, s))),
+            Event::Separator => found.push(simple("separator", Vec::new())),
+            Event::Setting(s) => {
+                found.push(Tree { label: "setting".into(), plain: slice(bs, s).into(), kids: Vec::new() });
+            }
+            Event::Id(s) => {
+                if let Some(h) = found.last_mut() {
+                    h.label += &format!(" id={}", slice(bs, s));
+                }
+            }
+            Event::Meta(key, value) => {
+                if let Some(h) = found.last_mut() {
+                    h.kids.push(meta_tree(slice(bs, key), slice(bs, value)));
+                }
+            }
+            Event::Open(node) => {
+                let kids = trees(bs, es);
+                let name = if let Node::Environment(s) = node { slice(bs, s) } else { "" };
+                if name == "caption" {
+                    caption = Some(simple("caption", kids.into_iter().flat_map(|k| k.kids).collect()));
+                    continue;
+                }
+                let mut tree = node_tree(bs, node, kids);
+                if let Some(c) = caption.take().filter(|_| matches!(name, "code" | "figure" | "table")) {
+                    tree.kids.insert(0, c);
+                }
+                found.push(tree);
+            }
+            _ => raw_body(bs, es, &mut found),
+        }
+    }
+    flush(&mut text, &mut found);
+    found
+}
+.end code
+
+.code rust name=f:meta_tree
+fn meta_tree(key: &str, value: &str) -> Tree {
+    let shown = match value.split_once(' ') {
+        _ if value.is_empty() => String::new(),
+        Some((name, id)) if key == "alias" => format!(" {} {id}", quoted(name)),
+        None if key == "alias" => format!(" {value}"),
+        _ => format!(" {}", quoted(value)),
+    };
+    simple(format!("meta {key}{shown}"), Vec::new())
+}
+.end code
+
+.code rust name=f:raw_body
+fn raw_body(bs: &str, es: &mut &[Event], found: &mut Vec<Tree>) {
+    let mut parts = Vec::new();
+    let mut end = |parts: &mut Vec<String>| {
+        let shown = if parts.is_empty() { "\"\"".into() } else { parts.join(" ") };
+        parts.clear();
+        found.push(simple(format!("raw {shown}"), Vec::new()));
+    };
+    while let [e, rest @ ..] = *es {
+        match *e {
+            Event::Raw(s) => {
+                let mut lines = slice(bs, s).split('\n').peekable();
+                while let Some(line) = lines.next() {
+                    if !line.is_empty() {
+                        parts.push(quoted(line));
+                    }
+                    if lines.peek().is_some() {
+                        end(&mut parts);
+                    }
+                }
+            }
+            Event::Ref(s) => parts.push(format!("ref {}", quoted(slice(bs, s)))),
+            Event::Label(s) => parts.push(format!("label {}", quoted(slice(bs, s)))),
+            _ => break,
+        }
+        *es = rest;
+    }
+    if !parts.is_empty() {
+        end(&mut parts);
+    }
+}
+.end code
+
+.code rust name=f:only_text
+fn only_text(kids: &[Tree]) -> bool {
+    match kids {
+        [] => true,
+        [t] => t.label.starts_with("text "),
+        _ => false,
+    }
+}
+.end code
+
+.code rust name=f:plain_text
+fn plain_text(kids: &[Tree]) -> String {
+    kids.iter().map(|t| format!("{}{}", t.plain, plain_text(&t.kids))).collect()
+}
+.end code
+
+.code rust name=f:node_tree
+fn node_tree(bs: &str, node: Node, mut kids: Vec<Tree>) -> Tree {
+    let label = match node {
+        Node::Comment => return leaf("comment", &plain_text(&kids)),
+        Node::Heading(level, _) if only_text(&kids) => {
+            return simple(format!("heading {level} {}", quoted(&plain_text(&kids))), Vec::new());
+        }
+        Node::Item if kids.first().is_some_and(|t| t.label == "term-name") => {
+            let term = kids.remove(0);
+            let label = format!("term {}", quoted(&plain_text(&term.kids)));
+            if !only_text(&term.kids) {
+                kids.insert(0, simple("markup", term.kids));
+            }
+            label
+        }
+        Node::Environment(s) => {
+            let name = slice(bs, s);
+            let (settings, inside): (Vec<_>, Vec<_>) = kids.into_iter().partition(|t| t.label == "setting");
+            kids = inside;
+            let shown = settings.into_iter().map(|t| t.plain).filter(|p| name != "use" || !p.contains('='));
+            std::iter::once(name.into()).chain(shown).collect::<Vec<_>>().join(" ")
+        }
+        Node::Heading(level, _) => format!("heading {level}"),
+        Node::Link(s) => format!("link {}", quoted(slice(bs, s))),
+        Node::Argument(s) => format!("argument {}", slice(bs, s)),
+        Node::Paragraph => "paragraph".into(),
+        Node::UnorderedList => "list unordered".into(),
+        Node::OrderedList => "list ordered".into(),
+        Node::Glossary => "glossary".into(),
+        Node::Item => "item".into(),
+        Node::TermName => "term-name".into(),
+        Node::Row => "row".into(),
+        Node::Cell => "cell".into(),
+        Node::Bold => "bold".into(),
+        Node::Italic => "italic".into(),
+    };
+    simple(label, kids)
+}
+.end code
+
+== New IDs
+.id 4AoKUahFjzpEBmmBSpITF5
+
+.code rust name=rust/src/id.rs file=rust/src/id.rs
+<<const:DIGITS>>
+<<f:new_id>>
+<<f:id_from>>
+.end code
+
+.code rust name=const:DIGITS
+const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+.end code
+
+.code rust name=f:new_id
+pub fn new_id() -> Result<String, getrandom::Error> {
+    let mut bs = [0; 16];
+    getrandom::fill(&mut bs)?;
+    Ok(id_from(u128::from_be_bytes(bs)))
+}
+.end code
+
+A random 128-bit number in base 62.
+
+.code rust name=f:id_from
+fn id_from(mut n: u128) -> String {
+    let mut digits = [b'0'; 22];
+    for digit in digits.iter_mut().rev() {
+        *digit = DIGITS[(n % 62) as usize];
+        n /= 62;
+    }
+    digits.iter().map(|&b| b as char).collect()
+}
+.end code
+
+128 bits fit in 22 digits, with a bit of room.
+
+== The dump
+.id 7a78a3iyaJ9Ij0ZuK2sGz4
+
+.code rust name=rust/src/dump.rs file=rust/src/dump.rs
+use serde_json::{Value, json};
+
+use crate::index::Index;
+use crate::model::{Chunk, Document};
+use crate::numbers::{Backlinks, Key, Numbers, backlinks, section_key};
+use crate::target::Target;
+use crate::text::Span;
+
+<<f:dump>>
+<<f:placed>>
+<<f:array>>
+<<f:show_document>>
+<<f:show_target>>
+<<f:show_chunk>>
+.end code
+
+.code rust name=f:dump
+pub fn dump<'a>(index: &Index<'a>, chosen: &[&Document]) -> String {
+    let numbers: Vec<_> = index.documents.iter().map(|d| Numbers::of(index, d)).collect();
+    let back = backlinks(index, index.documents.iter().zip(&numbers));
+    let shown = index.documents.iter().zip(&numbers).filter(|(d, _)| chosen.iter().any(|c| c.home == d.home));
+    shown.map(|(d, n)| format!("{}\n", show_document(index, &back, d, n))).collect()
+}
+.end code
+
+.code rust name=f:placed
+fn placed(mut value: Value, at: Span) -> Value {
+    value["start"] = at.start.into();
+    value["end"] = at.end.into();
+    value
+}
+.end code
+
+.code rust name=f:array
+fn array<T>(xs: impl IntoIterator<Item = T>, show: impl FnMut(T) -> Value) -> Value {
+    xs.into_iter().map(show).collect()
+}
+.end code
+
+.code rust name=f:show_document
+fn show_document<'a>(index: &Index<'a>, back: &Backlinks<'a>, d: &'a Document<'a>, n: &Numbers<'a>) -> Value {
+    let linked = |key: Key<'a>| {
+        array(back.get(&key).into_iter().flatten(), |b| json!({"path": b.from.path, "link": b.number}))
+    };
+    json!({
+        "path": d.path,
+        "sections": array(&n.sections, |(s, number)| placed(json!({
+            "level": s.level, "number": number, "id": s.id, "title": s.title,
+            "backlinks": linked(section_key(d, s)),
+        }), s.at)),
+        "names": array(&d.names, |t| placed(json!({
+            "name": t.name, "kind": t.kind.name(), "backlinks": linked(Key::Name(d.number, &t.name)),
+        }), t.at)),
+        "chunks": array(&d.chunks, |c| show_chunk(index, d, c)),
+        "numbered": array(&n.things, |t| placed(json!({
+            "kind": t.kind.name(), "number": t.number, "name": t.name, "path": t.from.path,
+        }), t.at)),
+        "footnotes": array(&n.notes, |t| json!({"number": t.number, "path": t.from.path, "name": t.name})),
+        "links": array(&n.links, |l| placed(json!({
+            "number": l.number, "written": l.written,
+            "target": show_target(index.resolve(l.from, l.written)), "path": l.from.path,
+        }), l.at)),
+    })
+}
+.end code
+
+.code rust name=f:show_target
+fn show_target(target: Target) -> Value {
+    match target {
+        Target::Outside => json!({"outside": true}),
+        Target::ToSection(d, s) => json!({"path": d.path, "id": s.id}),
+        Target::ToName(d, n) => json!({"path": d.path, "name": n.name}),
+        Target::Broken(..) | Target::Unsure => Value::Null,
+    }
+}
+.end code
+
+.code rust name=f:show_chunk
+fn show_chunk<'a>(index: &Index<'a>, d: &'a Document<'a>, c: &Chunk) -> Value {
+    placed(json!({
+        "name": c.name, "language": c.language, "file": c.file.as_ref().map(|(path, _)| path),
+        "references": array(c.refs(), |(written, at)| placed(json!({
+            "written": written, "target": show_target(index.resolve_name(d, written)),
+        }), at)),
+    }), c.at)
+}
+.end code
+
+== The command line
+.id 1F4r1KOtFj3X2Cks0hrp0J
+
+.code rust name=rust/src/main.rs file=rust/src/main.rs
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::process::ExitCode;
+
+use rustc_hash::FxHashMap;
+
+use ldoc::diagnostic::Diagnostic;
+use ldoc::dump::dump;
+use ldoc::event::{Event, Log};
+use ldoc::expand::Plans;
+use ldoc::format::{format, missing_ids};
+use ldoc::id::new_id;
+use ldoc::index::Index;
+use ldoc::input::{input_problems, read_text, text_of};
+use ldoc::locate::{Position, origins_of, read_position, tangled_from};
+use ldoc::model::Document;
+use ldoc::outline::outline;
+use ldoc::parser::{parse, parse_document};
+use ldoc::path::join;
+use ldoc::project::find_project;
+use ldoc::report::{error_report, json_report, terminal_report};
+use ldoc::serve::serve;
+use ldoc::source_map::{Mapped, Origin, map_file, map_part, read_map};
+use ldoc::store::{Stored, Wanted, fingerprint, own_file, replace_file, save_own, store_files};
+use ldoc::translate::{Mention, mentions, translated};
+use ldoc::weave::make_files;
+use ldoc::world::{Base, NO_PROJECT, Sources, can_not_read};
+
+<<const:ALLOCATOR>>
+<<const:USAGE>>
+<<type:Outcome>>
+<<f:main>>
+<<f:say>>
+<<f:warn>>
+<<f:failure>>
+<<f:with_flag>>
+<<f:open>>
+<<f:chosen>>
+<<f:has_errors>>
+<<f:check>>
+<<f:dump_all>>
+<<f:checked_plans>>
+<<f:tangle>>
+<<f:weave>>
+<<f:report_stored>>
+<<f:read_input>>
+<<f:lint>>
+<<f:where_is>>
+<<data:Atlas>>
+<<impl:Atlas>>
+<<f:map_input>>
+<<f:format_all>>
+<<f:format_one>>
+<<f:outline_without_ids>>
+<<f:write_file>>
+<<f:outlines>>
+.end code
+
+.code rust name=const:ALLOCATOR
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+.end code
+
+Many threads ask for memory at the same time, and `mimalloc` is good at that.
+
+.code rust name=const:USAGE
+const USAGE: &str = "usage: ldoc check [--json] [FILE...]
+       ldoc dump [FILE...]
+       ldoc fmt [--check] [FILE...]
+       ldoc lint
+       ldoc map
+       ldoc outline FILE...
+       ldoc serve [--port PORT]
+       ldoc tangle [--force]
+       ldoc weave [--force] [--publish]
+       ldoc where FILE:LINE[:COLUMN]
+       ldoc --version
+
+Without files, the first three work on every document of the project.
+\"ldoc fmt -\" formats its standard input.
+\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.
+\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.
+";
+.end code
+
+.code rust name=type:Outcome
+type Outcome = Result<bool, String>;
+.end code
+
+Whether everything went well, or a message about why we couldn't start.
+`true` is exit status 0, `false` is 1, and a message is 2.
+
+.code rust name=f:main
+fn main() -> ExitCode {
+    if let Some(n) = env::var("CINCH_THREADS").ok().and_then(|n| n.parse().ok()) {
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
+    }
+    let args: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let words: Vec<&str> = args.iter().map(|a| &**a).collect();
+    let outcome = match &words[..] {
+        ["check", ..] => with_flag("--json", &args[1..], check),
+        ["dump", ..] => dump_all(&args[1..]),
+        ["fmt", ..] => with_flag("--check", &args[1..], format_all),
+        ["lint"] => lint(),
+        ["map"] => map_input(),
+        ["outline", files @ ..] => outlines(files),
+        ["tangle", ..] => with_flag("--force", &args[1..], tangle),
+        ["weave", rest @ ..] => {
+            let others: Vec<_> = rest.iter().filter(|a| **a != "--publish").map(|a| a.to_string()).collect();
+            with_flag("--force", &others, |force, files| weave(others.len() < rest.len(), force, files))
+        }
+        ["serve"] => serve(8080),
+        ["serve", "--port", text] => match text.parse() {
+            Ok(port) if text.bytes().all(|b| b.is_ascii_digit()) => serve(port),
+            _ => Err(failure(format!("\"{text}\" isn't a port"))),
+        },
+        ["where", place] => match read_position(place) {
+            Some(p) => where_is(p),
+            None => Err(USAGE.into()),
+        },
+        ["--version"] => {
+            say(&format!("ldoc {}\n", env!("CARGO_PKG_VERSION")));
+            Ok(true)
+        }
+        ["--help"] => {
+            say(USAGE);
+            Ok(true)
+        }
+        _ => Err(USAGE.into()),
+    };
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(message) => {
+            warn(&message);
+            ExitCode::from(2)
+        }
+    }
+}
+.end code
+
+`CINCH_THREADS` limits the number of threads in both versions.
+
+.code rust name=f:say
+fn say(text: &str) {
+    let _ = io::stdout().write_all(text.as_bytes());
+}
+.end code
+
+.code rust name=f:warn
+fn warn(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+.end code
+
+.code rust name=f:failure
+fn failure(message: impl std::fmt::Display) -> String {
+    format!("ldoc: {message}\n")
+}
+.end code
+
+.code rust name=f:with_flag
+fn with_flag(flag: &str, args: &[String], run: impl FnOnce(bool, &[String]) -> Outcome) -> Outcome {
+    let files: Vec<_> = args.iter().filter(|a| *a != flag).cloned().collect();
+    if let Some(a) = files.iter().find(|a| a.starts_with('-') && *a != "-") {
+        return Err(format!("ldoc: unknown option {a}\n{USAGE}"));
+    }
+    run(files.len() < args.len(), &files)
+}
+.end code
+
+.code rust name=f:open
+fn open(files: &[String]) -> Result<Sources, String> {
+    Sources::open(files).map_err(failure)
+}
+.end code
+
+.code rust name=f:chosen
+fn chosen<'a>(s: &Sources, documents: &'a [Document<'a>]) -> Vec<&'a Document<'a>> {
+    documents.iter().zip(&s.inputs).filter(|(_, i)| i.chosen).map(|(d, _)| d).collect()
+}
+.end code
+
+.code rust name=f:has_errors
+fn has_errors(problems: &[Diagnostic]) -> bool {
+    problems.iter().any(Diagnostic::is_error)
+}
+.end code
+
+.code rust name=f:check
+fn check(json: bool, files: &[String]) -> Outcome {
+    let s = open(files)?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    let (graph, plans) = s.plan(&index);
+    let chosen = chosen(&s, &documents);
+    let root = s.project.as_ref().map(|p| &*p.root);
+    let found = s.problems(root, &index, &graph, &plans, &chosen);
+    let report = if json { json_report } else { terminal_report };
+    let mut out = String::new();
+    for (d, problems) in chosen.iter().zip(&found) {
+        out += &report(d.path, d.original, problems);
+    }
+    say(&out);
+    Ok(s.complete && !found.iter().any(|f| has_errors(f)))
+}
+.end code
+
+.code rust name=f:dump_all
+fn dump_all(files: &[String]) -> Outcome {
+    let s = open(files)?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    say(&dump(&index, &chosen(&s, &documents)));
+    Ok(s.complete)
+}
+.end code
+
+.code rust name=f:checked_plans
+fn checked_plans<'a>(s: &Sources, index: &Index<'a>) -> Option<Plans<'a>> {
+    let (graph, plans) = s.plan(index);
+    let documents: Vec<_> = index.documents.iter().collect();
+    let found = s.problems(None, index, &graph, &plans, &documents);
+    let errors: String = documents.iter().zip(found).map(|(d, f)| error_report(d.path, d.original, &f)).collect();
+    warn(&errors);
+    (index.whole && errors.is_empty()).then_some(plans)
+}
+.end code
+
+The plans, if the project has no errors that keep us from tangling it.
+We never write a file if any document has an error.
+
+.code rust name=f:tangle
+fn tangle(force: bool, files: &[String]) -> Outcome {
+    if !files.is_empty() {
+        return Err(failure("tangling always works on the whole project"));
+    }
+    let s = open(&[])?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    let Some(plans) = checked_plans(&s, &index) else { return Ok(false) };
+    let made = s.passes.timed("tangle", || s.passes.map("tangle", &plans.roots(), |&id| {
+        let t = plans.expand(id)?;
+        let wanted = Wanted::new(t.path.clone(), t.mode, plans.file_text(&t).into_bytes());
+        let map = map_part(&plans, &t, &wanted.digest);
+        Some((wanted, map))
+    }));
+    let (files, maps): (Vec<_>, Vec<_>) = made.into_iter().flatten().unzip();
+    let root = s.root();
+    let mut stored = s.passes.timed("write", || store_files(root, "manifest", force, &files));
+    if stored.refused.is_empty() && !save_own(root, "tangle.map", map_file(maps.into_iter()).as_bytes()) {
+        stored.failed.push(own_file(root, "tangle.map"));
+    }
+    Ok(report_stored("tangle", root, &stored) && s.complete)
+}
+.end code
+
+.code rust name=f:weave
+fn weave(published: bool, force: bool, files: &[String]) -> Outcome {
+    if !files.is_empty() {
+        return Err(failure("weaving always works on the whole project"));
+    }
+    let s = open(&[])?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    let Some(project) = &s.project else { return Ok(false) };
+    match make_files(published, project, &s, &index) {
+        Err(message) => {
+            warn(&message);
+            Ok(false)
+        }
+        Ok(files) => {
+            let stored = s.passes.timed("write", || store_files(&project.root, "site-manifest", force, &files));
+            Ok(report_stored("weave", &project.root, &stored) && s.complete)
+        }
+    }
+}
+.end code
+
+.code rust name=f:report_stored
+fn report_stored(command: &str, root: &str, s: &Stored) -> bool {
+    let written = s.written.iter().map(|p| format!("wrote {p}\n"));
+    say(&written.chain(s.deleted.iter().map(|p| format!("deleted {p}\n"))).collect::<String>());
+    let problems = s.problems(command, root);
+    warn(&problems);
+    problems.is_empty()
+}
+.end code
+
+.code rust name=f:read_input
+fn read_input() -> Vec<u8> {
+    let mut bs = Vec::new();
+    let _ = io::stdin().read_to_end(&mut bs);
+    bs
+}
+.end code
+
+.code rust name=f:lint
+fn lint() -> Outcome {
+    let s = open(&[])?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    let base = Base::new(s.root());
+    let input = String::from_utf8(read_input()).unwrap_or_default();
+    let separator = if input.contains('\0') { '\0' } else { '\n' };
+    let is_known = |path: &str| base.home_of(path).is_some_and(|home| {
+        home == "ldoc.toml" || index.homes.contains_key(&*home) || index.is_output(&home)
+    });
+    let listed = input.split(separator).filter(|f| !f.is_empty());
+    let unknown: String = listed.filter(|f| !is_known(f)).map(|f| format!("{f}\n")).collect();
+    say(&unknown);
+    Ok(index.whole && unknown.is_empty())
+}
+.end code
+
+.code rust name=f:where_is
+fn where_is(p: Position) -> Outcome {
+    let s = open(&[])?;
+    let documents = s.documents();
+    let index = s.index(&documents);
+    let Some(plans) = checked_plans(&s, &index) else { return Ok(false) };
+    let root = s.root();
+    let mut files: Vec<_> = plans.roots().into_iter().filter_map(|id| plans.expand(id)).collect();
+    let home = Base::new(root).home_of(&p.path).unwrap_or(p.path.clone());
+    let here = Position { path: home, ..p.clone() };
+    let at_root = |q: &Position| Position { path: join(root, &q.path), ..q.clone() };
+    if let Some(d) = documents.iter().find(|d| d.home == here.path) {
+        let found = tangled_from(&here, d, &plans, &files);
+        if found.is_empty() {
+            warn(&failure(format!("nothing is tangled from {p}")));
+        }
+        say(&found.iter().map(|q| format!("{}\n", at_root(q))).collect::<String>());
+        return Ok(!found.is_empty());
+    }
+    let Some(i) = files.iter().position(|t| t.path == here.path) else {
+        warn(&failure(format!("no chunk is tangled to {}", p.path)));
+        return Ok(false);
+    };
+    let t = files.swap_remove(i);
+    if !fs::read(join(root, &t.path)).is_ok_and(|bs| bs == plans.file_text(&t).as_bytes()) {
+        warn(&failure(format!(
+            "{} isn't up to date, so its lines may have moved. Run \"ldoc tangle\" first.", p.path)));
+    }
+    let origins = origins_of(&here, &plans, &t);
+    if origins.is_empty() {
+        warn(&failure(format!("there is no line {} in {}", p.line, p.path)));
+    }
+    for (i, (at, chunk, line)) in origins.iter().enumerate() {
+        let before = if i == 0 { "" } else { "  used in " };
+        say(&format!("{before}{}: line {line} of \"{chunk}\"\n", at_root(at)));
+    }
+    Ok(!origins.is_empty())
+}
+.end code
+
+.code rust name=data:Atlas
+struct Atlas {
+    root: String,
+    base: Base,
+    files: FxHashMap<String, Mapped>,
+    known: FxHashMap<String, bool>,
+}
+.end code
+
+The source map, and whether each file is still as we wrote it.
+
+.code rust name=impl:Atlas
+impl Atlas {
+    <<f:Atlas.open>>
+    <<f:Atlas.look_up>>
+}
+.end code
+
+.code rust name=f:Atlas.open
+fn open() -> Result<Atlas, String> {
+    let project = find_project()?.ok_or(NO_PROJECT)?;
+    let file = own_file(&project.root, "tangle.map");
+    let bs = fs::read(&file).map_err(|_| format!("can't read {file}. Run \"ldoc tangle\" first."))?;
+    let files = read_map(&String::from_utf8(bs).unwrap_or_default());
+    Ok(Atlas { base: Base::new(&project.root), root: project.root, files, known: FxHashMap::default() })
+}
+.end code
+
+.code rust name=f:Atlas.look_up
+fn look_up(&mut self, m: &Mention) -> Option<Origin> {
+    let home = self.base.home_of(m.path)?;
+    let f = self.files.get(&home)?;
+    let is_good = *self.known.entry(home).or_insert_with(|| {
+        let path = join(&self.root, &f.path);
+        let good = fs::read(&path).is_ok_and(|bs| fingerprint(&bs) == f.digest);
+        if !good {
+            warn(&failure(format!(
+                "{path} was changed after ldoc wrote it, so its positions are left alone")));
+        }
+        good
+    });
+    let origin = f.find_origin(m.line, m.column).filter(|_| is_good)?;
+    Some(Origin { document: join(&self.root, &origin.document), ..origin })
+}
+.end code
+
+We check only once if a file has changed since we tangled it.
+
+.code rust name=f:map_input
+fn map_input() -> Outcome {
+    let mut atlas = Atlas::open().map_err(|e| warn(&failure(e))).ok();
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let (mut line, mut done) = (Vec::new(), Vec::new());
+    while input.read_until(b'\n', &mut line).is_ok_and(|n| 0 < n) {
+        let end = line.len() - line.ends_with(b"\n") as usize;
+        let text = text_of(&line[..end]);
+        let mut found = Vec::new();
+        for m in mentions(&text) {
+            let origin = atlas.as_mut().and_then(|a| a.look_up(&m));
+            found.push((m, origin));
+        }
+        done.clear();
+        translated(&line, &found, &mut done);
+        if out.write_all(&done).is_err() {
+            break;
+        }
+        line.clear();
+    }
+    Ok(true)
+}
+.end code
+
+We write each line as soon as it's there, because a compiler can take a while for the next one.
+
+.code rust name=f:format_all
+fn format_all(check: bool, files: &[String]) -> Outcome {
+    let found = if files.is_empty() {
+        find_project().and_then(|p| p.ok_or(NO_PROJECT)?.find_documents()).map_err(failure)?
+    } else {
+        files.to_vec()
+    };
+    let failed = found.iter().filter(|path| !format_one(check, path)).count();
+    Ok(failed == 0)
+}
+.end code
+
+.code rust name=f:format_one
+fn format_one(check: bool, path: &str) -> bool {
+    let bs = if path == "-" { Ok(read_input()) } else { fs::read(path) };
+    let Ok(bs) = bs else {
+        can_not_read(path);
+        return false;
+    };
+    let (raw, wrong) = read_text(bs);
+    let text = raw.replace("\r\n", "\n");
+    let mut problems = if wrong.iter().any(|d| d.code == "invalid-utf-8") { wrong } else { input_problems(&text) };
+    let mut events = Vec::new();
+    if problems.is_empty() {
+        let log = parse_document(&text);
+        events = log.events;
+        problems = log.problems.into_iter().filter(|d| d.code != "missing-id").collect();
+    }
+    if !problems.is_empty() {
+        warn(&terminal_report(path, &text, &problems));
+        return !has_errors(&problems);
+    }
+    let Ok(ids) = (0..missing_ids(&events)).map(|_| new_id()).collect() else { return false };
+    let new = format(&text, &events, ids);
+    if new != raw && check {
+        say(&format!("{path} is not formatted\n"));
+        return false;
+    }
+    if new != raw && outline_without_ids(&text) != outline_without_ids(&new) {
+        warn(&failure(format!(
+            "this is a bug in ldoc: formatting {path} would change its meaning, so it is left alone")));
+        return false;
+    }
+    if path == "-" && !check {
+        say(&new);
+    } else if new != raw {
+        return write_file(path, &new);
+    }
+    true
+}
+.end code
+
+We never format a document with an error in it, because we can't be sure what it means.
+
+.code rust name=f:outline_without_ids
+fn outline_without_ids(bs: &str) -> String {
+    let Log { mut events, mut problems } = parse(bs);
+    events.retain(|e| !matches!(e, Event::Id(_)));
+    problems.retain(|d| d.code != "missing-id");
+    outline(bs, &Log { events, problems })
+}
+.end code
+
+.code rust name=f:write_file
+fn write_file(path: &str, text: &str) -> bool {
+    let write = || {
+        let target = fs::canonicalize(path)?;
+        let mode = fs::metadata(&target)?.permissions().mode();
+        replace_file(&target.to_string_lossy(), text.as_bytes(), Some(mode))
+    };
+    let written: io::Result<()> = write();
+    match written {
+        Ok(_) => say(&format!("formatted {path}\n")),
+        Err(_) => warn(&failure(format!("can't write {path}"))),
+    }
+    written.is_ok()
+}
+.end code
+
+.code rust name=f:outlines
+fn outlines(files: &[&str]) -> Outcome {
+    for path in files {
+        let Ok(bs) = fs::read(path) else {
+            can_not_read(path);
+            return Ok(false);
+        };
+        let text = text_of(&bs);
+        say(&format!("=== {path}\n{}", outline(&text, &parse(&text))));
+    }
+    Ok(true)
+}
+.end code

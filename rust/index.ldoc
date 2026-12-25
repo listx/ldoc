@@ -1,0 +1,157 @@
+= ldoc in Rust
+.id 3cVGf4Qzqg5CMSe60JzAPk
+.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+.alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+.alias rust-check 3GmoQW5QSxRepO4WBXdZcK
+.alias rust-command 4q9HrDb3ii3c2UBRT1c7Pm
+.alias rust-model 0G2ZvXQKIrCZFWtx12fP6B
+.alias rust-parser 4Oza0iIEgzONyBC6CjNUCQ
+.alias rust-project 3pMgZCX2FfKvIyKuWMRYWq
+.alias rust-tangle 3hSxIH3Ltv7IePB2IoGWB5
+.alias rust-weave 2g2GvJro1qJWkJ5PqP6L35
+
+This directory holds a second ldoc, which is written in Rust.
+It does the same as <# ldoc-code the one in Cinch #>, and its output is the same in every byte.
+We have both to find out how fast each of them can be at the same work.
+
+It isn't a design of its own.
+The passes, the algorithms and the messages are those of the Cinch version, so its documents explain them.
+The ones here only explain what is different in Rust.
+
+Where we need something that isn't about literate programs, we use a crate and don't write it ourselves.
+<# ::rust/Cargo.toml The package #> lists them.
+The parser is <# 7iuhWIhOSgzkdSj4m6PX4c an exception #>.
+
+.contents
+parser.ldoc
+model.ldoc
+check.ldoc
+tangle.ldoc
+project.ldoc
+weave.ldoc
+command.ldoc
+.end contents
+
+== The package
+.id 3bxYFvPmm37MQ3XZ3eh90T
+
+.code toml name=rust/Cargo.toml file=rust/Cargo.toml
+[package]
+name = "ldoc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+form_urlencoded = "1.2"
+getrandom = "0.4"
+httparse = "1.10"
+memchr = "2.8"
+mimalloc = "3.7"
+notify = "9.0"
+path-clean = "1.0"
+percent-encoding = "2.3"
+rayon = "1.12"
+rustc-hash = "2.1"
+serde_json = { version = "1.0", features = ["preserve_order"] }
+sha2 = "0.11"
+toml = { version = "1.2", features = ["preserve_order"] }
+walkdir = "3.1"
+.end code
+
+`Cargo.lock` has the exact version of every crate.
+Cargo writes this file, so it's in no document.
+
+The package is a library, and a small program that uses it.
+Its functions can still change at any time.
+
+.code rust name=rust/src/lib.rs file=rust/src/lib.rs
+pub mod address;
+pub mod chunks;
+pub mod diagnostic;
+pub mod directive;
+pub mod dump;
+pub mod event;
+pub mod expand;
+pub mod format;
+pub mod html;
+pub mod id;
+pub mod index;
+pub mod inline;
+pub mod input;
+pub mod layout;
+pub mod links;
+pub mod locate;
+pub mod model;
+pub mod numbers;
+pub mod outline;
+pub mod page;
+pub mod parser;
+pub mod path;
+pub mod project;
+pub mod references;
+pub mod render;
+pub mod report;
+pub mod serve;
+pub mod source_map;
+pub mod store;
+pub mod target;
+pub mod text;
+pub mod translate;
+pub mod weave;
+pub mod world;
+.end code
+
+Each document explains some of these modules:
+
+  - <# rust-parser The parser #>.
+
+  - <# rust-model The model of each document, and the index of all of them #>.
+
+  - <# rust-check The checks and their messages #>.
+
+  - <# rust-tangle Tangling, and the way back from a tangled file to its document #>.
+
+  - <# rust-project Reading a project #>.
+
+  - <# rust-weave The site and the preview server #>.
+
+  - <# rust-command The command line, and what only one command needs #>.
+
+== Building it
+.id 690ljFrM6Bjii980LRGLBC
+
+.code makefile name=make:rust
+CARGO ?= cargo
+
+rust: tangle
+	$(CARGO) build --release --manifest-path rust/Cargo.toml --target-dir build/rust
+.PHONY: rust
+
+rust-test: rust
+	LDOC=build/rust/release/ldoc bb tests/run.bb _test.bb
+.PHONY: rust-test
+.end code
+
+`make rust` builds `build/rust/release/ldoc`.
+You need Cargo on your `PATH`, because it isn't part of the project's Nix shell.
+
+`make rust-test` runs <# ldoc-cases the cases #> and all the other test scripts with it.
+The tests that are written in Cinch call functions of the Cinch version, so there is nothing to run them on here.
+
+To compare the two versions on random projects, use <# ldoc-cases::tests/compare.bb the script that compares two programs #>:
+
+.code sh
+LDOC=build/rust/release/ldoc OTHER=build/ldoc bb tests/compare.bb 7 100
+.end code
+
+== Differences
+.id 1hEP4QieJH4KYutxGB5qYE
+
+There are a few places where the output isn't the same:
+
+  - The messages about mistakes in the syntax of `ldoc.toml` come from the `toml` crate.
+    They have the same line number, but other words.
+
+  - New IDs are random, and the passes take a different time.

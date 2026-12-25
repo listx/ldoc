@@ -1,0 +1,1827 @@
+= The parser in Rust
+.id 4Oza0iIEgzONyBC6CjNUCQ
+.alias ldoc-parser 789DCWk68KggJekYaV3fmX
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
+
+This document has the modules that turn the text of a document into events.
+They follow the ones in Cinch closely, and <# ldoc-source Source text #> and <# ldoc-parser Parser #> explain the design.
+Here we only explain what is different, or hard to see.
+
+All of these modules are pure, and the only crate that they need is `memchr`.
+So another program can use them to parse a document without the rest of ldoc.
+
+== Text
+.id 5ZBzE0FRB0DCCY5vUGQhHp
+
+A document stays in memory as one string, and everything else refers to places in it.
+
+.code rust name=rust/src/text.rs file=rust/src/text.rs
+use memchr::{memchr, memchr3, memmem, memrchr};
+
+<<data:Span>>
+<<f:span>>
+<<impl:Span>>
+<<f:byte_at>>
+<<f:slice>>
+<<f:part>>
+<<f:starts_with>>
+<<f:find_byte>>
+<<f:find_any>>
+<<f:find_text>>
+<<f:skip_while>>
+<<f:skip_byte>>
+<<f:line_end>>
+<<f:line_start>>
+<<f:trimmed_end>>
+<<f:count_lines>>
+<<f:line_of>>
+<<f:characters>>
+<<f:is_blank>>
+<<f:is_blank_byte>>
+<<f:is_name_byte>>
+.end code
+
+.code rust name=data:Span
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+.end code
+
+A span is a pair of byte positions.
+The end is the first byte that is not part of it.
+
+.code rust name=f:span
+pub const fn span(start: usize, end: usize) -> Span {
+    Span { start, end }
+}
+.end code
+
+.code rust name=impl:Span
+impl Span {
+    pub fn length(self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+}
+.end code
+
+.code rust name=f:byte_at
+pub fn byte_at(bs: &str, at: usize) -> u8 {
+    bs.as_bytes().get(at).copied().unwrap_or(0)
+}
+.end code
+
+Past the end, there is always a zero byte.
+A document can't have one, so the parser can look ahead without asking for the length first.
+
+.code rust name=f:slice
+pub fn slice(bs: &str, at: Span) -> &str {
+    bs.get(at.start..at.end).unwrap_or("")
+}
+.end code
+
+.code rust name=f:part
+fn part(bs: &str, pos: usize, end: usize) -> &[u8] {
+    bs.as_bytes().get(pos..end.min(bs.len())).unwrap_or(&[])
+}
+.end code
+
+Everything that searches goes through this function, so no search can leave the text.
+
+.code rust name=f:starts_with
+pub fn starts_with(bs: &str, pos: usize, end: usize, prefix: &str) -> bool {
+    part(bs, pos, end).starts_with(prefix.as_bytes())
+}
+.end code
+
+.code rust name=f:find_byte
+pub fn find_byte(bs: &str, pos: usize, end: usize, b: u8) -> Option<usize> {
+    memchr(b, part(bs, pos, end)).map(|at| pos + at)
+}
+.end code
+
+.code rust name=f:find_any
+pub fn find_any(bs: &str, pos: usize, end: usize, a: u8, b: u8, c: u8) -> usize {
+    memchr3(a, b, c, part(bs, pos, end)).map_or(end, |at| pos + at)
+}
+.end code
+
+.code rust name=f:find_text
+pub fn find_text(bs: &str, pos: usize, end: usize, needle: &str) -> Option<usize> {
+    memmem::find(part(bs, pos, end), needle.as_bytes()).map(|at| pos + at)
+}
+.end code
+
+`memchr` compares 16 or 32 bytes at a time.
+The Cinch version compares 8 at a time, in <# ldoc-source its own code #>.
+
+.code rust name=f:skip_while
+pub fn skip_while(bs: &str, pos: usize, end: usize, keep: impl Fn(u8) -> bool) -> usize {
+    pos + part(bs, pos, end).iter().take_while(|&&b| keep(b)).count()
+}
+.end code
+
+.code rust name=f:skip_byte
+pub fn skip_byte(bs: &str, pos: usize, end: usize, b: u8) -> usize {
+    skip_while(bs, pos, end, |x| x == b)
+}
+.end code
+
+.code rust name=f:line_end
+pub fn line_end(bs: &str, pos: usize, end: usize) -> usize {
+    find_byte(bs, pos, end, b'\n').unwrap_or(end)
+}
+.end code
+
+.code rust name=f:line_start
+pub fn line_start(bs: &str, pos: usize) -> usize {
+    memrchr(b'\n', part(bs, 0, pos)).map_or(0, |at| at + 1)
+}
+.end code
+
+.code rust name=f:trimmed_end
+pub fn trimmed_end(bs: &str, pos: usize, end: usize) -> usize {
+    let blanks = part(bs, pos, end).iter().rev().take_while(|&&b| is_blank_byte(b));
+    end - blanks.count()
+}
+.end code
+
+.code rust name=f:count_lines
+pub fn count_lines(bs: &str, pos: usize, end: usize) -> usize {
+    memchr::memchr_iter(b'\n', part(bs, pos, end)).count()
+}
+.end code
+
+.code rust name=f:line_of
+pub fn line_of(bs: &str, at: usize) -> usize {
+    1 + count_lines(bs, 0, at)
+}
+.end code
+
+.code rust name=f:characters
+pub fn characters(bs: &str, pos: usize, end: usize) -> usize {
+    part(bs, pos, end).iter().filter(|&&b| b & 0xc0 != 0x80).count()
+}
+.end code
+
+Every byte that doesn't continue a character starts one, so we only count those.
+
+.code rust name=f:is_blank
+pub fn is_blank(bs: &str, pos: usize, end: usize) -> bool {
+    part(bs, pos, end).iter().all(|&b| is_blank_byte(b))
+}
+.end code
+
+.code rust name=f:is_blank_byte
+pub fn is_blank_byte(b: u8) -> bool {
+    b == b' ' || b == b'\t'
+}
+.end code
+
+.code rust name=f:is_name_byte
+pub fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b == b'-'
+}
+.end code
+
+== Problems
+.id 5NHFOGnlKXORR8XQ9xyk4D
+
+A problem has a place, a message, and a code that scripts can look for.
+
+.code rust name=rust/src/diagnostic.rs file=rust/src/diagnostic.rs
+use crate::text::{Span, span};
+
+<<data:Severity>>
+<<data:Diagnostic>>
+<<f:problem>>
+<<f:warning>>
+<<impl:Diagnostic>>
+.end code
+
+.code rust name=data:Severity
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+.end code
+
+.code rust name=data:Diagnostic
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: &'static str,
+    pub span: Span,
+    pub message: String,
+}
+.end code
+
+.code rust name=f:problem
+pub fn problem(code: &'static str, start: usize, end: usize, message: impl Into<String>) -> Diagnostic {
+    Diagnostic { severity: Severity::Error, code, span: span(start, end), message: message.into() }
+}
+.end code
+
+.code rust name=f:warning
+pub fn warning(code: &'static str, start: usize, end: usize, message: impl Into<String>) -> Diagnostic {
+    Diagnostic { severity: Severity::Warning, ..problem(code, start, end, message) }
+}
+.end code
+
+.code rust name=impl:Diagnostic
+impl Diagnostic {
+    <<f:Diagnostic.is_error>>
+    <<f:Diagnostic.severity_name>>
+}
+.end code
+
+.code rust name=f:Diagnostic.is_error
+pub fn is_error(&self) -> bool {
+    self.severity == Severity::Error
+}
+.end code
+
+.code rust name=f:Diagnostic.severity_name
+pub fn severity_name(&self) -> &'static str {
+    if self.is_error() { "error" } else { "warning" }
+}
+.end code
+
+== Events
+.id 270A7BiCmt7CkH6lnsKlaE
+
+The parser writes a flat list of events, and not a tree.
+A node is everything between an `Open` and the `Close` that belongs to it.
+
+.code rust name=rust/src/event.rs file=rust/src/event.rs
+use crate::diagnostic::{Diagnostic, problem};
+use crate::text::Span;
+
+<<data:Node>>
+<<data:Event>>
+<<data:Log>>
+<<impl:Log>>
+<<f:enclosed>>
+.end code
+
+.code rust name=data:Node
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Node {
+    Paragraph,
+    Comment,
+    Heading(usize, usize),
+    UnorderedList,
+    OrderedList,
+    Glossary,
+    Item,
+    TermName,
+    Environment(Span),
+    Row,
+    Cell,
+    Bold,
+    Italic,
+    Link(Span),
+    Argument(Span),
+}
+.end code
+
+.code rust name=data:Event
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    Open(Node),
+    Close,
+    Text(Span),
+    Escaped(usize),
+    Break,
+    Code(Span),
+    Math(Span),
+    Equation(Span),
+    FootnoteRef(Span),
+    Parameter(Span),
+    Id(Span),
+    Meta(Span, Span),
+    Setting(Span),
+    Raw(Span),
+    Ref(Span),
+    Label(Span),
+    Separator,
+    Entry(Span),
+}
+.end code
+
+An event is small and has no text of its own, so a list of events needs one piece of memory.
+In Cinch, every event in a list is an object of its own.
+
+.code rust name=data:Log
+#[derive(Clone, Debug, Default)]
+pub struct Log {
+    pub events: Vec<Event>,
+    pub problems: Vec<Diagnostic>,
+}
+.end code
+
+The problems are in the order in which we found them.
+In Cinch, the newest one comes first.
+This matters for two problems in the same place, so the model turns them around.
+
+.code rust name=impl:Log
+impl Log {
+    <<f:Log.emit>>
+    <<f:Log.report>>
+}
+.end code
+
+.code rust name=f:Log.emit
+pub fn emit(&mut self, e: Event) {
+    self.events.push(e);
+}
+.end code
+
+.code rust name=f:Log.report
+pub fn report(&mut self, code: &'static str, start: usize, end: usize, message: impl Into<String>) {
+    self.problems.push(problem(code, start, end, message));
+}
+.end code
+
+.code rust name=f:enclosed
+pub fn enclosed(es: &[Event]) -> (&[Event], &[Event]) {
+    let mut depth = 0;
+    for (i, e) in es.iter().enumerate() {
+        match e {
+            Event::Open(_) => depth += 1,
+            Event::Close if depth == 0 => return (&es[..i], &es[i + 1..]),
+            Event::Close => depth -= 1,
+            _ => {}
+        }
+    }
+    (es, &[])
+}
+.end code
+
+The events inside of a node and those after it, from the events that follow its start.
+The first part is the inside of the node, and the second is what follows it.
+
+== Text with elements
+.id 4PN8RrDhbv81kKiQQ5qpv0
+
+This module reads the text of a line, with its links and other elements.
+
+.code rust name=rust/src/inline.rs file=rust/src/inline.rs
+use crate::event::{Event, Log, Node};
+use crate::text::*;
+
+<<f:inline>>
+<<f:emit_text>>
+<<f:walk>>
+<<f:starts_element>>
+<<data:Frame>>
+<<data:Shape>>
+<<f:shape>>
+<<f:find_closer>>
+<<f:element>>
+<<f:tagged>>
+<<f:styled>>
+<<f:link>>
+<<f:bad_target>>
+<<f:find_outside>>
+<<f:unclosed>>
+.end code
+
+.code rust name=f:inline
+pub fn inline(bs: &str, pos: usize, end: usize, log: &mut Log) {
+    walk(bs, "", pos, end, log);
+}
+.end code
+
+.code rust name=f:emit_text
+fn emit_text(from: usize, to: usize, log: &mut Log) {
+    if from < to {
+        log.emit(Event::Text(span(from, to)));
+    }
+}
+.end code
+
+.code rust name=f:walk
+fn walk(bs: &str, outer: &str, start: usize, end: usize, log: &mut Log) {
+    let (mut from, mut at) = (start, start);
+    loop {
+        let pos = find_any(bs, at, end, b'<', b'\\', b'`');
+        if end <= pos {
+            return emit_text(from, end, log);
+        }
+        match byte_at(bs, pos) {
+            b'\\' if pos + 1 < end && byte_at(bs, pos + 1).is_ascii_punctuation() => {
+                emit_text(from, pos, log);
+                log.emit(Event::Escaped(pos + 1));
+                (from, at) = (pos + 2, pos + 2);
+            }
+            b'\\' => {
+                log.report("backslash", pos, pos + 1,
+                    r#"a backslash must stand in front of a punctuation character (write "\\" for a backslash)"#);
+                at = pos + 1;
+            }
+            b'`' => {
+                let Some(close) = find_byte(bs, pos + 1, end, b'`') else {
+                    log.report("unclosed-code-span", pos, end, "this code span is not closed on its line");
+                    return emit_text(from, end, log);
+                };
+                emit_text(from, pos, log);
+                log.emit(Event::Code(span(pos + 1, close)));
+                (from, at) = (close + 1, close + 1);
+            }
+            _ if starts_element(bs, pos, end) => match element(bs, outer, from, pos, end, log) {
+                Some(after) => (from, at) = (after, after),
+                None => return,
+            },
+            _ => at = pos + 1,
+        }
+    }
+}
+.end code
+
+Only three characters can start something, so we jump from one of them to the next.
+`from` is where the plain text starts that we haven't written yet.
+`outer` is the element that we're in, for a message about one that isn't closed.
+
+.code rust name=f:starts_element
+fn starts_element(bs: &str, pos: usize, end: usize) -> bool {
+    starts_with(bs, pos, end, "<#")
+}
+.end code
+
+.code rust name=data:Frame
+struct Frame {
+    tag: Span,
+    content: Span,
+    after: usize,
+}
+.end code
+
+.code rust name=data:Shape
+enum Shape {
+    Whole(Frame),
+    Hollow(usize),
+    Unclosed,
+}
+.end code
+
+.code rust name=f:shape
+fn shape(bs: &str, pos: usize, end: usize) -> Shape {
+    let signs_end = skip_byte(bs, pos + 1, end, b'#');
+    let tag_end = skip_while(bs, signs_end, end, |b| b.is_ascii_lowercase());
+    let signs = signs_end - (pos + 1);
+    if end <= tag_end || byte_at(bs, tag_end) != b' ' {
+        return Shape::Unclosed;
+    }
+    match find_closer(bs, tag_end, end, signs) {
+        None => Shape::Unclosed,
+        Some(at) if at <= tag_end => Shape::Hollow(at + signs + 2),
+        Some(at) => Shape::Whole(Frame {
+            tag: span(signs_end, tag_end),
+            content: span(tag_end + 1, at),
+            after: at + signs + 2,
+        }),
+    }
+}
+.end code
+
+An element ends at the first closing sign with the same number of `#`.
+
+.code rust name=f:find_closer
+fn find_closer(bs: &str, low: usize, end: usize, signs: usize) -> Option<usize> {
+    let mut pos = low;
+    while let Some(at) = find_byte(bs, pos, end, b'>') {
+        if low + signs < at {
+            let from = at - signs - 1;
+            if byte_at(bs, from) == b' ' && skip_byte(bs, from + 1, at, b'#') == at {
+                return Some(from);
+            }
+        }
+        pos = at + 1;
+    }
+    None
+}
+.end code
+
+.code rust name=f:element
+fn element(bs: &str, outer: &str, from: usize, pos: usize, end: usize, log: &mut Log) -> Option<usize> {
+    match shape(bs, pos, end) {
+        Shape::Unclosed => {
+            log.report("unclosed-element", pos, end, unclosed(bs, outer, pos, end));
+            emit_text(from, end, log);
+            None
+        }
+        Shape::Hollow(after) => {
+            emit_text(from, pos, log);
+            log.report("empty-element", pos, after, "this element has no content");
+            Some(after)
+        }
+        Shape::Whole(f) => {
+            emit_text(from, pos, log);
+            if !tagged(bs, &f, log) {
+                log.report("unknown-tag", pos, f.after, format!("unknown tag \"{}\"", slice(bs, f.tag)));
+                log.emit(Event::Text(span(pos, f.after)));
+            }
+            Some(f.after)
+        }
+    }
+}
+.end code
+
+This returns the place after the element, or nothing if the element takes the rest of the line.
+
+.code rust name=f:tagged
+fn tagged(bs: &str, f: &Frame, log: &mut Log) -> bool {
+    let s = f.content;
+    match slice(bs, f.tag) {
+        "" => link(bs, s, log),
+        "b" => styled(bs, Node::Bold, "the bold text", s, log),
+        "i" => styled(bs, Node::Italic, "the italic text", s, log),
+        "code" => log.emit(Event::Code(s)),
+        "m" => log.emit(Event::Math(s)),
+        "eq" => log.emit(Event::Equation(s)),
+        "fn" => log.emit(Event::FootnoteRef(s)),
+        "param" => log.emit(Event::Parameter(s)),
+        "cite" => {
+            log.report("citation", s.start, s.end, "citations are not supported yet");
+            log.emit(Event::Text(s));
+        }
+        _ => return false,
+    }
+    true
+}
+.end code
+
+.code rust name=f:styled
+fn styled(bs: &str, node: Node, outer: &str, s: Span, log: &mut Log) {
+    log.emit(Event::Open(node));
+    walk(bs, outer, s.start, s.end, log);
+    log.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:link
+fn link(bs: &str, s: Span, log: &mut Log) {
+    let (target, after) = if byte_at(bs, s.start) == b'{' {
+        match find_byte(bs, s.start, s.end, b'}') {
+            Some(close) if s.start + 1 < close && (close + 1 == s.end || byte_at(bs, close + 1) == b' ') => {
+                (span(s.start + 1, close), close + 1)
+            }
+            _ => return bad_target(s, "a target in braces ends with a brace, followed by a space or the end of the link", log),
+        }
+    } else {
+        let end = skip_while(bs, s.start, s.end, |b| b != b' ');
+        if end == s.start {
+            return bad_target(s, "a link's target must follow its opening signs after one space", log);
+        }
+        (span(s.start, end), end)
+    };
+    log.emit(Event::Open(Node::Link(target)));
+    walk(bs, "the link", after + 1, s.end, log);
+    log.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:bad_target
+fn bad_target(s: Span, message: &str, log: &mut Log) {
+    log.report("bad-target", s.start, s.end, message);
+    log.emit(Event::Text(s));
+}
+.end code
+
+.code rust name=f:find_outside
+pub fn find_outside(bs: &str, start: usize, end: usize, needle: &str) -> Option<usize> {
+    let mut pos = start;
+    while pos < end {
+        pos = match byte_at(bs, pos) {
+            b'\\' => pos + 2,
+            b'`' => find_byte(bs, pos + 1, end, b'`')? + 1,
+            _ if starts_element(bs, pos, end) => match shape(bs, pos, end) {
+                Shape::Unclosed => return None,
+                Shape::Hollow(after) => after,
+                Shape::Whole(f) => f.after,
+            },
+            _ if starts_with(bs, pos, end, needle) => return Some(pos),
+            _ => pos + 1,
+        }
+    }
+    None
+}
+.end code
+
+Tables and glossaries need this, because a separator inside of a link or a code span doesn't count.
+
+.code rust name=f:unclosed
+fn unclosed(bs: &str, outer: &str, pos: usize, end: usize) -> String {
+    let signs_end = skip_byte(bs, pos + 1, end, b'#');
+    let tag = span(signs_end, skip_while(bs, signs_end, end, |b| b.is_ascii_lowercase()));
+    let name = match slice(bs, tag) {
+        "" => "link",
+        "b" => "bold text",
+        "i" => "italic text",
+        _ => "element",
+    };
+    if outer.is_empty() {
+        "this element is not closed on its line".into()
+    } else {
+        format!("this {name} is not closed inside {outer} (give the outer element more \"#\" signs)")
+    }
+}
+.end code
+
+== Directives
+.id 59A6F5FPMvsfPQZFrwVgCU
+
+This module reads a line that starts with a dot and a name.
+
+.code rust name=rust/src/directive.rs file=rust/src/directive.rs
+use crate::diagnostic::{Diagnostic, problem};
+use crate::text::*;
+
+<<data:Word>>
+<<data:Line>>
+<<data:Body>>
+<<data:Spec>>
+<<f:is_directive>>
+<<f:directive_line>>
+<<f:malformed>>
+<<f:read_words>>
+<<f:is_bare>>
+<<f:read_value>>
+<<f:quoted_end>>
+<<f:setting>>
+<<f:is_switch>>
+<<f:closer_name>>
+<<f:closes>>
+<<f:environment>>
+<<f:spec_of>>
+.end code
+
+.code rust name=data:Word
+#[derive(Clone, Copy, Debug)]
+pub struct Word {
+    pub whole: Span,
+    pub key: Option<Span>,
+    pub value: Span,
+    pub quoted: bool,
+}
+.end code
+
+.code rust name=data:Line
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub name: Span,
+    pub words: Vec<Word>,
+    pub problem: Option<Diagnostic>,
+}
+.end code
+
+.code rust name=data:Body
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Body {
+    Verbatim,
+    Cells,
+    NoBody,
+}
+.end code
+
+.code rust name=data:Spec
+pub struct Spec {
+    pub argument: bool,
+    pub settings: &'static [&'static str],
+    pub body: Body,
+}
+.end code
+
+.code rust name=f:is_directive
+pub fn is_directive(bs: &str, pos: usize) -> bool {
+    byte_at(bs, pos) == b'.' && byte_at(bs, pos + 1).is_ascii_lowercase()
+}
+.end code
+
+.code rust name=f:directive_line
+pub fn directive_line(bs: &str, pos: usize, end: usize) -> Line {
+    let name_end = skip_while(bs, pos + 1, end, is_name_byte);
+    let stop = trimmed_end(bs, name_end, end);
+    let mut words = Vec::new();
+    let problem = read_words(bs, name_end, stop, &mut words).err();
+    Line { name: span(pos + 1, name_end), words, problem }
+}
+.end code
+
+.code rust name=f:malformed
+fn malformed(start: usize, end: usize, message: &str) -> Diagnostic {
+    problem("malformed-directive", start, end, message)
+}
+.end code
+
+.code rust name=f:read_words
+fn read_words(bs: &str, start: usize, end: usize, words: &mut Vec<Word>) -> Result<(), Diagnostic> {
+    let mut pos = start;
+    while pos < end {
+        if byte_at(bs, pos) != b' ' {
+            return Err(malformed(pos, end, "expected a space here"));
+        }
+        if is_blank_byte(byte_at(bs, pos + 1)) {
+            return Err(malformed(pos, end, "words are separated by a single space"));
+        }
+        let start = pos + 1;
+        let bare_end = skip_while(bs, start, end, is_bare);
+        let word = if start < bare_end && bare_end < end && byte_at(bs, bare_end) == b'=' {
+            let key = span(start, bare_end);
+            if skip_while(bs, start, bare_end, is_name_byte) != bare_end || !byte_at(bs, start).is_ascii_lowercase() {
+                return Err(malformed(start, end,
+                    r#"a setting's name holds only lowercase letters and dashes (quote the value if it holds a "=")"#));
+            }
+            read_value(bs, start, Some(key), bare_end + 1, end)?
+        } else {
+            read_value(bs, start, None, start, end)?
+        };
+        pos = word.whole.end;
+        words.push(word);
+    }
+    Ok(())
+}
+.end code
+
+The first mistake ends the line, but we keep the words in front of it.
+
+.code rust name=f:is_bare
+fn is_bare(b: u8) -> bool {
+    !matches!(b, b' ' | b'"' | b'=')
+}
+.end code
+
+.code rust name=f:read_value
+fn read_value(bs: &str, start: usize, key: Option<Span>, pos: usize, end: usize) -> Result<Word, Diagnostic> {
+    if byte_at(bs, pos) == b'"' {
+        let close = quoted_end(bs, pos + 1, end).ok_or_else(|| malformed(pos, end,
+            r#"this quoted value is not closed, or holds a backslash that isn't "\\" or "\"""#))?;
+        return Ok(Word { whole: span(start, close + 1), key, value: span(pos + 1, close), quoted: true });
+    }
+    let stop = skip_while(bs, pos, end, is_bare);
+    if stop == pos {
+        return Err(malformed(pos, end, "expected a value here"));
+    }
+    Ok(Word { whole: span(start, stop), key, value: span(pos, stop), quoted: false })
+}
+.end code
+
+.code rust name=f:quoted_end
+fn quoted_end(bs: &str, start: usize, end: usize) -> Option<usize> {
+    let mut pos = start;
+    while pos < end {
+        match byte_at(bs, pos) {
+            b'"' => return Some(pos),
+            b'\\' if matches!(byte_at(bs, pos + 1), b'"' | b'\\') => pos += 2,
+            b'\\' => return None,
+            _ => pos += 1,
+        }
+    }
+    None
+}
+.end code
+
+.code rust name=f:setting
+pub fn setting<'w>(bs: &str, name: &str, words: &'w [Word]) -> Option<&'w Word> {
+    words.iter().find(|w| w.key.is_some_and(|k| slice(bs, k) == name))
+}
+.end code
+
+.code rust name=f:is_switch
+pub fn is_switch(name: &str) -> bool {
+    matches!(name, "collapsed" | "hidden" | "site")
+}
+.end code
+
+.code rust name=f:closer_name
+pub fn closer_name(bs: &str, line: &Line) -> Span {
+    setting(bs, "end", &line.words).map_or(line.name, |w| w.value)
+}
+.end code
+
+.code rust name=f:closes
+pub fn closes(bs: &str, pos: usize, end: usize, name: Span) -> bool {
+    let after = pos + 5 + name.length();
+    byte_at(bs, pos) == b'.'
+        && starts_with(bs, pos, end, ".end ")
+        && starts_with(bs, pos + 5, end, slice(bs, name))
+        && is_blank(bs, after, end)
+}
+.end code
+
+.code rust name=f:environment
+const fn environment(settings: &'static [&'static str]) -> Spec {
+    Spec { argument: false, settings, body: Body::Cells }
+}
+.end code
+
+.code rust name=f:spec_of
+pub fn spec_of(name: &str) -> Option<Spec> {
+    Some(match name {
+        "code" => Spec {
+            argument: true,
+            settings: &["name", "file", "mode", "collapsed", "hidden", "refs", "pad", "end"],
+            body: Body::Verbatim,
+        },
+        "math" => Spec { argument: false, settings: &["name", "end"], body: Body::Verbatim },
+        "quote" | "aside" | "note" | "tip" | "important" | "warning" | "caution" | "tabs" | "caption" | "contents" => {
+            environment(&[])
+        }
+        "table" => environment(&["name"]),
+        "tab" => environment(&["label"]),
+        "fragment" => environment(&["name", "params"]),
+        "footnote" => Spec { argument: true, ..environment(&[]) },
+        "figure" => Spec { argument: true, settings: &["name", "width", "height"], body: Body::NoBody },
+        "use" => Spec { argument: true, settings: &[], body: Body::NoBody },
+        "print" => Spec { argument: true, settings: &["site"], body: Body::NoBody },
+        _ => return None,
+    })
+}
+.end code
+
+This table says what each directive takes.
+
+== Documents
+.id 0ISKfnbv0QePRmsQzodDgd
+
+A document is parsed one section at a time, and what is open in one section never reaches the next one.
+
+.code rust name=rust/src/parser.rs file=rust/src/parser.rs
+use crate::directive::*;
+use crate::event::{Event, Log, Node};
+use crate::inline::{find_outside, inline};
+use crate::text::*;
+
+<<f:parse>>
+<<f:parse_document>>
+<<f:sections>>
+<<f:is_heading>>
+<<f:after_directive>>
+<<f:find_close>>
+<<f:headings>>
+<<f:check_levels>>
+<<f:check_title>>
+<<f:first_cell>>
+<<f:cell_end>>
+<<data:Env>>
+<<data:Level>>
+<<data:After>>
+<<data:Parser>>
+<<impl:Parser>>
+<<f:bare_link>>
+<<f:is_id>>
+<<const:METADATA_KEYS>>
+<<f:metadata_problem>>
+<<f:is_alias>>
+<<f:is_date>>
+<<f:reference>>
+<<f:label>>
+.end code
+
+.code rust name=f:parse
+pub fn parse(bs: &str) -> Log {
+    let starts = sections(bs);
+    let mut log = Log::default();
+    for (i, &start) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(bs.len());
+        let mut p = Parser { bs, log, envs: Vec::new(), levels: Vec::new(), after: After::Anything, caption: None };
+        p.cells(start, end);
+        p.finish();
+        log = p.log;
+    }
+    check_levels(bs, &mut log);
+    log
+}
+.end code
+
+We always parse the sections one after the other.
+There are many documents, so we give whole documents to the threads instead.
+
+.code rust name=f:parse_document
+pub fn parse_document(bs: &str) -> Log {
+    let mut log = parse(bs);
+    check_title(bs, &mut log);
+    log
+}
+.end code
+
+.code rust name=f:sections
+pub fn sections(bs: &str) -> Vec<usize> {
+    let end = bs.len();
+    let (mut starts, mut pos, mut in_cell) = (vec![0], 0, false);
+    while pos < end {
+        let eol = line_end(bs, pos, end);
+        if is_directive(bs, pos) {
+            in_cell = false;
+            pos = after_directive(bs, pos, eol, end);
+            continue;
+        }
+        if !in_cell && is_heading(bs, pos, eol) {
+            if pos != 0 {
+                starts.push(pos);
+            }
+            in_cell = true;
+        } else {
+            in_cell = !is_blank(bs, pos, eol);
+        }
+        pos = eol + 1;
+    }
+    starts
+}
+.end code
+
+A heading only starts a section if it is the first line of a cell.
+
+.code rust name=f:is_heading
+fn is_heading(bs: &str, pos: usize, eol: usize) -> bool {
+    let signs_end = skip_byte(bs, pos, eol, b'=');
+    pos < signs_end && signs_end < eol && byte_at(bs, signs_end) == b' '
+}
+.end code
+
+.code rust name=f:after_directive
+fn after_directive(bs: &str, pos: usize, eol: usize, end: usize) -> usize {
+    if starts_with(bs, pos, eol, ".code") || starts_with(bs, pos, eol, ".math") {
+        let line = directive_line(bs, pos, eol);
+        if matches!(slice(bs, line.name), "code" | "math") {
+            return match find_close(bs, eol + 1, end, closer_name(bs, &line)) {
+                None => end,
+                Some(at) => line_end(bs, at, end) + 1,
+            };
+        }
+    }
+    eol + 1
+}
+.end code
+
+Nothing inside of a chunk or an equation is a heading, so we skip these as a whole.
+
+.code rust name=f:find_close
+fn find_close(bs: &str, start: usize, end: usize, name: Span) -> Option<usize> {
+    let mut pos = start;
+    while pos < end {
+        let eol = line_end(bs, pos, end);
+        if closes(bs, pos, eol, name) {
+            return Some(pos);
+        }
+        pos = eol + 1;
+    }
+    None
+}
+.end code
+
+.code rust name=f:headings
+fn headings(log: &Log) -> Vec<(usize, usize)> {
+    let heading = |e: &Event| match e {
+        Event::Open(Node::Heading(level, pos)) => Some((*level, *pos)),
+        _ => None,
+    };
+    log.events.iter().filter_map(heading).collect()
+}
+.end code
+
+.code rust name=f:check_levels
+fn check_levels(bs: &str, log: &mut Log) {
+    let mut above = 0;
+    for (level, pos) in headings(log) {
+        if 0 < above && above + 1 < level {
+            log.report("skipped-level", pos, line_end(bs, pos, bs.len()),
+                format!("level {level} can't follow level {above}"));
+        }
+        above = level;
+    }
+}
+.end code
+
+.code rust name=f:check_title
+fn check_title(bs: &str, log: &mut Log) {
+    let end = bs.len();
+    let at = first_cell(bs, end);
+    let eol = line_end(bs, at, end);
+    if skip_byte(bs, at, eol, b'=') != at + 1 || !is_heading(bs, at, eol) {
+        log.report("missing-title", at, eol,
+            "a document starts with its title, a level-1 heading (only comments may stand in front of it)");
+    }
+    for (_, pos) in headings(log).into_iter().filter(|h| h.0 == 1).skip(1) {
+        log.report("second-title", pos, line_end(bs, pos, end), "a document has only one level-1 heading, its title");
+    }
+}
+.end code
+
+.code rust name=f:first_cell
+fn first_cell(bs: &str, end: usize) -> usize {
+    let mut pos = 0;
+    while pos < end {
+        let eol = line_end(bs, pos, end);
+        if is_blank(bs, pos, eol) {
+            pos = eol + 1;
+        } else if byte_at(bs, pos) == b';' {
+            pos = cell_end(bs, eol + 1, end);
+        } else {
+            return pos;
+        }
+    }
+    end
+}
+.end code
+
+.code rust name=f:cell_end
+fn cell_end(bs: &str, start: usize, end: usize) -> usize {
+    let mut pos = start;
+    while pos < end {
+        let eol = line_end(bs, pos, end);
+        if is_blank(bs, pos, eol) || is_directive(bs, pos) {
+            return pos;
+        }
+        pos = eol + 1;
+    }
+    end
+}
+.end code
+
+.code rust name=data:Env
+struct Env<'s> {
+    name: &'s str,
+    at: usize,
+    eol: usize,
+    children: usize,
+    columns: usize,
+}
+.end code
+
+.code rust name=data:Level
+struct Level {
+    column: usize,
+    marker: u8,
+    glossary: bool,
+}
+.end code
+
+.code rust name=data:After
+enum After<'s> {
+    Anything,
+    UnderHeading { start: usize, end: usize, level: usize, single: bool },
+    UnderTitle(Vec<&'s str>),
+}
+.end code
+
+.code rust name=data:Parser
+struct Parser<'s> {
+    bs: &'s str,
+    log: Log,
+    envs: Vec<Env<'s>>,
+    levels: Vec<Level>,
+    after: After<'s>,
+    caption: Option<(usize, usize)>,
+}
+.end code
+
+The parser has the open environments and the open lists on two stacks.
+`after` is what we're under, because IDs and metadata must stand directly under a heading.
+
+.code rust name=impl:Parser
+impl<'s> Parser<'s> {
+    <<f:Parser.emit>>
+    <<f:Parser.complain>>
+    <<f:Parser.leave_level>>
+    <<f:Parser.leave_lists>>
+    <<f:Parser.settle_heading>>
+    <<f:Parser.settle_caption>>
+    <<f:Parser.unclosed>>
+    <<f:Parser.finish>>
+    <<f:Parser.inside>>
+    <<f:Parser.directly_in>>
+    <<f:Parser.child>>
+    <<f:Parser.cells>>
+    <<f:Parser.cell>>
+    <<f:Parser.raw_lines>>
+    <<f:Parser.heading>>
+    <<f:Parser.paragraph>>
+    <<f:Parser.indented>>
+    <<f:Parser.back_to>>
+    <<f:Parser.item>>
+    <<f:Parser.enter_item>>
+    <<f:Parser.check_item>>
+    <<f:Parser.row>>
+    <<f:Parser.table_cell>>
+    <<f:Parser.count_cells>>
+    <<f:Parser.directive>>
+    <<f:Parser.heading_id>>
+    <<f:Parser.metadata>>
+    <<f:Parser.other_directive>>
+    <<f:Parser.check_placement>>
+    <<f:Parser.open_line>>
+    <<f:Parser.setting_problem>>
+    <<f:Parser.close_env>>
+    <<f:Parser.closed>>
+    <<f:Parser.verbatim>>
+    <<f:Parser.raw>>
+    <<f:Parser.code>>
+}
+.end code
+
+.code rust name=f:Parser.emit
+fn emit(&mut self, e: Event) {
+    self.log.emit(e);
+}
+.end code
+
+.code rust name=f:Parser.complain
+fn complain(&mut self, code: &'static str, start: usize, end: usize, message: impl Into<String>) {
+    self.log.report(code, start, end, message);
+}
+.end code
+
+.code rust name=f:Parser.leave_level
+fn leave_level(&mut self) {
+    self.levels.pop();
+    self.emit(Event::Close);
+    self.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:Parser.leave_lists
+fn leave_lists(&mut self) {
+    while !self.levels.is_empty() {
+        self.leave_level();
+    }
+}
+.end code
+
+.code rust name=f:Parser.settle_heading
+fn settle_heading(&mut self) {
+    if let After::UnderHeading { start, end, single: true, .. } = self.after {
+        self.complain("missing-id", start, end, "this heading has no ID (run \"ldoc fmt\" to add one)");
+    }
+    self.after = After::Anything;
+}
+.end code
+
+We only know that a heading has no ID when something else follows it.
+
+.code rust name=f:Parser.settle_caption
+fn settle_caption(&mut self) {
+    if let Some((start, end)) = self.caption.take() {
+        self.complain("stray-caption", start, end,
+            "a caption must stand in front of a code, figure or table directive");
+    }
+}
+.end code
+
+.code rust name=f:Parser.unclosed
+fn unclosed(&mut self, e: Env) {
+    self.complain("unclosed-environment", e.at, e.eol, format!("\"{}\" is not closed", e.name));
+    self.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:Parser.finish
+fn finish(&mut self) {
+    self.settle_heading();
+    self.leave_lists();
+    while let Some(e) = self.envs.pop() {
+        self.unclosed(e);
+    }
+    self.settle_caption();
+}
+.end code
+
+.code rust name=f:Parser.inside
+fn inside(&self, name: &str) -> bool {
+    self.envs.iter().any(|e| e.name == name)
+}
+.end code
+
+.code rust name=f:Parser.directly_in
+fn directly_in(&self, name: &str) -> bool {
+    self.envs.last().is_some_and(|e| e.name == name)
+}
+.end code
+
+.code rust name=f:Parser.child
+fn child(&mut self, kind: &str, start: usize, end: usize) {
+    let Some(e) = self.envs.last_mut() else { return };
+    let before = e.children;
+    e.children += 1;
+    match e.name {
+        "caption" if kind != "paragraph" || 0 < before => {
+            self.complain("bad-caption", start, end, "a caption holds a single paragraph");
+        }
+        "tabs" if !matches!(kind, "code" | "tab") => {
+            self.complain("bad-tabs", start, end, "\"tabs\" holds only \"tab\" and \"code\" environments");
+        }
+        _ => {}
+    }
+}
+.end code
+
+Some environments only accept certain children, so each one is announced here.
+
+.code rust name=f:Parser.cells
+fn cells(&mut self, start: usize, end: usize) {
+    let bs = self.bs;
+    let mut pos = start;
+    while pos < end {
+        let eol = line_end(bs, pos, end);
+        if is_blank(bs, pos, eol) {
+            self.settle_heading();
+        } else if is_directive(bs, pos) {
+            pos = self.directive(pos, eol, end);
+            continue;
+        } else if self.directly_in("table") {
+            self.settle_caption();
+            self.row(pos, trimmed_end(bs, pos, eol));
+        } else if self.directly_in("contents") {
+            self.settle_caption();
+            self.emit(Event::Entry(span(pos, trimmed_end(bs, pos, eol))));
+        } else {
+            let stop = cell_end(bs, eol + 1, end);
+            self.settle_heading();
+            self.settle_caption();
+            self.cell(pos, eol, stop);
+            pos = stop;
+            continue;
+        }
+        pos = eol + 1;
+    }
+}
+.end code
+
+.code rust name=f:Parser.cell
+fn cell(&mut self, pos: usize, eol: usize, stop: usize) {
+    match byte_at(self.bs, pos) {
+        b'=' if is_heading(self.bs, pos, eol) => {
+            self.leave_lists();
+            self.heading(pos, eol, stop);
+        }
+        b';' => {
+            self.leave_lists();
+            self.emit(Event::Open(Node::Comment));
+            self.raw_lines(pos + 1, eol, stop);
+            self.emit(Event::Close);
+        }
+        b' ' => self.indented(pos, eol, stop),
+        _ => {
+            self.leave_lists();
+            self.child("paragraph", pos, eol);
+            self.paragraph(pos, eol, stop, 0);
+        }
+    }
+}
+.end code
+
+.code rust name=f:Parser.raw_lines
+fn raw_lines(&mut self, pos: usize, eol: usize, stop: usize) {
+    let (mut pos, mut eol) = (pos, eol);
+    loop {
+        let start = skip_while(self.bs, pos, eol, is_blank_byte);
+        self.emit(Event::Text(span(start, trimmed_end(self.bs, start, eol))));
+        if stop <= eol + 1 {
+            return;
+        }
+        self.emit(Event::Break);
+        pos = eol + 1;
+        eol = line_end(self.bs, pos, stop);
+    }
+}
+.end code
+
+.code rust name=f:Parser.heading
+fn heading(&mut self, pos: usize, eol: usize, stop: usize) {
+    let bs = self.bs;
+    let signs_end = skip_byte(bs, pos, eol, b'=');
+    let (level, start) = (signs_end - pos, signs_end + 1);
+    let end = trimmed_end(bs, start, eol);
+    self.emit(Event::Open(Node::Heading(level, pos)));
+    inline(bs, start, end, &mut self.log);
+    self.emit(Event::Close);
+    if end <= start {
+        self.complain("empty-heading", pos, eol, "this heading has no title");
+    }
+    let single = stop <= eol + 1;
+    if !single {
+        self.complain("long-heading", eol + 1, line_end(bs, eol + 1, stop), "a heading takes one line");
+    }
+    self.after = After::UnderHeading { start: pos, end: eol, level, single };
+}
+.end code
+
+.code rust name=f:Parser.paragraph
+fn paragraph(&mut self, pos: usize, eol: usize, stop: usize, column: usize) {
+    let bs = self.bs;
+    self.emit(Event::Open(Node::Paragraph));
+    inline(bs, pos, trimmed_end(bs, pos, eol), &mut self.log);
+    let mut eol = eol;
+    while eol + 1 < stop {
+        let pos = eol + 1;
+        eol = line_end(bs, pos, stop);
+        let start = skip_byte(bs, pos, eol, b' ');
+        if start - pos != column {
+            self.complain("misaligned", pos, eol, format!("this line must start in column {}", column + 1));
+        }
+        self.emit(Event::Break);
+        inline(bs, start, trimmed_end(bs, start, eol), &mut self.log);
+    }
+    self.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:Parser.indented
+fn indented(&mut self, pos: usize, eol: usize, stop: usize) {
+    let bs = self.bs;
+    let start = skip_byte(bs, pos, eol, b' ');
+    let column = start - pos;
+    let marker = byte_at(bs, start);
+    let marked = matches!(marker, b'-' | b'+') && (start + 1 == eol || byte_at(bs, start + 1) == b' ');
+    let starts_list = column == self.levels.last().map_or(2, |l| l.column + 4);
+    if marked && starts_list {
+        self.item(start, eol, stop, column, marker);
+    } else if marked && self.levels.iter().any(|l| l.column == column) {
+        self.back_to(column);
+        self.emit(Event::Close);
+        self.item(start, eol, stop, column, marker);
+    } else if !marked && self.levels.iter().any(|l| l.column + 2 == column) {
+        self.back_to(column - 2);
+        self.paragraph(start, eol, stop, column);
+    } else {
+        self.leave_lists();
+        self.complain("bad-indentation", pos, eol, "this indentation fits no open list item");
+        self.child("paragraph", pos, eol);
+        self.paragraph(start, eol, stop, column);
+    }
+}
+.end code
+
+The indentation says which list an item belongs to.
+If it fits none, we close all lists and read the text as a paragraph.
+
+.code rust name=f:Parser.back_to
+fn back_to(&mut self, column: usize) {
+    while self.levels.last().is_some_and(|l| l.column != column) {
+        self.leave_level();
+    }
+}
+.end code
+
+.code rust name=f:Parser.item
+fn item(&mut self, start: usize, eol: usize, stop: usize, column: usize, marker: u8) {
+    let bs = self.bs;
+    let end = trimmed_end(bs, start, eol);
+    let text = skip_while(bs, start + 2, end, is_blank_byte);
+    let split = if marker == b'-' && find_byte(bs, text, end, b':').is_some() {
+        find_outside(bs, text, end, " :: ")
+    } else {
+        None
+    };
+    self.enter_item(start, end, column, marker, split.is_some());
+    if end <= text {
+        self.complain("empty-item", start, eol, "this list item is empty");
+        if eol + 1 < stop {
+            let pos = eol + 1;
+            let next = line_end(bs, pos, stop);
+            self.paragraph(skip_byte(bs, pos, next, b' '), next, stop, column + 2);
+        }
+    } else if let Some(at) = split {
+        self.emit(Event::Open(Node::TermName));
+        inline(bs, text, trimmed_end(bs, text, at), &mut self.log);
+        self.emit(Event::Close);
+        if bare_link(&self.log.events) {
+            self.complain("bare-link-in-term", text, at, "a link in a glossary term needs text");
+        }
+        self.paragraph(skip_while(bs, at + 4, end, is_blank_byte), eol, stop, column + 2);
+    } else {
+        self.paragraph(text, eol, stop, column + 2);
+    }
+}
+.end code
+
+.code rust name=f:Parser.enter_item
+fn enter_item(&mut self, start: usize, end: usize, column: usize, marker: u8, glossary: bool) {
+    match self.levels.last() {
+        Some(l) if l.column == column => {
+            let (same_marker, in_glossary) = (l.marker == marker, l.glossary);
+            self.check_item(start, end, same_marker, in_glossary, glossary);
+        }
+        _ => {
+            let nested = glossary && self.levels.iter().any(|l| l.glossary);
+            if self.levels.is_empty() {
+                self.child("list", start, end);
+            }
+            self.emit(Event::Open(match (glossary, marker) {
+                (true, _) => Node::Glossary,
+                (_, b'-') => Node::UnorderedList,
+                _ => Node::OrderedList,
+            }));
+            self.levels.push(Level { column, marker, glossary });
+            if nested {
+                self.complain("nested-term", start, end, "a term can't be nested under another term");
+            }
+        }
+    }
+    self.emit(Event::Open(Node::Item));
+}
+.end code
+
+.code rust name=f:Parser.check_item
+fn check_item(&mut self, start: usize, end: usize, same_marker: bool, in_glossary: bool, glossary: bool) {
+    if !same_marker {
+        self.complain("mixed-markers", start, end, "all the items of a list have the same marker");
+    } else if in_glossary && !glossary {
+        self.complain("missing-term", start, end, "this item needs a term, because the list is a glossary");
+    } else if glossary && !in_glossary {
+        self.complain("stray-term", start, end,
+            r#"this item can't have a term, because the list isn't a glossary (write "\::" for plain text)"#);
+    }
+}
+.end code
+
+.code rust name=f:Parser.row
+fn row(&mut self, pos: usize, end: usize) {
+    let bs = self.bs;
+    if byte_at(bs, pos) != b'|' {
+        return self.complain("bad-row", pos, end, "a table row starts with a vertical bar");
+    }
+    if byte_at(bs, pos + 1) == b'-' {
+        return self.emit(Event::Separator);
+    }
+    self.emit(Event::Open(Node::Row));
+    let (mut at, mut n) = (pos + 1, 0);
+    while at < end {
+        n += 1;
+        let Some(bar) = find_outside(bs, at, end, "|") else {
+            self.table_cell(at, end);
+            self.complain("open-row", at, end, "a table row ends with a vertical bar");
+            break;
+        };
+        self.table_cell(at, bar);
+        at = bar + 1;
+    }
+    self.emit(Event::Close);
+    self.count_cells(pos, end, n);
+}
+.end code
+
+.code rust name=f:Parser.table_cell
+fn table_cell(&mut self, pos: usize, end: usize) {
+    let start = skip_while(self.bs, pos, end, is_blank_byte);
+    self.emit(Event::Open(Node::Cell));
+    inline(self.bs, start, trimmed_end(self.bs, start, end), &mut self.log);
+    self.emit(Event::Close);
+}
+.end code
+
+.code rust name=f:Parser.count_cells
+fn count_cells(&mut self, pos: usize, end: usize, n: usize) {
+    let Some(e) = self.envs.last_mut() else { return };
+    let columns = e.columns;
+    if columns == 0 {
+        e.columns = n;
+    } else if columns != n {
+        self.complain("uneven-row", pos, end,
+            format!("this row has {n} cells, but the first row has {columns}"));
+    }
+}
+.end code
+
+.code rust name=f:Parser.directive
+fn directive(&mut self, pos: usize, eol: usize, end: usize) -> usize {
+    let line = directive_line(self.bs, pos, eol);
+    let name = slice(self.bs, line.name);
+    if let (After::UnderHeading { level, .. }, "id") = (&self.after, name) {
+        let level = *level;
+        self.heading_id(&line, pos, eol, level);
+        return eol + 1;
+    }
+    if matches!(self.after, After::UnderTitle(_)) && !matches!(name, "end" | "id") && spec_of(name).is_none() {
+        self.metadata(&line, name, pos, eol);
+        return eol + 1;
+    }
+    self.settle_heading();
+    self.leave_lists();
+    self.other_directive(&line, name, pos, eol, end)
+}
+.end code
+
+.code rust name=f:Parser.heading_id
+fn heading_id(&mut self, line: &Line, pos: usize, eol: usize, level: usize) {
+    self.after = if level == 1 { After::UnderTitle(Vec::new()) } else { After::Anything };
+    match line.words[..] {
+        [w] if w.key.is_none() && !w.quoted && line.problem.is_none() && is_id(slice(self.bs, w.value)) => {
+            self.emit(Event::Id(w.value));
+        }
+        _ => self.complain("bad-id", pos, eol,
+            "an ID is 22 characters from 0-9, A-Z and a-z, and at most 7n42DGM5Tflk9n8mt7Fhc7"),
+    }
+}
+.end code
+
+.code rust name=f:Parser.metadata
+fn metadata(&mut self, line: &Line, name: &'s str, pos: usize, eol: usize) {
+    let bs = self.bs;
+    let After::UnderTitle(seen) = &mut self.after else { return };
+    if !METADATA_KEYS.contains(&name) {
+        return self.complain("unknown-metadata", pos, eol, format!("unknown metadata key \"{name}\""));
+    }
+    if name != "alias" && seen.contains(&name) {
+        return self.complain("repeated-metadata", pos, eol, format!("\"{name}\" is given twice"));
+    }
+    seen.push(name);
+    let end = trimmed_end(bs, line.name.end, eol);
+    let value = span(if line.name.end < end { line.name.end + 1 } else { end }, end);
+    match metadata_problem(bs, name, line, slice(bs, value)) {
+        Some(message) => self.complain("bad-metadata", pos, eol, message),
+        None => self.emit(Event::Meta(line.name, value)),
+    }
+}
+.end code
+
+.code rust name=f:Parser.other_directive
+fn other_directive(&mut self, line: &Line, name: &'s str, pos: usize, eol: usize, end: usize) -> usize {
+    let next = eol + 1;
+    if name == "end" {
+        self.settle_caption();
+        self.close_env(line, pos, eol);
+        return next;
+    }
+    let Some(rules) = spec_of(name) else {
+        self.settle_caption();
+        let message = if name == "id" {
+            "\".id\" stands directly under a heading".into()
+        } else if METADATA_KEYS.contains(&name) {
+            "metadata stands directly under the title's ID".into()
+        } else {
+            format!("unknown directive \"{name}\"")
+        };
+        self.complain("unknown-directive", pos, eol, message);
+        return next;
+    };
+    if matches!(name, "code" | "figure" | "table") {
+        self.caption = None;
+    } else {
+        self.settle_caption();
+    }
+    self.child(name, pos, eol);
+    self.check_placement(name, pos, eol);
+    self.open_line(line, name, &rules, pos, eol);
+    match rules.body {
+        Body::NoBody => self.emit(Event::Close),
+        Body::Verbatim => return self.verbatim(line, name, pos, eol, end),
+        Body::Cells => self.envs.push(Env { name, at: pos, eol, children: 0, columns: 0 }),
+    }
+    next
+}
+.end code
+
+.code rust name=f:Parser.check_placement
+fn check_placement(&mut self, name: &str, pos: usize, eol: usize) {
+    if name == "tabs" && self.inside("tab") {
+        self.complain("bad-tabs", pos, eol, "a \"tab\" can't hold another \"tabs\"");
+    } else if name == "tab" && !self.directly_in("tabs") {
+        self.complain("bad-tabs", pos, eol, "\"tab\" stands directly inside \"tabs\"");
+    } else if matches!(name, "use" | "fragment") && self.inside("fragment") {
+        self.complain("bad-fragment", pos, eol, format!("a fragment can't hold \"{name}\""));
+    }
+}
+.end code
+
+.code rust name=f:Parser.open_line
+fn open_line(&mut self, line: &Line, name: &str, rules: &Spec, pos: usize, eol: usize) {
+    self.emit(Event::Open(Node::Environment(line.name)));
+    self.log.problems.extend(line.problem.clone());
+    let mut words = &line.words[..];
+    if rules.argument {
+        match words {
+            [w, rest @ ..] if w.key.is_none() => {
+                self.emit(Event::Setting(w.whole));
+                words = rest;
+            }
+            _ if line.problem.is_none() => {
+                let what = match name {
+                    "code" => "a language (write \"txt\" for plain text)",
+                    "footnote" => "a name",
+                    "figure" => "the path of an image",
+                    "use" => "the name of a fragment",
+                    _ => "an argument",
+                };
+                self.complain("missing-argument", pos, eol, format!("\"{name}\" needs {what}"));
+            }
+            _ => {}
+        }
+    }
+    let mut seen = Vec::new();
+    for w in words {
+        let key = slice(self.bs, w.key.unwrap_or(w.value));
+        if let Some((code, message)) = self.setting_problem(name, rules, w, key, &seen) {
+            self.complain(code, w.whole.start, w.whole.end, message);
+            continue;
+        }
+        self.emit(Event::Setting(w.whole));
+        if name == "use" {
+            self.emit(Event::Open(Node::Argument(w.key.unwrap_or(w.whole))));
+            inline(self.bs, w.value.start, w.value.end, &mut self.log);
+            self.emit(Event::Close);
+        }
+        seen.push(key);
+    }
+}
+.end code
+
+.code rust name=f:Parser.setting_problem
+fn setting_problem(&self, name: &str, rules: &Spec, w: &Word, key: &str, seen: &[&str])
+    -> Option<(&'static str, String)> {
+    let value = slice(self.bs, w.value);
+    let bad = |message: String| Some(("bad-setting", message));
+    if name != "use" && !rules.settings.contains(&key) {
+        Some(("unknown-setting", format!("\"{name}\" has no setting \"{key}\"")))
+    } else if seen.contains(&key) {
+        Some(("repeated-setting", format!("\"{key}\" is given twice")))
+    } else if is_switch(key) && w.key.is_some() {
+        bad(format!("\"{key}\" takes no value"))
+    } else if !is_switch(key) && w.key.is_none() {
+        bad(format!("\"{key}\" needs a value"))
+    } else if matches!(key, "refs" | "pad") && value != "off" {
+        bad(format!("\"{key}\" can only be \"off\""))
+    } else if key == "mode" && !(value.len() == 3 && value.bytes().all(|b| matches!(b, b'0'..=b'7'))) {
+        bad("\"mode\" is three digits from 0 to 7, such as 755".into())
+    } else if key == "name" && !matches!(name, "use" | "fragment") && self.inside("fragment") {
+        Some(("bad-fragment", "nothing inside a fragment can have a name".into()))
+    } else {
+        None
+    }
+}
+.end code
+
+We check one setting at a time, and return the first thing that is wrong with it.
+
+.code rust name=f:Parser.close_env
+fn close_env(&mut self, line: &Line, pos: usize, eol: usize) {
+    let name = match line.words[..] {
+        [w] if w.key.is_none() && line.problem.is_none() => slice(self.bs, w.value),
+        _ => return self.complain("nothing-to-close", pos, eol,
+            "\".end\" needs the name of the environment that it closes"),
+    };
+    if !self.inside(name) {
+        return self.complain("nothing-to-close", pos, eol, format!("there is no open \"{name}\""));
+    }
+    while let Some(e) = self.envs.pop() {
+        if e.name == name {
+            self.emit(Event::Close);
+            return self.closed(e);
+        }
+        self.unclosed(e);
+    }
+}
+.end code
+
+.code rust name=f:Parser.closed
+fn closed(&mut self, e: Env) {
+    if e.name == "caption" {
+        self.caption = Some((e.at, e.eol));
+        if e.children == 0 {
+            self.complain("bad-caption", e.at, e.eol, "a caption holds a single paragraph");
+        }
+    } else if e.name == "tabs" && e.children < 2 {
+        self.complain("bad-tabs", e.at, e.eol, "\"tabs\" holds at least two environments");
+    }
+}
+.end code
+
+.code rust name=f:Parser.verbatim
+fn verbatim(&mut self, line: &Line, name: &str, pos: usize, eol: usize, end: usize) -> usize {
+    let bs = self.bs;
+    let stop = find_close(bs, eol + 1, end, closer_name(bs, line));
+    let body_end = stop.unwrap_or(end);
+    if name == "code" && setting(bs, "refs", &line.words).is_none() {
+        self.code(eol + 1, body_end);
+    } else {
+        self.raw(eol + 1, body_end);
+    }
+    self.emit(Event::Close);
+    if stop.is_none() {
+        self.complain("unclosed-environment", pos, eol, format!("\"{name}\" is not closed"));
+        return end;
+    }
+    line_end(bs, body_end, end) + 1
+}
+.end code
+
+.code rust name=f:Parser.raw
+fn raw(&mut self, from: usize, to: usize) {
+    if from < to {
+        self.emit(Event::Raw(span(from, to)));
+    }
+}
+.end code
+
+.code rust name=f:Parser.code refs=off
+fn code(&mut self, start: usize, end: usize) {
+    let bs = self.bs;
+    let (mut from, mut at) = (start, start);
+    loop {
+        let pos = find_any(bs, at, end, b'<', b'(', b'(');
+        if end <= pos {
+            return self.raw(from, end);
+        }
+        at = pos + 1;
+        if starts_with(bs, pos, bs.len(), "<<") {
+            if let Some(close) = reference(bs, pos + 2, end) {
+                self.raw(from, pos);
+                self.emit(Event::Ref(span(pos + 2, close)));
+                (from, at) = (close + 2, close + 2);
+            }
+        } else if starts_with(bs, pos, end, "(ref:") {
+            if let Some(close) = label(bs, pos + 5, line_end(bs, pos, end)) {
+                self.raw(from, pos);
+                self.emit(Event::Label(span(pos + 5, close)));
+                (from, at) = (close + 1, line_end(bs, close, end));
+            }
+        }
+    }
+}
+.end code
+
+References and labels can stand anywhere in a line of code.
+Two signs that don't make a reference are just code.
+
+.code rust name=f:bare_link
+fn bare_link(events: &[Event]) -> bool {
+    let term = events.iter().rposition(|e| *e == Event::Open(Node::TermName)).map_or(0, |i| i + 1);
+    let mut pairs = events[term..].windows(2);
+    pairs.any(|p| matches!(p, [Event::Open(Node::Link(_)), Event::Close]))
+}
+.end code
+
+.code rust name=f:is_id
+pub fn is_id(text: &str) -> bool {
+    text.len() == 22 && text.bytes().all(|b| b.is_ascii_alphanumeric()) && text <= "7n42DGM5Tflk9n8mt7Fhc7"
+}
+.end code
+
+All IDs have the same length, so comparing them as text also compares them as numbers.
+
+.code rust name=const:METADATA_KEYS
+const METADATA_KEYS: [&str; 7] = ["date", "tags", "alias", "draft", "heading-depth", "list-depth", "pad"];
+.end code
+
+.code rust name=f:metadata_problem
+fn metadata_problem(bs: &str, name: &str, line: &Line, value: &str) -> Option<String> {
+    let (good, message) = match name {
+        "draft" => (value.is_empty(), "\"draft\" takes no value"),
+        "date" => (is_date(value), "a date looks like 2026-12-23"),
+        "pad" => (value == "off", "\"pad\" can only be \"off\""),
+        "alias" => (is_alias(bs, line), "an alias is a name and the ID of a document"),
+        "tags" => (!value.is_empty(), "\"tags\" needs a value"),
+        _ if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => return None,
+        _ => return Some(format!("\"{name}\" is a number")),
+    };
+    (!good).then(|| message.into())
+}
+.end code
+
+.code rust name=f:is_alias
+fn is_alias(bs: &str, line: &Line) -> bool {
+    matches!(line.words[..], [a, b] if a.key.is_none() && b.key.is_none()
+        && line.problem.is_none() && is_id(slice(bs, b.value)))
+}
+.end code
+
+.code rust name=f:is_date
+fn is_date(value: &str) -> bool {
+    value.len() == 10 && value.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    })
+}
+.end code
+
+.code rust name=f:reference refs=off
+fn reference(bs: &str, start: usize, end: usize) -> Option<usize> {
+    let close = find_text(bs, start, line_end(bs, start, end), ">>")?;
+    let name = slice(bs, span(start, close));
+    let good = !name.is_empty() && !name.starts_with(' ') && !name.ends_with(' ') && !name.contains("<<");
+    good.then_some(close)
+}
+.end code
+
+.code rust name=f:label
+fn label(bs: &str, start: usize, eol: usize) -> Option<usize> {
+    let close = find_byte(bs, start, eol, b')')?;
+    let name = slice(bs, span(start, close));
+    let rest = slice(bs, span(close + 1, eol));
+    let good = !name.is_empty() && !name.contains(['(', '"'])
+        && rest.bytes().all(|b| is_blank_byte(b) || b.is_ascii_punctuation());
+    good.then_some(close)
+}
+.end code
+
+== Why there is no parser library
+.id 7iuhWIhOSgzkdSj4m6PX4c
+
+A library such as `nom` is good at a grammar where a piece of text either matches or doesn't.
+Our parser never fails.
+It reports each mistake, with an exact message and place, and then goes on with the rest of the document.
+What a line means also depends on what is open around it, such as a list or a table.
+With a library, we would still have to write all of that ourselves, so we use none.

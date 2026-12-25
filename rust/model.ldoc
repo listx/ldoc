@@ -1,0 +1,1474 @@
+= The model in Rust
+.id 0G2ZvXQKIrCZFWtx12fP6B
+.alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+.alias ldoc-links 7YPfwiuJswj5tfKCgR03WS
+.alias ldoc-model 0h2YmkJSbP6iQeJxpFb1qJ
+.alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+
+This document has the modules that turn events into a model of each document, and then connect the documents.
+<# ldoc-model Documents #>, <# ldoc-index The index #>, <# ldoc-links Links #> and <# ldoc-numbers Numbers #> explain the design.
+
+Almost nothing here owns its text.
+A name, a title or an ID is a piece of the document that it comes from, and Rust makes sure that the document lives long enough.
+
+== Reading a file
+.id 54yM8SnEAQ8iENVlhRHETZ
+
+.code rust name=rust/src/input.rs file=rust/src/input.rs
+use std::borrow::Cow;
+
+use crate::diagnostic::{Diagnostic, problem};
+
+<<f:read_text>>
+<<f:text_of>>
+<<f:input_problems>>
+<<f:repaired>>
+.end code
+
+.code rust name=f:read_text
+pub fn read_text(bs: Vec<u8>) -> (String, Vec<Diagnostic>) {
+    match String::from_utf8(bs) {
+        Ok(text) => {
+            let problems = input_problems(&text);
+            (text, problems)
+        }
+        Err(e) => {
+            let at = e.utf8_error().valid_up_to();
+            let wrong = problem("invalid-utf-8", at, at + 1, "the file is not valid UTF-8");
+            (text_of(e.as_bytes()).into_owned(), vec![wrong])
+        }
+    }
+}
+.end code
+
+.code rust name=f:text_of
+pub fn text_of(bs: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = str::from_utf8(bs) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(bs.len());
+    for part in bs.utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().map(|_| '?'));
+    }
+    out.into()
+}
+.end code
+
+Each wrong byte becomes one question mark, so all the positions stay the same.
+
+.code rust name=f:input_problems
+pub fn input_problems(text: &str) -> Vec<Diagnostic> {
+    if text.starts_with('\u{feff}') {
+        return vec![problem("byte-order-mark", 0, 3,
+            "the file starts with a byte-order mark, which must be removed")];
+    }
+    let forbidden = |b: char, code, message: &str| text.find(b).map(|at| problem(code, at, at + 1, message));
+    let nul = forbidden('\0', "nul-byte", "the file holds a NUL byte");
+    let windows = forbidden('\r', "carriage-return",
+        "the file has Windows line endings (run \"ldoc fmt\" to convert them)");
+    nul.into_iter().chain(windows).collect()
+}
+.end code
+
+.code rust name=f:repaired
+pub fn repaired(text: &str) -> String {
+    let unix = text.replace("\r\n", "\n");
+    unix.strip_prefix('\u{feff}').map(String::from).unwrap_or(unix)
+}
+.end code
+
+We parse a file with Windows line endings anyway, but only to find its IDs and names.
+Otherwise, there would be an error for every link to it.
+
+== Documents
+.id 16Io406sWgjZgEiv664foY
+
+.code rust name=rust/src/model.rs file=rust/src/model.rs
+use std::borrow::Cow;
+
+use rustc_hash::FxHashMap;
+
+use crate::diagnostic::{Diagnostic, problem};
+use crate::event::{Event, Log, Node};
+use crate::parser::parse_document;
+use crate::text::*;
+
+<<type:Str>>
+<<data:Kind>>
+<<impl:Kind>>
+<<data:Named>>
+<<data:Section>>
+<<data:Given>>
+<<data:Mark>>
+<<data:Part>>
+<<data:Chunk>>
+<<impl:Chunk>>
+<<data:Fragment>>
+<<data:Alias>>
+<<data:Input>>
+<<data:Document>>
+<<impl:Document>>
+<<f:add_marks>>
+<<data:Frame>>
+<<data:Draft>>
+<<f:read_document>>
+<<f:name_table>>
+<<f:bad_name>>
+<<impl:Draft>>
+<<f:depth_in>>
+<<f:word_of>>
+<<f:first_place>>
+<<data:Setting>>
+<<f:settings>>
+<<f:setting_in>>
+<<f:unescaped>>
+<<f:setting_of>>
+<<f:switched>>
+<<f:argument_in>>
+.end code
+
+.code rust name=type:Str
+pub type Str<'s> = Cow<'s, str>;
+.end code
+
+Most names are a piece of the document.
+Only a name with a backslash in it needs new memory.
+
+.code rust name=data:Kind
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Chunk,
+    Figure,
+    Table,
+    Equation,
+    Term,
+    Footnote,
+    Fragment,
+    LineLabel,
+}
+.end code
+
+.code rust name=impl:Kind
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Chunk => "chunk",
+            Kind::Figure => "figure",
+            Kind::Table => "table",
+            Kind::Equation => "equation",
+            Kind::Term => "term",
+            Kind::Footnote => "footnote",
+            Kind::Fragment => "fragment",
+            Kind::LineLabel => "line label",
+        }
+    }
+}
+.end code
+
+.code rust name=data:Named
+#[derive(Clone, Debug)]
+pub struct Named<'s> {
+    pub name: Str<'s>,
+    pub kind: Kind,
+    pub at: Span,
+    /// The place of the chunk in `chunks`, if this is the name of one.
+    pub chunk: Option<usize>,
+}
+.end code
+
+`chunk` is the position of the chunk in the document, if the name belongs to one.
+This way, nothing has to look up a chunk by its name twice.
+
+.code rust name=data:Section
+#[derive(Clone, Debug)]
+pub struct Section<'s> {
+    pub level: usize,
+    pub at: Span,
+    pub id: Option<&'s str>,
+    pub title: String,
+}
+.end code
+
+.code rust name=data:Given
+#[derive(Clone, Debug)]
+pub struct Given<'s> {
+    pub name: &'s str,
+    pub at: Span,
+    pub marks: Vec<Mark<'s>>,
+}
+.end code
+
+.code rust name=data:Mark
+#[derive(Clone, Debug)]
+pub enum Mark<'s> {
+    Titled(Section<'s>),
+    Counted(Kind, Option<Str<'s>>, Span),
+    NoteRef(&'s str, Span),
+    LinkTo(&'s str, Span),
+    Used(Str<'s>, Span, Vec<Given<'s>>),
+    Hole(&'s str, Span),
+}
+.end code
+
+A mark is something that counts, or that leads somewhere.
+We keep them in the order of the document.
+
+.code rust name=data:Part
+#[derive(Clone, Copy, Debug)]
+pub enum Part<'s> {
+    Written(Span),
+    Referred(&'s str, Span),
+    Labeled(Span),
+}
+.end code
+
+.code rust name=data:Chunk
+#[derive(Clone, Debug)]
+pub struct Chunk<'s> {
+    pub name: Option<Str<'s>>,
+    pub at: Span,
+    pub language: Str<'s>,
+    pub file: Option<(Str<'s>, Span)>,
+    pub mode: Option<Str<'s>>,
+    pub pad: bool,
+    pub is_hidden: bool,
+    pub parts: Vec<Part<'s>>,
+}
+.end code
+
+.code rust name=impl:Chunk
+impl<'s> Chunk<'s> {
+    pub fn refs(&self) -> impl Iterator<Item = (&'s str, Span)> {
+        self.parts.iter().filter_map(|p| match *p {
+            Part::Referred(name, at) => Some((name, at)),
+            _ => None,
+        })
+    }
+}
+.end code
+
+.code rust name=data:Fragment
+#[derive(Clone, Debug)]
+pub struct Fragment<'s> {
+    pub at: Span,
+    pub parameters: Vec<String>,
+    pub marks: Vec<Mark<'s>>,
+}
+.end code
+
+.code rust name=data:Alias
+#[derive(Clone, Copy, Debug)]
+pub struct Alias<'s> {
+    pub name: &'s str,
+    pub id: &'s str,
+    pub at: Span,
+}
+.end code
+
+.code rust name=data:Input
+#[derive(Debug)]
+pub struct Input {
+    pub path: String,
+    pub home: String,
+    pub original: String,
+    pub repaired: Option<String>,
+    pub problems: Vec<Diagnostic>,
+    pub chosen: bool,
+}
+.end code
+
+A file as we read it, with the text that we parse.
+An input owns the text.
+The documents borrow from it, so the inputs have to outlive them.
+
+.code rust name=data:Document
+#[derive(Debug, Default)]
+pub struct Document<'s> {
+    pub path: &'s str,
+    pub home: &'s str,
+    pub original: &'s str,
+    pub source: &'s str,
+    /// The place of the document in the index.
+    pub number: usize,
+    pub usable: bool,
+    pub broken: bool,
+    pub events: Vec<Event>,
+    pub names: Vec<Named<'s>>,
+    pub table: FxHashMap<Str<'s>, usize>,
+    pub chunks: Vec<Chunk<'s>>,
+    pub fragments: Vec<Fragment<'s>>,
+    pub aliases: Vec<Alias<'s>>,
+    pub heading_depth: Option<usize>,
+    pub list_depth: Option<usize>,
+    pub pad: bool,
+    pub is_draft: bool,
+    pub lists: Vec<(usize, Span)>,
+    pub images: Vec<(Str<'s>, Span)>,
+    pub prints: Vec<(Str<'s>, Span)>,
+    pub contents: Vec<Span>,
+    pub entries: Vec<(&'s str, Span)>,
+    pub marks: Vec<Mark<'s>>,
+    pub problems: Vec<Diagnostic>,
+}
+.end code
+
+`number` is the position in the index.
+Two documents are the same if they have the same number, which is faster than comparing paths.
+
+.code rust name=impl:Document
+impl<'s> Document<'s> {
+    <<f:Document.sections>>
+    <<f:Document.find_name>>
+    <<f:Document.fragment_named>>
+    <<f:Document.all_marks>>
+    <<f:Document.place_text>>
+}
+.end code
+
+.code rust name=f:Document.sections
+pub fn sections(&self) -> impl Iterator<Item = &Section<'s>> {
+    self.marks.iter().filter_map(|m| match m {
+        Mark::Titled(s) => Some(s),
+        _ => None,
+    })
+}
+.end code
+
+.code rust name=f:Document.find_name
+pub fn find_name(&self, name: &str) -> Option<&Named<'s>> {
+    self.table.get(name).map(|&i| &self.names[i])
+}
+.end code
+
+.code rust name=f:Document.fragment_named
+pub fn fragment_named(&self, n: &Named) -> Option<&Fragment<'s>> {
+    self.fragments.iter().find(|f| f.at.start == n.at.start)
+}
+.end code
+
+.code rust name=f:Document.all_marks
+pub fn all_marks(&self) -> Vec<&Mark<'s>> {
+    let mut all = Vec::new();
+    add_marks(&self.marks, &mut all);
+    for f in &self.fragments {
+        add_marks(&f.marks, &mut all);
+    }
+    all
+}
+.end code
+
+.code rust name=f:Document.place_text
+pub fn place_text(&self, at: usize) -> String {
+    format!("{}:{}", self.path, line_of(self.source, at))
+}
+.end code
+
+.code rust name=f:add_marks
+fn add_marks<'a, 's>(marks: &'a [Mark<'s>], all: &mut Vec<&'a Mark<'s>>) {
+    for m in marks {
+        all.push(m);
+        if let Mark::Used(_, _, given) = m {
+            for g in given {
+                add_marks(&g.marks, all);
+            }
+        }
+    }
+}
+.end code
+
+.code rust name=data:Frame
+enum Frame<'s> {
+    Plain,
+    InList,
+    InTitle(usize, Span),
+    InTerm(usize),
+    InChunk(Chunk<'s>),
+    InFragment(Span, Vec<String>),
+    InUse(Str<'s>, Span),
+    InArgument(&'s str, Span),
+}
+.end code
+
+.code rust name=data:Draft
+struct Draft<'s> {
+    document: Document<'s>,
+    frames: Vec<Frame<'s>>,
+    outer: Vec<Vec<Mark<'s>>>,
+    words: Option<String>,
+    given: Vec<Given<'s>>,
+    parts: Vec<Part<'s>>,
+}
+.end code
+
+.code rust name=f:read_document
+pub fn read_document(input: &Input) -> Document<'_> {
+    let source = input.repaired.as_deref().unwrap_or(&input.original);
+    let Log { events, problems: mut found } = parse_document(source);
+    let usable = input.problems.is_empty();
+    let document = Document {
+        path: &input.path,
+        home: &input.home,
+        original: &input.original,
+        source,
+        usable,
+        broken: !usable || found.iter().any(|d| d.code != "missing-id"),
+        pad: true,
+        ..Document::default()
+    };
+    let mut draft = Draft {
+        document, frames: Vec::new(), outer: Vec::new(), words: None, given: Vec::new(), parts: Vec::new(),
+    };
+    draft.fill(&events);
+    let mut d = draft.document;
+    d.events = events;
+    let repeats = name_table(&mut d);
+    if usable {
+        // The newest problems come first, as in the version that is written in Cinch.
+        found.reverse();
+        found.extend(d.problems.drain(..).rev());
+        found.extend(d.names.iter().filter_map(bad_name));
+        found.extend(repeats.into_iter().rev());
+        d.problems = found;
+    } else {
+        d.problems = input.problems.clone();
+    }
+    d
+}
+.end code
+
+The order of the problems is part of the output if two of them are in the same place.
+So we copy the order of the Cinch version, which adds new problems in front.
+
+.code rust name=f:name_table
+fn name_table(d: &mut Document) -> Vec<Diagnostic> {
+    let mut repeats = Vec::new();
+    for (i, n) in d.names.iter().enumerate() {
+        match d.table.get(&n.name) {
+            None => {
+                d.table.insert(n.name.clone(), i);
+            }
+            Some(&first) => {
+                let first = &d.names[first];
+                repeats.push(problem("duplicate-name", n.at.start, n.at.end, format!(
+                    "\"{}\" is already the name of a {} in line {}",
+                    n.name, first.kind.name(), line_of(d.source, first.at.start))));
+            }
+        }
+    }
+    repeats
+}
+.end code
+
+.code rust name=f:bad_name refs=off
+fn bad_name(n: &Named) -> Option<Diagnostic> {
+    let name = &*n.name;
+    let why = if name.is_empty() {
+        "a name holds at least one character".into()
+    } else if name.starts_with(' ') || name.ends_with(' ') {
+        "a name can't start or end with a space".into()
+    } else {
+        let sign = ["::", "<<", ">>", "{", "}"].into_iter().find(|s| name.contains(s))?;
+        format!("a name can't hold \"{sign}\"")
+    };
+    Some(problem("bad-name", n.at.start, n.at.end, why))
+}
+.end code
+
+.code rust name=impl:Draft
+impl<'s> Draft<'s> {
+    <<f:Draft.cut>>
+    <<f:Draft.add_name>>
+    <<f:Draft.add_mark>>
+    <<f:Draft.fill>>
+    <<f:Draft.metadata>>
+    <<f:Draft.open_node>>
+    <<f:Draft.open_environment>>
+    <<f:Draft.counted>>
+    <<f:Draft.leave>>
+    <<f:Draft.close_frame>>
+}
+.end code
+
+.code rust name=f:Draft.cut
+fn cut(&self, at: Span) -> &'s str {
+    slice(self.document.source, at)
+}
+.end code
+
+.code rust name=f:Draft.add_name
+fn add_name(&mut self, kind: Kind, name: Str<'s>, at: Span) {
+    if self.frames.iter().any(|f| matches!(f, Frame::InFragment(..))) {
+        self.document.problems.push(problem("bad-fragment", at.start, at.end,
+            format!("a fragment can't hold a {}, because it has a name", kind.name())));
+    }
+    let chunk = (kind == Kind::Chunk).then_some(self.document.chunks.len());
+    self.document.names.push(Named { name, kind, at, chunk });
+}
+.end code
+
+.code rust name=f:Draft.add_mark
+fn add_mark(&mut self, m: Mark<'s>) {
+    self.document.marks.push(m);
+}
+.end code
+
+.code rust name=f:Draft.fill
+fn fill(&mut self, events: &[Event]) {
+    let mut es = events;
+    while let [e, rest @ ..] = es {
+        es = rest;
+        match *e {
+            Event::Open(node) => es = self.open_node(node, rest),
+            Event::Close => self.close_frame(),
+            Event::Id(s) => {
+                let id = self.cut(s);
+                if let Some(Mark::Titled(section)) = self.document.marks.last_mut() {
+                    section.id = Some(id);
+                }
+            }
+            Event::Raw(s) => self.parts.push(Part::Written(s)),
+            Event::Ref(s) => self.parts.push(Part::Referred(self.cut(s), s)),
+            Event::Label(s) => {
+                self.parts.push(Part::Labeled(s));
+                self.add_name(Kind::LineLabel, self.cut(s).into(), s);
+            }
+            Event::FootnoteRef(s) => self.add_mark(Mark::NoteRef(self.cut(s), s)),
+            Event::Parameter(s) => self.add_mark(Mark::Hole(self.cut(s), s)),
+            Event::Entry(s) => self.document.entries.push((self.cut(s), s)),
+            Event::Meta(key, value) => self.metadata(key, value),
+            _ => {
+                let source = self.document.source;
+                if let Some(words) = &mut self.words {
+                    words.push_str(word_of(source, e));
+                }
+            }
+        }
+    }
+}
+.end code
+
+We go through the events once.
+`frames` has one entry for each open node, and `outer` keeps the marks of the document while we're inside of a fragment or an argument.
+
+.code rust name=f:Draft.metadata
+fn metadata(&mut self, key: Span, value: Span) {
+    let d = &mut self.document;
+    let text = slice(d.source, value);
+    match slice(d.source, key) {
+        "alias" => {
+            let mut words = text.split_ascii_whitespace();
+            let name = words.next().unwrap_or("");
+            let at = span(value.start, value.start + name.len());
+            d.aliases.push(Alias { name, id: words.next().unwrap_or(""), at });
+        }
+        "heading-depth" => d.heading_depth = Some(depth_in(text)),
+        "list-depth" => d.list_depth = Some(depth_in(text)),
+        "pad" => d.pad = false,
+        "draft" => d.is_draft = true,
+        _ => {}
+    }
+}
+.end code
+
+The parser has checked these lines already.
+
+.code rust name=f:Draft.open_node
+fn open_node<'e>(&mut self, node: Node, rest: &'e [Event]) -> &'e [Event] {
+    match node {
+        Node::Heading(level, pos) => {
+            let source = self.document.source;
+            self.words = Some(String::new());
+            self.frames.push(Frame::InTitle(level, span(pos, line_end(source, pos, source.len()))));
+        }
+        Node::TermName => {
+            self.words = Some(String::new());
+            self.frames.push(Frame::InTerm(first_place(rest)));
+        }
+        Node::Link(target) => {
+            self.add_mark(Mark::LinkTo(self.cut(target), target));
+            self.frames.push(Frame::Plain);
+        }
+        Node::Argument(name) => {
+            self.outer.push(std::mem::take(&mut self.document.marks));
+            self.frames.push(Frame::InArgument(self.cut(name), name));
+        }
+        Node::UnorderedList | Node::OrderedList | Node::Glossary => {
+            let depth = 1 + self.frames.iter().filter(|f| matches!(f, Frame::InList)).count();
+            let at = first_place(rest);
+            self.document.lists.push((depth, span(at, at + 1)));
+            self.frames.push(Frame::InList);
+        }
+        Node::Environment(name) => {
+            let (given, after) = settings(self.document.source, rest);
+            self.open_environment(self.cut(name), name, &given);
+            return after;
+        }
+        _ => self.frames.push(Frame::Plain),
+    }
+    rest
+}
+.end code
+
+.code rust name=f:Draft.open_environment
+fn open_environment(&mut self, kind: &str, at: Span, given: &[Setting<'s>]) {
+    let argument = argument_in(given);
+    let name = setting_of("name", given);
+    let frame = match kind {
+        "code" => {
+            self.parts = Vec::new();
+            if let Some(g) = name {
+                self.add_name(Kind::Chunk, g.value.clone(), g.at);
+            }
+            Frame::InChunk(Chunk {
+                name: name.map(|g| g.value.clone()),
+                at,
+                language: argument.map(|g| g.value.clone()).unwrap_or_default(),
+                file: setting_of("file", given).map(|g| (g.value.clone(), g.at)),
+                mode: setting_of("mode", given).map(|g| g.value.clone()),
+                pad: self.document.pad && setting_of("pad", given).is_none(),
+                is_hidden: switched("hidden", given),
+                parts: Vec::new(),
+            })
+        }
+        "figure" => {
+            self.document.images.extend(argument.map(|g| (g.value.clone(), g.at)));
+            self.counted(Kind::Figure, name, at)
+        }
+        "table" => self.counted(Kind::Table, name, at),
+        "math" if name.is_some() => self.counted(Kind::Equation, name, at),
+        "footnote" => {
+            if let Some(g) = argument {
+                self.add_name(Kind::Footnote, g.value.clone(), g.at);
+            }
+            Frame::Plain
+        }
+        "fragment" => {
+            let words = setting_of("params", given).map_or("", |g| &g.value);
+            let parameters = words.split(' ').filter(|w| !w.is_empty()).map(String::from).collect();
+            if let Some(g) = name {
+                self.add_name(Kind::Fragment, g.value.clone(), g.at);
+            }
+            self.outer.push(std::mem::take(&mut self.document.marks));
+            Frame::InFragment(name.map_or(at, |g| g.at), parameters)
+        }
+        "use" => {
+            self.given = Vec::new();
+            argument.map_or(Frame::Plain, |g| Frame::InUse(g.value.clone(), g.at))
+        }
+        "contents" => {
+            self.document.contents.push(at);
+            Frame::Plain
+        }
+        "print" => {
+            self.document.prints.extend(argument.map(|g| (g.value.clone(), g.at)));
+            Frame::Plain
+        }
+        _ => Frame::Plain,
+    };
+    self.frames.push(frame);
+}
+.end code
+
+.code rust name=f:Draft.counted
+fn counted(&mut self, kind: Kind, name: Option<&Setting<'s>>, at: Span) -> Frame<'s> {
+    if let Some(g) = name {
+        self.add_name(kind, g.value.clone(), g.at);
+    }
+    self.add_mark(Mark::Counted(kind, name.map(|g| g.value.clone()), at));
+    Frame::Plain
+}
+.end code
+
+.code rust name=f:Draft.leave
+fn leave(&mut self) -> Vec<Mark<'s>> {
+    let outer = self.outer.pop().unwrap_or_default();
+    std::mem::replace(&mut self.document.marks, outer)
+}
+.end code
+
+.code rust name=f:Draft.close_frame
+fn close_frame(&mut self) {
+    match self.frames.pop() {
+        None | Some(Frame::Plain | Frame::InList) => {}
+        Some(Frame::InTitle(level, at)) => {
+            let title = self.words.take().unwrap_or_default();
+            self.add_mark(Mark::Titled(Section { level, at, id: None, title }));
+        }
+        Some(Frame::InTerm(start)) => {
+            let name = self.words.take().unwrap_or_default();
+            self.add_name(Kind::Term, name.into(), span(start, start + 1));
+        }
+        Some(Frame::InChunk(chunk)) => {
+            let parts = std::mem::take(&mut self.parts);
+            self.document.chunks.push(Chunk { parts, ..chunk });
+        }
+        Some(Frame::InFragment(at, parameters)) => {
+            let marks = self.leave();
+            self.document.fragments.push(Fragment { at, parameters, marks });
+        }
+        Some(Frame::InUse(name, at)) => {
+            let given = std::mem::take(&mut self.given);
+            self.add_mark(Mark::Used(name, at, given));
+        }
+        Some(Frame::InArgument(name, at)) => {
+            let marks = self.leave();
+            self.given.push(Given { name, at, marks });
+        }
+    }
+}
+.end code
+
+.code rust name=f:depth_in
+fn depth_in(text: &str) -> usize {
+    text.parse().unwrap_or(usize::MAX)
+}
+.end code
+
+A number that is too large for the computer allows any depth.
+
+.code rust name=f:word_of
+pub fn word_of<'s>(bs: &'s str, e: &Event) -> &'s str {
+    match *e {
+        Event::Text(s) | Event::Code(s) | Event::Math(s) | Event::Equation(s) => slice(bs, s),
+        Event::Escaped(at) => slice(bs, span(at, at + 1)),
+        Event::Break => " ",
+        _ => "",
+    }
+}
+.end code
+
+.code rust name=f:first_place
+pub fn first_place(es: &[Event]) -> usize {
+    let place = |e: &Event| match *e {
+        Event::Text(s) | Event::Code(s) | Event::Math(s) | Event::Equation(s) | Event::FootnoteRef(s)
+        | Event::Parameter(s) | Event::Open(Node::Link(s)) => Some(s.start),
+        Event::Escaped(at) => Some(at),
+        _ => None,
+    };
+    es.iter().find_map(place).unwrap_or(0)
+}
+.end code
+
+Nodes have no position, so we take that of the first event with one.
+
+.code rust name=data:Setting
+#[derive(Clone, Debug)]
+pub struct Setting<'s> {
+    pub key: &'s str,
+    pub value: Str<'s>,
+    pub at: Span,
+}
+.end code
+
+A setting of a directive.
+The key of the argument and of a switch is empty.
+The argument and the switches have an empty key.
+
+.code rust name=f:settings
+pub fn settings<'s, 'e>(bs: &'s str, es: &'e [Event]) -> (Vec<Setting<'s>>, &'e [Event]) {
+    let (mut given, mut rest) = (Vec::new(), es);
+    while let [Event::Setting(s), after @ ..] = rest {
+        given.push(setting_in(bs, *s));
+        rest = after;
+    }
+    (given, rest)
+}
+.end code
+
+.code rust name=f:setting_in
+fn setting_in(bs: &str, s: Span) -> Setting<'_> {
+    let key_end = skip_while(bs, s.start, s.end, is_name_byte);
+    let has_key = s.start < key_end && key_end < s.end && byte_at(bs, key_end) == b'=';
+    let (key, start) = if has_key { (slice(bs, span(s.start, key_end)), key_end + 1) } else { ("", s.start) };
+    if byte_at(bs, start) != b'"' {
+        return Setting { key, value: slice(bs, span(start, s.end)).into(), at: span(start, s.end) };
+    }
+    let at = span(start + 1, s.end - 1);
+    Setting { key, value: unescaped(slice(bs, at)), at }
+}
+.end code
+
+.code rust name=f:unescaped
+fn unescaped(s: &str) -> Str<'_> {
+    if !s.contains('\\') {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        out.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    out.into()
+}
+.end code
+
+.code rust name=f:setting_of
+pub fn setting_of<'g, 's>(key: &str, given: &'g [Setting<'s>]) -> Option<&'g Setting<'s>> {
+    given.iter().find(|g| g.key == key)
+}
+.end code
+
+.code rust name=f:switched
+pub fn switched(name: &str, given: &[Setting]) -> bool {
+    given.iter().any(|g| g.key.is_empty() && g.value == name)
+}
+.end code
+
+.code rust name=f:argument_in
+pub fn argument_in<'g, 's>(given: &'g [Setting<'s>]) -> Option<&'g Setting<'s>> {
+    given.first().filter(|g| g.key.is_empty())
+}
+.end code
+
+== Paths
+.id 5s4Q7zSoVkavrTrSvO10y1
+
+.code rust name=rust/src/path.rs file=rust/src/path.rs
+use path_clean::clean;
+
+<<f:normal_path>>
+<<f:directory>>
+<<f:directories>>
+<<f:join>>
+<<f:beside>>
+.end code
+
+.code rust name=f:normal_path
+pub fn normal_path(s: &str) -> Option<String> {
+    if s.split('/').all(|part| !matches!(part, "" | "." | "..")) {
+        return Some(s.into());
+    }
+    let path = clean(s).to_string_lossy().into_owned();
+    (!s.starts_with('/') && path != ".." && !path.starts_with("../")).then_some(path)
+}
+.end code
+
+The path without `.`, `..` and empty parts, if it stays inside of the project.
+Most paths are normal already, so we check that first.
+`path-clean` only looks at the text, and never at the disk.
+
+.code rust name=f:directory
+pub fn directory(path: &str) -> &str {
+    &path[..path.rfind('/').map_or(0, |at| at + 1)]
+}
+.end code
+
+The directory of a file, with its slash.
+
+.code rust name=f:directories
+pub fn directories(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(at, _)| &path[..at])
+}
+.end code
+
+The directories above a normal path, from the outermost.
+The outermost directory comes first.
+
+.code rust name=f:join
+pub fn join(dir: &str, name: &str) -> String {
+    match (dir, name) {
+        (".", _) => name.into(),
+        (_, ".") => dir.into(),
+        _ => format!("{dir}/{name}"),
+    }
+}
+.end code
+
+.code rust name=f:beside
+pub fn beside(home: &str, written: &str) -> Option<String> {
+    if written.is_empty() || written.starts_with('/') {
+        return None;
+    }
+    normal_path(&format!("{}{written}", directory(home)))
+}
+.end code
+
+A path that is written in a document, from the root of the project.
+
+== The index
+.id 7kk0xfEstRmQFCmmN4ppN8
+
+.code rust name=rust/src/index.rs file=rust/src/index.rs
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::diagnostic::{Diagnostic, problem};
+use crate::model::{Chunk, Document, Section};
+use crate::path::{directories, normal_path};
+use crate::text::*;
+
+<<data:Place>>
+<<data:Output>>
+<<data:Index>>
+<<f:number_documents>>
+<<impl:index.Index>>
+<<f:is_same>>
+<<f:lost_ids>>
+<<f:outputs_of>>
+<<f:output_path>>
+<<f:folded>>
+.end code
+
+.code rust name=data:Place
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub document: &'a Document<'a>,
+    pub section: &'a Section<'a>,
+}
+.end code
+
+.code rust name=data:Output
+pub struct Output<'a> {
+    pub document: &'a Document<'a>,
+    pub path: String,
+    pub at: Span,
+}
+.end code
+
+.code rust name=data:Index
+pub struct Index<'a> {
+    pub documents: &'a [Document<'a>],
+    pub whole: bool,
+    pub broken: bool,
+    pub ids: FxHashMap<&'a str, Place<'a>>,
+    pub repeated: FxHashSet<&'a str>,
+    pub lost: FxHashSet<&'a str>,
+    pub homes: FxHashMap<&'a str, &'a Document<'a>>,
+    /// The files that we tangle, by their paths in lowercase.
+    pub outputs: FxHashMap<String, Output<'a>>,
+    pub folders: FxHashSet<String>,
+}
+.end code
+
+`outputs` has the paths in lowercase, because some systems can't keep `A` and `a` apart.
+`lost` has the IDs in documents that we couldn't parse, so that a link to one of them is no second error.
+
+.code rust name=f:number_documents
+pub fn number_documents(documents: &mut [Document]) {
+    let mut homes = FxHashMap::default();
+    for (i, d) in documents.iter_mut().enumerate() {
+        d.number = *homes.entry(d.home).or_insert(i);
+    }
+}
+.end code
+
+Gives the documents their numbers.
+A file that is given twice has one number.
+Without a project, someone can give us the same file twice.
+Then both get the number of the first.
+
+.code rust name=impl:index.Index
+impl<'a> Index<'a> {
+    <<f:Index.new>>
+    <<f:Index.repeats>>
+    <<f:Index.repeated_ids>>
+    <<f:Index.repeated_outputs>>
+    <<f:Index.bad_output>>
+    <<f:Index.is_output>>
+    <<f:Index.is_tangled>>
+}
+.end code
+
+.code rust name=f:Index.new
+pub fn new(whole: bool, documents: &'a [Document<'a>]) -> Index<'a> {
+    let mut index = Index {
+        documents,
+        whole,
+        broken: documents.iter().any(|d| d.broken),
+        ids: FxHashMap::default(),
+        repeated: FxHashSet::default(),
+        lost: FxHashSet::default(),
+        homes: documents.iter().map(|d| (d.home, d)).collect(),
+        outputs: FxHashMap::default(),
+        folders: FxHashSet::default(),
+    };
+    for document in documents {
+        for section in document.sections() {
+            if let Some(id) = section.id {
+                index.ids.entry(id).or_insert(Place { document, section });
+            }
+        }
+        if document.broken {
+            index.lost.extend(lost_ids(document.source));
+        }
+        for output in outputs_of(document) {
+            index.folders.extend(directories(&output.path).map(String::from));
+            index.outputs.entry(folded(&output.path)).or_insert(output);
+        }
+    }
+    let repeated = documents.iter().flat_map(|d| index.repeats(d)).filter_map(|(s, _)| s.id).collect();
+    index.repeated = repeated;
+    index
+}
+.end code
+
+.code rust name=f:Index.repeats
+fn repeats(&self, d: &'a Document<'a>) -> Vec<(&'a Section<'a>, Place<'a>)> {
+    let repeat = |s: &'a Section<'a>| {
+        let first = *self.ids.get(s.id?)?;
+        (!is_same(d, s.at, first.document, first.section.at)).then_some((s, first))
+    };
+    d.sections().filter_map(repeat).collect()
+}
+.end code
+
+.code rust name=f:Index.repeated_ids
+pub fn repeated_ids(&self, d: &'a Document<'a>) -> Vec<Diagnostic> {
+    let repeats = self.repeats(d).into_iter();
+    repeats.map(|(s, first)| problem("duplicate-id", s.at.start, s.at.end, format!(
+        "this heading has the same ID as the one at {}",
+        first.document.place_text(first.section.at.start)))).collect()
+}
+.end code
+
+.code rust name=f:Index.repeated_outputs
+pub fn repeated_outputs(&self, d: &'a Document<'a>) -> Vec<Diagnostic> {
+    let mut found: Vec<_> = d.chunks.iter().filter_map(|c| self.bad_output(c)).collect();
+    for o in outputs_of(d) {
+        let Some(first) = self.outputs.get(&folded(&o.path)) else { continue };
+        if is_same(d, o.at, first.document, first.at) {
+            continue;
+        }
+        let there = first.document.place_text(first.at.start);
+        found.push(problem("duplicate-file", o.at.start, o.at.end, if o.path == first.path {
+            format!("the chunk at {there} is tangled to this file too")
+        } else {
+            format!("the chunk at {there} is tangled to \"{}\", which is the same file on some systems", first.path)
+        }));
+    }
+    found
+}
+.end code
+
+.code rust name=f:Index.bad_output
+fn bad_output(&self, c: &Chunk) -> Option<Diagnostic> {
+    let (written, at) = c.file.as_ref()?;
+    let bad = |why: String| Some(problem("bad-path", at.start, at.end, why));
+    let Some(path) = output_path(written) else {
+        return bad("a chunk is tangled to a file inside of the project".into());
+    };
+    if directories(&path).any(|p| [".git", ".jj", ".ldoc"].contains(&&*folded(p))) {
+        return bad("no chunk can be tangled into this directory".into());
+    }
+    if self.homes.contains_key(&*path) {
+        return bad("this file is one of the project's documents".into());
+    }
+    let o = directories(&path).find_map(|p| self.outputs.get(&folded(p)))?;
+    bad(format!("\"{}\" can't be a directory, because the chunk at {} is tangled to it",
+        o.path, o.document.place_text(o.at.start)))
+}
+.end code
+
+.code rust name=f:Index.is_output
+pub fn is_output(&self, path: &str) -> bool {
+    self.outputs.get(&folded(path)).is_some_and(|o| o.path == path)
+}
+.end code
+
+.code rust name=f:Index.is_tangled
+pub fn is_tangled(&self, path: &str) -> bool {
+    self.is_output(path) || self.folders.contains(path)
+}
+.end code
+
+.code rust name=f:is_same
+fn is_same(d: &Document, a: Span, e: &Document, b: Span) -> bool {
+    a.start == b.start && d.number == e.number
+}
+.end code
+
+.code rust name=f:lost_ids
+fn lost_ids(source: &str) -> impl Iterator<Item = &str> {
+    source.split('\n').filter_map(|line| line.strip_prefix(".id ")).map(|id| id.trim_end_matches([' ', '\t']))
+}
+.end code
+
+.code rust name=f:outputs_of
+fn outputs_of<'a>(document: &'a Document<'a>) -> impl Iterator<Item = Output<'a>> {
+    document.chunks.iter().filter_map(move |c| {
+        let (written, at) = c.file.as_ref()?;
+        Some(Output { document, path: output_path(written)?, at: *at })
+    })
+}
+.end code
+
+.code rust name=f:output_path
+pub fn output_path(written: &str) -> Option<String> {
+    normal_path(written).filter(|path| path != "." && !written.is_empty() && !written.ends_with('/'))
+}
+.end code
+
+.code rust name=f:folded
+pub fn folded(s: &str) -> String {
+    s.chars().filter_map(|c| c.to_lowercase().next()).collect()
+}
+.end code
+
+A few characters become two in lowercase.
+We only take the first one, like the Cinch version.
+
+== Targets
+.id 5GDvMzouIR1QbZnGfnuacD
+
+.code rust name=rust/src/target.rs file=rust/src/target.rs
+use crate::index::Index;
+use crate::model::{Document, Named, Section};
+
+<<data:Target>>
+
+use Target::*;
+
+<<impl:target.Index>>
+<<f:named_in>>
+<<f:file_target>>
+<<f:is_outside>>
+<<f:has_scheme>>
+<<f:is_reserved>>
+<<f:is_id_text>>
+.end code
+
+.code rust name=data:Target
+pub enum Target<'a> {
+    Outside,
+    ToSection(&'a Document<'a>, &'a Section<'a>),
+    ToName(&'a Document<'a>, &'a Named<'a>),
+    Broken(&'static str, String),
+    Unsure,
+}
+.end code
+
+`Unsure` means that we can't say if the target is there, because something else is wrong.
+There is no message for it.
+
+.code rust name=impl:target.Index
+impl<'a> Index<'a> {
+    <<f:Index.resolve>>
+    <<f:Index.resolve_name>>
+    <<f:Index.find_section>>
+    <<f:Index.find_id>>
+}
+.end code
+
+.code rust name=f:Index.resolve
+pub fn resolve(&self, d: &'a Document<'a>, target: &str) -> Target<'a> {
+    if file_target(target).is_some() || is_outside(target) {
+        Outside
+    } else if target.contains("::") {
+        self.resolve_name(d, target)
+    } else {
+        self.find_section(d, target)
+    }
+}
+.end code
+
+.code rust name=f:Index.resolve_name
+pub fn resolve_name(&self, d: &'a Document<'a>, written: &str) -> Target<'a> {
+    match written.split_once("::") {
+        None => named_in(d, d, written),
+        Some(("", name)) => named_in(d, d, name),
+        Some((before, name)) => match self.find_section(d, before) {
+            ToSection(e, s) if s.level == 1 => named_in(d, e, name),
+            ToSection(..) => Broken("heading-with-name",
+                "names belong to documents, and this is the ID of a heading".into()),
+            other => other,
+        },
+    }
+}
+.end code
+
+.code rust name=f:Index.find_section
+fn find_section(&self, d: &'a Document<'a>, written: &str) -> Target<'a> {
+    if is_id_text(written) {
+        return self.find_id(written);
+    }
+    match d.aliases.iter().find(|a| a.name == written) {
+        Some(a) => match self.find_id(a.id) {
+            ToSection(e, s) if s.level == 1 => ToSection(e, s),
+            _ => Unsure,
+        },
+        None if d.broken => Unsure,
+        None => Broken("unknown-alias", format!("this document has no alias \"{written}\"")),
+    }
+}
+.end code
+
+.code rust name=f:Index.find_id
+pub fn find_id(&self, id: &str) -> Target<'a> {
+    match self.ids.get(id) {
+        Some(_) if self.repeated.contains(id) => Unsure,
+        Some(p) => ToSection(p.document, p.section),
+        None if !self.whole || self.lost.contains(id) => Unsure,
+        None => Broken("unknown-id", format!("there is no document or heading with the ID {id}")),
+    }
+}
+.end code
+
+.code rust name=f:named_in
+fn named_in<'a>(from: &Document, d: &'a Document<'a>, name: &str) -> Target<'a> {
+    match d.find_name(name) {
+        Some(n) => ToName(d, n),
+        None if d.broken => Unsure,
+        None => {
+            let place = if from.number == d.number { "this document" } else { d.path };
+            Broken("unknown-name", format!("there is nothing with the name \"{name}\" in {place}"))
+        }
+    }
+}
+.end code
+
+.code rust name=f:file_target
+pub fn file_target(target: &str) -> Option<&str> {
+    has_scheme(target, "file:").then(|| &target[5..])
+}
+.end code
+
+.code rust name=f:is_outside
+pub fn is_outside(target: &str) -> bool {
+    ["http:", "https:", "mailto:", "commit:"].iter().any(|s| has_scheme(target, s))
+}
+.end code
+
+.code rust name=f:has_scheme
+fn has_scheme(target: &str, scheme: &str) -> bool {
+    target.strip_prefix(scheme).is_some_and(|rest| !rest.starts_with(':'))
+}
+.end code
+
+Two colons belong to a name, so `file::x` is the name `x` in the document `file`.
+
+.code rust name=f:is_reserved
+pub fn is_reserved(name: &str) -> bool {
+    is_id_text(name) || name.contains("::") || file_target(name).is_some() || is_outside(name)
+}
+.end code
+
+.code rust name=f:is_id_text
+fn is_id_text(s: &str) -> bool {
+    s.len() == 22 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+.end code
+
+== Numbers
+.id 37YH7wtbj8jX4xJ5ydxBDF
+
+.code rust name=rust/src/numbers.rs file=rust/src/numbers.rs
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::index::Index;
+use crate::model::{Document, Given, Kind, Mark, Section};
+use crate::target::Target;
+use crate::text::Span;
+
+<<data:Numbered>>
+<<data:Note>>
+<<data:NumberedLink>>
+<<data:Numbers>>
+<<data:Context>>
+<<impl:Numbers>>
+<<data:Backlink>>
+<<data:Key>>
+<<f:section_key>>
+<<f:target_key>>
+<<type:Backlinks>>
+<<f:backlinks>>
+.end code
+
+.code rust name=data:Numbered
+pub struct Numbered<'a> {
+    pub kind: Kind,
+    pub number: usize,
+    pub name: Option<&'a str>,
+    pub from: &'a Document<'a>,
+    pub at: Span,
+}
+.end code
+
+.code rust name=data:Note
+pub struct Note<'a> {
+    pub number: usize,
+    pub name: &'a str,
+    pub from: &'a Document<'a>,
+}
+.end code
+
+.code rust name=data:NumberedLink
+pub struct NumberedLink<'a> {
+    pub number: usize,
+    pub written: &'a str,
+    pub from: &'a Document<'a>,
+    pub at: Span,
+}
+.end code
+
+.code rust name=data:Numbers
+#[derive(Default)]
+pub struct Numbers<'a> {
+    levels: Vec<usize>,
+    pub sections: Vec<(&'a Section<'a>, String)>,
+    pub things: Vec<Numbered<'a>>,
+    pub notes: Vec<Note<'a>>,
+    pub links: Vec<NumberedLink<'a>>,
+}
+.end code
+
+Each list is in the order of the page.
+
+.code rust name=data:Context
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    document: &'a Document<'a>,
+    reader: &'a Document<'a>,
+    given: &'a [Given<'a>],
+}
+.end code
+
+While we count inside of a fragment, `document` is the one that the fragment is in, and `reader` is the one that uses it.
+
+.code rust name=impl:Numbers
+impl<'a> Numbers<'a> {
+    <<f:Numbers.of>>
+    <<f:Numbers.count>>
+    <<f:Numbers.count_section>>
+    <<f:Numbers.count_note>>
+}
+.end code
+
+.code rust name=f:Numbers.of
+pub fn of(index: &Index<'a>, d: &'a Document<'a>) -> Numbers<'a> {
+    let mut n = Numbers::default();
+    n.count(index, Context { document: d, reader: d, given: &[] }, &d.marks);
+    n
+}
+.end code
+
+.code rust name=f:Numbers.count
+fn count(&mut self, index: &Index<'a>, c: Context<'a>, marks: &'a [Mark<'a>]) {
+    for mark in marks {
+        match mark {
+            Mark::Titled(s) => self.count_section(s),
+            Mark::Counted(kind, name, at) => {
+                let last = self.things.iter().rev().find(|t| t.kind == *kind);
+                let number = last.map_or(1, |t| t.number + 1);
+                let name = name.as_deref();
+                self.things.push(Numbered { kind: *kind, number, name, from: c.document, at: *at });
+            }
+            Mark::NoteRef(name, _) => self.count_note(c.document, name),
+            Mark::LinkTo(written, at) => {
+                let number = self.links.len() + 1;
+                self.links.push(NumberedLink { number, written, from: c.document, at: *at });
+            }
+            Mark::Used(written, _, given) => {
+                if let Target::ToName(d, f) = index.resolve_name(c.document, written)
+                    && let Some(fragment) = d.fragment_named(f)
+                {
+                    self.count(index, Context { document: d, reader: c.document, given }, &fragment.marks);
+                }
+            }
+            Mark::Hole(name, _) => {
+                if let Some(g) = c.given.iter().find(|g| g.name == *name) {
+                    self.count(index, Context { document: c.reader, reader: c.reader, given: &[] }, &g.marks);
+                }
+            }
+        }
+    }
+}
+.end code
+
+A fragment counts where it is used, and not where it stands.
+
+.code rust name=f:Numbers.count_section
+fn count_section(&mut self, s: &'a Section<'a>) {
+    if s.level <= 1 {
+        return self.sections.push((s, String::new()));
+    }
+    let depth = s.level - 1;
+    if self.levels.len() < depth {
+        self.levels.resize(depth, 1);
+    } else {
+        self.levels.truncate(depth);
+        self.levels[depth - 1] += 1;
+    }
+    let number = self.levels.iter().map(usize::to_string).collect::<Vec<_>>().join(".");
+    self.sections.push((s, number));
+}
+.end code
+
+.code rust name=f:Numbers.count_note
+fn count_note(&mut self, from: &'a Document<'a>, name: &'a str) {
+    if !self.notes.iter().any(|t| t.name == name && t.from.number == from.number) {
+        self.notes.push(Note { number: self.notes.len() + 1, name, from });
+    }
+}
+.end code
+
+.code rust name=data:Backlink
+pub struct Backlink<'a> {
+    pub from: &'a Document<'a>,
+    pub number: usize,
+    pub section: String,
+}
+.end code
+
+.code rust name=data:Key
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Key<'a> {
+    Section(usize, usize),
+    Name(usize, &'a str),
+}
+.end code
+
+What a link can lead to: a section or a name of a document.
+In Cinch, this is a string that we put together for each lookup.
+Here, it's two numbers, or a number and a piece of the document.
+
+.code rust name=f:section_key
+pub fn section_key<'a>(d: &Document, s: &Section) -> Key<'a> {
+    Key::Section(d.number, s.at.start)
+}
+.end code
+
+.code rust name=f:target_key
+pub fn target_key<'a>(target: &Target<'a>) -> Option<Key<'a>> {
+    match target {
+        Target::ToSection(d, s) => Some(section_key(d, s)),
+        Target::ToName(d, n) => Some(Key::Name(d.number, &n.name)),
+        _ => None,
+    }
+}
+.end code
+
+.code rust name=type:Backlinks
+pub type Backlinks<'a> = FxHashMap<Key<'a>, Vec<Backlink<'a>>>;
+.end code
+
+.code rust name=f:backlinks
+pub fn backlinks<'a, 'n>(index: &Index<'a>,
+    all: impl Iterator<Item = (&'a Document<'a>, &'n Numbers<'a>)>) -> Backlinks<'a>
+where
+    'a: 'n,
+{
+    let mut found = Backlinks::default();
+    for (d, n) in all {
+        let mut seen = FxHashSet::default();
+        let mut sections = n.sections.iter().peekable();
+        let mut here = String::new();
+        for l in &n.links {
+            if !seen.insert((l.from.number, l.at.start)) {
+                continue;
+            }
+            let inside = l.from.number == d.number;
+            while inside && let Some((s, number)) = sections.next_if(|(s, _)| s.at.start <= l.at.start) {
+                here = if number.is_empty() { String::new() } else { format!("{number} {}", s.title) };
+            }
+            if let Some(key) = target_key(&index.resolve(l.from, l.written)) {
+                let section = if inside { here.clone() } else { String::new() };
+                found.entry(key).or_default().push(Backlink { from: d, number: l.number, section });
+            }
+        }
+    }
+    found
+}
+.end code
+
+A link that is shown several times on a page counts once.
+The links and the sections are both in the order of the page, so one pass finds the section of each link.
