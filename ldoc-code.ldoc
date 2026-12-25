@@ -12,6 +12,7 @@
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
 .alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
 .alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
+.alias ldoc-speed 4jy3syqqsCa6dJhrQ4k5fw
 .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
@@ -1435,6 +1436,88 @@ This is necessary when the documents start to use something that the old copy do
 If both are broken, check out a commit that works, and run `make build/tangler` there.
 `TANGLER` can also name an ldoc from anywhere else.
 
+=== A tuned program
+.id 3Gq7p4ttlcmoAvsKmQ8N0P
+
+A compiler has to guess which branches of a program are taken often, and which functions are worth copying into their callers.
+It guesses better if it can see a <#i profile #>, which is a count of what happened while the program was running.
+This makes ldoc about 15% faster with one thread, and about 5% with twelve, but it takes three times as long to build.
+So `make` leaves it out, and `make tuned` puts the tuned program into `build/tuned`.
+
+.code makefile name=make:tuned
+tuned: tangle
+	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
+.PHONY: tuned
+.end code
+
+.code clojure name=tools/tuned.bb file=tools/tuned.bb mode=755
+#!/usr/bin/env bb
+;; Usage: bb tools/tuned.bb PROGRAM [LINK-FLAG...]
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def program (str (fs/absolutize (first *command-line-args*))))
+(def link-flags (str/join " " (rest *command-line-args*)))
+(def work (str (fs/create-temp-dir {:prefix "ldoc-tuned"})))
+
+<<tuned:build>>
+<<tuned:sample>>
+
+(let [counting (str work "/counting")
+      profile (str work "/ldoc.profdata")]
+  (build counting (str "-fprofile-generate=" work "/counts") "")
+  (sample counting)
+  (p/shell "llvm-profdata" "merge" "-o" profile (str work "/counts"))
+  (fs/create-dirs (fs/parent program))
+  (build program (str "-fprofile-use=" profile) link-flags))
+(fs/delete-tree work)
+.end code
+
+We compile ldoc twice.
+The first program counts what it does, and the second one is compiled with these counts.
+
+.code clojure name=tuned:build
+(defn build [out flags link-flags]
+  (p/shell {:extra-env {"CINCH_BASE_ARTIFACT" "0"
+                        "CINCH_NO_QUERY_CACHE" "1"
+                        "CINCH_CLANG" (str (fs/absolutize "tools/clang.bb"))
+                        "LDOC_CLANG_FLAGS" flags
+                        "LDOC_LINK_FLAGS" link-flags}}
+           (or (System/getenv "CINCH") "cinch") "build" "--opt-level" "3" "src/main.cinch" "-o" out))
+.end code
+
+Cinch would keep the result of the first build and use it again, because it doesn't know about our flags.
+So we turn its cache off.
+
+.code clojure name=tools/clang.bb file=tools/clang.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.process :as p])
+
+(defn flags [variable]
+  (p/tokenize (or (System/getenv variable) "")))
+
+(let [compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)]
+  (p/exec (concat ["clang"] *command-line-args* (flags "LDOC_CLANG_FLAGS")
+                  (when-not compile-only? (flags "LDOC_LINK_FLAGS")))))
+.end code
+
+Cinch has no option for other flags, but it lets us choose the C compiler.
+This one adds the flags from two variables, and the second one is only for linking.
+
+.code clojure name=tuned:sample
+(defn sample [counting]
+  (let [project (str work "/project")]
+    (p/shell "bb" "bench/workload.bb" project "300" "5")
+    (doseq [command ["tangle" "weave" "weave" "check" "fmt"]]
+      (p/shell {:dir project :out :string :extra-env {"CINCH_THREADS" "1"}} counting command))))
+.end code
+
+The sample is <# ldoc-speed a project that a script makes up #>, so it's the same on every computer.
+We weave it twice, because the second time all the files are already there.
+We use a single thread, so the counts are the same every time too.
+Counts from several threads didn't make the program any faster.
+
 === A release
 .id 647E4jgFkWn5jnrHdBb7cG
 
@@ -1453,20 +1536,6 @@ release: test
 The static C library comes from the same Nixpkgs as Cinch's own tools.
 `make release` tests everything first, and leaves an archive in `build/release`.
 It doesn't upload anything.
-
-.code clojure name=tools/static-clang.bb file=tools/static-clang.bb mode=755
-#!/usr/bin/env bb
-(require '[babashka.process :as p])
-
-(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
-      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
-      extra (if compile-only? [] ["-static" "-s" library])]
-  (p/exec (concat ["clang"] *command-line-args* extra)))
-.end code
-
-Cinch has no option for static linking, but it lets us choose the C compiler.
-This one adds the options that are missing.
-`-s` leaves out the names of the functions, which makes the program a lot smaller.
 
 .code clojure name=tools/release.bb file=tools/release.bb mode=755
 #!/usr/bin/env bb
@@ -1494,9 +1563,11 @@ This one adds the options that are missing.
 .code clojure name=release:build
 (fs/delete-tree folder)
 (fs/create-dirs folder)
-(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
-     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
+(run {} "bb tools/tuned.bb" program "-static -s" (str "-L" (System/getenv "STATIC_GLIBC") "/lib"))
 .end code
+
+A release is <# 3Gq7p4ttlcmoAvsKmQ8N0P tuned #>, because it's compiled once and used many times.
+`-s` leaves out the names of the functions, which makes the program a lot smaller.
 
 .code clojure name=release:check
 (must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))

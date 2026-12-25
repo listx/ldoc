@@ -17,8 +17,7 @@
 
 (fs/delete-tree folder)
 (fs/create-dirs folder)
-(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
-     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
+(run {} "bb tools/tuned.bb" program "-static -s" (str "-L" (System/getenv "STATIC_GLIBC") "/lib"))
 
 (must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
 (must "the version is wrong" (= (str "ldoc " version "\n") (run {} program "--version")))
