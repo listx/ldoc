@@ -50,12 +50,14 @@ The `C` lines come before the run that they belong to.
 We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
 
 .code cinch name=module:source-map file=src/ldoc/source-map.cinch
+import data/bytes
 import data/hash-map
 import data/list
 import data/machine
 import data/option
 import data/string
 import ldoc/ascii
+import ldoc/buffer
 import ldoc/expand
 import ldoc/model
 import ldoc/text
@@ -92,7 +94,7 @@ export Mapped (..), Origin (..), read-map, find-origin
 <<data:Mapped>>
 <<data:Reading>>
 <<f:read-map>>
-<<f:finished>>
+<<f:files-of>>
 <<f:read-line>>
 <<f:read-shift>>
 <<f:is-cell>>
@@ -196,16 +198,18 @@ data Run = { first: I64, count: I64, spot: Spot, empty: Bool }
 
 .code cinch name=f:map-part
 #[diverges]
-map-part: Tangled -> String -> String
+map-part: Tangled -> String -> Bytes
 map-part t digest =
-  let start = Drawing { line = 1, run = None, out = [fields ["F", t.path, digest]] }
+  let start = Drawing { line = 1, run = None, out = fields ["F", t.path, digest] (new-buffer 1000) }
       done = foldl draw start t.rows
-  in string-concat-all (reverse (append-list (show-run done.run) done.out))
+  in finished (show-run done.run done.out)
 .end code
 
 .code cinch name=f:map-file
-map-file: List String -> String
-map-file parts = string-concat-all (Cons (string-concat map-header "\n") parts)
+map-file: List Bytes -> Bytes
+map-file parts =
+  let start = add-byte ascii-newline (add map-header (new-buffer 9000)) in
+  finished (foldl (\b part -> add-bytes part b) start parts)
 .end code
 
 The parts of the map don't depend on each other, so each of them can be made together with the file that it describes.
@@ -216,7 +220,7 @@ map-header = "ldoc-map 1"
 .end code
 
 .code cinch name=data:Drawing
-data Drawing = { line: I64, run: Option Run, out: List String }
+data Drawing = { line: I64, run: Option Run, out: Buffer }
 .end code
 
 .code cinch name=f:draw
@@ -226,7 +230,7 @@ draw d row = with (add = WrappingAddI64) in
       empty = is-empty row.pieces
       line = d.line
       start = \s -> Run { first = line, count = 1, spot = s, empty = empty }
-      cells = \rest out -> append-list (reverse (map (show-cell line) rest)) out
+      cells = \rest out -> foldl (show-cell line) out rest
   in case here of
     Nil -> d
     Cons s rest -> case d.run of
@@ -235,7 +239,7 @@ draw d row = with (add = WrappingAddI64) in
         , run = Some (Run { ..r, count = r.count + 1, empty = r.empty && empty
             , spot = if r.empty then Spot { ..r.spot, shift = s.shift } else r.spot }) }
       _ -> Drawing
-        { line = line + 1, run = Some (start s), out = cells rest (append-list (show-run d.run) d.out) }
+        { line = line + 1, run = Some (start s), out = cells rest (show-run d.run d.out) }
 .end code
 
 .code cinch name=f:continues
@@ -250,29 +254,34 @@ So it can be a part of any run, and an empty line in the middle of an indented c
 If a run starts with an empty line, it takes its shift from the next one.
 
 .code cinch name=f:show-run
-show-run: Option Run -> List String
-show-run run = case run of
-  None -> Nil
-  Some r -> [fields ["R", string-from-i64 r.first, string-from-i64 r.count
+show-run: Option Run -> Buffer -> Buffer
+show-run run b = case run of
+  None -> b
+  Some r -> fields ["R", string-from-i64 r.first, string-from-i64 r.count
     , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
-    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number]]
+    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number] b
 .end code
 
 .code cinch name=f:show-cell
-show-cell: I64 -> Spot -> String
-show-cell line s = fields ["C", string-from-i64 line, string-from-i64 s.column
+show-cell: I64 -> Buffer -> Spot -> Buffer
+show-cell line b s = fields ["C", string-from-i64 line, string-from-i64 s.column
   , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
-  , plain (chunk-title s.use.chunk), string-from-i64 s.number]
+  , plain (chunk-title s.use.chunk), string-from-i64 s.number] b
 .end code
 
 .code cinch name=f:fields
-fields: List String -> String
-fields parts = string-concat (string-join parts "\t") "\n"
+fields: List String -> Buffer -> Buffer
+fields parts b = case parts of
+  Nil -> b
+  Cons last Nil -> add-byte ascii-newline (add last b)
+  Cons part rest -> fields rest (add-byte ascii-tab (add part b))
 .end code
 
 .code cinch name=f:plain
 plain: String -> String
-plain name = pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
+plain name =
+  if not (string-has-substring "\t" name || string-has-substring "\n" name) then name
+  else pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
 .end code
 
 .code cinch name=f:chunk-title
@@ -304,7 +313,7 @@ read-map: String -> HashMap String Mapped
 read-map text = case string-split-on "\n" text of
   Cons header rest | header == map-header ->
     let end = foldl read-line (Reading { done = Nil, current = None }) rest in
-    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (finished end)
+    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (files-of end)
   _ -> hash-map-empty
 .end code
 
@@ -312,9 +321,9 @@ read-map text = case string-split-on "\n" text of
 data Reading = { done: List Mapped, current: Option Mapped }
 .end code
 
-.code cinch name=f:finished
-finished: Reading -> List Mapped
-finished r = case r.current of
+.code cinch name=f:files-of
+files-of: Reading -> List Mapped
+files-of r = case r.current of
   Some f -> Cons (Mapped { ..f, records = reverse f.records }) r.done
   None -> r.done
 .end code
@@ -324,7 +333,7 @@ finished r = case r.current of
 read-line: Reading -> String -> Reading
 read-line r line = case (string-split-on "\t" line, r.current) of
   (Cons "F" (Cons path (Cons digest _)), _) ->
-    Reading { done = finished r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
+    Reading { done = files-of r, current = Some (Mapped { path = path, digest = digest, records = Nil }) }
   (Cons kind (Cons first (Cons extent (Cons document (Cons at (Cons shift _))))), Some f) ->
     case (read-number first, read-number extent, read-number at, read-shift shift) of
       (Some a, Some b, Some n, Some s) ->
