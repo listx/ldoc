@@ -143,6 +143,7 @@ import text/string-builder (fd-write-all-span)
 <<f:warn>>
 <<f:main>>
 <<f:usage>>
+<<version>>
 <<f:with-flag>>
 <<f:with-options>>
 <<f:no-project>>
@@ -261,6 +262,12 @@ main = case process-args of
     Cons "tangle" rest -> with-flag "--force" rest tangle
     Cons "weave" rest -> weave rest
     Cons "where" rest -> where-is rest
+    Cons "--version" Nil -> do
+      _ <- say (string-concat-all ["ldoc ", version, "\n"])
+      0
+    Cons "--help" Nil -> do
+      _ <- say usage
+      0
     _ -> do
       _ <- warn usage
       2
@@ -272,8 +279,16 @@ That leaves 1 for "I did what you asked, and found problems", so that a script c
 
 .code cinch name=f:usage
 usage: String
-usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
+usage = "usage: ldoc check [--json] [FILE...]\n       ldoc dump [FILE...]\n       ldoc fmt [--check] [FILE...]\n       ldoc lint\n       ldoc map\n       ldoc outline FILE...\n       ldoc serve [--port PORT]\n       ldoc tangle [--force]\n       ldoc weave [--force] [--publish]\n       ldoc where FILE:LINE[:COLUMN]\n       ldoc --version\n\nWithout files, the first three work on every document of the project.\n\"ldoc fmt -\" formats its standard input.\n\"ldoc lint\" reads a list of files, as in \"git ls-files | ldoc lint\", and prints those that no chunk is tangled to.\n\"ldoc map\" copies its standard input, with positions translated from tangled files to documents.\n"
 .end code
+
+.code cinch name=version
+version: String
+version = "0.1.0"
+.end code
+
+The same number is in <# ::package.toml `package.toml` #> and in <# index::ldoc.toml `ldoc.toml` #>.
+<# ::t:cli-version A test #> makes sure that nobody forgets one of them.
 
 .code cinch name=f:say
 say: String -> [IO] Unit
@@ -1407,6 +1422,86 @@ This is necessary when the documents start to use something that the old copy do
 If both are broken, check out a commit that works, and run `make build/tangler` there.
 `TANGLER` can also name an ldoc from anywhere else.
 
+=== A release
+.id 647E4jgFkWn5jnrHdBb7cG
+
+The program in `build` only runs on computers that have the same Nix packages as this one.
+It names a C library in `/nix/store`, and nobody else has that.
+So for a release we link the C library into the program.
+
+.code makefile name=make:release
+STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+
+release: test
+	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+.PHONY: release
+.end code
+
+The static C library comes from the same Nixpkgs as Cinch's own tools.
+`make release` tests everything first, and leaves an archive in `build/release`.
+It doesn't upload anything.
+
+.code clojure name=tools/static-clang.bb file=tools/static-clang.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.process :as p])
+
+(let [library (str "-L" (System/getenv "STATIC_GLIBC") "/lib")
+      compile-only? (some #{"-c" "-S" "-E" "--version"} *command-line-args*)
+      extra (if compile-only? [] ["-static" "-s" library])]
+  (p/exec (concat ["clang"] *command-line-args* extra)))
+.end code
+
+Cinch has no option for static linking, but it lets us choose the C compiler.
+This one adds the options that are missing.
+`-s` leaves out the names of the functions, which makes the program a lot smaller.
+
+.code clojure name=tools/release.bb file=tools/release.bb mode=755
+#!/usr/bin/env bb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def version (second (re-find #"(?m)^version = \"(.*)\"" (slurp "package.toml"))))
+(def folder "build/release")
+(def program (str folder "/ldoc"))
+(def archive (str "ldoc-" version "-linux-x86_64.tar.gz"))
+
+(defn run [options & args] (:out (p/shell (merge {:out :string} options) (str/join " " args))))
+
+(defn must [what ok]
+  (when-not ok
+    (println "ldoc release:" what)
+    (System/exit 1)))
+
+<<release:build>>
+<<release:check>>
+<<release:pack>>
+.end code
+
+.code clojure name=release:build
+(fs/delete-tree folder)
+(fs/create-dirs folder)
+(run {:extra-env {"CINCH_BASE_ARTIFACT" "0" "CINCH_CLANG" (str (fs/absolutize "tools/static-clang.bb"))}}
+     (or (System/getenv "CINCH") "cinch") "build --opt-level 3 src/main.cinch -o" program)
+.end code
+
+.code clojure name=release:check
+(must "the program still needs other files" (not (str/includes? (run {} "readelf -l" program) "INTERP")))
+(must "the version is wrong" (= (str "ldoc " version "\n") (run {} program "--version")))
+(must "it finds mistakes in our own documents" (= "" (run {} program "check")))
+.end code
+
+A program with an `INTERP` entry needs a loader and libraries from the computer that it runs on.
+
+.code clojure name=release:pack
+(run {:dir folder} "tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf" archive "ldoc")
+(spit (str folder "/" archive ".sha256") (run {:dir folder} "sha256sum" archive))
+(println "wrote" (str folder "/" archive))
+.end code
+
+The archive has no dates and no user names in it.
+So the same program always gives the same archive.
+
 == Testing
 .id 4AfSHpKKF6oeIHD8MKLJpo
 
@@ -1755,6 +1850,7 @@ It checks the exit status and the output of each command.
 
 <<cli:helpers>>
 <<t:cli-usage>>
+<<t:cli-version>>
 <<t:cli-fmt>>
 <<t:cli-fmt-input>>
 <<t:cli-fmt-documents>>
@@ -1784,6 +1880,15 @@ The program runs in an empty temporary directory, so that a test can't touch the
 (let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
+.end code
+
+.code clojure name=t:cli-version
+(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
+  (check "the version is the same everywhere"
+         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
+         [(:out (ldoc "--version")) (version "ldoc.toml")]))
+(let [{:keys [exit out]} (ldoc "--help")]
+  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
 .end code
 
 .code clojure name=t:cli-fmt

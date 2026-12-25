@@ -43,6 +43,12 @@ build/ldoc: package.toml $(cinch_files)
 	mkdir -p build
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
 
+STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+
+release: test
+	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+.PHONY: release
+
 test: build
 	CINCH=$(CINCH) bb tests/run.bb
 .PHONY: test

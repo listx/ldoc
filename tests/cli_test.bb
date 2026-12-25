@@ -21,6 +21,13 @@
   (check "without a command, the exit status is 2" 2 exit)
   (check "without a command, it shows the usage" ["" true] [out (str/starts-with? err "usage: ldoc")]))
 
+(let [version (fn [file] (second (re-find #"(?m)^version = \"(.*)\"" (slurp file))))]
+  (check "the version is the same everywhere"
+         [(str "ldoc " (version "package.toml") "\n") (version "package.toml")]
+         [(:out (ldoc "--version")) (version "ldoc.toml")]))
+(let [{:keys [exit out]} (ldoc "--help")]
+  (check "--help isn't a mistake" [0 true] [exit (str/starts-with? out "usage: ldoc")]))
+
 (def untidy "= Title\r\n\r\n\r\nSome text.  \r\n")
 
 (def tidy #"= Title\n\.id [0-9A-Za-z]{22}\n\nSome text\.\n")
