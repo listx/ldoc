@@ -15,8 +15,11 @@ A file stays in the one buffer that we read it into, and everything else refers 
 The Phase 0 <# 1bqxd4amGSEENqC3SH88jg scanning experiment #> showed that copying each line into a string is twelve times slower.
 
 .code cinch name=module:text file=src/ldoc/text.cinch
-import data/bytes
+import data/bytes as bytes
 import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
 import ldoc/ascii
 
 export Offset, offset, position, Span (..), span-of, start-of, end-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
@@ -165,7 +168,7 @@ All positions are offsets in bytes, and a parameter named `bs` is a text that we
 
 .code cinch name=f:byte-at
 byte-at: String -> I64 -> U8
-byte-at bs i = string-get-u8-at bs i
+byte-at bs i = string/get-u8-at bs i
 .end code
 
 If the offset is outside of the text, the answer is a NUL byte.
@@ -174,14 +177,14 @@ So the parser can look one byte ahead at the end of a file, and what it finds th
 
 .code cinch name=f:text-length
 text-length: String -> I64
-text-length bs = string-byte-length-i64 bs
+text-length bs = string/byte-length-i64 bs
 .end code
 
 .code cinch name=f:slice-string
 slice-string: String -> Span -> String
 slice-string bs s =
   if text-length bs < end-of s then ""
-  else string-slice-bytes bs (natural (start-of s)) (natural (end-of s))
+  else string/slice-bytes bs (natural (start-of s)) (natural (end-of s))
 .end code
 
 `slice-string` does copy.
@@ -190,19 +193,19 @@ The result is empty if the span cuts a character in half, or if it goes past the
 
 .code cinch name=f:slice
 slice: Bytes -> Span -> Bytes
-slice bs s = case (checked-nat-from-i64 (start-of s), checked-nat-from-i64 (span-length s)) of
+slice bs s = case (nat/checked-from-i64 (start-of s), nat/checked-from-i64 (span-length s)) of
   (Some from, Some n) -> cut bs from n
-  _ -> bytes-new 0
+  _ -> bytes/new 0
 .end code
 
 .code cinch name=f:cut
 cut: Bytes -> Nat -> Nat -> Bytes
 cut bs from n =
-  if from + n <= bytes-len bs then
-    let out = bytes-new n
-        done = bytes-copy-range out bs 0 from n
+  if from + n <= bytes/len bs then
+    let out = bytes/new n
+        done = bytes/copy-range out bs 0 from n
     in out
-  else bytes-new 0
+  else bytes/new 0
 .end code
 
 `slice` does the same for a `Bytes`.
@@ -242,7 +245,7 @@ It does so one by one, because the texts that we look for are only a few bytes l
 .code cinch name=f:find-byte
 find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
-  let at = string-find-byte-from bs pos end b in
+  let at = string/find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
 .end code
 
@@ -254,7 +257,7 @@ find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
 find-any bs pos end a b c =
   let stop = if text-length bs < end then text-length bs else end in
   if pos < 0 then end
-  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
+  else option/from end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
 .end code
 
 Most of the text in a file is plain, and the parser only has to find the next byte that could start something.
@@ -267,7 +270,7 @@ next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
 next-any bs pos stop a b c =
   if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
   else
-    let eight = string-load-le64-at bs pos
+    let eight = string/load-le64-at bs pos
         found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
           (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
     in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
@@ -336,7 +339,7 @@ Both return the offset of the first byte that doesn't match, or `end`.
 
 .code cinch name=f:line-end
 line-end: String -> I64 -> I64 -> I64
-line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
+line-end bs pos end = option/from end (find-byte bs pos end ascii-newline)
 .end code
 
 `line-end` gives the offset of the newline that ends the line, and not of the byte after it.
@@ -378,7 +381,7 @@ That is a message that names a second place, such as "already the name of a chun
 characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
-  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
+  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string/load-le64-at bs pos) 0x8080808080808080) 0
     then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
   else characters bs (wrapping-add-i64 pos 1) end
     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
@@ -524,10 +527,10 @@ ascii-close-brace = 125
 
 .code cinch name=f:natural
 natural: I64 -> Nat
-natural n = if 0 <= n then nat-from-i64 n else 0
+natural n = if 0 <= n then nat/from-i64 n else 0
 .end code
 
-We count with machine integers, but functions like `take` and `string-slice` want a natural number.
+We count with machine integers, but functions like `take` and `string/slice` want a natural number.
 None of our counts should ever be negative.
 If one is, it becomes 0.
 
@@ -557,10 +560,10 @@ Then it turns out negative, and we reject it.
 .id 4h8jVSCofON2dibUcgh23G
 
 .code cinch name=module:text_test file=tests/text_test.cinch
-import data/list
+import data/list (concat)
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/testing
 import ldoc/text
 
@@ -601,10 +604,10 @@ t-slices =
 #[diverges]
 t-numbers: List Check
 t-numbers =
-  let shown = \text -> from-option "none" (map-option string-from-i64 (read-number text)) in
-  [ expect "numbers" (string-join (map shown ["0", "007", "1784902713123456789"]) " ")
+  let shown = \text -> option/from "none" (option/map string/from-i64 (read-number text)) in
+  [ expect "numbers" (string/join (map shown ["0", "007", "1784902713123456789"]) " ")
       "0 7 1784902713123456789"
-  , expect "other text" (string-join (map shown ["", "-1", "1x", "99999999999999999999"]) " ")
+  , expect "other text" (string/join (map shown ["", "-1", "1x", "99999999999999999999"]) " ")
       "none none none none"
   ]
 .end code
@@ -616,11 +619,11 @@ t-searches =
   , expect "a byte past the end of the range" (place (find-byte ti-line 0 2 60)) "none"
   , expect "the first of three bytes" (many (\n -> find-any (padded n) 0 (text-length (padded n)) 60 40 92)) (many (\n -> n))
   , expect "none of three bytes" (many (\n -> find-any (padded n) 0 n 60 40 92)) (many (\n -> n))
-  , expect "letters that aren't ASCII" (string-from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
+  , expect "letters that aren't ASCII" (string/from-i64 (find-any "\u{e9}\u{fc}\u{20ac}\u{1f600}<" 0 12 60 40 92)) "11"
   , expect "a text" (place (find-text ti-line 0 11 "<<")) "6"
   , expect "a text cut off by the range" (place (find-text ti-line 0 7 "<<"))
       "none"
-  , expect "skipping a byte" (string-from-i64 (skip-byte ti-line 6 11 60)) "8"
+  , expect "skipping a byte" (string/from-i64 (skip-byte ti-line 6 11 60)) "8"
   ]
 .end code
 
@@ -631,20 +634,20 @@ The check for "a text cut off by the range" covers that.
 
 .code cinch name=f:padded
 padded: I64 -> String
-padded n = string-concat (string-repeat (natural n) "x") "(<"
+padded n = string/concat (string/repeat (natural n) "x") "(<"
 .end code
 
 .code cinch name=f:many
 #[diverges]
 many: (I64 -> I64) -> String
-many f = string-join (map (\n -> string-from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
+many f = string/join (map (\n -> string/from-i64 (f n)) (iterate 20 (\n -> wrapping-add-i64 n 1) 0)) " "
 .end code
 
 .code cinch name=f:place
 place: Option I64 -> String
 place found = case found of
   None -> "none"
-  Some at -> string-from-i64 at
+  Some at -> string/from-i64 at
 .end code
 
 .code cinch name=t:classes
@@ -726,11 +729,13 @@ We don't, because most files have no errors, and then the table would be made fo
 Instead we count lines when we print.
 
 .code cinch name=module:report file=src/ldoc/report.cinch
-import data/list
-import data/machine
-import data/string
+import data/char as char
+import data/int as int
 import data/json
-import text/json
+import data/machine
+import data/nat as nat
+import data/string as string
+import text/json as json
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
@@ -796,7 +801,7 @@ by-place a b =
   else if end-of a.span < end-of b.span then LT
   else if end-of b.span < end-of a.span then GT
   else
-    let c = string-compare a.code b.code in
+    let c = string/compare a.code b.code in
     if c < 0 then LT else if 0 < c then GT else EQ
 .end code
 
@@ -809,7 +814,7 @@ We go by the code then, so that the output never depends on the order in which t
 .code cinch name=f:terminal-report
 #[diverges]
 terminal-report: String -> String -> List Diagnostic -> String
-terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
+terminal-report path bs ds = string/concat-all (each-place (show-terminal path bs) bs ds)
 .end code
 
 .code cinch name=f:show-terminal
@@ -820,16 +825,16 @@ show-terminal path bs d place =
       column = wrapping-add-i64 (characters bs place.start (start-of d.span) 0) 1
       stop = if eol < end-of d.span then eol else end-of d.span
       width = characters bs (start-of d.span) stop 0
-      number = string-from-i64 place.line
-      margin = string-repeat (string-length number) " "
+      number = string/from-i64 place.line
+      margin = string/repeat (string/length number) " "
       source = slice-string bs shown
       before = padding (slice-string bs (span-of (start-of shown) (start-of d.span)))
-  in string-concat-all
-    [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
+  in string/concat-all
+    [ path, ":", number, ":", string/from-i64 column, ": ", severity-name d, "[", d.code, "]: "
     , d.message, "\n"
     , margin, " |\n"
     , number, " | ", source, "\n"
-    , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+    , margin, " | ", before, string/repeat (nat-from-i64-or-one width) "^", "\n\n"
     ]
 .end code
 
@@ -841,12 +846,12 @@ If it covers no characters, there is still one caret.
 
 .code cinch name=f:nat-from-i64-or-one
 nat-from-i64-or-one: I64 -> Nat
-nat-from-i64-or-one n = if 1 <= n then nat-from-i64 n else 1
+nat-from-i64-or-one n = if 1 <= n then nat/from-i64 n else 1
 .end code
 
 .code cinch name=f:padding
 padding: String -> String
-padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
+padding s = pack (map (\c -> if char/code c == 9 then c else ' ') (unpack s))
 .end code
 
 The spaces that push the carets to the right place must be as wide as the text above them.
@@ -871,7 +876,7 @@ We move both ends to the next full character.
 .code cinch name=f:json-report
 #[diverges]
 json-report: String -> String -> List Diagnostic -> String
-json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
+json-report path bs ds = string/concat-all (each-place (show-json path bs) bs ds)
 .end code
 
 .code cinch name=f:show-json
@@ -879,19 +884,19 @@ json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds
 show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
   let last = place-of bs (end-of d.span) place
-      column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+      column = \p at -> int/from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
       number = \key n rest -> JObj key (JNum n) rest
-  in string-concat (print-json
+  in string/concat (json/print
     (JObj "path" (JStr path)
     (JObj "severity" (JStr (severity-name d))
     (JObj "code" (JStr d.code)
     (JObj "message" (JStr d.message)
-    (number "line" (int-from-i64 place.line)
+    (number "line" (int/from-i64 place.line)
     (number "column" (column place (start-of d.span))
-    (number "end_line" (int-from-i64 last.line)
+    (number "end_line" (int/from-i64 last.line)
     (number "end_column" (column last (end-of d.span))
-    (number "start" (int-from-i64 (start-of d.span))
-    (number "end" (int-from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"
+    (number "start" (int/from-i64 (start-of d.span))
+    (number "end" (int/from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"
 .end code
 
 For tools, there is one JSON object on each line.
@@ -910,11 +915,14 @@ The design lists the <# 1amY4avNJws6k5vAyat9W7 input rules #>.
 The ones about the bytes of a file are checked here, before the parser sees them.
 
 .code cinch name=module:input file=src/ldoc/input.cinch
-import data/bytes
-import data/bytes/utf8
-import data/list
+import data/bytes as bytes
+import data/bytes/utf8 as utf8
+import data/list (concat)
 import data/machine
-import text/builder
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/builder as builder
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
@@ -934,12 +942,12 @@ export read-text, text-of, input-problems, unix-line-endings
 .code cinch name=f:read-text
 read-text: Bytes -> (String, List Diagnostic)
 read-text bs =
-  if largest < bytes-len-i64 bs then
+  if largest < bytes/len-i64 bs then
     ("", [problem "too-long" 0 0 "the file has more than 128 MB, which is too much for one document"])
-  else case string-from-bytes bs of
+  else case string/from-bytes bs of
     Some text -> (text, input-problems text)
     None ->
-      let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+      let at = option/from 0 (nat/checked-to-i64 (option/from 0 (utf8/first-invalid bs))) in
       (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
 .end code
 
@@ -953,9 +961,9 @@ We don't even look at the text of a longer file, because no span could say where
 
 .code cinch name=f:text-of
 text-of: Bytes -> String
-text-of bs = case string-from-bytes bs of
+text-of bs = case string/from-bytes bs of
   Some text -> text
-  None -> from-option "" (string-from-bytes (utf8-repair-each bs (string-to-bytes "?")))
+  None -> option/from "" (string/from-bytes (utf8/repair-each bs (string/to-bytes "?")))
 .end code
 
 Even if a file isn't valid UTF-8, we still want a text, so that the message can show the line that is wrong.
@@ -999,16 +1007,16 @@ This is the function that does it.
 unix-line-endings: String -> String
 unix-line-endings bs = case find-byte bs 0 (text-length bs) ascii-carriage-return of
   None -> bs
-  Some _ -> builder-run (without-returns bs 0 (text-length bs) builder-new)
+  Some _ -> builder/run (without-returns bs 0 (text-length bs) builder/new)
 .end code
 
 .code cinch name=f:without-returns
 #[diverges]
-without-returns: String -> I64 -> I64 -> Builder -> Builder
+without-returns: String -> I64 -> I64 -> builder/Builder -> builder/Builder
 without-returns bs pos end acc = case find-text bs pos end "\r\n" of
-  None -> builder-add-string (slice-string bs (span-of pos end)) acc
+  None -> builder/add-string (slice-string bs (span-of pos end)) acc
   Some at -> without-returns bs (wrapping-add-i64 at 1) end
-      (builder-add-string (slice-string bs (span-of pos at)) acc)
+      (builder/add-string (slice-string bs (span-of pos at)) acc)
 .end code
 
 We only drop a carriage return that stands in front of a newline.

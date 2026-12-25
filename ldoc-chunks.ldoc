@@ -15,11 +15,13 @@ Tangling walks through it, and three things can go wrong on the way:
     That isn't an error, but often a mistake.
 
 .code cinch name=module:chunks file=src/ldoc/chunks.cinch
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/diagnostic
 import ldoc/index
 import ldoc/model
@@ -64,11 +66,11 @@ data Step = { document: Document, chunk: Chunk, edges: List (String, Span) }
 make-graph: Index -> Graph
 make-graph index =
   let all-steps = concat-map (steps-in index) index.documents
-      steps = hash-map-from-pairs all-steps
+      steps = hash-map/from-pairs all-steps
       linked = linked-names index
       is-root = \p -> case p of
-        (key, s) -> is-some s.chunk.file || is-some (hash-map-lookup-str key linked)
-      start = Walk { seen = hash-map-empty, stack = Nil, cycles = hash-map-empty, order = Nil }
+        (key, s) -> is-some s.chunk.file || is-some (hash-map/lookup-str key linked)
+      start = Walk { seen = hash-map/empty, stack = Nil, cycles = hash-map/empty, order = Nil }
       from-roots = foldl (\w p -> visit steps p w) start (filter is-root all-steps)
       done = foldl (\w p -> visit steps p w) from-roots all-steps
   in Graph { steps = steps, reached = from-roots.seen, cycles = done.cycles
@@ -79,9 +81,9 @@ make-graph index =
 linked-names: Index -> HashMap String Bool
 linked-names index = foldl (\m d -> foldl (\acc mark -> case mark of
   LinkTo written _ -> case resolve index d written of
-    ToName e n -> hash-map-insert-str (name-key e n.name) True acc
+    ToName e n -> hash-map/insert-str (name-key e n.name) True acc
     _ -> acc
-  _ -> acc) m (all-marks d)) hash-map-empty index.documents
+  _ -> acc) m (all-marks d)) hash-map/empty index.documents
 .end code
 
 .code cinch name=f:steps-in
@@ -111,7 +113,7 @@ Then we go on with all the others, because there can be a cycle among them, too.
 chunk-key: Document -> Chunk -> String
 chunk-key d c = case c.name of
   Some name | is-first d c name -> name-key d name
-  _ -> string-concat-all [d.home, "#", string-from-i64 (start-of c.at)]
+  _ -> string/concat-all [d.home, "#", string/from-i64 (start-of c.at)]
 .end code
 
 .code cinch name=f:is-first
@@ -142,7 +144,7 @@ data Walk = { seen: HashMap String Bool, stack: List (String, Step)
 #[diverges]
 visit: HashMap String Step -> (String, Step) -> Walk -> Walk
 visit steps step w = case step of
-  (key, _) -> case hash-map-lookup-str key w.seen of
+  (key, _) -> case hash-map/lookup-str key w.seen of
     Some _ -> w
     None -> walk steps (enter-step step w)
 .end code
@@ -150,7 +152,7 @@ visit steps step w = case step of
 .code cinch name=f:enter-step
 enter-step: (String, Step) -> Walk -> Walk
 enter-step step w = case step of
-  (key, _) -> Walk { ..w, seen = hash-map-insert-str key False w.seen, stack = Cons step w.stack }
+  (key, _) -> Walk { ..w, seen = hash-map/insert-str key False w.seen, stack = Cons step w.stack }
 .end code
 
 .code cinch name=f:walk
@@ -159,14 +161,14 @@ walk: HashMap String Step -> Walk -> Walk
 walk steps w = case w.stack of
   Nil -> w
   Cons (key, s) below -> case s.edges of
-    Nil -> walk steps (Walk { ..w, seen = hash-map-insert-str key True w.seen, stack = below
+    Nil -> walk steps (Walk { ..w, seen = hash-map/insert-str key True w.seen, stack = below
       , order = Cons key w.order })
     Cons (to, at) more ->
       let next = Walk { ..w, stack = Cons (key, Step { ..s, edges = more }) below } in
-      case hash-map-lookup-str to w.seen of
+      case hash-map/lookup-str to w.seen of
         Some True -> walk steps next
         Some False -> walk steps (add-cycle s.document to at next)
-        None -> case hash-map-lookup-str to steps of
+        None -> case hash-map/lookup-str to steps of
           Some target -> walk steps (enter-step (to, target) next)
           None -> walk steps next
 .end code
@@ -188,12 +190,12 @@ So each such edge gives one message, no matter how many files lead to the circle
 add-cycle: Document -> String -> Span -> Walk -> Walk
 add-cycle d to at w =
   let names = map (step-name d) (reverse (until-key to w.stack))
-      first = from-option "" (head names)
-      message = string-concat "these chunks use each other in a circle: "
-          (string-join (append-list names [first]) " -> ")
-      before = from-option Nil (hash-map-lookup-str d.home w.cycles)
+      first = option/from "" (head names)
+      message = string/concat "these chunks use each other in a circle: "
+          (string/join (list/append names [first]) " -> ")
+      before = option/from Nil (hash-map/lookup-str d.home w.cycles)
       p = problem "chunk-cycle" (start-of at) (end-of at) message
-  in Walk { ..w, cycles = hash-map-insert-str d.home (Cons p before) w.cycles }
+  in Walk { ..w, cycles = hash-map/insert-str d.home (Cons p before) w.cycles }
 .end code
 
 .code cinch name=f:until-key
@@ -206,9 +208,9 @@ until-key to stack = case stack of
 .code cinch name=f:step-name
 step-name: Document -> Step -> String
 step-name d s =
-  let name = from-option "" s.chunk.name in
+  let name = option/from "" s.chunk.name in
   if s.document.home == d.home then name
-  else string-concat-all [name, " (", s.document.path, ")"]
+  else string/concat-all [name, " (", s.document.path, ")"]
 .end code
 
 The message names all the chunks of the circle, in the order in which they use each other.
@@ -222,7 +224,7 @@ It stands at the reference that closes the circle.
 chunk-problems: Index -> Graph -> Document -> List Diagnostic
 chunk-problems index graph d = concat
   [ concat-map (\c -> filter-map (bad-reference index d) (refs-of c)) d.chunks
-  , from-option Nil (hash-map-lookup-str d.home graph.cycles)
+  , option/from Nil (hash-map/lookup-str d.home graph.cycles)
   , if index.whole && not index.broken then filter-map (unused graph d) d.chunks else Nil
   ]
 .end code
@@ -233,16 +235,16 @@ bad-reference index d ref = case ref of
   (written, at) -> case resolve-name index d written of
     Broken code message -> Some (problem code (start-of at) (end-of at) message)
     ToName _ n | not (is-kind ChunkName n.kind) -> Some (problem "wrong-kind" (start-of at) (end-of at)
-      (string-concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
+      (string/concat-all ["\"", n.name, "\" is a ", kind-name n.kind, ", not a chunk"]))
     _ -> None
 .end code
 
 .code cinch name=f:unused
 unused: Graph -> Document -> Chunk -> Option Diagnostic
 unused graph d c = case c.name of
-  Some name | not (c.language == "txt") && is-none (hash-map-lookup-str (chunk-key d c) graph.reached) ->
+  Some name | not (c.language == "txt") && is-none (hash-map/lookup-str (chunk-key d c) graph.reached) ->
     Some (warning "unused-chunk" (start-of c.at) (end-of c.at)
-      (string-concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
+      (string/concat-all ["no tangled file uses the chunk \"", name, "\", and no link leads to it"]))
   _ -> None
 .end code
 

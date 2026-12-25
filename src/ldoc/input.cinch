@@ -1,8 +1,11 @@
-import data/bytes
-import data/bytes/utf8
-import data/list
+import data/bytes as bytes
+import data/bytes/utf8 as utf8
+import data/list (concat)
 import data/machine
-import text/builder
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/builder as builder
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
@@ -11,21 +14,21 @@ export read-text, text-of, input-problems, unix-line-endings
 
 read-text: Bytes -> (String, List Diagnostic)
 read-text bs =
-  if largest < bytes-len-i64 bs then
+  if largest < bytes/len-i64 bs then
     ("", [problem "too-long" 0 0 "the file has more than 128 MB, which is too much for one document"])
-  else case string-from-bytes bs of
+  else case string/from-bytes bs of
     Some text -> (text, input-problems text)
     None ->
-      let at = from-option 0 (checked-nat-to-i64 (from-option 0 (utf8-first-invalid bs))) in
+      let at = option/from 0 (nat/checked-to-i64 (option/from 0 (utf8/first-invalid bs))) in
       (text-of bs, [problem "invalid-utf-8" at (wrapping-add-i64 at 1) "the file is not valid UTF-8"])
 
 largest: I64
 largest = 134217727
 
 text-of: Bytes -> String
-text-of bs = case string-from-bytes bs of
+text-of bs = case string/from-bytes bs of
   Some text -> text
-  None -> from-option "" (string-from-bytes (utf8-repair-each bs (string-to-bytes "?")))
+  None -> option/from "" (string/from-bytes (utf8/repair-each bs (string/to-bytes "?")))
 
 input-problems: String -> List Diagnostic
 input-problems text =
@@ -48,11 +51,11 @@ forbidden bs b code message = case find-byte bs 0 (text-length bs) b of
 unix-line-endings: String -> String
 unix-line-endings bs = case find-byte bs 0 (text-length bs) ascii-carriage-return of
   None -> bs
-  Some _ -> builder-run (without-returns bs 0 (text-length bs) builder-new)
+  Some _ -> builder/run (without-returns bs 0 (text-length bs) builder/new)
 
 #[diverges]
-without-returns: String -> I64 -> I64 -> Builder -> Builder
+without-returns: String -> I64 -> I64 -> builder/Builder -> builder/Builder
 without-returns bs pos end acc = case find-text bs pos end "\r\n" of
-  None -> builder-add-string (slice-string bs (span-of pos end)) acc
+  None -> builder/add-string (slice-string bs (span-of pos end)) acc
   Some at -> without-returns bs (wrapping-add-i64 at 1) end
-      (builder-add-string (slice-string bs (span-of pos at)) acc)
+      (builder/add-string (slice-string bs (span-of pos at)) acc)

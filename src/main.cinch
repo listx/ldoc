@@ -1,21 +1,31 @@
-import data/array
-import data/bytes
-import data/bytes/build (bytes-concat)
-import data/hash-map
+import data/bytes as bytes
+import data/bytes/build as build
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
 import data/json
-import data/list
-import data/path
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/result
-import data/string
-import effect/file
-import effect/clock
-import effect/env
-import effect/fs
-import effect/net
-import effect/process
-import effect/watch
+import data/nat as nat
+import data/option as option
+import data/path as path
+import data/result as result
+import data/string as string
+import effect/clock as clock
+import effect/env as env
+import effect/file (fs-canonicalize, fs-stat)
+import effect/file as file
+import effect/fs as fs
+import effect/net (Listener, Socket)
+import effect/net as net
+import effect/process (command)
+import effect/process as process
+import effect/watch as watch
+import text/http (req-method, resp-with-header)
+import text/http as http
+import text/json as json
+import text/scan (string-split-on)
+import text/string-builder (fd-write-all-span)
 import ldoc/ascii
 import ldoc/chunks
 import ldoc/diagnostic
@@ -42,23 +52,19 @@ import ldoc/store
 import ldoc/text
 import ldoc/translate
 import ldoc/weave
-import text/http
-import text/json (print-json)
-import text/scan (string-split-on)
-import text/string-builder (fd-write-all-span)
 
 say: String -> [IO] Unit
-say s = ioWrite (string-to-bytes s)
+say s = ioWrite (string/to-bytes s)
 
 #[diverges]
 warn: String -> [IO] Unit
 warn s =
-  let bs = string-to-bytes s
-  in ignore (fd-write-all-span 2 bs 0 (nat-to-i64 (bytes-len bs)))
+  let bs = string/to-bytes s
+  in ignore (fd-write-all-span 2 bs 0 (nat/to-i64 (bytes/len bs)))
 
 #[diverges]
 main: [Global, IO r] Int
-main = case process-args of
+main = case process/args of
   Err _ -> 2
   Ok args -> case args of
     Cons "check" rest -> with-flag "--json" rest check
@@ -72,7 +78,7 @@ main = case process-args of
     Cons "weave" rest -> weave rest
     Cons "where" rest -> where-is rest
     Cons "--version" Nil -> do
-      _ <- say (string-concat-all ["ldoc ", version, "\n"])
+      _ <- say (string/concat-all ["ldoc ", version, "\n"])
       0
     Cons "--help" Nil -> do
       _ <- say usage
@@ -92,10 +98,10 @@ with-flag: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO] In
 with-flag flag args run =
   let given = elem flag args
       files = filter (\a -> not (a == flag)) args
-      unknown = find (\a -> string-has-prefix "-" a && not (a == "-")) files
+      unknown = find (\a -> string/has-prefix "-" a && not (a == "-")) files
   in case unknown of
     Some a -> do
-      _ <- warn (string-concat-all ["ldoc: unknown option ", a, "\n", usage])
+      _ <- warn (string/concat-all ["ldoc: unknown option ", a, "\n", usage])
       2
     None -> run given files
 
@@ -104,7 +110,7 @@ with-options: String -> List String -> (Bool -> List String -> [IO] Int) -> [IO]
 with-options flag args run = with-flag flag args (\given files -> case files of
   Nil -> case project-files of
     Err e -> do
-      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      _ <- warn (string/concat-all ["ldoc: ", e, "\n"])
       2
     Ok found -> run given found
   _ -> run given files)
@@ -128,7 +134,7 @@ each f files failed = case files of
 
 unreadable: String -> [IO] Bool
 unreadable path = do
-  _ <- warn (string-concat-all ["ldoc: can't read ", path, "\n"])
+  _ <- warn (string/concat-all ["ldoc: can't read ", path, "\n"])
   False
 
 #[diverges]
@@ -160,12 +166,12 @@ find-workspace files = case find-project "." of
       let known = map (choose files given) (zip found homes)
       let others = filter (\s -> not (elem s.home homes)) given
       let extra = map (\s -> Choice { source = s, chosen = True }) others
-      Ok (Workspace { project = Some project, choices = append-list known extra })
+      Ok (Workspace { project = Some project, choices = list/append known extra })
 
 home-in: String -> String -> String
 home-in root path =
   if root == "." then path
-  else string-slice path (string-length root + 1) (string-length path)
+  else string/slice path (string/length root + 1) (string/length path)
 
 choose: List String -> List Source -> (String, String) -> Choice
 choose files given document = case document of
@@ -182,12 +188,12 @@ with-homes root files acc = case files of
 
 real-home: String -> String -> [IO] String
 real-home root path =
-  case (fs-canonicalize (path-from-string root), fs-canonicalize (path-from-string path)) of
+  case (fs-canonicalize (path/from-string root), fs-canonicalize (path/from-string path)) of
     (Ok top, Ok file) ->
-      let inside = string-concat (path-to-string top) "/"
-          real = path-to-string file
-      in if string-has-prefix inside real
-        then string-slice real (string-length inside) (string-length real) else path
+      let inside = string/concat (path/to-string top) "/"
+          real = path/to-string file
+      in if string/has-prefix inside real
+        then string/slice real (string/length inside) (string/length real) else path
     _ -> path
 
 data Reading = { inputs: List Input, unread: List Choice }
@@ -233,7 +239,7 @@ open-world: List String -> [IO] Result String World
 open-world files = do
   passes <- read-passes
   case timed passes "find" (\u -> find-workspace files) of
-    Err e -> Err (string-concat-all ["ldoc: ", e, "\n"])
+    Err e -> Err (string/concat-all ["ldoc: ", e, "\n"])
     Ok w -> do
       r <- timed passes "read" (\u -> read-choices w.choices (Reading { inputs = Nil, unread = Nil }))
       documents <- timed passes "parse" (\u -> parse-all (is-alone passes "parse") r.inputs)
@@ -246,19 +252,19 @@ data World =
   { passes: Passes, project: Option Project, index: Index, chosen: List Document, complete: Bool }
 
 root-of: World -> String
-root-of w = from-option "." (map-option (\p -> p.root) w.project)
+root-of w = option/from "." (option/map (\p -> p.root) w.project)
 
 data Passes = { timings: Bool, alone: List String }
 
 read-passes: [IO] Passes
 read-passes = Passes
   { timings = is-set "LDOC_TIMINGS"
-  , alone = case env-lookup "LDOC_ONE_THREAD" of
+  , alone = case env/lookup "LDOC_ONE_THREAD" of
       Ok (Some names) -> string-split-on " " names
       _ -> Nil }
 
 is-set: String -> [IO] Bool
-is-set name = case env-lookup name of
+is-set name = case env/lookup name of
   Ok (Some value) -> not (value == "")
   _ -> False
 
@@ -267,16 +273,16 @@ is-alone passes name = elem name passes.alone || elem "all" passes.alone
 
 timed: Passes -> String -> (Unit -> [IO] a) -> [IO] a
 timed passes name work = do
-  before <- clock-monotonic-ns
+  before <- clock/monotonic-ns
   result <- work ()
-  after <- clock-monotonic-ns
+  after <- clock/monotonic-ns
   _ <- if passes.timings
-    then warn (string-concat-all [name, " ", string-from-i64 (microseconds before after), " us\n"]) else ()
+    then warn (string/concat-all [name, " ", string/from-i64 (microseconds before after), " us\n"]) else ()
   result
 
 microseconds: U64 -> U64 -> I64
-microseconds before after = from-option 0
-  (checked-div-i64 (from-option 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))) 1000)
+microseconds before after = option/from 0
+  (checked-div-i64 (option/from 0 (checked-u64-to-i64 (wrapping-sub-u64 after before))) 1000)
 
 #[diverges]
 planned: World -> [IO] Planned
@@ -289,7 +295,7 @@ planned w = do
 check: Bool -> List String -> [IO] Int
 check json files = with-world files (\w -> do
   plans <- planned w
-  failed <- check-each (show-problems say json) (map-option (\p -> p.root) w.project) w plans w.chosen
+  failed <- check-each (show-problems say json) (option/map (\p -> p.root) w.project) w plans w.chosen
   failed == 0)
 
 #[diverges]
@@ -314,7 +320,7 @@ with-missing root index ds acc = case ds of
   Nil -> reverse acc
   Cons (d, found) rest -> do
     files <- if d.usable then missing-files root index (files-of d) else Nil
-    with-missing root index rest (Cons (d, append-list files found) acc)
+    with-missing root index rest (Cons (d, list/append files found) acc)
 
 #[diverges]
 report-each: (String -> String -> List Diagnostic -> [IO] Bool) -> List (Document, List Diagnostic) -> Nat ->
@@ -385,7 +391,7 @@ tangle-all alone plans all = filter-map (\f -> f)
 #[diverges]
 tangle-one: Plans -> (Document, Chunk) -> Option TangledFile
 tangle-one plans root = case root of
-  (d, c) -> map-option (\t ->
+  (d, c) -> option/map (\t ->
     let w = wanted t.path t.mode (file-bytes t.rows)
     in TangledFile { wanted = w, map = map-part t w.digest }) (expand-root plans d c)
 
@@ -397,17 +403,17 @@ save-map root files =
 report-stored: String -> String -> Stored -> [IO] Bool
 report-stored command root s = do
   let problems = store-problems command root s
-  _ <- say (string-concat-all (append-list (map (\p -> string-concat-all ["wrote ", p, "\n"]) s.written)
-    (map (\p -> string-concat-all ["deleted ", p, "\n"]) s.deleted)))
+  _ <- say (string/concat-all (list/append (map (\p -> string/concat-all ["wrote ", p, "\n"]) s.written)
+    (map (\p -> string/concat-all ["deleted ", p, "\n"]) s.deleted)))
   _ <- warn problems
   problems == ""
 
 store-problems: String -> String -> Stored -> String
 store-problems command root s =
-  let failed = string-concat-all (map (\p -> string-concat-all ["ldoc: can't write ", p, "\n"]) s.failed)
-      refused = string-concat-all (map (\r -> case r of
-        (path, why) -> string-concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
-  in if is-empty s.refused then failed else string-concat-all
+  let failed = string/concat-all (map (\p -> string/concat-all ["ldoc: can't write ", p, "\n"]) s.failed)
+      refused = string/concat-all (map (\r -> case r of
+        (path, why) -> string/concat-all ["  ", join root path, ": ", why, "\n"]) s.refused)
+  in if is-empty s.refused then failed else string/concat-all
     [ failed, "ldoc: nothing was written, because these are in the way:\n", refused
     , "If you don't need what is in them, \"ldoc ", command, " --force\" replaces them.\n" ]
 
@@ -416,21 +422,21 @@ lint: [IO] Int
 lint = with-world Nil (\w -> do
   base <- base-of (root-of w)
   input <- read-all Nil
-  let listed = lint-list (from-option "" (string-from-bytes input))
+  let listed = lint-list (option/from "" (string/from-bytes input))
   let unknown = filter (\f -> not (is-known base w.index f)) listed
-  _ <- say (string-concat-all (map (\f -> string-concat f "\n") unknown))
+  _ <- say (string/concat-all (map (\f -> string/concat f "\n") unknown))
   w.index.whole && is-empty unknown)
 
 #[diverges]
 lint-list: String -> List String
 lint-list text =
-  let separator = if string-has-substring "\u{0}" text then "\u{0}" else "\n" in
+  let separator = if string/has-substring "\u{0}" text then "\u{0}" else "\n" in
   filter (\f -> not (f == "")) (string-split-on separator text)
 
 is-known: Base -> Index -> String -> Bool
 is-known base index path = case home-of base path of
   None -> False
-  Some home -> home == "ldoc.toml" || is-some (hash-map-lookup-str home index.homes)
+  Some home -> home == "ldoc.toml" || is-some (hash-map/lookup-str home index.homes)
     || is-output index home
 
 #[diverges]
@@ -445,7 +451,7 @@ where-is args = case map read-position args of
 map-input: [IO] Int
 map-input = do
   atlas <- open-atlas
-  map-chunks atlas (bytes-new 0)
+  map-chunks atlas (bytes/new 0)
 
 data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: HashMap String Bool }
 
@@ -453,23 +459,23 @@ data Atlas = { root: String, base: Base, files: HashMap String Mapped, known: Ha
 open-atlas: [IO] Atlas
 open-atlas = do
   let empty = Atlas { root = ".", base = Base { top = ".", here = "." }
-        , files = hash-map-empty, known = hash-map-empty }
+        , files = hash-map/empty, known = hash-map/empty }
   case find-project "." of
     Err e -> do
-      _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+      _ <- warn (string/concat-all ["ldoc: ", e, "\n"])
       empty
     Ok None -> do
-      _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+      _ <- warn (string/concat-all ["ldoc: ", no-project, "\n"])
       empty
     Ok (Some project) -> do
       base <- base-of project.root
       let file = own-file project.root "tangle.map"
       case read-file file of
         Err _ -> do
-          _ <- warn (string-concat-all ["ldoc: can't read ", file, ". Run \"ldoc tangle\" first.\n"])
+          _ <- warn (string/concat-all ["ldoc: can't read ", file, ". Run \"ldoc tangle\" first.\n"])
           empty
         Ok bs -> Atlas { ..empty, root = project.root, base = base
-            , files = read-map (from-option "" (string-from-bytes bs)) }
+            , files = read-map (option/from "" (string/from-bytes bs)) }
 
 #[diverges]
 map-chunks: Atlas -> Bytes -> [IO] Int
@@ -478,10 +484,10 @@ map-chunks atlas pending = case ioRead 65536 of
     _ <- map-lines atlas pending
     0
   Some more -> do
-    let bs = bytes-concat [pending, more]
-    let end = after-last-line (text-of bs) (bytes-len-i64 bs)
+    let bs = build/concat [pending, more]
+    let end = after-last-line (text-of bs) (bytes/len-i64 bs)
     next <- map-lines atlas (slice bs (span-of 0 end))
-    map-chunks next (slice bs (span-of end (bytes-len-i64 bs)))
+    map-chunks next (slice bs (span-of end (bytes/len-i64 bs)))
 
 after-last-line: String -> I64 -> I64
 after-last-line bs pos =
@@ -492,7 +498,7 @@ after-last-line bs pos =
 map-lines: Atlas -> Bytes -> [IO] Atlas
 map-lines atlas bs = do
   (next, out) <- map-each atlas bs (text-of bs) 0 Nil
-  _ <- ioWrite (bytes-concat (reverse out))
+  _ <- ioWrite (build/concat (reverse out))
   next
 
 #[diverges]
@@ -505,22 +511,22 @@ map-each atlas bs text pos out =
     let line = slice bs (span-of pos eol)
     let after = if eol < end then wrapping-add-i64 eol 1 else end
     (next, found) <- look-up-each atlas (mentions (slice-string text (span-of pos eol))) Nil
-    let done = Cons (slice bs (span-of eol after)) (append-list (reverse (translated line found)) out)
+    let done = Cons (slice bs (span-of eol after)) (list/append (reverse (translated line found)) out)
     map-each next bs text after done
 
 #[diverges]
 look-up: Atlas -> Mention -> [IO] (Atlas, Option Origin)
 look-up atlas m = case home-of atlas.base m.path of
   None -> (atlas, None)
-  Some home -> case hash-map-lookup-str home atlas.files of
+  Some home -> case hash-map/lookup-str home atlas.files of
     None -> (atlas, None)
     Some f -> do
-      good <- case hash-map-lookup-str home atlas.known of
+      good <- case hash-map/lookup-str home atlas.known of
         Some b -> b
         None -> check-mapped atlas f
-      let next = Atlas { ..atlas, known = hash-map-insert-str home good atlas.known }
+      let next = Atlas { ..atlas, known = hash-map/insert-str home good atlas.known }
       let origin = if good then find-origin f m.line m.column else None
-      (next, map-option (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
+      (next, option/map (\o -> Origin { ..o, document = join atlas.root o.document }) origin)
 
 #[diverges]
 look-up-each: Atlas -> List Mention -> List (Mention, Option Origin) ->
@@ -539,7 +545,7 @@ check-mapped atlas f = do
   let good = case current of
         Ok bs -> fingerprint bs == f.digest
         Err _ -> False
-  _ <- if good then () else warn (string-concat-all
+  _ <- if good then () else warn (string/concat-all
     ["ldoc: ", path, " was changed after ldoc wrote it, so its positions are left alone\n"])
   good
 
@@ -550,26 +556,26 @@ where-in w p = do
   let index = w.index
   checked <- checked-plans w
   base <- base-of root
-  let expanded = map-option (\plans -> expand-all plans index) checked
-  let home = from-option p.path (home-of base p.path)
+  let expanded = option/map (\plans -> expand-all plans index) checked
+  let home = option/from p.path (home-of base p.path)
   let here = Position { ..p, path = home }
   case (expanded, find (\d -> d.home == home) index.documents) of
     (None, _) -> False
     (Some files, Some d) -> from-document root p (tangled-from here d files)
     (Some files, None) -> case find (\t -> t.path == home) files of
       None -> do
-        _ <- warn (string-concat-all ["ldoc: no chunk is tangled to ", p.path, "\n"])
+        _ <- warn (string/concat-all ["ldoc: no chunk is tangled to ", p.path, "\n"])
         False
       Some t -> from-tangled root p here t
 
 from-document: String -> Position -> List Position -> [IO] Bool
 from-document root p found = case found of
   Nil -> do
-    _ <- warn (string-concat-all ["ldoc: nothing is tangled from ", show-position p, "\n"])
+    _ <- warn (string/concat-all ["ldoc: nothing is tangled from ", show-position p, "\n"])
     False
   _ -> do
-    _ <- say (string-concat-all (map (\q ->
-      string-concat (show-position (Position { ..q, path = join root q.path })) "\n") found))
+    _ <- say (string/concat-all (map (\q ->
+      string/concat (show-position (Position { ..q, path = join root q.path })) "\n") found))
     True
 
 #[diverges]
@@ -578,18 +584,18 @@ from-tangled root p here t = do
   current <- read-file (join root t.path)
   _ <- case current of
     Ok bs | bs == file-bytes t.rows -> ()
-    _ -> warn (string-concat-all
+    _ -> warn (string/concat-all
       ["ldoc: ", p.path, " isn't up to date, so its lines may have moved. Run \"ldoc tangle\" first.\n"])
   case origins-of here t of
     Nil -> do
-      _ <- warn (string-concat-all ["ldoc: there is no line ", string-from-i64 p.line, " in ", p.path, "\n"])
+      _ <- warn (string/concat-all ["ldoc: there is no line ", string/from-i64 p.line, " in ", p.path, "\n"])
       False
     Cons first rest -> do
       let show-origin = \before o -> case o of
-            (at, chunk, line) -> string-concat-all
+            (at, chunk, line) -> string/concat-all
               [ before, show-position (Position { ..at, path = join root at.path }), ": line "
-              , string-from-i64 line, " of \"", chunk, "\"\n" ]
-      _ <- say (string-concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
+              , string/from-i64 line, " of \"", chunk, "\"\n" ]
+      _ <- say (string/concat-all (Cons (show-origin "" first) (map (show-origin "  used in ") rest)))
       True
 
 data Base = { top: String, here: String }
@@ -597,16 +603,16 @@ data Base = { top: String, here: String }
 base-of: String -> [IO] Base
 base-of root = do
   here <- real-home root "."
-  case fs-canonicalize (path-from-string root) of
-    Ok top -> Base { top = path-to-string top, here = here }
+  case fs-canonicalize (path/from-string root) of
+    Ok top -> Base { top = path/to-string top, here = here }
     Err _ -> Base { top = root, here = here }
 
 home-of: Base -> String -> Option String
 home-of base path =
-  let inside = string-concat base.top "/" in
-  if string-has-prefix inside path
-    then normal-path (string-slice path (string-length inside) (string-length path))
-    else if path-is-absolute (path-from-string path) then None
+  let inside = string/concat base.top "/" in
+  if string/has-prefix inside path
+    then normal-path (string/slice path (string/length inside) (string/length path))
+    else if path/is-absolute (path/from-string path) then None
     else normal-path (join base.here path)
 
 missing-files: Option String -> Index -> List FileUse -> [IO] List Diagnostic
@@ -624,20 +630,20 @@ missing-file root index u =
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
     None -> outside
-    Some path -> case (fs-canonicalize (path-from-string root)
-        , fs-canonicalize (path-from-string (join root path))) of
+    Some path -> case (fs-canonicalize (path/from-string root)
+        , fs-canonicalize (path/from-string (join root path))) of
       (Ok top, Ok real) ->
-        let base = path-to-string top
-            file = path-to-string real
-        in if not (file == base || string-has-prefix (string-concat base "/") file) then outside
+        let base = path/to-string top
+            file = path/to-string real
+        in if not (file == base || string/has-prefix (string/concat base "/") file) then outside
           else if u.is-image && is-directory file then bad "unknown-file" "this is a directory, not an image"
           else None
       _ | is-tangled index path -> None
-      _ -> bad "unknown-file" (string-concat-all ["there is no file \"", path, "\" in the project"])
+      _ -> bad "unknown-file" (string/concat-all ["there is no file \"", path, "\" in the project"])
 
 is-directory: String -> [IO] Bool
-is-directory path = case fs-stat (path-from-string path) of
-  Ok stat -> case file-stat-kind stat of
+is-directory path = case fs-stat (path/from-string path) of
+  Ok stat -> case file/stat-kind stat of
     StatDir -> True
     _ -> False
   Err _ -> False
@@ -668,14 +674,14 @@ format-one check path = case read-input path of
             store check path raw text (format text events ids)
 
 #[diverges]
-read-input: String -> [IO] Result FsError Bytes
+read-input: String -> [IO] Result fs/Error Bytes
 read-input path =
   if path == "-" then Ok (read-all Nil) else read-file path
 
 #[diverges]
 read-all: List Bytes -> [IO] Bytes
 read-all chunks = case ioRead 65536 of
-  None -> bytes-concat (reverse chunks)
+  None -> build/concat (reverse chunks)
   Some chunk -> read-all (Cons chunk chunks)
 
 #[diverges]
@@ -692,7 +698,7 @@ save path raw new =
     _ <- say new
     True
   else if new == raw then True
-  else write-file path (string-to-bytes new)
+  else write-file path (string/to-bytes new)
 
 #[diverges]
 outline-without-ids: String -> String
@@ -708,14 +714,14 @@ is-not-id e = case e of
 
 would-damage: String -> [IO] Bool
 would-damage path = do
-  _ <- warn (string-concat-all
+  _ <- warn (string/concat-all
     ["ldoc: this is a bug in ldoc: formatting ", path,
         " would change its meaning, so it is left alone\n"])
   False
 
 not-formatted: String -> [IO] Bool
 not-formatted path = do
-  _ <- say (string-concat path " is not formatted\n")
+  _ <- say (string/concat path " is not formatted\n")
   False
 
 fresh-ids: Nat -> List String -> [IO] List String
@@ -723,24 +729,24 @@ fresh-ids n acc =
   if n == 0 then acc
   else do
     id <- new-id
-    fresh-ids (nat-sub n 1) (Cons id acc)
+    fresh-ids (nat/sub n 1) (Cons id acc)
 
 write-file: String -> Bytes -> [IO] Bool
 write-file path bs =
-  case fs-canonicalize (path-from-string path) of
+  case fs-canonicalize (path/from-string path) of
     Err _ -> unwritable path
     Ok target -> case fs-stat target of
       Err _ -> unwritable path
       Ok stat ->
-        case replace-file target bs (Some (file-stat-mode stat)) of
+        case replace-file target bs (Some (file/stat-mode stat)) of
           Err _ -> unwritable path
           Ok _ -> do
-            _ <- say (string-concat-all ["formatted ", path, "\n"])
+            _ <- say (string/concat-all ["formatted ", path, "\n"])
             True
 
 unwritable: String -> [IO] Bool
 unwritable path = do
-  _ <- warn (string-concat-all ["ldoc: can't write ", path, "\n"])
+  _ <- warn (string/concat-all ["ldoc: can't write ", path, "\n"])
   False
 
 #[diverges]
@@ -752,7 +758,7 @@ outlines files = case files of
       _ <- unreadable path
       1
     Ok bs -> do
-      _ <- say (string-concat-all ["=== ", path, "\n", let text = text-of bs in outline text (parse text)])
+      _ <- say (string/concat-all ["=== ", path, "\n", let text = text-of bs in outline text (parse text)])
       outlines rest
 
 #[diverges]
@@ -790,19 +796,19 @@ make-files published project w = do
   let index = w.index
   p <- planned w
   found <- all-problems (Some project.root) w p index.documents
-  let errors = string-concat-all (map show-all-errors found)
+  let errors = string/concat-all (map show-all-errors found)
   if not (errors == "") then Err errors
     else if not index.whole then Err "ldoc: without these files, there is no site\n"
     else do
       linked <- timed w.passes "linked files" (\u -> read-linked project.root (linked-files published index) Nil)
       case linked of
-        Err path -> Err (string-concat-all ["ldoc: can't read ", path, "\n"])
+        Err path -> Err (string/concat-all ["ldoc: can't read ", path, "\n"])
         Ok contents -> do
-          let present = hash-map-from-pairs (map (\p -> case p of (path, _) -> (path, True)) contents)
+          let present = hash-map/from-pairs (map (\p -> case p of (path, _) -> (path, True)) contents)
           site <- timed w.passes "site" (\u -> make-site published project.settings index present)
           files <- timed w.passes "pages" (\u -> site-files (is-alone w.passes "pages") site contents)
           case clash-in files of
-            Some (a, b) -> Err (string-concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
+            Some (a, b) -> Err (string/concat-all ["ldoc: the site can't have both ", a, " and ", b, "\n"])
             None -> Ok files
 
 #[diverges]
@@ -823,7 +829,7 @@ read-linked root paths acc = case paths of
       Err _ -> Err (join root path)
 
 data Server =
-  { root: String, site: String, watcher: WatchRoot, clock: WatchClock, linked: List String, status: Status }
+  { root: String, site: String, watcher: watch/Root, clock: watch/Clock, linked: List String, status: Status }
 
 #[diverges]
 serve: List String -> [Global, IO] Int
@@ -832,7 +838,7 @@ serve args = case args of
   Cons "--port" (Cons text Nil) -> case read-number text of
     Some port | port < 65536 -> serve-on port
     _ -> do
-      _ <- warn (string-concat-all ["ldoc: \"", text, "\" isn't a port\n"])
+      _ <- warn (string/concat-all ["ldoc: \"", text, "\" isn't a port\n"])
       2
   _ -> do
     _ <- warn usage
@@ -842,64 +848,64 @@ serve args = case args of
 serve-on: I64 -> [Global, IO] Int
 serve-on port = case find-project "." of
   Err e -> do
-    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+    _ <- warn (string/concat-all ["ldoc: ", e, "\n"])
     2
   Ok None -> do
-    _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+    _ <- warn (string/concat-all ["ldoc: ", no-project, "\n"])
     2
-  Ok (Some project) -> case (net-listen "127.0.0.1" (wrapping-i64-to-u64 port), watch-open project.root default-watch-config) of
+  Ok (Some project) -> case (net/listen "127.0.0.1" (wrapping-i64-to-u64 port), watch/open project.root watch/default-config) of
     (Err _, _) -> do
-      _ <- warn (string-concat-all ["ldoc: can't listen on port ", string-from-i64 port
+      _ <- warn (string/concat-all ["ldoc: can't listen on port ", string/from-i64 port
         , ". If another program is using it, choose another one with --port.\n"])
       1
     (_, Err e) -> do
-      _ <- warn (string-concat-all ["ldoc: can't watch the project: ", watch-error-message e, "\n"])
+      _ <- warn (string/concat-all ["ldoc: can't watch the project: ", watch/error-message e, "\n"])
       1
     (Ok listener, Ok watcher) -> do
-      now <- clock-wall-ns
-      clock <- case watch-clock watcher of
+      now <- clock/wall-ns
+      clock <- case watch/clock watcher of
             Ok c -> c
-            Err _ -> watch-clock-fresh
-      let status = Status { number = milliseconds now, problem = "", files = hash-map-empty }
+            Err _ -> watch/clock-fresh
+      let status = Status { number = milliseconds now, problem = "", files = hash-map/empty }
       ready <- rebuild (Server { root = project.root, site = project.settings.site, watcher = watcher
         , clock = clock, linked = Nil, status = status })
-      address <- net-listener-addr listener
-      _ <- say (string-concat-all ["The site is at http://", from-result "127.0.0.1" address, "/\n"])
+      address <- net/listener-addr listener
+      _ <- say (string/concat-all ["The site is at http://", result/from "127.0.0.1" address, "/\n"])
       answer-all listener ready
 
 milliseconds: U64 -> I64
-milliseconds ns = from-option 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
+milliseconds ns = option/from 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
 
 #[diverges]
 answer-all: Listener -> Server -> [Global, IO] Int
-answer-all listener server = case net-accept listener of
+answer-all listener server = case net/accept listener of
   Err _ -> do
     _ <- warn "ldoc: can't accept any more connections\n"
     1
   Ok socket -> do
     current <- refresh server
-    _ <- ignore (net-set-read-timeout socket 100)
-    _ <- ignore (net-set-write-timeout socket 5000)
-    _ <- answer current socket (bytes-new 0)
-    _ <- ignore (net-close socket)
+    _ <- ignore (net/set-read-timeout socket 100)
+    _ <- ignore (net/set-write-timeout socket 5000)
+    _ <- answer current socket (bytes/new 0)
+    _ <- ignore (net/close socket)
     answer-all listener current
 
 #[diverges]
 answer: Server -> Socket -> Bytes -> [IO] Unit
-answer server socket before = case net-read socket 16384 of
+answer server socket before = case net/read socket 16384 of
   Err _ -> ()
   Ok more ->
-    let bs = bytes-concat [before, more] in
-    if bytes-len more == 0 then ()
-    else case http-parse-request-limit 65536 65536 bs of
-      Err HttpProtoIncomplete -> answer server socket bs
-      Err _ -> ignore (net-write socket (http-render-response (http-response-error 400 "this isn't a request")))
+    let bs = build/concat [before, more] in
+    if bytes/len more == 0 then ()
+    else case http/parse-request-limit 65536 65536 bs of
+      Err http/ProtoIncomplete -> answer server socket bs
+      Err _ -> ignore (net/write socket (http/render-response (http/response-error 400 "this isn't a request")))
       Ok (request, _) -> do
         response <- respond server (reply-to server.status request)
-        ignore (net-write socket (http-render-response-for (req-method request)
+        ignore (net/write socket (http/render-response-for (req-method request)
           (resp-with-header response "Connection" "close")))
 
-respond: Server -> Reply -> [IO] HttpWireResponse
+respond: Server -> Reply -> [IO] http/WireResponse
 respond server reply = case reply of
   SendFile path -> case read-file (join server.root (join server.site path)) of
     Ok bs -> send-file server.status path bs
@@ -908,16 +914,16 @@ respond server reply = case reply of
 
 #[diverges]
 refresh: Server -> [Global, IO] Server
-refresh server = case watch-wait server.watcher server.clock (watched server) 0 of
-  Ok (Some batch) -> rebuild (Server { ..server, clock = watch-batch-clock batch })
+refresh server = case watch/wait server.watcher server.clock (watched server) 0 of
+  Ok (Some batch) -> rebuild (Server { ..server, clock = watch/batch-clock batch })
   _ -> server
 
 watched: Server -> String
 watched server =
   let strings = \xs -> foldr (\x rest -> JArr (JStr x) rest) JArrEnd xs
-      wanted = append-list ["**/*.ldoc", "ldoc.toml"] server.linked
-      ours = [string-concat server.site "/**", ".ldoc/**"]
-  in print-json (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
+      wanted = list/append ["**/*.ldoc", "ldoc.toml"] server.linked
+      ours = [string/concat server.site "/**", ".ldoc/**"]
+  in json/print (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
 
 #[diverges]
 rebuild: Server -> [IO] Server
@@ -939,8 +945,8 @@ rebuild server = do
         Ok s -> (s.written, store-problems "weave" server.root s)
   entries <- old-manifest server.root "site-manifest"
   _ <- warn problem
-  _ <- if is-empty written then () else say (string-concat-all
-    ["files written: ", string-from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
+  _ <- if is-empty written then () else say (string/concat-all
+    ["files written: ", string/from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
   let inside = \path -> home-in server.site path
   let status = next-status server.status (map (\e -> inside e.path) entries) (map inside written) problem
   Server { ..server, linked = linked, status = status }

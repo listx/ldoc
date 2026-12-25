@@ -1,10 +1,8 @@
-import data/array
-import data/bytes
-import data/hash-map
-import data/list
-import data/option
-import data/string
-import data/unicode/kernel (unicode-to-lower)
+import data/hash-map as hash-map
+import data/list as list
+import data/option as option
+import data/string as string
+import data/unicode/kernel as kernel
 import ldoc/address
 import ldoc/index
 import ldoc/layout
@@ -21,32 +19,32 @@ export site-files, linked-files, clash-in
 #[diverges]
 site-files: Bool -> Site -> List (String, Bytes) -> List Wanted
 site-files alone site linked =
-  let css = string-to-bytes stylesheet
+  let css = string/to-bytes stylesheet
       style = style-path css
       lists = page-lists site
       file = \path bs -> wanted (join site.settings.site path) None bs
       page = \d -> file (page-path d.home) (layout style lists (make-page site d))
       shown = shown-documents site.published site.index
       pages = if alone then map page shown else parMap (\d -> page d) shown
-  in Cons (file style css) (append-list pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+  in Cons (file style css) (list/append pages (map (\p -> case p of (path, bs) -> file path bs) linked))
 
 style-path: Bytes -> String
-style-path css = string-concat-all ["style-", string-slice (fingerprint css) 0 12, ".css"]
+style-path css = string/concat-all ["style-", string/slice (fingerprint css) 0 12, ".css"]
 
 #[diverges]
 linked-files: Bool -> Index -> List String
 linked-files published index =
   let paths = concat-map (\d -> filter-map (\u -> u.path) (files-of d)) (shown-documents published index)
-      distinct = foldl (\m p -> hash-map-insert-str p True m) hash-map-empty paths
-  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map-to-list distinct))
+      distinct = foldl (\m p -> hash-map/insert-str p True m) hash-map/empty paths
+  in sort-by by-text (map (\e -> case e of (path, _) -> path) (hash-map/to-list distinct))
 
 by-text: String -> String -> Ordering
-by-text a b = let c = string-compare a b in if c < 0 then LT else if 0 < c then GT else EQ
+by-text a b = let c = string/compare a b in if c < 0 then LT else if 0 < c then GT else EQ
 
 clash-in: List Wanted -> Option (String, String)
 clash-in files =
-  let lower = \s -> pack (map unicode-to-lower (unpack s))
+  let lower = \s -> pack (map kernel/to-lower (unpack s))
       sorted = sort-by (\a b -> case (a, b) of ((x, _), (y, _)) -> by-text x y)
         (map (\w -> (lower w.path, w.path)) files)
-  in map-option (\q -> case q of ((_, a), (_, b)) -> (a, b))
+  in option/map (\q -> case q of ((_, a), (_, b)) -> (a, b))
     (find (\q -> case q of ((x, _), (y, _)) -> x == y) (zip sorted (drop 1 sorted)))

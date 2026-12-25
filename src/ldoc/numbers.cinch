@@ -1,8 +1,9 @@
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/index
 import ldoc/model
 import ldoc/target
@@ -72,7 +73,7 @@ count-section s n =
   if s.level <= 1 then Numbers { ..n, sections = Cons (s, "") n.sections }
   else
     let levels = next-levels (wrapping-sub-i64 s.level 1) n.levels
-        number = string-join (map string-from-i64 (reverse levels)) "."
+        number = string/join (map string/from-i64 (reverse levels)) "."
     in Numbers { ..n, levels = levels, sections = Cons (s, number) n.sections }
 
 next-levels: I64 -> List I64 -> List I64
@@ -84,7 +85,7 @@ next-levels depth levels =
     Nil -> Nil
 
 grown: I64 -> List I64 -> List I64
-grown n levels = append-list (replicate (natural n) 1) levels
+grown n levels = list/append (replicate (natural n) 1) levels
 
 count-note: Document -> String -> Numbers -> Numbers
 count-note d name n =
@@ -98,7 +99,7 @@ count-note d name n =
 data Backlink = { from: Document, number: I64, section: String }
 
 section-key: Document -> Section -> String
-section-key d s = string-concat-all [d.home, "#", string-from-i64 (start-of s.at)]
+section-key d s = string/concat-all [d.home, "#", string/from-i64 (start-of s.at)]
 
 target-key: Target -> Option String
 target-key target = case target of
@@ -108,30 +109,30 @@ target-key target = case target of
 
 #[diverges]
 backlinks: Index -> List (Document, Numbers) -> HashMap String (List Backlink)
-backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n m) hash-map-empty
+backlinks index all = foldl (\m p -> case p of (d, n) -> links-from index d n m) hash-map/empty
     (reverse all)
 
 #[diverges]
 links-from: Index -> Document -> Numbers -> HashMap String (List Backlink) ->
     HashMap String (List Backlink)
 links-from index d n m =
-  let once = with-sections d (first-uses n.links hash-map-empty) n.sections "" in
+  let once = with-sections d (first-uses n.links hash-map/empty) n.sections "" in
   foldl (\acc p -> case p of
     (l, section) -> case target-key (resolve index l.from l.written) of
       None -> acc
       Some key ->
-        let before = from-option Nil (hash-map-lookup-str key acc) in
-        hash-map-insert-str key (Cons (Backlink { from = d, number = l.number, section = section }) before) acc)
+        let before = option/from Nil (hash-map/lookup-str key acc) in
+        hash-map/insert-str key (Cons (Backlink { from = d, number = l.number, section = section }) before) acc)
           m (reverse once)
 
 first-uses: List NumberedLink -> HashMap String Bool -> List NumberedLink
 first-uses links seen = case links of
   Nil -> Nil
   Cons l rest ->
-    let key = string-concat-all [l.from.home, "#", string-from-i64 (start-of l.at)] in
-    case hash-map-lookup-str key seen of
+    let key = string/concat-all [l.from.home, "#", string/from-i64 (start-of l.at)] in
+    case hash-map/lookup-str key seen of
       Some _ -> first-uses rest seen
-      None -> Cons l (first-uses rest (hash-map-insert-str key True seen))
+      None -> Cons l (first-uses rest (hash-map/insert-str key True seen))
 
 with-sections: Document -> List NumberedLink -> List (Section, String) -> String ->
     List (NumberedLink, String)
@@ -140,5 +141,5 @@ with-sections d links sections here = case links of
   Cons l rest | not (l.from.home == d.home) -> Cons (l, "") (with-sections d rest sections here)
   Cons l rest -> case sections of
     Cons (s, number) more | start-of s.at <= (start-of l.at) -> with-sections d links more
-      (if number == "" then "" else string-concat-all [number, " ", s.title])
+      (if number == "" then "" else string/concat-all [number, " ", s.title])
     _ -> Cons (l, here) (with-sections d rest sections here)

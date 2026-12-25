@@ -1,8 +1,10 @@
-import data/list
-import data/machine
-import data/string
+import data/char as char
+import data/int as int
 import data/json
-import text/json
+import data/machine
+import data/nat as nat
+import data/string as string
+import text/json as json
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/text
@@ -16,7 +18,7 @@ by-place a b =
   else if end-of a.span < end-of b.span then LT
   else if end-of b.span < end-of a.span then GT
   else
-    let c = string-compare a.code b.code in
+    let c = string/compare a.code b.code in
     if c < 0 then LT else if 0 < c then GT else EQ
 
 data Place = { line: I64, start: I64 }
@@ -43,7 +45,7 @@ placed f bs ds from acc = case ds of
 
 #[diverges]
 terminal-report: String -> String -> List Diagnostic -> String
-terminal-report path bs ds = string-concat-all (each-place (show-terminal path bs) bs ds)
+terminal-report path bs ds = string/concat-all (each-place (show-terminal path bs) bs ds)
 
 show-terminal: String -> String -> Diagnostic -> Place -> String
 show-terminal path bs d place =
@@ -52,16 +54,16 @@ show-terminal path bs d place =
       column = wrapping-add-i64 (characters bs place.start (start-of d.span) 0) 1
       stop = if eol < end-of d.span then eol else end-of d.span
       width = characters bs (start-of d.span) stop 0
-      number = string-from-i64 place.line
-      margin = string-repeat (string-length number) " "
+      number = string/from-i64 place.line
+      margin = string/repeat (string/length number) " "
       source = slice-string bs shown
       before = padding (slice-string bs (span-of (start-of shown) (start-of d.span)))
-  in string-concat-all
-    [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
+  in string/concat-all
+    [ path, ":", number, ":", string/from-i64 column, ": ", severity-name d, "[", d.code, "]: "
     , d.message, "\n"
     , margin, " |\n"
     , number, " | ", source, "\n"
-    , margin, " | ", before, string-repeat (nat-from-i64-or-one width) "^", "\n\n"
+    , margin, " | ", before, string/repeat (nat-from-i64-or-one width) "^", "\n\n"
     ]
 
 excerpt: String -> I64 -> I64 -> Span
@@ -72,29 +74,29 @@ excerpt bs line at = with (add = WrappingAddI64) in with (sub = WrappingSubI64) 
   in span-of start end
 
 nat-from-i64-or-one: I64 -> Nat
-nat-from-i64-or-one n = if 1 <= n then nat-from-i64 n else 1
+nat-from-i64-or-one n = if 1 <= n then nat/from-i64 n else 1
 
 padding: String -> String
-padding s = pack (map (\c -> if char-code c == 9 then c else ' ') (unpack s))
+padding s = pack (map (\c -> if char/code c == 9 then c else ' ') (unpack s))
 
 #[diverges]
 json-report: String -> String -> List Diagnostic -> String
-json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds)
+json-report path bs ds = string/concat-all (each-place (show-json path bs) bs ds)
 
 #[diverges]
 show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
   let last = place-of bs (end-of d.span) place
-      column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
+      column = \p at -> int/from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
       number = \key n rest -> JObj key (JNum n) rest
-  in string-concat (print-json
+  in string/concat (json/print
     (JObj "path" (JStr path)
     (JObj "severity" (JStr (severity-name d))
     (JObj "code" (JStr d.code)
     (JObj "message" (JStr d.message)
-    (number "line" (int-from-i64 place.line)
+    (number "line" (int/from-i64 place.line)
     (number "column" (column place (start-of d.span))
-    (number "end_line" (int-from-i64 last.line)
+    (number "end_line" (int/from-i64 last.line)
     (number "end_column" (column last (end-of d.span))
-    (number "start" (int-from-i64 (start-of d.span))
-    (number "end" (int-from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"
+    (number "start" (int/from-i64 (start-of d.span))
+    (number "end" (int/from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"

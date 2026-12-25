@@ -22,15 +22,12 @@ ldoc remembers what it wrote in `.ldoc/manifest`.
 See <# 4XlJi05CohuXa2WjGjZpO1 the design #> for the reasons.
 
 .code cinch name=module:manifest file=src/ldoc/manifest.cinch
-import data/bytes
-import data/list
 import data/machine
-import data/option
-import data/string
+import data/string as string
+import text/hex as hex
+import text/scan (string-split-on)
 import ldoc/project
 import ldoc/text
-import text/hex (hex-encode)
-import text/scan (string-split-on)
 
 export Entry (..), read-manifest, show-manifest, fingerprint
 
@@ -49,7 +46,7 @@ data Entry = { path: String, digest: String, size: I64, changed: I64 }
 
 .code cinch name=f:fingerprint
 fingerprint: Bytes -> String
-fingerprint bs = hex-encode (sha256-bytes bs)
+fingerprint bs = hex/encode (sha256-bytes bs)
 .end code
 
 `digest` is the SHA-256 of the file's text.
@@ -58,8 +55,8 @@ If the size and the time are still the same, we don't have to read the file.
 
 .code cinch name=f:show-manifest
 show-manifest: List Entry -> String
-show-manifest entries = string-concat-all
-  (Cons (string-concat manifest-header "\n") (map show-entry entries))
+show-manifest entries = string/concat-all
+  (Cons (string/concat manifest-header "\n") (map show-entry entries))
 .end code
 
 .code cinch name=f:manifest-header
@@ -69,8 +66,8 @@ manifest-header = "ldoc-manifest 1"
 
 .code cinch name=f:show-entry
 show-entry: Entry -> String
-show-entry e = string-concat-all
-  [e.digest, "\t", string-from-i64 e.size, "\t", string-from-i64 e.changed, "\t", e.path, "\n"]
+show-entry e = string/concat-all
+  [e.digest, "\t", string/from-i64 e.size, "\t", string/from-i64 e.changed, "\t", e.path, "\n"]
 .end code
 
 .code cinch name=f:read-manifest
@@ -86,7 +83,7 @@ read-manifest text = case string-split-on "\n" text of
 read-entry: String -> Option Entry
 read-entry line = case string-split-on "\t" line of
   Cons digest (Cons size (Cons changed rest)) ->
-    let path = string-join rest "\t" in
+    let path = string/join rest "\t" in
     case (normal-path path, read-number size, read-number changed) of
       (Some p, Some n, Some at) | p == path ->
         Some (Entry { path = path, digest = digest, size = n, changed = at })
@@ -108,17 +105,19 @@ We delete files based on what it says, so a path that leads out of the project i
 .id 2HCkxW3PYCsW1yXTTRdpti
 
 .code cinch name=module:store file=src/ldoc/store.cinch
-import data/bytes
-import data/hash-map
-import data/list
+import data/char as char
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list as list
 import data/machine
-import data/option
-import data/path
-import data/result
-import data/string
-import effect/file
+import data/nat as nat
+import data/option as option
+import data/path as path
+import data/string as string
+import effect/file (fs-canonicalize, fs-chmod, fs-lstat)
+import effect/file as file
 import effect/file-utils (mkdir-p, rm)
-import effect/fs
+import effect/fs as fs
 import ldoc/manifest
 import ldoc/project
 
@@ -157,13 +156,13 @@ export Wanted (..), wanted, Stored (..), store-files, old-manifest, replace-file
 store-files: String -> String -> Bool -> List Wanted -> [IO] Stored
 store-files root name force files = do
   old <- old-manifest root name
-  let table = foldl (\m e -> hash-map-insert-str e.path e m) hash-map-empty old
-  let names = foldl (\m w -> hash-map-insert-str w.path True m) hash-map-empty files
-  let gone = filter (\e -> is-none (hash-map-lookup-str e.path names)) old
+  let table = foldl (\m e -> hash-map/insert-str e.path e m) hash-map/empty old
+  let names = foldl (\m w -> hash-map/insert-str w.path True m) hash-map/empty files
+  let gone = filter (\e -> is-none (hash-map/lookup-str e.path names)) old
   stale <- each-action (look-at-stale root force) gone Nil
   fresh <- each-action (look-at root force table) files Nil
   let nothing = Stored { written = Nil, deleted = Nil, refused = Nil, failed = Nil }
-  let refused = filter-map refusal (append-list fresh stale)
+  let refused = filter-map refusal (list/append fresh stale)
   if is-empty refused then carry-out root name table stale fresh nothing
     else Stored { ..nothing, refused = refused }
 .end code
@@ -175,13 +174,13 @@ data Wanted = { path: String, mode: Option U32, content: Bytes, digest: String }
 .code cinch name=f:wanted
 wanted: String -> Option String -> Bytes -> Wanted
 wanted path mode bs = Wanted
-  { path = path, mode = map-option mode-number mode, content = bs, digest = fingerprint bs }
+  { path = path, mode = option/map mode-number mode, content = bs, digest = fingerprint bs }
 .end code
 
 .code cinch name=f:mode-number
 mode-number: String -> U32
 mode-number text = wrapping-u64-to-u32 (wrapping-i64-to-u64 (foldl (\n c ->
-  wrapping-add-i64 (wrapping-mul-i64 n 8) (wrapping-sub-i64 (nat-to-i64 (char-code c)) 48)) 0 (unpack text)))
+  wrapping-add-i64 (wrapping-mul-i64 n 8) (wrapping-sub-i64 (nat/to-i64 (char/code c)) 48)) 0 (unpack text)))
 .end code
 
 .code cinch name=data:Stored
@@ -224,13 +223,13 @@ each-action f xs acc = case xs of
 #[diverges]
 old-manifest: String -> String -> [IO] List Entry
 old-manifest root name = case read-file (own-file root name) of
-  Ok bs -> read-manifest (from-option "" (string-from-bytes bs))
+  Ok bs -> read-manifest (option/from "" (string/from-bytes bs))
   Err _ -> Nil
 .end code
 
 .code cinch name=f:own-file
 own-file: String -> String -> String
-own-file root name = join root (string-concat ".ldoc/" name)
+own-file root name = join root (string/concat ".ldoc/" name)
 .end code
 
 If a single one is a `Refuse`, we do nothing at all.
@@ -240,14 +239,14 @@ It would be confusing if half of the files were new and the other half were not.
 #[diverges]
 look-at: String -> Bool -> HashMap String Entry -> Wanted -> [IO] Action
 look-at root force old w =
-  let full = path-from-string (join root w.path) in
+  let full = path/from-string (join root w.path) in
   case fs-lstat full of
     Err NotFound -> saving root w None
     Err NotADirectory -> saving root w None
     Err _ -> Refuse w.path "it can't be read"
-    Ok stat -> case file-stat-kind stat of
+    Ok stat -> case file/stat-kind stat of
       StatFile -> do
-        action <- look-inside root force (hash-map-lookup-str w.path old) w stat
+        action <- look-inside root force (hash-map/lookup-str w.path old) w stat
         inside <- case action of
           Allow _ _ _ -> stays-inside root w.path
           _ -> True
@@ -258,9 +257,9 @@ look-at root force old w =
 
 .code cinch name=f:look-inside
 #[diverges]
-look-inside: String -> Bool -> Option Entry -> Wanted -> FileStat -> [IO] Action
+look-inside: String -> Bool -> Option Entry -> Wanted -> file/Stat -> [IO] Action
 look-inside root force recorded w stat =
-  let mode = from-option (permissions stat) w.mode
+  let mode = option/from (permissions stat) w.mode
       entry = entry-of w stat
       keep = if eq-u32 mode (permissions stat) then Keep entry else Allow w entry mode
       known = case recorded of
@@ -279,14 +278,14 @@ look-inside root force recorded w stat =
 .end code
 
 .code cinch name=f:permissions
-permissions: FileStat -> U32
-permissions stat = rem-u32 (file-stat-mode stat) 512
+permissions: file/Stat -> U32
+permissions stat = rem-u32 (file/stat-mode stat) 512
 .end code
 
 .code cinch name=f:entry-of
-entry-of: Wanted -> FileStat -> Entry
+entry-of: Wanted -> file/Stat -> Entry
 entry-of w stat = Entry { path = w.path, digest = w.digest
-  , size = wrapping-u64-to-i64 (file-stat-size stat), changed = file-stat-mtime-ns stat }
+  , size = wrapping-u64-to-i64 (file/stat-size stat), changed = file/stat-mtime-ns stat }
 .end code
 
 .code cinch name=f:is-same-entry
@@ -339,20 +338,20 @@ saving root w mode =
 .code cinch name=f:stays-inside
 #[diverges]
 stays-inside: String -> String -> [IO] Bool
-stays-inside root path = case fs-canonicalize (path-from-string root) of
+stays-inside root path = case fs-canonicalize (path/from-string root) of
   Err _ -> False
-  Ok top -> is-inside (path-to-string top) root (path-dirname (path-from-string path))
+  Ok top -> is-inside (path/to-string top) root (path/dirname (path/from-string path))
 .end code
 
 .code cinch name=f:is-inside
 #[diverges]
 is-inside: String -> String -> String -> [IO] Bool
-is-inside top root dir = case fs-canonicalize (path-from-string (join root dir)) of
+is-inside top root dir = case fs-canonicalize (path/from-string (join root dir)) of
   Ok real ->
-    let there = path-to-string real in
-    there == top || string-has-prefix (if top == "/" then top else string-concat top "/") there
+    let there = path/to-string real in
+    there == top || string/has-prefix (if top == "/" then top else string/concat top "/") there
   Err _ -> if dir == "." then False
-    else is-inside top root (path-dirname (path-from-string dir))
+    else is-inside top root (path/dirname (path/from-string dir))
 .end code
 
 The path of a file never leads out of the project, because the index <# 0BuUay6ixoFfLDxPudCieH checks that #>.
@@ -364,12 +363,12 @@ The directory may not exist yet, and in that case we ask about the one above it.
 #[diverges]
 look-at-stale: String -> Bool -> Entry -> [IO] Action
 look-at-stale root force e = do
-  let full = path-from-string (join root e.path)
+  let full = path/from-string (join root e.path)
   inside <- stays-inside root e.path
   case fs-lstat full of
     Err _ -> Forget
-    Ok stat -> case file-stat-kind stat of
-      StatFile | inside -> case fs-read full of
+    Ok stat -> case file/stat-kind stat of
+      StatFile | inside -> case fs/read full of
         Err _ -> Refuse e.path "it can't be read"
         Ok bs ->
           if force || fingerprint bs == e.digest then Delete e.path
@@ -393,7 +392,7 @@ carry-out: String -> String -> HashMap String Entry -> List Action -> List Actio
 carry-out root name table stale fresh nothing = do
   (kept, first) <- act root table stale Nil nothing
   (entries, done) <- act root table fresh kept first
-  saved <- save-own root name (string-to-bytes (show-manifest (reverse entries)))
+  saved <- save-own root name (string/to-bytes (show-manifest (reverse entries)))
   let result = Stored { ..done, written = reverse done.written, deleted = reverse done.deleted }
   if saved then result
     else Stored { ..result, failed = Cons (own-file root name) result.failed }
@@ -405,13 +404,13 @@ act: String -> HashMap String Entry -> List Action -> List Entry -> Stored -> [I
 act root old actions entries done = case actions of
   Nil -> (entries, done)
   Cons action rest ->
-    let keep-old = \path -> case hash-map-lookup-str path old of
+    let keep-old = \path -> case hash-map/lookup-str path old of
           Some e -> Cons e entries
           None -> entries
         fail = \path -> Stored { ..done, failed = Cons (join root path) done.failed }
     in case action of
       Keep e -> act root old rest (Cons e entries) done
-      Allow w e mode -> case fs-chmod (path-from-string (join root w.path)) mode of
+      Allow w e mode -> case fs-chmod (path/from-string (join root w.path)) mode of
         Err _ -> act root old rest (keep-old w.path) (fail w.path)
         Ok _ -> act root old rest (Cons e entries) (Stored { ..done, written = Cons w.path done.written })
       Save w mode -> do
@@ -419,7 +418,7 @@ act root old actions entries done = case actions of
         case saved of
           Some e -> act root old rest (Cons e entries) (Stored { ..done, written = Cons w.path done.written })
           None -> act root old rest (keep-old w.path) (fail w.path)
-      Delete path -> case rm (path-from-string (join root path)) of
+      Delete path -> case rm (path/from-string (join root path)) of
         Err _ -> act root old rest (keep-old path) (fail path)
         Ok _ -> act root old rest entries (Stored { ..done, deleted = Cons path done.deleted })
       _ -> act root old rest entries done
@@ -433,8 +432,8 @@ The new manifest then keeps the old entry of that file.
 .code cinch name=f:save-wanted
 save-wanted: String -> Wanted -> Option U32 -> [IO] Option Entry
 save-wanted root w mode =
-  let target = path-from-string (join root w.path) in
-  case mkdir-p (path-from-string (path-dirname target)) of
+  let target = path/from-string (join root w.path) in
+  case mkdir-p (path/from-string (path/dirname target)) of
     Err _ -> None
     Ok _ -> case replace-file target w.content mode of
       Err _ -> None
@@ -444,18 +443,18 @@ save-wanted root w mode =
 .end code
 
 .code cinch name=f:replace-file
-replace-file: Path -> Bytes -> Option U32 -> [IO] Result FsError Unit
+replace-file: Path -> Bytes -> Option U32 -> [IO] Result fs/Error Unit
 replace-file target bs mode =
-  let temporary = path-from-string (string-concat (path-to-string target) ".ldoc-tmp") in
-  case fs-write temporary bs of
+  let temporary = path/from-string (string/concat (path/to-string target) ".ldoc-tmp") in
+  case fs/write temporary bs of
     Err e -> Err e
     Ok _ -> case set-mode temporary mode of
       Err e -> Err e
-      Ok _ -> fs-rename temporary target
+      Ok _ -> fs/rename temporary target
 .end code
 
 .code cinch name=f:set-mode
-set-mode: Path -> Option U32 -> [IO] Result FsError Unit
+set-mode: Path -> Option U32 -> [IO] Result fs/Error Unit
 set-mode path mode = case mode of
   Some m -> fs-chmod path m
   None -> Ok ()
@@ -468,13 +467,13 @@ This way, nobody ever sees half a file, even if ldoc is stopped at the wrong mom
 #[diverges]
 save-own: String -> String -> Bytes -> [IO] Bool
 save-own root name bs = do
-  let target = path-from-string (own-file root name)
+  let target = path/from-string (own-file root name)
   old <- read-file (own-file root name)
   let current = case old of
         Ok text -> text == bs
         Err _ -> False
   if current then True
-    else case mkdir-p (path-from-string (join root ".ldoc")) of
+    else case mkdir-p (path/from-string (join root ".ldoc")) of
       Err _ -> False
       Ok _ -> case replace-file target bs None of
         Err _ -> False

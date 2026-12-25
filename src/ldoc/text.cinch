@@ -1,5 +1,8 @@
-import data/bytes
+import data/bytes as bytes
 import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
 import ldoc/ascii
 
 export Offset, offset, position, Span (..), span-of, start-of, end-of, span-length, natural, read-number, byte-at, text-length, slice-string, slice
@@ -43,28 +46,28 @@ span-length: Span -> I64
 span-length s = wrapping-sub-i64 (end-of s) (start-of s)
 
 byte-at: String -> I64 -> U8
-byte-at bs i = string-get-u8-at bs i
+byte-at bs i = string/get-u8-at bs i
 
 text-length: String -> I64
-text-length bs = string-byte-length-i64 bs
+text-length bs = string/byte-length-i64 bs
 
 slice-string: String -> Span -> String
 slice-string bs s =
   if text-length bs < end-of s then ""
-  else string-slice-bytes bs (natural (start-of s)) (natural (end-of s))
+  else string/slice-bytes bs (natural (start-of s)) (natural (end-of s))
 
 slice: Bytes -> Span -> Bytes
-slice bs s = case (checked-nat-from-i64 (start-of s), checked-nat-from-i64 (span-length s)) of
+slice bs s = case (nat/checked-from-i64 (start-of s), nat/checked-from-i64 (span-length s)) of
   (Some from, Some n) -> cut bs from n
-  _ -> bytes-new 0
+  _ -> bytes/new 0
 
 cut: Bytes -> Nat -> Nat -> Bytes
 cut bs from n =
-  if from + n <= bytes-len bs then
-    let out = bytes-new n
-        done = bytes-copy-range out bs 0 from n
+  if from + n <= bytes/len bs then
+    let out = bytes/new n
+        done = bytes/copy-range out bs 0 from n
     in out
-  else bytes-new 0
+  else bytes/new 0
 
 starts-with: String -> I64 -> I64 -> String -> Bool
 starts-with bs pos end prefix =
@@ -82,21 +85,21 @@ is-text bs s text = eq-i64 (span-length s) (text-length text) && matches bs (sta
 
 find-byte: String -> I64 -> I64 -> U8 -> Option I64
 find-byte bs pos end b =
-  let at = string-find-byte-from bs pos end b in
+  let at = string/find-byte-from bs pos end b in
   if at < 0 || end <= at then None else Some at
 
 find-any: String -> I64 -> I64 -> U8 -> U8 -> U8 -> I64
 find-any bs pos end a b c =
   let stop = if text-length bs < end then text-length bs else end in
   if pos < 0 then end
-  else from-option end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
+  else option/from end (next-any bs pos stop (eight-of a) (eight-of b) (eight-of c))
 
 #[diverges]
 next-any: String -> I64 -> I64 -> U64 -> U64 -> U64 -> Option I64
 next-any bs pos stop a b c =
   if wrapping-sub-i64 stop pos < 8 then any-in-tail bs pos stop a b c
   else
-    let eight = string-load-le64-at bs pos
+    let eight = string/load-le64-at bs pos
         found = bit-or-u64 (zero-bytes (bit-xor-u64 eight a))
           (bit-or-u64 (zero-bytes (bit-xor-u64 eight b)) (zero-bytes (bit-xor-u64 eight c)))
     in if eq-u64 found 0 then next-any bs (wrapping-add-i64 pos 8) stop a b c
@@ -146,7 +149,7 @@ count-lines bs pos end n = with (add = WrappingAddI64) in case find-byte bs pos 
 characters: String -> I64 -> I64 -> I64 -> I64
 characters bs pos end n =
   if end <= pos then n
-  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string-load-le64-at bs pos) 0x8080808080808080) 0
+  else if wrapping-add-i64 pos 8 <= end && eq-u64 (bit-and-u64 (string/load-le64-at bs pos) 0x8080808080808080) 0
     then characters bs (wrapping-add-i64 pos 8) end (wrapping-add-i64 n 8)
   else characters bs (wrapping-add-i64 pos 1) end
     (if is-continuation (byte-at bs pos) then n else wrapping-add-i64 n 1)
@@ -155,7 +158,7 @@ is-continuation: U8 -> Bool
 is-continuation b = 128 <= b && b < 192
 
 line-end: String -> I64 -> I64 -> I64
-line-end bs pos end = from-option end (find-byte bs pos end ascii-newline)
+line-end bs pos end = option/from end (find-byte bs pos end ascii-newline)
 
 #[diverges]
 trimmed-end: String -> I64 -> I64 -> I64
@@ -187,7 +190,7 @@ is-blank: String -> I64 -> I64 -> Bool
 is-blank bs pos end = eq-i64 (skip-while is-blank-byte bs pos end) end
 
 natural: I64 -> Nat
-natural n = if 0 <= n then nat-from-i64 n else 0
+natural n = if 0 <= n then nat/from-i64 n else 0
 
 read-number: String -> Option I64
 read-number text =

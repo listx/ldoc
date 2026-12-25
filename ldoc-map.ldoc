@@ -50,18 +50,17 @@ The `C` lines come before the run that they belong to.
 We added them, because an error in the middle of such a line would otherwise point to the wrong chunk.
 
 .code cinch name=module:source-map file=src/ldoc/source-map.cinch
-import data/bytes
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
+import text/scan (string-split-on)
 import ldoc/ascii
 import ldoc/buffer
 import ldoc/expand
 import ldoc/model
 import ldoc/text
-import text/scan (string-split-on)
 
 export Spot (..), spots, spot-at, spot-line, line-start, chunk-title, map-part, map-file
 export Mapped (..), Origin (..), read-map, find-origin
@@ -257,16 +256,16 @@ If a run starts with an empty line, it takes its shift from the next one.
 show-run: Option Run -> Buffer -> Buffer
 show-run run b = case run of
   None -> b
-  Some r -> fields ["R", string-from-i64 r.first, string-from-i64 r.count
-    , plain r.spot.use.document.home, string-from-i64 (spot-line r.spot), string-from-i64 r.spot.shift
-    , plain (chunk-title r.spot.use.chunk), string-from-i64 r.spot.number] b
+  Some r -> fields ["R", string/from-i64 r.first, string/from-i64 r.count
+    , plain r.spot.use.document.home, string/from-i64 (spot-line r.spot), string/from-i64 r.spot.shift
+    , plain (chunk-title r.spot.use.chunk), string/from-i64 r.spot.number] b
 .end code
 
 .code cinch name=f:show-cell
 show-cell: I64 -> Buffer -> Spot -> Buffer
-show-cell line b s = fields ["C", string-from-i64 line, string-from-i64 s.column
-  , plain s.use.document.home, string-from-i64 (spot-line s), string-from-i64 s.shift
-  , plain (chunk-title s.use.chunk), string-from-i64 s.number] b
+show-cell line b s = fields ["C", string/from-i64 line, string/from-i64 s.column
+  , plain s.use.document.home, string/from-i64 (spot-line s), string/from-i64 s.shift
+  , plain (chunk-title s.use.chunk), string/from-i64 s.number] b
 .end code
 
 .code cinch name=f:fields
@@ -280,7 +279,7 @@ fields parts b = case parts of
 .code cinch name=f:plain
 plain: String -> String
 plain name =
-  if not (string-has-substring "\t" name || string-has-substring "\n" name) then name
+  if not (string/has-substring "\t" name || string/has-substring "\n" name) then name
   else pack (map (\c -> if c == '\t' || c == '\n' then ' ' else c) (unpack name))
 .end code
 
@@ -313,8 +312,8 @@ read-map: String -> HashMap String Mapped
 read-map text = case string-split-on "\n" text of
   Cons header rest | header == map-header ->
     let end = foldl read-line (Reading { done = Nil, current = None }) rest in
-    foldl (\m f -> hash-map-insert-str f.path f m) hash-map-empty (files-of end)
-  _ -> hash-map-empty
+    foldl (\m f -> hash-map/insert-str f.path f m) hash-map/empty (files-of end)
+  _ -> hash-map/empty
 .end code
 
 .code cinch name=data:Reading
@@ -347,8 +346,8 @@ read-line r line = case (string-split-on "\t" line, r.current) of
 .code cinch name=f:read-shift
 read-shift: String -> Option I64
 read-shift text =
-  if string-has-prefix "-" text
-    then map-option (wrapping-sub-i64 0) (read-number (string-slice text 1 (string-length text)))
+  if string/has-prefix "-" text
+    then option/map (wrapping-sub-i64 0) (read-number (string/slice text 1 (string/length text)))
     else read-number text
 .end code
 
@@ -368,9 +367,9 @@ find-origin f line column = with (add = WrappingAddI64) in with (sub = WrappingS
           _ -> found)
         else if r.first <= line && line < r.first + r.extent && not (is-cell found) then Some r
         else found) None f.records
-  in map-option (\r -> Origin
+  in option/map (\r -> Origin
     { document = r.document, line = if r.cell then r.line else r.line + (line - r.first)
-    , column = map-option (\c -> if c <= r.shift then 1 else c - r.shift) column }) best
+    , column = option/map (\c -> if c <= r.shift then 1 else c - r.shift) column }) best
 .end code
 
 .code cinch name=f:is-cell
@@ -397,16 +396,16 @@ Given a position in a document, it says where the text went.
 A line like `src/main.cinch:12:5` is what editors and compilers print, so this is also what we read.
 
 .code cinch name=module:locate file=src/ldoc/locate.cinch
-import data/list
 import data/machine
-import data/option
-import data/string
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan (string-split-on)
 import ldoc/chunks
 import ldoc/expand
 import ldoc/model
 import ldoc/source-map
 import ldoc/text
-import text/scan (string-split-on)
 
 export Position (..), read-position, show-position, origins-of, tangled-from
 
@@ -444,15 +443,15 @@ read-position text = case reverse (string-split-on ":" text) of
 .code cinch name=f:position
 position: List String -> I64 -> Option I64 -> Option Position
 position backwards line column =
-  let path = string-join (reverse backwards) ":" in
+  let path = string/join (reverse backwards) ":" in
   if path == "" || line <= 0 then None
     else Some (Position { path = path, line = line, column = column })
 .end code
 
 .code cinch name=f:show-position
 show-position: Position -> String
-show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
-  Some c -> string-concat ":" (string-from-i64 c)
+show-position p = string/concat-all [p.path, ":", string/from-i64 p.line, case p.column of
+  Some c -> string/concat ":" (string/from-i64 c)
   None -> ""]
 .end code
 
@@ -467,13 +466,13 @@ So it also works before the first `ldoc tangle`, and it knows more than the map 
 .code cinch name=f:origins-of
 #[diverges]
 origins-of: Position -> Tangled -> List (Position, String, I64)
-origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
+origins-of p t = case drop (option/from 0 (nat/checked-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
   Nil -> Nil
   Cons row _ -> case spot-at p.column (spots row) of
     None -> Nil
     Some s ->
       let here = Position { path = s.use.document.home, line = spot-line s
-            , column = map-option (source-column s) p.column }
+            , column = option/map (source-column s) p.column }
       in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
 .end code
 
@@ -527,7 +526,7 @@ visit p d whole path s row =
       let best = foldl (\b x -> case p.column of
             Some c | wrapping-sub-i64 x.column x.shift <= c -> x
             _ -> b) o rest
-          place = at (map-option (tangled-column best) p.column)
+          place = at (option/map (tangled-column best) p.column)
       in Search { line = next, inside = called, found = Cons place s.found }
     Nil -> Search { line = next, inside = called
         , found = if called && not s.inside then Cons (at None) s.found else s.found }
@@ -590,11 +589,9 @@ These are the forms that we know:
     Cinch prints it for all other errors.
 
 .code cinch name=module:translate file=src/ldoc/translate.cinch
-import data/bytes
-import data/list
+import data/bytes as bytes
 import data/machine
-import data/option
-import data/string
+import data/string as string
 import ldoc/ascii
 import ldoc/source-map
 import ldoc/text
@@ -728,8 +725,8 @@ translated: Bytes -> List (Mention, Option Origin) -> List Bytes
 translated bs found =
   let edits = concat-map (\pair -> case pair of
         (m, Some p) ->
-          let numbers = string-to-bytes (shown-numbers p)
-              path = (m.at, string-to-bytes p.document)
+          let numbers = string/to-bytes (shown-numbers p)
+              path = (m.at, string/to-bytes p.document)
           in if m.split then [(m.place, numbers), path] else [path, (m.place, numbers)]
         _ -> Nil) found
   in replaced bs 0 edits
@@ -737,15 +734,15 @@ translated bs found =
 
 .code cinch name=f:shown-numbers
 shown-numbers: Origin -> String
-shown-numbers p = string-concat (string-from-i64 p.line) (case p.column of
-  Some c -> string-concat ":" (string-from-i64 c)
+shown-numbers p = string/concat (string/from-i64 p.line) (case p.column of
+  Some c -> string/concat ":" (string/from-i64 c)
   None -> "")
 .end code
 
 .code cinch name=f:replaced
 replaced: Bytes -> I64 -> List (Span, Bytes) -> List Bytes
 replaced bs pos edits = case edits of
-  Nil -> [slice bs (span-of pos (bytes-len-i64 bs))]
+  Nil -> [slice bs (span-of pos (bytes/len-i64 bs))]
   Cons (at, text) rest -> Cons (slice bs (span-of pos (start-of at))) (Cons text (replaced bs (end-of at) rest))
 .end code
 

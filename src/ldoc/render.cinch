@@ -1,9 +1,9 @@
-import data/bytes
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/address
 import ldoc/event
 import ldoc/html
@@ -31,7 +31,7 @@ render page b =
   let d = page.document
       c = Context { page = page, document = d, foreign = False, counting = True, given = Nil, reader = None }
       start = State { out = b, links = 0, figures = 0, tables = 0, equations = 0, labels = 0
-        , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map-empty }
+        , sections = page.numbers.sections, caption = None, notes = Nil, note-refs = hash-map/empty }
   in case nodes c page.events start of
     (st, _) -> (notes-list c st).out
 
@@ -70,7 +70,7 @@ event c e rest st =
     FootnoteRef s -> (note-ref c (slice-string bs s) st, rest)
     Parameter s -> case find (\g -> case g of (name, _) -> name == slice-string bs s) c.given of
       Some (_, es) ->
-        let home = from-option c.document c.reader
+        let home = option/from c.document c.reader
             inner = Context { ..c, document = home, given = Nil, reader = None
               , foreign = not (home.home == c.page.document.home) }
         in case nodes inner es st of (after, _) -> (after, rest)
@@ -110,11 +110,11 @@ heading: Context -> I64 -> I64 -> List Event -> State -> (State, List Event)
 heading c level _ rest st = case st.sections of
   Nil -> case enclosed rest 0 Nil of (_, after) -> (st, after)
   Cons (s, number) more ->
-    let tag = string-concat "h" (string-from-i64 (if level < 6 then level else 6))
+    let tag = string/concat "h" (string/from-i64 (if level < 6 then level else 6))
         anchor = section-anchor s
         top = anchor == ""
         self = if top then \b -> b
-          else element "a" [("class", "number"), ("href", string-concat "#" anchor)] (words number)
+          else element "a" [("class", "number"), ("href", string/concat "#" anchor)] (words number)
     in around-after c tag [("id", if top then "top" else anchor)] (write self) rest (State { ..st, sections = more })
 
 #[diverges]
@@ -134,13 +134,13 @@ definition c extra es st =
         _ -> ""
   in case enclosed (drop 1 es) 0 Nil of
     (term, body) ->
-      let link = from-option (if anchor == "" then \b -> b else self-link anchor) extra
+      let link = option/from (if anchor == "" then \b -> b else self-link anchor) extra
           name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
       in within "dd" [] (all-of c body) name
 
 self-link: String -> Buffer -> Buffer
 self-link anchor = element "a"
-  [("class", "self"), ("href", string-concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+  [("class", "self"), ("href", string/concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
 
 #[diverges]
 link: Context -> String -> List Event -> State -> (State, List Event)
@@ -168,18 +168,18 @@ note-ref: Context -> String -> State -> State
 note-ref c name st =
   case find (\n -> n.name == name && n.passage.document.home == c.document.home) c.page.notes of
     Some n ->
-      let times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str n.anchor st.note-refs)) 1
+      let times = wrapping-add-i64 (option/from 0 (hash-map/lookup-str n.anchor st.note-refs)) 1
           anchor = if c.counting then ref-anchor n times else ""
-          mark = element "sup" [] (element "a" [("id", anchor), ("href", string-concat "#" n.anchor)]
-            (words (string-from-i64 n.number)))
+          mark = element "sup" [] (element "a" [("id", anchor), ("href", string/concat "#" n.anchor)]
+            (words (string/from-i64 n.number)))
           counted = if c.counting
-            then State { ..st, note-refs = hash-map-insert-str n.anchor times st.note-refs } else st
+            then State { ..st, note-refs = hash-map/insert-str n.anchor times st.note-refs } else st
       in write mark counted
     None -> st
 
 ref-anchor: NoteView -> I64 -> String
-ref-anchor n times = string-concat-all
-  ["footnote-ref-", string-from-i64 n.number, "-", string-from-i64 times]
+ref-anchor n times = string/concat-all
+  ["footnote-ref-", string/from-i64 n.number, "-", string/from-i64 times]
 
 #[diverges]
 notes-list: Context -> State -> State
@@ -199,12 +199,12 @@ unused-note p st = case p of
 one-note: Context -> NoteView -> State -> State
 one-note c n st =
   let body = if n.ours then written-note n.name st else foreign-note c n st
-      times = from-option 0 (hash-map-lookup-str n.anchor st.note-refs)
+      times = option/from 0 (hash-map/lookup-str n.anchor st.note-refs)
   in write (element "li" [("id", n.anchor)] (\b -> links-back n times (add-bytes body b))) st
 
 links-back: NoteView -> I64 -> Buffer -> Buffer
 links-back n times b = foldl (\acc k ->
-  let there = string-concat "#" (ref-anchor n k) in
+  let there = string/concat "#" (ref-anchor n k) in
   element "a" [("class", "back"), ("href", there)] (raw "&#8617;") acc) b (count-up 1 times)
 
 #[diverges]
@@ -214,7 +214,7 @@ count-up from to = if to < from then Nil else Cons from (count-up (wrapping-add-
 written-note: String -> State -> Bytes
 written-note name st = case find (\p -> case p of (given, _) -> given == name) st.notes of
   Some (_, b) -> b
-  None -> string-to-bytes ""
+  None -> string/to-bytes ""
 
 #[diverges]
 foreign-note: Context -> NoteView -> State -> Bytes
@@ -234,7 +234,7 @@ environment c kind at rest st = case settings c.document.source rest Nil of
     "warning" -> admonition c kind "Warning" inside st
     "caution" -> admonition c kind "Caution" inside st
     "tab" -> around-after c "section" [("class", "tab")] (write (wrapped "p" [("class", "label")]
-      (from-option "" (map-option (\g -> g.value) (setting-of "label" given))))) inside st
+      (option/from "" (option/map (\g -> g.value) (setting-of "label" given))))) inside st
     _ -> case enclosed inside 0 Nil of
       (body, after) -> (whole-environment c kind at given body st, after)
 
@@ -257,7 +257,7 @@ whole-environment c kind at given inside st = case kind of
 
 #[diverges]
 admonition: Context -> String -> String -> List Event -> State -> (State, List Event)
-admonition c kind title inside st = around-after c "div" [("class", string-concat "admonition " kind)]
+admonition c kind title inside st = around-after c "div" [("class", string/concat "admonition " kind)]
   (write (wrapped "p" [("class", "label")] title)) inside st
 
 #[diverges]
@@ -271,10 +271,10 @@ tab-list c es st = case es of
   Cons (Open (Environment s)) rest | is-text c.document.source s "code" ->
     case settings c.document.source rest Nil of
       (given, _) ->
-        let language = from-option "" (map-option (\g -> g.value) (argument-in given)) in
+        let language = option/from "" (option/map (\g -> g.value) (argument-in given)) in
         case enclosed rest 0 Nil of
           (inside, after) -> tab-list c after (one-tab language (all-of c
-            (Cons (Open (Environment s)) (append-list inside [Close]))) st)
+            (Cons (Open (Environment s)) (list/append inside [Close]))) st)
   Cons e rest -> case event c e rest st of (x, more) -> tab-list c more x
 
 one-tab: String -> (State -> State) -> State -> State
@@ -294,7 +294,7 @@ with-caption tag label st = case st.caption of
     else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
 
 plain-text: String -> List Event -> String
-plain-text bs es = string-concat-all (concat-map (\e -> case e of
+plain-text bs es = string/concat-all (concat-map (\e -> case e of
   Text s -> [slice-string bs s]
   Escaped s -> [slice-string bs s]
   Break -> [" "]
@@ -304,7 +304,7 @@ plain-text bs es = string-concat-all (concat-map (\e -> case e of
   _ -> Nil) es)
 
 value-of: String -> List Given -> String
-value-of key given = from-option "" (map-option (\g -> g.value) (setting-of key given))
+value-of key given = option/from "" (option/map (\g -> g.value) (setting-of key given))
 
 #[diverges]
 figure: Context -> List Given -> State -> State
@@ -315,16 +315,16 @@ figure c given st =
         None -> ""
       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
-      (string-concat-all ["Figure ", string-from-i64 n, "."]) (write (picture c given alt) x))
+      (string/concat-all ["Figure ", string/from-i64 n, "."]) (write (picture c given alt) x))
     (State { ..st, figures = n })
 
 picture: Context -> List Given -> String -> Buffer -> Buffer
 picture c given alt b =
-  let written = from-option "" (map-option (\g -> g.value) (argument-in given))
-      there = from-option written (beside c.document.home written)
+  let written = option/from "" (option/map (\g -> g.value) (argument-in given))
+      there = option/from written (beside c.document.home written)
       described = if alt == "" then [("alt", written)] else [("alt", alt)]
-  in empty-element "img" (append-list [("src", relative c.page.path there)]
-      (append-list described [("width", value-of "width" given), ("height", value-of "height" given)])) b
+  in empty-element "img" (list/append [("src", relative c.page.path there)]
+      (list/append described [("width", value-of "width" given), ("height", value-of "height" given)])) b
 
 #[diverges]
 math: Context -> List Given -> List Event -> State -> State
@@ -334,7 +334,7 @@ math c given inside st =
       anchor = if name == "" || c.foreign then "" else name-anchor EquationName n name
       body = element "pre" [("class", "math")] (\b -> code-body c.document.source inside b)
       number = if name == "" then \b -> b
-        else wrapped "span" [("class", "label")] (string-concat-all ["(", string-from-i64 n, ")"])
+        else wrapped "span" [("class", "label")] (string/concat-all ["(", string/from-i64 n, ")"])
   in write (element "div" [("class", "equation"), ("id", anchor)] (\b -> number (body b)))
     (State { ..st, equations = n })
 
@@ -364,10 +364,10 @@ chunk c at given inside st =
 chunk-head: String -> List Given -> Buffer -> Buffer
 chunk-head anchor given b =
   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
-      language = from-option "" (map-option (\g -> g.value) (argument-in given))
+      language = option/from "" (option/map (\g -> g.value) (argument-in given))
       name = value-of "name" given
       link = if name == "" then b
-        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string-concat "#" anchor)] name b
+        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string/concat "#" anchor)] name b
   in part "language" language (part "file" (value-of "file" given) link)
 
 used-by: List Address -> Buffer -> Buffer
@@ -398,15 +398,15 @@ call c to b = case to of
     (words (angled address.shown)) b
 
 angled: String -> String
-angled name = string-concat-all ["<", "<", name, ">", ">"]
+angled name = string/concat-all ["<", "<", name, ">", ">"]
 
 line-label: Context -> String -> State -> State
 line-label c name st =
   let n = wrapping-add-i64 st.labels 1
       anchor = name-anchor LineLabel 0 name
-      label = if c.foreign then wrapped "span" [("class", "line-label")] (string-from-i64 n)
-        else wrapped "a" [("class", "line-label"), ("id", anchor), ("href", string-concat "#" anchor)]
-          (string-from-i64 n)
+      label = if c.foreign then wrapped "span" [("class", "line-label")] (string/from-i64 n)
+        else wrapped "a" [("class", "line-label"), ("id", anchor), ("href", string/concat "#" anchor)]
+          (string/from-i64 n)
   in write label (State { ..st, labels = if c.foreign then st.labels else n })
 
 #[diverges]
@@ -439,7 +439,7 @@ print c given st =
 printed-term: Context -> Passage -> State -> State
 printed-term c p st =
   let inner = Context { ..c, document = p.document, foreign = True, counting = False, given = Nil, reader = None }
-      there = string-concat-all [relative c.page.path (page-path p.document.home), "#"
+      there = string/concat-all [relative c.page.path (page-path p.document.home), "#"
         , name-anchor TermEntry 0 p.title]
       back = element "a" [("class", "back"), ("href", there)] (raw "&#8617;")
   in definition inner (Some back) p.events st
@@ -455,15 +455,15 @@ table c given inside st =
       special = any (is-marking bs) all && not (any (\r -> case r of
         Some (Cons cell _) -> not (elem (plain-text bs cell) ["", "/"])
         _ -> False) all)
-      trimmed = if special then map (map-option (drop 1)) all else all
+      trimmed = if special then map (option/map (drop 1)) all else all
       marks = marks-of bs all special
       shown = filter (\r -> not (is-marking bs r || is-alignment bs r)) all
-      rows = if special then map (map-option (drop 1)) shown else shown
-      alignment = from-option Nil (find-some (filter (is-alignment bs) trimmed))
+      rows = if special then map (option/map (drop 1)) shown else shown
+      alignment = option/from Nil (find-some (filter (is-alignment bs) trimmed))
       cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
       anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
   in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
-      (with-caption "caption" (string-concat-all ["Table ", string-from-i64 n, "."]) x)) y)
+      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) x)) y)
     (State { ..st, tables = n })
 
 width-of: List (Option (List (List Event))) -> List Unit
@@ -508,7 +508,7 @@ is-alignment bs row = case row of
 
 marks-of: String -> List (Option (List (List Event))) -> Bool -> List Bool
 marks-of bs rows special = case find (is-marking bs) rows of
-  Some (Some cells) -> map (\cell -> string-has-prefix "<" (plain-text bs cell))
+  Some (Some cells) -> map (\cell -> string/has-prefix "<" (plain-text bs cell))
     (if special then drop 1 cells else cells)
   _ -> Nil
 
@@ -517,19 +517,19 @@ columns: String -> List (List Event) -> List Bool -> List (List (List Event)) ->
 columns bs alignment marks body width = case width of
   Nil -> Nil
   Cons _ more ->
-    let written = from-option "" (map-option (plain-text bs) (head alignment))
+    let written = option/from "" (option/map (plain-text bs) (head alignment))
         cells = filter-map (\r -> head r) body
         align = case written of
           "<l>" -> ""
           "<c>" -> "center"
           "<r>" -> "right"
           _ -> if is-numeric bs cells then "right" else ""
-    in Cons (Column { align = align, starts = from-option False (head marks) })
+    in Cons (Column { align = align, starts = option/from False (head marks) })
       (columns bs (drop 1 alignment) (drop 1 marks) (map (\r -> drop 1 r) body) more)
 
 column-class: Column -> String
 column-class col =
-  if col.starts then (if col.align == "" then "group" else string-concat col.align " group") else col.align
+  if col.starts then (if col.align == "" then "group" else string/concat col.align " group") else col.align
 
 is-numeric: String -> List (List Event) -> Bool
 is-numeric bs cells =

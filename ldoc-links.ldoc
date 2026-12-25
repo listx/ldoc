@@ -10,10 +10,8 @@ This document covers how we find what such a reference leads to, and what we rep
 .id 2ssSQCqxkIBJvP5hpvEdlR
 
 .code cinch name=module:target file=src/ldoc/target.cinch
-import data/hash-map
-import data/list
-import data/option
-import data/string
+import data/hash-map as hash-map
+import data/string as string
 import ldoc/index
 import ldoc/model
 import ldoc/text
@@ -59,7 +57,7 @@ This is what a written target such as `parse::greet` can turn out to be:
 resolve: Index -> Document -> String -> Target
 resolve index d target =
   if is-some (file-target target) || is-outside target then Outside
-  else if string-has-substring "::" target then resolve-name index d target
+  else if string/has-substring "::" target then resolve-name index d target
   else find-section index d target
 .end code
 
@@ -67,7 +65,7 @@ resolve index d target =
 file-target: String -> Option String
 file-target target =
   if has-scheme target "file:"
-    then Some (string-slice target 5 (string-length target)) else None
+    then Some (string/slice target 5 (string/length target)) else None
 .end code
 
 .code cinch name=f:is-outside
@@ -77,8 +75,8 @@ is-outside target = any (has-scheme target) ["http:", "https:", "mailto:", "comm
 
 .code cinch name=f:has-scheme
 has-scheme: String -> String -> Bool
-has-scheme target scheme = string-has-prefix scheme target
-  && not (string-has-prefix (string-concat scheme ":") target)
+has-scheme target scheme = string/has-prefix scheme target
+  && not (string/has-prefix (string/concat scheme ":") target)
 .end code
 
 The parser only gives us the text of a target, and it doesn't care what the text means.
@@ -90,7 +88,7 @@ So `http::x` is the name `x` in the document with the alias `http`.
 .code cinch name=f:is-reserved
 is-reserved: String -> Bool
 is-reserved name =
-  is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
+  is-id-text name || string/has-substring "::" name || is-some (file-target name) || is-outside name
 .end code
 
 .code cinch name=f:is-id-text
@@ -110,18 +108,18 @@ find-section index d written =
       ToSection e s | s.level == 1 -> ToSection e s
       _ -> Unsure
     None -> if d.broken then Unsure
-      else Broken "unknown-alias" (string-concat-all ["this document has no alias \"", written, "\""])
+      else Broken "unknown-alias" (string/concat-all ["this document has no alias \"", written, "\""])
 .end code
 
 .code cinch name=f:find-id
 find-id: Index -> String -> Target
-find-id index id = case hash-map-lookup-str id index.ids of
-  Some _ | is-some (hash-map-lookup-str id index.repeated) -> Unsure
+find-id index id = case hash-map/lookup-str id index.ids of
+  Some _ | is-some (hash-map/lookup-str id index.repeated) -> Unsure
   Some p -> ToSection p.document p.section
   None ->
-    if not index.whole || is-some (hash-map-lookup-str id index.lost) then Unsure
+    if not index.whole || is-some (hash-map/lookup-str id index.lost) then Unsure
     else Broken "unknown-id"
-        (string-concat-all ["there is no document or heading with the ID ", id])
+        (string/concat-all ["there is no document or heading with the ID ", id])
 .end code
 
 If an alias itself is wrong, all links that use it are `Unsure`.
@@ -129,11 +127,11 @@ We report the alias, and that's enough.
 
 .code cinch name=f:resolve-name
 resolve-name: Index -> Document -> String -> Target
-resolve-name index d written = case string-substring-index "::" written of
+resolve-name index d written = case string/substring-index "::" written of
   None -> named-in d d written
   Some at ->
-    let name = string-slice written (at + 2) (string-length written)
-        before = string-slice written 0 at
+    let name = string/slice written (at + 2) (string/length written)
+        before = string/slice written 0 at
     in if before == "" then named-in d d name
       else case find-section index d before of
         ToSection e s ->
@@ -149,7 +147,7 @@ named-in from d name = case find-name name d of
   Some n -> ToName d n
   None ->
     if d.broken then Unsure
-    else Broken "unknown-name" (string-concat-all
+    else Broken "unknown-name" (string/concat-all
       [ "there is nothing with the name \"", name, "\" in "
       , if from.home == d.home then "this document" else d.path ])
 .end code
@@ -167,10 +165,8 @@ What we expect here is in <# file:cases/links.txt #>, with the other <# ldoc-cas
 .id 1nqdc2oytBLCBoPBBun9T5
 
 .code cinch name=module:links file=src/ldoc/links.cinch
-import data/list
-import data/option
-import data/path
-import data/string
+import data/list as list
+import data/string as string
 import ldoc/diagnostic
 import ldoc/index
 import ldoc/model
@@ -193,7 +189,7 @@ export link-problems, FileUse (..), files-of, beside
 .code cinch name=f:link-problems
 #[diverges]
 link-problems: Index -> Document -> List Diagnostic
-link-problems index d = append-list (alias-problems index d.aliases Nil)
+link-problems index d = list/append (alias-problems index d.aliases Nil)
   (filter-map (bad-link index d) (all-marks d))
 .end code
 
@@ -203,7 +199,7 @@ bad-link index d m = case m of
   LinkTo written at -> case resolve index d written of
     Broken code message -> Some (problem code (start-of at) (end-of at) message)
     ToName _ n | is-kind FragmentName n.kind -> Some (problem "wrong-kind" (start-of at) (end-of at)
-      (string-concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
+      (string/concat-all ["\"", n.name, "\" is a fragment, and nothing is shown where it stands"]))
     _ -> None
   _ -> None
 .end code
@@ -231,7 +227,7 @@ alias-problems index aliases seen = case aliases of
 bad-alias: Index -> Alias -> List String -> Option (String, String)
 bad-alias index a seen =
   if elem a.name seen
-      then Some ("repeated-alias", string-concat-all ["the alias \"", a.name, "\" is given twice"])
+      then Some ("repeated-alias", string/concat-all ["the alias \"", a.name, "\" is given twice"])
   else if is-reserved a.name then Some ("bad-alias", "an alias can't look like another kind of target")
   else case find-id index a.id of
     Broken code message -> Some (code, message)
@@ -249,7 +245,7 @@ data FileUse = { path: Option String, is-image: Bool, at: Span }
 
 .code cinch name=f:files-of
 files-of: Document -> List FileUse
-files-of d = append-list
+files-of d = list/append
   (map (\i -> case i of
     (written, at) -> FileUse { path = beside d.home written, is-image = True, at = at }) d.images)
   (filter-map (linked-file d) (all-marks d))
@@ -270,8 +266,8 @@ This module doesn't touch the disk, so <# 4jCms9vvLZ70jKVnXzyhuK the main progra
 .code cinch name=f:beside
 beside: String -> String -> Option String
 beside home written =
-  if written == "" || string-has-prefix "/" written then None
-  else normal-path (string-concat (directory home) written)
+  if written == "" || string/has-prefix "/" written then None
+  else normal-path (string/concat (directory home) written)
 .end code
 
 The path of an image or of a `file:` link starts at the directory of the document, as in HTML and Markdown.
@@ -289,12 +285,12 @@ What we expect here is in <# file:cases/links.txt #>, with the other <# ldoc-cas
 .id 4HfumA4AOhe4r4JnOsbqcI
 
 .code cinch name=module:references file=src/ldoc/references.cinch
-import data/hash-map
-import data/list
+import data/hash-map as hash-map
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/path
-import data/string
+import data/path as path
+import data/string as string
 import ldoc/diagnostic
 import ldoc/index
 import ldoc/links
@@ -339,7 +335,7 @@ reference-problems index d =
 
 .code cinch name=f:complaint
 complaint: String -> Span -> List String -> Diagnostic
-complaint code at parts = problem code (start-of at) (end-of at) (string-concat-all parts)
+complaint code at parts = problem code (start-of at) (end-of at) (string/concat-all parts)
 .end code
 
 === Footnotes
@@ -351,16 +347,16 @@ footnote-problems d marks =
   let references = filter-map (\m -> case m of
         NoteRef name at -> Some (name, at)
         _ -> None) marks
-      used = foldl (\m r -> case r of (name, _) -> hash-map-insert-str name True m) hash-map-empty
+      used = foldl (\m r -> case r of (name, _) -> hash-map/insert-str name True m) hash-map/empty
           references
       is-footnote = \name -> case find-name name d of
         Some n -> is-kind FootnoteName n.kind
         None -> False
       missing = filter (\r -> case r of (name, _) -> not (is-footnote name)) references
       unused = filter (\n -> is-kind FootnoteName n.kind
-          && is-none (hash-map-lookup-str n.name used)) d.names
+          && is-none (hash-map/lookup-str n.name used)) d.names
   in if d.broken then Nil
-    else append-list
+    else list/append
       (map unknown-footnote missing)
       (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
           unused)
@@ -397,7 +393,7 @@ parameter-problems f at given =
   let names = map (\g -> case g of (name, _, _) -> name) given
       extra = filter (\g -> case g of (name, _, _) -> not (elem name f.parameters)) given
       missing = filter (\p -> not (elem p names)) f.parameters
-  in append-list
+  in list/append
     (map extra-parameter extra)
     (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
 .end code
@@ -443,12 +439,12 @@ A value belongs to the document that the `use` line is in, so it can't hold a pa
 .code cinch name=f:contents-problems
 contents-problems: Index -> Document -> List Diagnostic
 contents-problems index d =
-  let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
+  let is-index = path/basename (path/from-string d.home) == "index.ldoc" in
   case d.contents of
     Nil -> Nil
     Cons at more ->
       if not is-index then [complaint "stray-contents" at ["only a file named \"index.ldoc\" can hold \"contents\""]]
-      else append-list
+      else list/append
         (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
         (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
 .end code
@@ -457,9 +453,9 @@ contents-problems index d =
 bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-entry index d entry = case entry of
   (written, at) ->
-    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written
+    let file = if string/has-suffix "/" written then string/concat written "index.ldoc" else written
         known = case beside d.home file of
-          Some path -> is-some (hash-map-lookup-str path index.homes)
+          Some path -> is-some (hash-map/lookup-str path index.homes)
           None -> False
     in if known then None
       else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
@@ -477,7 +473,7 @@ Both are left for the phase that builds the site.
 
 .code cinch name=f:depth-problems
 depth-problems: Document -> List Diagnostic
-depth-problems d = append-list
+depth-problems d = list/append
   (case lookup "heading-depth" d.limits of
     None -> Nil
     Some most -> map (\s -> too-deep "headings" most s.at)
@@ -491,7 +487,7 @@ depth-problems d = append-list
 .code cinch name=f:too-deep
 too-deep: String -> I64 -> Span -> Diagnostic
 too-deep what most at =
-  complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
+  complaint "too-deep" at ["this document allows ", what, " only down to level ", string/from-i64 most]
 .end code
 
 There is no limit unless the document sets one.

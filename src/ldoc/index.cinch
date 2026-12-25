@@ -1,10 +1,11 @@
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list as list
 import data/machine
-import data/option
-import data/path
-import data/string
-import data/unicode
+import data/option as option
+import data/path as path
+import data/string as string
+import data/unicode/kernel as kernel
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/model
@@ -26,18 +27,18 @@ data Index =
 #[diverges]
 make-index: Bool -> List Document -> Index
 make-index whole ds =
-  let ids = foldl add-ids hash-map-empty ds in
+  let ids = foldl add-ids hash-map/empty ds in
   Index
     { documents = ds, whole = whole, broken = any (\d -> d.broken) ds
-    , ids = ids, repeated = foldl (add-repeated ids) hash-map-empty ds
-    , lost = foldl add-lost hash-map-empty (filter (\d -> d.broken) ds)
-    , homes = foldl (\m d -> hash-map-insert-str d.home d m) hash-map-empty ds
-    , outputs = foldl add-outputs hash-map-empty ds
-    , folders = foldl add-folders hash-map-empty ds }
+    , ids = ids, repeated = foldl (add-repeated ids) hash-map/empty ds
+    , lost = foldl add-lost hash-map/empty (filter (\d -> d.broken) ds)
+    , homes = foldl (\m d -> hash-map/insert-str d.home d m) hash-map/empty ds
+    , outputs = foldl add-outputs hash-map/empty ds
+    , folders = foldl add-folders hash-map/empty ds }
 
 insert-first: forall v. String -> v -> HashMap String v -> HashMap String v
-insert-first key v m = case hash-map-lookup-str key m of
-  None -> hash-map-insert-str key v m
+insert-first key v m = case hash-map/lookup-str key m of
+  None -> hash-map/insert-str key v m
   Some _ -> m
 
 add-ids: HashMap String Place -> Document -> HashMap String Place
@@ -47,14 +48,14 @@ add-ids ids d = foldl (\m s -> case s.id of
 
 repeated-ids: Index -> Document -> List Diagnostic
 repeated-ids index d = map (\r -> case r of
-  (s, first) -> problem "duplicate-id" (start-of s.at) (end-of s.at) (string-concat-all
+  (s, first) -> problem "duplicate-id" (start-of s.at) (end-of s.at) (string/concat-all
     ["this heading has the same ID as the one at "
     , place-text first.document (start-of first.section.at)])) (repeats index.ids d)
 
 repeats: HashMap String Place -> Document -> List (Section, Place)
 repeats ids d = filter-map (\s -> case s.id of
   None -> None
-  Some id -> case hash-map-lookup-str id ids of
+  Some id -> case hash-map/lookup-str id ids of
     Some first | not (is-same d s.at first.document first.section.at) -> Some (s, first)
     _ -> None) (sections-of d)
 
@@ -63,7 +64,7 @@ is-same d a e b = eq-i64 (start-of a) (start-of b) && d.home == e.home
 
 add-repeated: HashMap String Place -> HashMap String Bool -> Document -> HashMap String Bool
 add-repeated ids found d = foldl (\m r -> case r of
-  (s, _) -> hash-map-insert-str (from-option "" s.id) True m) found (repeats ids d)
+  (s, _) -> hash-map/insert-str (option/from "" s.id) True m) found (repeats ids d)
 
 #[diverges]
 add-lost: HashMap String Bool -> Document -> HashMap String Bool
@@ -76,7 +77,7 @@ lost-from bs pos end ids = with (add = WrappingAddI64) in
   else
     let eol = line-end bs pos end
         next = if starts-with bs pos eol ".id "
-          then hash-map-insert-str (slice-string bs (span-of (pos + 4) (trimmed-end bs (pos + 4) eol)))
+          then hash-map/insert-str (slice-string bs (span-of (pos + 4) (trimmed-end bs (pos + 4) eol)))
               True ids
           else ids
     in lost-from bs (eol + 1) end next
@@ -90,11 +91,11 @@ outputs-of d = filter-map (\c -> case c.file of
 
 output-path: String -> Option String
 output-path written = case normal-path written of
-  Some path | not (path == "." || written == "" || string-has-suffix "/" written) -> Some path
+  Some path | not (path == "." || written == "" || string/has-suffix "/" written) -> Some path
   _ -> None
 
 folded: String -> String
-folded s = pack (map unicode-to-lower (unpack s))
+folded s = pack (map kernel/to-lower (unpack s))
 
 add-outputs: HashMap String Output -> Document -> HashMap String Output
 add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs (outputs-of d)
@@ -102,28 +103,28 @@ add-outputs outputs d = foldl (\m o -> insert-first (folded o.path) o m) outputs
 #[diverges]
 add-folders: HashMap String Bool -> Document -> HashMap String Bool
 add-folders folders d =
-  foldl (\m folder -> hash-map-insert-str folder True m) folders
+  foldl (\m folder -> hash-map/insert-str folder True m) folders
     (concat-map (\o -> directories o.path) (outputs-of d))
 
 repeated-outputs: Index -> Document -> List Diagnostic
-repeated-outputs index d = append-list (concat-map (bad-output index) d.chunks)
-  (filter-map (\o -> case hash-map-lookup-str (folded o.path) index.outputs of
+repeated-outputs index d = list/append (concat-map (bad-output index) d.chunks)
+  (filter-map (\o -> case hash-map/lookup-str (folded o.path) index.outputs of
     Some first | not (is-same d o.at first.document first.at) ->
       let there = place-text first.document (start-of first.at) in
-      Some (problem "duplicate-file" (start-of o.at) (end-of o.at) (string-concat-all
+      Some (problem "duplicate-file" (start-of o.at) (end-of o.at) (string/concat-all
         (if o.path == first.path then ["the chunk at ", there, " is tangled to this file too"]
           else ["the chunk at ", there, " is tangled to \"", first.path
               , "\", which is the same file on some systems"])))
     _ -> None) (outputs-of d))
 
 is-output: Index -> String -> Bool
-is-output index path = case hash-map-lookup-str (folded path) index.outputs of
+is-output index path = case hash-map/lookup-str (folded path) index.outputs of
   Some o -> o.path == path
   None -> False
 
 is-tangled: Index -> String -> Bool
 is-tangled index path =
-  is-output index path || is-some (hash-map-lookup-str path index.folders)
+  is-output index path || is-some (hash-map/lookup-str path index.folders)
 
 #[diverges]
 bad-output: Index -> Chunk -> List Diagnostic
@@ -137,16 +138,16 @@ bad-output index c = case c.file of
         let parts = directories path in
         if any (\p -> elem (folded p) [".git", ".jj", ".ldoc"]) parts
             then bad "no chunk can be tangled into this directory"
-        else if is-some (hash-map-lookup-str path index.homes)
+        else if is-some (hash-map/lookup-str path index.homes)
             then bad "this file is one of the project's documents"
-        else case find-map (\p -> hash-map-lookup-str (folded p) index.outputs) parts of
-          Some o -> bad (string-concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
+        else case find-map (\p -> hash-map/lookup-str (folded p) index.outputs) parts of
+          Some o -> bad (string/concat-all ["\"", o.path, "\" can't be a directory, because the chunk at "
               , place-text o.document (start-of o.at), " is tangled to it"])
           None -> Nil
 
 #[diverges]
 directories: String -> List String
 directories path =
-  let parent = path-dirname (path-from-string path) in
+  let parent = path/dirname (path/from-string path) in
   if parent == "." || parent == "/" || parent == path then Nil
-  else append-list (directories parent) [parent]
+  else list/append (directories parent) [parent]
