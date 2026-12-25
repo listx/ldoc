@@ -1608,6 +1608,49 @@ passes c = case c.failure of
   Some _ -> False
 .end code
 
+=== Checks in Babashka
+.id 5KVErJdZcxIo9tCscVkACo
+
+The scripts share a few functions as well.
+Each script loads this file, and calls `finish` at its end.
+
+.code clojure name=module:check file=tests/check.bb
+(require '[clojure.string :as str])
+
+(def failures (atom 0))
+
+<<c:show>>
+<<c:check>>
+<<c:finish>>
+.end code
+
+.code clojure name=c:check
+(defn check [what want got]
+  (when-not (= want got)
+    (swap! failures inc)
+    (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got)))))
+.end code
+
+What we compare is often a text with several lines, or a few of them together with an exit status.
+So we show every part on its own, and a text line by line.
+
+.code clojure name=c:show
+(defn show [value]
+  (cond
+    (and (string? value) (str/includes? value "\n"))
+    (let [lines (str/split (str/replace value "\r" "\\r") #"\n" -1)]
+      (str (str/join "\n" (map #(str "  | " %) (if (= "" (peek lines)) (pop lines) lines)))
+           (when-not (= "" (peek lines)) "\n  (without a newline at the end)")))
+    (coll? value) (if (empty? value) (str "  " (pr-str value)) (str/join "\n" (map show value)))
+    :else (str "  " (pr-str value))))
+.end code
+
+.code clojure name=c:finish
+(defn finish []
+  (println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
+  (System/exit (if (zero? @failures) 0 1)))
+.end code
+
 === The test runner
 .id 7TJeTT0hufdzuufZXYbc5N
 
@@ -1858,6 +1901,7 @@ It checks the exit status and the output of each command.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 <<cli:helpers>>
 <<t:cli-usage>>
@@ -1874,15 +1918,8 @@ It checks the exit status and the output of each command.
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
 
-(def failures (atom 0))
-
 (defn ldoc [& args]
   (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
-
-(defn check [what want got]
-  (when-not (= want got)
-    (swap! failures inc)
-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 .end code
 
 The program runs in an empty temporary directory, so that a test can't touch the repository.
@@ -2060,8 +2097,7 @@ The three rewritten documents are formatted already, so formatting must not chan
 
 .code clojure name=cli:summary
 (fs/delete-tree workspace)
-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
-(System/exit (if (zero? @failures) 0 1))
+(finish)
 .end code
 
 == Measuring speed

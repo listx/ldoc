@@ -2,17 +2,11 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
-
-(def failures (atom 0))
-
-(defn check [what want got]
-  (when-not (= want got)
-    (swap! failures inc)
-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 
 (defn at [path] (str workspace "/" path))
 
@@ -164,5 +158,4 @@
 (check "a file becomes a directory" [0 "wrote x.c/y.c\ndeleted x.c\n" ""] (tangle))
 
 (fs/delete-tree workspace)
-(println (if (zero? @failures) "all checks passed" (str @failures " failed")))
-(System/exit (if (zero? @failures) 0 1))
+(finish)

@@ -2,20 +2,14 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
 
-(def failures (atom 0))
-
 (defn ldoc [& args]
   (p/sh (into ["timeout" "20" program] args) {:dir workspace}))
-
-(defn check [what want got]
-  (when-not (= want got)
-    (swap! failures inc)
-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 
 (let [{:keys [exit out err]} (ldoc)]
   (check "without a command, the exit status is 2" 2 exit)
@@ -172,5 +166,4 @@
        (select-keys (ldoc "check") [:exit :out :err]))
 
 (fs/delete-tree workspace)
-(println (if (zero? @failures) "all checks passed" (str @failures " checks failed")))
-(System/exit (if (zero? @failures) 0 1))
+(finish)

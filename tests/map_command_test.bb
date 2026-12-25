@@ -2,19 +2,13 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def script (str (fs/absolutize "tools/ldoc-map.bb")))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
-
-(def failures (atom 0))
-
-(defn check [what want got]
-  (when-not (= want got)
-    (swap! failures inc)
-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 
 (defn at [path] (str workspace "/" path))
 
@@ -85,6 +79,4 @@
 (both "outside of a project" "." "p/src/y.c:1: y\n" "p/src/y.c:1: y\n" 1)
 
 (fs/delete-tree workspace)
-(when (pos? @failures)
-  (println @failures "failed")
-  (System/exit 1))
+(finish)

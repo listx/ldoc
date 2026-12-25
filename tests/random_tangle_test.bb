@@ -2,6 +2,7 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def total (parse-long (or (second *command-line-args*) "12")))
@@ -78,13 +79,11 @@
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
 
-(def failures (atom 0))
-
 (defn check [what want got]
   (when-not (= want got)
     (swap! failures inc)
     (when (< @failures 6)
-      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got)))))
+      (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got))))))
 
 (defn ldoc [dir input & args]
   (let [{:keys [exit out err]} (apply p/sh {:dir dir :in input} "timeout" "20" program args)]

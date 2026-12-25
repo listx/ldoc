@@ -186,6 +186,7 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def total (parse-long (or (second *command-line-args*) "12")))

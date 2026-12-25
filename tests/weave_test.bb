@@ -3,19 +3,12 @@
          '[babashka.process :as p]
          '[clojure.set :as set]
          '[clojure.string :as str])
-
+(load-file "tests/check.bb")
 (load-file "tests/site.bb")
 
 (def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
-
-(def failures (atom 0))
-
-(defn check [what want got]
-  (when-not (= want got)
-    (swap! failures inc)
-    (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got))))
 
 (defn weave [& args]
   (p/sh (into ["timeout" "20" program "weave"] args) {:dir workspace}))
@@ -136,6 +129,4 @@ The note.
   (fs/delete-tree here))
 
 (fs/delete-tree workspace)
-(if (zero? @failures)
-  (println "weave_test: ok")
-  (System/exit 1))
+(finish)
