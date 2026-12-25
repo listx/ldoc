@@ -2,6 +2,7 @@
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
+(load-file "tests/check.bb")
 
 (def seed (parse-long (or (first *command-line-args*) "1")))
 (def total (parse-long (or (second *command-line-args*) "12")))
@@ -70,7 +71,12 @@
   (str "= Document " d "\n.id " (id d) "\n"
        (apply str (for [other (range 3)] (str ".alias d" other " " (id other) "\n")))
        (apply str (for [[n {:keys [document file lines]}] (sort-by key chunks) :when (= document d)]
-                    (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
+                    (str (text "
+                      |
+                      | Some words about it.
+                      |
+                      | .code c name=c{n}{file}
+                      " {:n n :file (when file (str " file=" file))})
                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
                          ".end code\n")))))
 
@@ -78,13 +84,11 @@
 
 (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
 
-(def failures (atom 0))
-
 (defn check [what want got]
   (when-not (= want got)
     (swap! failures inc)
     (when (< @failures 6)
-      (println "FAILED:" what "\nwanted:" (pr-str want) "\ngot:   " (pr-str got)))))
+      (println (str "FAILED: " what "\nwanted:\n" (show want) "\ngot:\n" (show got))))))
 
 (defn ldoc [dir input & args]
   (let [{:keys [exit out err]} (apply p/sh {:dir dir :in input} "timeout" "20" program args)]
