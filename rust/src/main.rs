@@ -349,7 +349,11 @@ fn format_one(check: bool, path: &str) -> bool {
     };
     let (raw, wrong) = read_text(bs);
     let text = raw.replace("\r\n", "\n");
-    let mut problems = if wrong.iter().any(|d| d.code == "invalid-utf-8") { wrong } else { input_problems(&text) };
+    let mut problems = if wrong.iter().any(|d| ["invalid-utf-8", "too-long"].contains(&d.code)) {
+        wrong
+    } else {
+        input_problems(&text)
+    };
     let mut events = Vec::new();
     if problems.is_empty() {
         let log = parse_document(&text);

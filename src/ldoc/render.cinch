@@ -62,7 +62,7 @@ event c e rest st =
   in case e of
     Open n -> node c n rest st
     Text s -> put (source bs s)
-    Escaped at -> put (source bs (span-of at (wrapping-add-i64 at 1)))
+    Escaped s -> put (source bs s)
     Break -> put (raw "\n")
     Code s -> put (element "code" [] (source bs s))
     Math s -> put (element "code" [("class", "math")] (source bs s))
@@ -81,7 +81,7 @@ event c e rest st =
 node: Context -> Node -> List Event -> State -> (State, List Event)
 node c n rest st = case n of
   Paragraph -> around c "p" [] rest st
-  Heading level at -> heading c level at rest st
+  Heading level at -> heading c (position level) (position at) rest st
   UnorderedList -> around c "ul" [] rest st
   OrderedList -> around c "ol" [] rest st
   Glossary -> around c "dl" [] rest st
@@ -129,7 +129,7 @@ definition: Context -> Option (Buffer -> Buffer) -> List Event -> State -> State
 definition c extra es st =
   let d = c.document
       at = first-place (drop 1 es)
-      anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 n.at.start at) d.names of
+      anchor = case find (\n -> is-kind TermEntry n.kind && eq-i64 (start-of n.at) at) d.names of
         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
         _ -> ""
   in case enclosed (drop 1 es) 0 Nil of
@@ -296,7 +296,7 @@ with-caption tag label st = case st.caption of
 plain-text: String -> List Event -> String
 plain-text bs es = string-concat-all (concat-map (\e -> case e of
   Text s -> [slice-string bs s]
-  Escaped at -> [slice-string bs (span-of at (wrapping-add-i64 at 1))]
+  Escaped s -> [slice-string bs s]
   Break -> [" "]
   Code s -> [slice-string bs s]
   Math s -> [slice-string bs s]
@@ -341,7 +341,7 @@ math c given inside st =
 #[diverges]
 chunk: Context -> Span -> List Given -> List Event -> State -> State
 chunk c at given inside st =
-  let view = chunk-at c.page c.document at.start
+  let view = chunk-at c.page c.document (start-of at)
       anchor = case view of
         Some v | not c.foreign -> v.anchor
         _ -> ""

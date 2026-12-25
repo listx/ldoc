@@ -25,7 +25,7 @@ walk bs outer from at end log = with (add = WrappingAddI64) in
     let b = byte-at bs pos in
     if eq-u8 b ascii-backslash then
       if pos + 1 < end && is-punctuation (byte-at bs (pos + 1)) then
-        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (pos + 1)) (emit-text from pos log))
+        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (span-of (pos + 1) (pos + 2))) (emit-text from pos log))
       else walk bs outer from (pos + 1) end
         (report (problem "backslash" pos (pos + 1)
             "a backslash must stand in front of a punctuation character (write \"\\\\\" for a backslash)") log)
@@ -99,10 +99,10 @@ tagged: String -> Frame -> Log -> Option Log
 tagged bs f log = case slice-string bs f.tag of
   "" -> Some (link bs f.content log)
   "b" -> Some (emit Close
-      (walk bs "the bold text" f.content.start f.content.start f.content.end
+      (walk bs "the bold text" (start-of f.content) (start-of f.content) (end-of f.content)
           (emit (Open Bold) log)))
   "i" -> Some (emit Close
-      (walk bs "the italic text" f.content.start f.content.start f.content.end
+      (walk bs "the italic text" (start-of f.content) (start-of f.content) (end-of f.content)
           (emit (Open Italic) log)))
   "code" -> Some (emit (Code f.content) log)
   "m" -> Some (emit (Math f.content) log)
@@ -110,33 +110,33 @@ tagged bs f log = case slice-string bs f.tag of
   "fn" -> Some (emit (FootnoteRef f.content) log)
   "param" -> Some (emit (Parameter f.content) log)
   "cite" -> Some (emit (Text f.content)
-    (report (problem "citation" f.content.start f.content.end "citations are not supported yet")
+    (report (problem "citation" (start-of f.content) (end-of f.content) "citations are not supported yet")
         log))
   _ -> None
 
 #[diverges]
 link: String -> Span -> Log -> Log
 link bs s log = with (add = WrappingAddI64) in
-  if eq-u8 (byte-at bs s.start) ascii-open-brace then
-    case find-byte bs s.start s.end ascii-close-brace of
+  if eq-u8 (byte-at bs (start-of s)) ascii-open-brace then
+    case find-byte bs (start-of s) (end-of s) ascii-close-brace of
       None -> unbraced bs s log
       Some close ->
-        if s.start + 1 < close
-            && (eq-i64 (close + 1) s.end || eq-u8 (byte-at bs (close + 1)) ascii-space)
-        then link-text bs (span-of (s.start + 1) close) (close + 1) s.end log
+        if start-of s + 1 < close
+            && (eq-i64 (close + 1) (end-of s) || eq-u8 (byte-at bs (close + 1)) ascii-space)
+        then link-text bs (span-of (start-of s + 1) close) (close + 1) (end-of s) log
         else unbraced bs s log
   else
-    let target-end = skip-while is-not-space bs s.start s.end in
-    if eq-i64 target-end s.start then
+    let target-end = skip-while is-not-space bs (start-of s) (end-of s) in
+    if eq-i64 target-end (start-of s) then
       emit (Text s)
-          (report (problem "bad-target" s.start s.end
+          (report (problem "bad-target" (start-of s) (end-of s)
               "a link's target must follow its opening signs after one space") log)
-    else link-text bs (span-of s.start target-end) target-end s.end log
+    else link-text bs (span-of (start-of s) target-end) target-end (end-of s) log
 
 unbraced: String -> Span -> Log -> Log
 unbraced bs s log =
   emit (Text s)
-      (report (problem "bad-target" s.start s.end
+      (report (problem "bad-target" (start-of s) (end-of s)
           "a target in braces ends with a brace, followed by a space or the end of the link") log)
 
 is-not-space: U8 -> Bool

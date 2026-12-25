@@ -186,16 +186,16 @@ words-before tokens acc = case tokens of
 .code cinch name=f:cut-text
 #[diverges]
 cut-text: Document -> Span -> Cutting -> Cutting
-cut-text d s c = case find-byte d.source s.start s.end ascii-newline of
+cut-text d s c = case find-byte d.source (start-of s) (end-of s) ascii-newline of
   None -> add-words s c
-  Some eol -> cut-text d (span-of (wrapping-add-i64 eol 1) s.end)
-    (end-line d (add-words (span-of s.start eol) c))
+  Some eol -> cut-text d (span-of (wrapping-add-i64 eol 1) (end-of s))
+    (end-line d (add-words (span-of (start-of s) eol) c))
 .end code
 
 .code cinch name=f:add-words
 add-words: Span -> Cutting -> Cutting
 add-words s c =
-  if s.end <= s.start then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
+  if end-of s <= start-of s then c else Cutting { ..c, tokens = Cons (Words s) c.tokens }
 .end code
 
 .code cinch name=f:end-line
@@ -259,11 +259,11 @@ comments =
 without-comment: Document -> List Token -> List Token
 without-comment d tokens = case tokens of
   Cons Gap (Cons (Words s) rest) -> case comment-in d s of
-    Some (at, "") -> Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+    Some (at, "") -> Cons Gap (Cons Gap (shorter d (span-of (start-of s) at) rest))
     _ -> tokens
   Cons (Words after) (Cons Gap (Cons (Words s) rest)) -> case comment-in d s of
     Some (at, closer) | is-only d after closer ->
-      Cons Gap (Cons Gap (shorter d (span-of s.start at) rest))
+      Cons Gap (Cons Gap (shorter d (span-of (start-of s) at) rest))
     _ -> tokens
   _ -> tokens
 .end code
@@ -272,12 +272,12 @@ without-comment d tokens = case tokens of
 #[diverges]
 comment-in: Document -> Span -> Option (I64, String)
 comment-in d s =
-  let end = trimmed-end d.source s.start s.end in
+  let end = trimmed-end d.source (start-of s) (end-of s) in
   find-map (\c -> case c of
     (opener, closer) ->
       let at = wrapping-sub-i64 end (text-length opener) in
-      if s.start <= at && starts-with d.source at end opener
-          && (at == s.start || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
+      if start-of s <= at && starts-with d.source at end opener
+          && (at == start-of s || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
         then Some (at, closer) else None) comments
 .end code
 
@@ -285,16 +285,16 @@ comment-in d s =
 #[diverges]
 is-only: Document -> Span -> String -> Bool
 is-only d s text =
-  let start = skip-while is-blank-byte d.source s.start s.end in
-  is-text d.source (span-of start (trimmed-end d.source start s.end)) text
+  let start = skip-while is-blank-byte d.source (start-of s) (end-of s) in
+  is-text d.source (span-of start (trimmed-end d.source start (end-of s))) text
 .end code
 
 .code cinch name=f:shorter
 #[diverges]
 shorter: Document -> Span -> List Token -> List Token
 shorter d s tokens =
-  let end = trimmed-end d.source s.start s.end in
-  if end <= s.start then tokens else Cons (Words (span-of s.start end)) tokens
+  let end = trimmed-end d.source (start-of s) (end-of s) in
+  if end <= start-of s then tokens else Cons (Words (span-of (start-of s) end)) tokens
 .end code
 
 The start of the comment has to stand right before the label, and after a space or at the beginning of the line.
@@ -336,9 +336,9 @@ add-plans: Index -> Document -> List Chunk -> I64 -> I64 -> HashMap String Plan 
 add-plans index d chunks pos row plans = case chunks of
   Nil -> plans
   Cons c rest ->
-    let here = count-lines d.source pos c.at.start row
+    let here = count-lines d.source pos (start-of c.at) row
         plan = Plan { document = d, chunk = c, row = here, lines = lines-of index d c }
-    in add-plans index d rest c.at.start here (hash-map-insert-str (chunk-key d c) plan plans)
+    in add-plans index d rest (start-of c.at) here (hash-map-insert-str (chunk-key d c) plan plans)
 .end code
 
 We cut every chunk only once, however often it is used.
@@ -431,7 +431,7 @@ The largest number is now the product of two sizes in <# ::f:add-token #>, which
 .code cinch name=f:misplaced
 misplaced: Plans -> Line -> List Diagnostic
 misplaced ps l = filter-map (\t -> case t of
-  Call key at _ False | 0 < (size-of ps key).breaks -> Some (problem "bad-reference" at.start at.end
+  Call key at _ False | 0 < (size-of ps key).breaks -> Some (problem "bad-reference" (start-of at) (end-of at)
     "this chunk has more than one line, so it can only be the first reference on a line")
   _ -> None) l.tokens
 .end code
@@ -439,7 +439,7 @@ misplaced ps l = filter-map (\t -> case t of
 .code cinch name=f:too-large
 too-large: Plans -> Plan -> Size -> List Diagnostic
 too-large ps plan size = case plan.chunk.file of
-  Some (_, at) | size-limit < size.bytes -> [problem "too-large" at.start at.end
+  Some (_, at) | size-limit < size.bytes -> [problem "too-large" (start-of at) (end-of at)
     (string-concat "this file would be larger than 256 MB, and most of it comes from the chunks "
       (string-join (largest ps plan 5) " -> "))]
   _ -> Nil
@@ -614,9 +614,9 @@ trimmed: List Piece -> List Piece
 trimmed pieces = case pieces of
   Nil -> Nil
   Cons p rest ->
-    let end = trimmed-end p.use.document.source p.at.start p.at.end in
-    if end <= p.at.start then trimmed rest
-    else Cons (Piece { ..p, at = span-of p.at.start end }) rest
+    let end = trimmed-end p.use.document.source (start-of p.at) (end-of p.at) in
+    if end <= start-of p.at then trimmed rest
+    else Cons (Piece { ..p, at = span-of (start-of p.at) end }) rest
 .end code
 
 The prefix of the first line is already on the current line, as text of the chunk that has the reference.
@@ -626,7 +626,7 @@ So the prefix in the frame is only for the lines after the first.
 file-bytes: List FileLine -> Bytes
 file-bytes rows = finished (foldl (\b r ->
   add "\n" (foldl (\acc p ->
-    add-span p.use.document.source p.at.start p.at.end acc) b r.pieces)) (new-buffer 4000) rows)
+    add-span p.use.document.source (start-of p.at) (end-of p.at) acc) b r.pieces)) (new-buffer 4000) rows)
 .end code
 
 Every line ends with a newline, including the last one.

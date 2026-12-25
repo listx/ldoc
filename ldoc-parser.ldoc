@@ -2,6 +2,7 @@
 .id 789DCWk68KggJekYaV3fmX
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
 
 The parser reads the bytes of a document and says what is in it, following <# ldoc-grammar the ldoc grammar #>.
 This document doesn't repeat the rules of the grammar.
@@ -32,16 +33,11 @@ Whoever needs a tree can build one from the events, and whoever doesn't need one
 The formatter is of the second kind.
 
 .code cinch name=module:event file=src/ldoc/event.cinch
-import data/bytes
 import data/list
-import data/machine
-import data/option
-import data/string
-import ldoc/buffer
 import ldoc/text
 import ldoc/diagnostic
 
-export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacked
+export Event (..), Node (..), Log (..), empty-log, emit, report
 
 <<data:Node>>
 <<data:Event>>
@@ -49,24 +45,14 @@ export Event (..), Node (..), Log (..), empty-log, emit, report, packed, unpacke
 <<f:empty-log>>
 <<f:emit>>
 <<f:report>>
-<<f:packed>>
-<<f:pack-event>>
-<<f:pack-node>>
-<<f:put>>
-<<f:spread>>
-<<f:gathered>>
-<<f:unpacked>>
-<<f:unpack>>
-<<f:event-at>>
-<<f:span-at>>
-<<f:number-at>>
 .end code
 
 .code cinch name=data:Node
+#[repr(niche)]
 data Node
   | Paragraph
   | Comment
-  | Heading I64 I64
+  | Heading Offset Offset
   | UnorderedList
   | OrderedList
   | Glossary
@@ -88,11 +74,12 @@ We need the position for errors about the order of the headings, which we can on
 `Argument` holds the markup in one argument of a `use`, and its span is the name of the parameter.
 
 .code cinch name=data:Event
+#[repr(niche)]
 data Event
   | Open Node
   | Close
   | Text Span
-  | Escaped I64
+  | Escaped Span
   | Break
   | Code Span
   | Math Span
@@ -100,7 +87,8 @@ data Event
   | FootnoteRef Span
   | Parameter Span
   | Id Span
-  | Meta Span Span
+  | Meta Span
+  | Value Span
   | Setting Span
   | Raw Span
   | Ref Span
@@ -112,10 +100,11 @@ data Event
 `Close` ends the last node that was opened.
 All the other events stand on their own.
 Most of them carry a span, and no text is copied.
+With `repr(niche)`, Cinch makes sure that each event fits into a single number, as it does for <# ldoc-source::data:Span a span #>.
 A few of them need an explanation:
 
   - `Escaped` is a character that had a backslash in front of it.
-    The offset is that of the character, not of the backslash.
+    The span only has the character, not the backslash.
 
   - `Break` is the place where a line of a paragraph ends and the next one starts.
     On the page it is a space.
@@ -124,6 +113,10 @@ A few of them need an explanation:
   - `Raw`, `Ref` and `Label` are the pieces of a verbatim body: plain text, a reference to a chunk, and a line label.
     A `Raw` can hold many lines, line breaks included.
     Half of the lines in a literate program are code, so one event for each of them would make the list twice as long.
+
+  - `Meta` is the key of a line of metadata.
+    Its value is in the `Value` that always follows.
+    One event with both spans would be too large for a number.
 
   - `Setting` is one word of a directive, with its name if it has one.
 
@@ -151,178 +144,6 @@ emit e log = Log { ..log, events = Cons e log.events }
 .code cinch name=f:report
 report: Diagnostic -> Log -> Log
 report d log = Log { ..log, problems = Cons d log.problems }
-.end code
-
-=== Packed events
-.id 3kWd5RzPq7YtB1nHs8VmJc
-
-A page needs the events of its document again, long after the model has gone through them.
-Keeping the list would be expensive, because each event is several objects.
-And if threads share objects, counting the references to them gets slow.
-So a document keeps its events in a single string, with 16 bytes for each event.
-
-.code cinch name=f:packed
-packed: I64 -> List Event -> String
-packed size events =
-  let b = foldl pack-event (new-buffer (natural size)) events in
-  from-option "" (string-from-bytes (finished b))
-.end code
-
-The size is a guess at how many bytes it takes.
-
-.code cinch name=f:pack-event
-pack-event: Buffer -> Event -> Buffer
-pack-event b e = case e of
-  Open node -> pack-node node b
-  Close -> put 20 0 0 b
-  Text s -> put 21 s.start s.end b
-  Escaped at -> put 22 at 0 b
-  Break -> put 23 0 0 b
-  Code s -> put 24 s.start s.end b
-  Math s -> put 25 s.start s.end b
-  Equation s -> put 26 s.start s.end b
-  FootnoteRef s -> put 27 s.start s.end b
-  Parameter s -> put 28 s.start s.end b
-  Id s -> put 29 s.start s.end b
-  Meta key value -> put 31 value.start value.end (put 30 key.start key.end b)
-  Setting s -> put 32 s.start s.end b
-  Raw s -> put 33 s.start s.end b
-  Ref s -> put 34 s.start s.end b
-  Label s -> put 35 s.start s.end b
-  Separator -> put 36 0 0 b
-  Entry s -> put 37 s.start s.end b
-.end code
-
-.code cinch name=f:pack-node
-pack-node: Node -> Buffer -> Buffer
-pack-node node b = case node of
-  Paragraph -> put 1 0 0 b
-  Comment -> put 2 0 0 b
-  Heading level pos -> put 3 pos level b
-  UnorderedList -> put 4 0 0 b
-  OrderedList -> put 5 0 0 b
-  Glossary -> put 6 0 0 b
-  Item -> put 7 0 0 b
-  TermName -> put 8 0 0 b
-  Environment s -> put 9 s.start s.end b
-  Row -> put 10 0 0 b
-  Cell -> put 11 0 0 b
-  Bold -> put 12 0 0 b
-  Italic -> put 13 0 0 b
-  Link s -> put 14 s.start s.end b
-  Argument s -> put 15 s.start s.end b
-.end code
-
-`Meta` is the only event with two spans, so it takes two places.
-
-.code cinch name=f:put
-put: I64 -> I64 -> I64 -> Buffer -> Buffer
-put kind start end b = with (add = WrappingAddI64) in
-  let bs = with-room 16 b
-      at = used bs
-      _ = store-eight bs at (spread (wrapping-i64-to-u64 (wrapping-shl-i64 start 7 + kind)))
-      _ = store-eight bs (at + 8) (spread (wrapping-i64-to-u64 end))
-  in store bs (at + 16)
-.end code
-
-The first of the 16 bytes is the kind of the event.
-The next 7 are where it starts, and the last 8 are where it ends.
-
-There is one complication.
-Threads may not share the bytes of a buffer, because one of them could change them while another one reads them.
-But they may share a string, which never changes, and we can make one from any bytes that are valid UTF-8.
-That is the case if no byte is above 127.
-So we only use 7 of the 8 bits in each byte.
-
-.code cinch name=f:spread
-spread: U64 -> U64
-spread x =
-  let a = bit-or-u64 (bit-and-u64 x 0x0fffffff) (bit-and-u64 (wrapping-shl-u64 x 4) 0x0fffffff00000000)
-      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shl-u64 a 2) 0x3fff00003fff0000)
-  in bit-or-u64 (bit-and-u64 b 0x007f007f007f007f) (bit-and-u64 (wrapping-shl-u64 b 1) 0x7f007f007f007f00)
-.end code
-
-This makes room for the unused bits.
-The number has up to 56 bits.
-The first line cuts it into two halves with 28 bits each, and moves the upper half to where the next 4 bytes start.
-The second line does the same with each half, and the third with each quarter.
-
-.code cinch name=f:gathered
-gathered: U64 -> U64
-gathered x =
-  let a = bit-or-u64 (bit-and-u64 x 0x007f007f007f007f) (bit-and-u64 (wrapping-shr-u64 x 1) 0x3f803f803f803f80)
-      b = bit-or-u64 (bit-and-u64 a 0x00003fff00003fff) (bit-and-u64 (wrapping-shr-u64 a 2) 0x0fffc0000fffc000)
-  in bit-or-u64 (bit-and-u64 b 0x0fffffff) (bit-and-u64 (wrapping-shr-u64 b 4) 0x00fffffff0000000)
-.end code
-
-And this puts the bits together again.
-
-.code cinch name=f:unpacked
-#[diverges]
-unpacked: String -> List Event
-unpacked bs = unpack bs (wrapping-sub-i64 (text-length bs) 16) Nil
-.end code
-
-.code cinch name=f:unpack
-#[diverges]
-unpack: String -> I64 -> List Event -> List Event
-unpack bs at after =
-  if at < 0 then after
-  else case event-at bs at of
-    Meta key value -> unpack bs (wrapping-sub-i64 at 32) (Cons (Meta key value) after)
-    e -> unpack bs (wrapping-sub-i64 at 16) (Cons e after)
-.end code
-
-We start at the end, because then we can add at the front of the list.
-
-.code cinch name=f:event-at
-event-at: String -> I64 -> Event
-event-at bs at = case u8-to-i64 (byte-at bs at) of
-    1 -> Open Paragraph
-    2 -> Open Comment
-    3 -> Open (Heading (span-at bs at).end (span-at bs at).start)
-    4 -> Open UnorderedList
-    5 -> Open OrderedList
-    6 -> Open Glossary
-    7 -> Open Item
-    8 -> Open TermName
-    9 -> Open (Environment (span-at bs at))
-    10 -> Open Row
-    11 -> Open Cell
-    12 -> Open Bold
-    13 -> Open Italic
-    14 -> Open (Link (span-at bs at))
-    15 -> Open (Argument (span-at bs at))
-    20 -> Close
-    21 -> Text (span-at bs at)
-    22 -> Escaped (span-at bs at).start
-    23 -> Break
-    24 -> Code (span-at bs at)
-    25 -> Math (span-at bs at)
-    26 -> Equation (span-at bs at)
-    27 -> FootnoteRef (span-at bs at)
-    28 -> Parameter (span-at bs at)
-    29 -> Id (span-at bs at)
-    31 -> Meta (span-at bs (wrapping-sub-i64 at 16)) (span-at bs at)
-    32 -> Setting (span-at bs at)
-    33 -> Raw (span-at bs at)
-    34 -> Ref (span-at bs at)
-    35 -> Label (span-at bs at)
-    36 -> Separator
-    _ -> Entry (span-at bs at)
-.end code
-
-This is `pack-event` the other way around, so the numbers have to be the same.
-For a `Meta`, `at` is the second of its two places.
-
-.code cinch name=f:span-at
-span-at: String -> I64 -> Span
-span-at bs at = span-of (wrapping-shr-i64 (number-at bs at) 7) (number-at bs (wrapping-add-i64 at 8))
-.end code
-
-.code cinch name=f:number-at
-number-at: String -> I64 -> I64
-number-at bs at = wrapping-u64-to-i64 (gathered (string-load-le64-at bs at))
 .end code
 
 == Outline
@@ -359,6 +180,7 @@ export outline
 <<f:simple>>
 <<f:on-heading>>
 <<f:add-kid>>
+<<f:value-text>>
 <<f:meta-tree>>
 <<f:raw-body>>
 <<f:raw-pieces>>
@@ -396,14 +218,14 @@ The errors come after the tree, in the order of the file.
 .code cinch name=f:error-line
 error-line: String -> Diagnostic -> String
 error-line bs d =
-  string-concat-all ["error ", string-from-i64 (line-of bs d.span.start), ": ", d.message]
+  string-concat-all ["error ", string-from-i64 (line-of bs (start-of d.span)), ": ", d.message]
 .end code
 
 .code cinch name=f:by-place
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
-  if a.span.start < b.span.start then LT
-  else if b.span.start < a.span.start then GT
+  if start-of a.span < start-of b.span then LT
+  else if start-of b.span < start-of a.span then GT
   else EQ
 .end code
 
@@ -429,7 +251,7 @@ trees bs es texts acc caption = case es of
     in case e of
       Close -> (reverse (flush texts acc), rest)
       Text s -> text (source s)
-      Escaped at -> text (source (span-of at (wrapping-add-i64 at 1)))
+      Escaped s -> text (source s)
       Break -> text " "
       Code s -> add (leaf "code" (source s))
       Math s -> add (leaf "math" (source s))
@@ -441,8 +263,8 @@ trees bs es texts acc caption = case es of
       Id s -> trees bs rest Nil
           (on-heading (\h -> Tree { ..h, label = string-concat-all [h.label, " id=", source s] })
               acc) caption
-      Meta k v -> trees bs rest Nil
-          (on-heading (add-kid (meta-tree (source k) (source v))) acc) caption
+      Meta k -> trees bs (drop 1 rest) Nil
+          (on-heading (add-kid (meta-tree (source k) (value-text bs rest))) acc) caption
       Setting s -> add (Tree { label = "setting", plain = source s, kids = Nil })
       Open node -> case trees bs rest Nil Nil None of
         (kids, after) -> case node of
@@ -492,6 +314,13 @@ add-kid: Tree -> Tree -> Tree
 add-kid k t = Tree { ..t, kids = append-list t.kids [k] }
 .end code
 
+.code cinch name=f:value-text
+value-text: String -> List Event -> String
+value-text bs es = case es of
+  Cons (Value s) _ -> slice-string bs s
+  _ -> ""
+.end code
+
 .code cinch name=f:meta-tree
 meta-tree: String -> String -> Tree
 meta-tree key value =
@@ -508,7 +337,7 @@ meta-tree key value =
 #[diverges]
 raw-body: String -> List Event -> List String -> List Tree -> (List Tree, List Event)
 raw-body bs es parts acc = case es of
-  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+  Cons (Raw s) rest -> case raw-pieces bs (start-of s) (end-of s) parts acc of
     (parts2, acc2) -> raw-body bs rest parts2 acc2
   Cons (Ref s) rest ->
       raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
@@ -548,7 +377,7 @@ node-tree bs node kids = case node of
   Paragraph -> simple "paragraph" kids
   Comment -> leaf "comment" (plain-text kids)
   Heading level _ ->
-    let start = string-concat "heading " (string-from-i64 level) in
+    let start = string-concat "heading " (string-from-i64 (position level)) in
     if only-text kids then simple (string-concat-all [start, " ", quoted (plain-text kids)]) Nil
         else simple start kids
   UnorderedList -> simple "list unordered" kids
@@ -673,7 +502,7 @@ walk bs outer from at end log = with (add = WrappingAddI64) in
     let b = byte-at bs pos in
     if eq-u8 b ascii-backslash then
       if pos + 1 < end && is-punctuation (byte-at bs (pos + 1)) then
-        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (pos + 1)) (emit-text from pos log))
+        walk bs outer (pos + 2) (pos + 2) end (emit (Escaped (span-of (pos + 1) (pos + 2))) (emit-text from pos log))
       else walk bs outer from (pos + 1) end
         (report (problem "backslash" pos (pos + 1)
             "a backslash must stand in front of a punctuation character (write \"\\\\\" for a backslash)") log)
@@ -790,10 +619,10 @@ tagged: String -> Frame -> Log -> Option Log
 tagged bs f log = case slice-string bs f.tag of
   "" -> Some (link bs f.content log)
   "b" -> Some (emit Close
-      (walk bs "the bold text" f.content.start f.content.start f.content.end
+      (walk bs "the bold text" (start-of f.content) (start-of f.content) (end-of f.content)
           (emit (Open Bold) log)))
   "i" -> Some (emit Close
-      (walk bs "the italic text" f.content.start f.content.start f.content.end
+      (walk bs "the italic text" (start-of f.content) (start-of f.content) (end-of f.content)
           (emit (Open Italic) log)))
   "code" -> Some (emit (Code f.content) log)
   "m" -> Some (emit (Math f.content) log)
@@ -801,7 +630,7 @@ tagged bs f log = case slice-string bs f.tag of
   "fn" -> Some (emit (FootnoteRef f.content) log)
   "param" -> Some (emit (Parameter f.content) log)
   "cite" -> Some (emit (Text f.content)
-    (report (problem "citation" f.content.start f.content.end "citations are not supported yet")
+    (report (problem "citation" (start-of f.content) (end-of f.content) "citations are not supported yet")
         log))
   _ -> None
 .end code
@@ -836,28 +665,28 @@ The message says what to do about it.
 #[diverges]
 link: String -> Span -> Log -> Log
 link bs s log = with (add = WrappingAddI64) in
-  if eq-u8 (byte-at bs s.start) ascii-open-brace then
-    case find-byte bs s.start s.end ascii-close-brace of
+  if eq-u8 (byte-at bs (start-of s)) ascii-open-brace then
+    case find-byte bs (start-of s) (end-of s) ascii-close-brace of
       None -> unbraced bs s log
       Some close ->
-        if s.start + 1 < close
-            && (eq-i64 (close + 1) s.end || eq-u8 (byte-at bs (close + 1)) ascii-space)
-        then link-text bs (span-of (s.start + 1) close) (close + 1) s.end log
+        if start-of s + 1 < close
+            && (eq-i64 (close + 1) (end-of s) || eq-u8 (byte-at bs (close + 1)) ascii-space)
+        then link-text bs (span-of (start-of s + 1) close) (close + 1) (end-of s) log
         else unbraced bs s log
   else
-    let target-end = skip-while is-not-space bs s.start s.end in
-    if eq-i64 target-end s.start then
+    let target-end = skip-while is-not-space bs (start-of s) (end-of s) in
+    if eq-i64 target-end (start-of s) then
       emit (Text s)
-          (report (problem "bad-target" s.start s.end
+          (report (problem "bad-target" (start-of s) (end-of s)
               "a link's target must follow its opening signs after one space") log)
-    else link-text bs (span-of s.start target-end) target-end s.end log
+    else link-text bs (span-of (start-of s) target-end) target-end (end-of s) log
 .end code
 
 .code cinch name=f:unbraced
 unbraced: String -> Span -> Log -> Log
 unbraced bs s log =
   emit (Text s)
-      (report (problem "bad-target" s.start s.end
+      (report (problem "bad-target" (start-of s) (end-of s)
           "a target in braces ends with a brace, followed by a space or the end of the link") log)
 .end code
 
@@ -1137,10 +966,10 @@ closer-name bs l = case setting bs "end" l.words of
 .code cinch name=f:closes
 closes: String -> I64 -> I64 -> Span -> Bool
 closes bs pos end name = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
-  let n = name.end - name.start
+  let n = end-of name - start-of name
       from = pos + 5
   in eq-u8 (byte-at bs pos) ascii-dot && starts-with bs pos end ".end "
-    && from + n <= end && matches bs from bs name.start n
+    && from + n <= end && matches bs from bs (start-of name) n
     && is-blank bs (from + n) end
 .end code
 
@@ -1573,7 +1402,7 @@ heading bs pos eol stop st = with (add = WrappingAddI64) in with (sub = Wrapping
       start = signs-end + 1
       end = trimmed-end bs start eol
       opened = tell
-          (\log -> emit Close (inline bs start end (emit (Open (Heading level pos)) log))) st
+          (\log -> emit Close (inline bs start end (emit (Open (Heading (offset level) (offset pos))) log))) st
       titled = if start < end then opened
           else complain "empty-heading" pos eol "this heading has no title" opened
       single = stop <= eol + 1
@@ -1854,7 +1683,7 @@ heading-id bs line pos eol level st =
 is-id: String -> Span -> Bool
 is-id bs s =
   let id = slice-string bs s in
-  eq-i64 (span-length s) 22 && eq-i64 (skip-while is-base62 bs s.start s.end) s.end
+  eq-i64 (span-length s) 22 && eq-i64 (skip-while is-base62 bs (start-of s) (end-of s)) (end-of s)
     && string-compare id "7n42DGM5Tflk9n8mt7Fhc7" <= 0
 .end code
 
@@ -1873,8 +1702,8 @@ The message is then about metadata, which is more helpful than one about directi
 .code cinch name=f:metadata
 metadata: String -> Line -> String -> I64 -> I64 -> List String -> State -> State
 metadata bs line name pos eol seen st = with (add = WrappingAddI64) in
-  let end = trimmed-end bs line.name.end eol
-      value = span-of (if line.name.end < end then line.name.end + 1 else end) end
+  let end = trimmed-end bs (end-of line.name) eol
+      value = span-of (if (end-of line.name) < end then end-of line.name + 1 else end) end
       next = State { ..st, after = UnderTitle (Cons name seen) }
   in if not (elem-string name metadata-keys) then
       complain "unknown-metadata" pos eol
@@ -1883,7 +1712,7 @@ metadata bs line name pos eol seen st = with (add = WrappingAddI64) in
       complain "repeated-metadata" pos eol (string-concat-all ["\"", name, "\" is given twice"]) st
     else case metadata-problem bs name line value of
       Some message -> complain "bad-metadata" pos eol message next
-      None -> tell (emit (Meta line.name value)) next
+      None -> tell (\log -> emit (Value value) (emit (Meta line.name) log)) next
 .end code
 
 .code cinch name=f:metadata-keys
@@ -1902,7 +1731,7 @@ metadata-problem bs name line value = case name of
         && is-empty line.problems -> None
     _ -> Some "an alias is a name and the ID of a document"
   "tags" -> if span-length value == 0 then Some "\"tags\" needs a value" else None
-  _ -> if 0 < span-length value && eq-i64 (skip-while is-digit bs value.start value.end) value.end
+  _ -> if 0 < span-length value && eq-i64 (skip-while is-digit bs (start-of value) (end-of value)) (end-of value)
       then None
     else Some (string-concat-all ["\"", name, "\" is a number"])
 .end code
@@ -1912,8 +1741,8 @@ is-date: String -> Span -> Bool
 is-date bs s = with (add = WrappingAddI64) in
   let digits = \from n -> eq-i64 (skip-while is-digit bs from (from + n)) (from + n)
       dash = \at -> eq-u8 (byte-at bs at) ascii-dash
-  in eq-i64 (span-length s) 10 && digits s.start 4 && dash (s.start + 4) && digits (s.start + 5) 2
-    && dash (s.start + 7) && digits (s.start + 8) 2
+  in eq-i64 (span-length s) 10 && digits (start-of s) 4 && dash (start-of s + 4) && digits (start-of s + 5) 2
+    && dash (start-of s + 7) && digits (start-of s + 8) 2
 .end code
 
 .code cinch name=f:elem-string
@@ -1985,7 +1814,7 @@ settings bs name rules ws seen st = case ws of
         known = name == "use" || elem-string key rules.settings
         quoted-key = string-concat-all ["\"", key, "\""]
         bad = \code message -> settings bs name rules rest seen
-            (complain code w.whole.start w.whole.end message st)
+            (complain code (start-of w.whole) (end-of w.whole) message st)
     in if not known then bad "unknown-setting"
          (string-concat-all ["\"", name, "\" has no setting ", quoted-key])
       else if elem-string key seen
@@ -2013,7 +1842,7 @@ Its settings are the parameters of the fragment, so any name is fine, and the va
 .code cinch name=f:is-mode
 is-mode: String -> Span -> Bool
 is-mode bs s = eq-i64 (span-length s) 3
-  && eq-i64 (skip-while (\b -> 48 <= b && b <= 55) bs s.start s.end) s.end
+  && eq-i64 (skip-while (\b -> 48 <= b && b <= 55) bs (start-of s) (end-of s)) (end-of s)
 .end code
 
 The mode has the permissions of the tangled file, in the form that `chmod` uses.
@@ -2023,7 +1852,7 @@ The mode has the permissions of the tangled file, in the form that `chmod` uses.
 argument: String -> Word -> State -> State
 argument bs w st =
     tell (\log -> emit Close
-        (inline bs w.value.start w.value.end
+        (inline bs (start-of w.value) (end-of w.value)
             (emit (Open (Argument (from-option w.whole w.key))) log))) st
 .end code
 
@@ -2191,7 +2020,7 @@ Two rules are about the headings of the whole file, so we check them after all t
 headings: List Event -> List (I64, I64) -> List (I64, I64)
 headings es acc = case es of
   Nil -> acc
-  Cons (Open (Heading level pos)) rest -> headings rest (Cons (level, pos) acc)
+  Cons (Open (Heading level pos)) rest -> headings rest (Cons (position level, position pos) acc)
   Cons _ rest -> headings rest acc
 .end code
 

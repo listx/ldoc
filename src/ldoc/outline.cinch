@@ -36,12 +36,12 @@ outline bs log = case trees bs (reverse log.events) Nil Nil None of
 
 error-line: String -> Diagnostic -> String
 error-line bs d =
-  string-concat-all ["error ", string-from-i64 (line-of bs d.span.start), ": ", d.message]
+  string-concat-all ["error ", string-from-i64 (line-of bs (start-of d.span)), ": ", d.message]
 
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
-  if a.span.start < b.span.start then LT
-  else if b.span.start < a.span.start then GT
+  if start-of a.span < start-of b.span then LT
+  else if start-of b.span < start-of a.span then GT
   else EQ
 
 render: Nat -> Tree -> Builder -> Builder
@@ -65,7 +65,7 @@ trees bs es texts acc caption = case es of
     in case e of
       Close -> (reverse (flush texts acc), rest)
       Text s -> text (source s)
-      Escaped at -> text (source (span-of at (wrapping-add-i64 at 1)))
+      Escaped s -> text (source s)
       Break -> text " "
       Code s -> add (leaf "code" (source s))
       Math s -> add (leaf "math" (source s))
@@ -77,8 +77,8 @@ trees bs es texts acc caption = case es of
       Id s -> trees bs rest Nil
           (on-heading (\h -> Tree { ..h, label = string-concat-all [h.label, " id=", source s] })
               acc) caption
-      Meta k v -> trees bs rest Nil
-          (on-heading (add-kid (meta-tree (source k) (source v))) acc) caption
+      Meta k -> trees bs (drop 1 rest) Nil
+          (on-heading (add-kid (meta-tree (source k) (value-text bs rest))) acc) caption
       Setting s -> add (Tree { label = "setting", plain = source s, kids = Nil })
       Open node -> case trees bs rest Nil Nil None of
         (kids, after) -> case node of
@@ -108,6 +108,11 @@ on-heading f acc = case acc of
 add-kid: Tree -> Tree -> Tree
 add-kid k t = Tree { ..t, kids = append-list t.kids [k] }
 
+value-text: String -> List Event -> String
+value-text bs es = case es of
+  Cons (Value s) _ -> slice-string bs s
+  _ -> ""
+
 meta-tree: String -> String -> Tree
 meta-tree key value =
   let shown = if key == "alias" then case string-scalar-index ' ' value of
@@ -121,7 +126,7 @@ meta-tree key value =
 #[diverges]
 raw-body: String -> List Event -> List String -> List Tree -> (List Tree, List Event)
 raw-body bs es parts acc = case es of
-  Cons (Raw s) rest -> case raw-pieces bs s.start s.end parts acc of
+  Cons (Raw s) rest -> case raw-pieces bs (start-of s) (end-of s) parts acc of
     (parts2, acc2) -> raw-body bs rest parts2 acc2
   Cons (Ref s) rest ->
       raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
@@ -162,7 +167,7 @@ node-tree bs node kids = case node of
   Paragraph -> simple "paragraph" kids
   Comment -> leaf "comment" (plain-text kids)
   Heading level _ ->
-    let start = string-concat "heading " (string-from-i64 level) in
+    let start = string-concat "heading " (string-from-i64 (position level)) in
     if only-text kids then simple (string-concat-all [start, " ", quoted (plain-text kids)]) Nil
         else simple start kids
   UnorderedList -> simple "list unordered" kids

@@ -11,10 +11,10 @@ export terminal-report, json-report
 
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
-  if a.span.start < b.span.start then LT
-  else if b.span.start < a.span.start then GT
-  else if a.span.end < b.span.end then LT
-  else if b.span.end < a.span.end then GT
+  if start-of a.span < start-of b.span then LT
+  else if start-of b.span < start-of a.span then GT
+  else if end-of a.span < end-of b.span then LT
+  else if end-of b.span < end-of a.span then GT
   else
     let c = string-compare a.code b.code in
     if c < 0 then LT else if 0 < c then GT else EQ
@@ -38,7 +38,7 @@ placed: (Diagnostic -> Place -> String) -> String -> List Diagnostic -> Place ->
 placed f bs ds from acc = case ds of
   Nil -> reverse acc
   Cons d rest ->
-    let place = place-of bs d.span.start from in
+    let place = place-of bs (start-of d.span) from in
     placed f bs rest place (Cons (f d place) acc)
 
 #[diverges]
@@ -47,15 +47,15 @@ terminal-report path bs ds = string-concat-all (each-place (show-terminal path b
 
 show-terminal: String -> String -> Diagnostic -> Place -> String
 show-terminal path bs d place =
-  let shown = excerpt bs place.start d.span.start
-      eol = shown.end
-      column = wrapping-add-i64 (characters bs place.start d.span.start 0) 1
-      stop = if eol < d.span.end then eol else d.span.end
-      width = characters bs d.span.start stop 0
+  let shown = excerpt bs place.start (start-of d.span)
+      eol = end-of shown
+      column = wrapping-add-i64 (characters bs place.start (start-of d.span) 0) 1
+      stop = if eol < end-of d.span then eol else end-of d.span
+      width = characters bs (start-of d.span) stop 0
       number = string-from-i64 place.line
       margin = string-repeat (string-length number) " "
       source = slice-string bs shown
-      before = padding (slice-string bs (span-of shown.start d.span.start))
+      before = padding (slice-string bs (span-of (start-of shown) (start-of d.span)))
   in string-concat-all
     [ path, ":", number, ":", string-from-i64 column, ": ", severity-name d, "[", d.code, "]: "
     , d.message, "\n"
@@ -84,7 +84,7 @@ json-report path bs ds = string-concat-all (each-place (show-json path bs) bs ds
 #[diverges]
 show-json: String -> String -> Diagnostic -> Place -> String
 show-json path bs d place =
-  let last = place-of bs d.span.end place
+  let last = place-of bs (end-of d.span) place
       column = \p at -> int-from-i64 (wrapping-add-i64 (characters bs p.start at 0) 1)
       number = \key n rest -> JObj key (JNum n) rest
   in string-concat (print-json
@@ -93,8 +93,8 @@ show-json path bs d place =
     (JObj "code" (JStr d.code)
     (JObj "message" (JStr d.message)
     (number "line" (int-from-i64 place.line)
-    (number "column" (column place d.span.start)
+    (number "column" (column place (start-of d.span))
     (number "end_line" (int-from-i64 last.line)
-    (number "end_column" (column last d.span.end)
-    (number "start" (int-from-i64 d.span.start)
-    (number "end" (int-from-i64 d.span.end) JObjEnd))))))))))) "\n"
+    (number "end_column" (column last (end-of d.span))
+    (number "start" (int-from-i64 (start-of d.span))
+    (number "end" (int-from-i64 (end-of d.span)) JObjEnd))))))))))) "\n"

@@ -100,6 +100,21 @@
          {:exit 0 :out ""}
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
 
+(def largest 134217727)
+
+(defn write-zeros [name size]
+  (with-open [f (java.io.RandomAccessFile. (str workspace "/" name) "rw")]
+    (.setLength f size)))
+
+(write-zeros "long.ldoc" (inc largest))
+(doseq [command ["check" "fmt"]
+        :let [{:keys [exit out err]} (ldoc command "long.ldoc")]]
+  (check (str command " refuses a file that is too long")
+         [1 true]
+         [exit (str/includes? (str out err) "long.ldoc:1:1: error[too-long]")]))
+(check "fmt leaves such a file alone" (inc largest) (fs/size (str workspace "/long.ldoc")))
+(fs/delete (str workspace "/long.ldoc"))
+
 (fs/delete-tree workspace)
 (fs/create-dirs (str workspace "/doc/part"))
 (fs/create-dirs (str workspace "/other"))

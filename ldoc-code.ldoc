@@ -11,6 +11,7 @@
 .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
 .alias ldoc-project 476PknRprEmB8HnaWAyHmW
 .alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+.alias ldoc-source 6LCHuKuLCgz4N4p3fzawi5
 .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
@@ -745,7 +746,7 @@ missing-files root index uses = case (root, uses) of
 .code cinch name=f:missing-file
 missing-file: String -> Index -> FileUse -> [IO] Option Diagnostic
 missing-file root index u =
-  let bad = \code message -> Some (problem code u.at.start u.at.end message)
+  let bad = \code message -> Some (problem code (start-of u.at) (end-of u.at) message)
       outside = bad "bad-path" "this path doesn't lead to a file of the project"
   in case u.path of
     None -> outside
@@ -1211,7 +1212,7 @@ format-one check path = case read-input path of
   Ok bs ->
     let (raw, wrong) = read-text bs
         text = unix-line-endings raw
-    in case if any (\d -> d.code == "invalid-utf-8") wrong then wrong else input-problems text of
+    in case if any (\d -> elem d.code ["invalid-utf-8", "too-long"]) wrong then wrong else input-problems text of
       Cons p ps -> show-problems warn False path text (Cons p ps)
       Nil ->
         let log = parse-document text
@@ -1227,6 +1228,10 @@ format-one check path = case read-input path of
 We only format a file that has no errors.
 The parser has to guess after an error, and we don't want to write a guess into somebody's file.
 There are two exceptions, because the formatter exists to repair these: a heading without an ID, and Windows line endings.
+So we look at the input again after we convert the line endings.
+Two errors can't be seen in the text anymore, and we have to keep them.
+One of them is the error for <# ldoc-source::f:read-text a file that is too long #>, where the text is empty.
+If we lost it, we would replace the whole file with nothing.
 
 .code cinch name=f:read-input
 #[diverges]
@@ -1980,6 +1985,7 @@ It checks the exit status and the output of each command.
 <<t:cli-fmt>>
 <<t:cli-fmt-input>>
 <<t:cli-fmt-documents>>
+<<t:cli-too-long>>
 <<t:cli-check>>
 <<cli:summary>>
 .end code
@@ -2098,6 +2104,26 @@ The three rewritten documents are formatted already, so formatting must not chan
          {:exit 0 :out ""}
          (select-keys (apply ldoc "fmt" "--check" files) [:exit :out])))
 .end code
+
+.code clojure name=t:cli-too-long
+(def largest 134217727)
+
+(defn write-zeros [name size]
+  (with-open [f (java.io.RandomAccessFile. (str workspace "/" name) "rw")]
+    (.setLength f size)))
+
+(write-zeros "long.ldoc" (inc largest))
+(doseq [command ["check" "fmt"]
+        :let [{:keys [exit out err]} (ldoc command "long.ldoc")]]
+  (check (str command " refuses a file that is too long")
+         [1 true]
+         [exit (str/includes? (str out err) "long.ldoc:1:1: error[too-long]")]))
+(check "fmt leaves such a file alone" (inc largest) (fs/size (str workspace "/long.ldoc")))
+(fs/delete (str workspace "/long.ldoc"))
+.end code
+
+The file has only NUL bytes, and the file system doesn't even store those.
+So it takes no space on the disk.
 
 .code clojure name=t:cli-check
 (fs/delete-tree workspace)

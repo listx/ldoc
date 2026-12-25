@@ -1,3 +1,4 @@
+import data/array-list
 import data/hash-map
 import data/list
 import data/machine
@@ -71,7 +72,7 @@ data Alias = { name: String, id: String, at: Span }
 data Source = { path: String, home: String }
 
 data Document =
-  { path: String, home: String, original: String, source: String, events: String, usable: Bool, broken: Bool
+  { path: String, home: String, original: String, source: String, events: ArrayList Event, usable: Bool, broken: Bool
   , names: List Named, table: HashMap String Named, chunks: List Chunk
   , fragments: List Fragment, aliases: List Alias, limits: List (String, I64), pad: Bool, is-draft: Bool
   , lists: List (I64, Span), images: List (String, Span), prints: List (String, Span)
@@ -101,7 +102,7 @@ read-document from input =
       events = reverse log.events
       other = any (\d -> not (d.code == "missing-id")) log.problems
       empty = Document
-        { path = from.path, home = from.home, original = text, source = fixed, events = packed (text-length fixed) events
+        { path = from.path, home = from.home, original = text, source = fixed, events = arraylist-from-list events
         , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
@@ -136,7 +137,7 @@ add-name: Kind -> String -> Span -> Draft -> Draft
 add-name kind name at draft =
   let named = Named { name = name, kind = kind, at = at }
       trapped = any is-fragment draft.frames
-      p = problem "bad-fragment" at.start at.end
+      p = problem "bad-fragment" (start-of at) (end-of at)
           (string-concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
   in update (\d -> Document { ..d, names = Cons named d.names
       , problems = if trapped then Cons p d.problems else d.problems }) draft
@@ -168,7 +169,9 @@ fill bs es draft = case es of
     Parameter s -> fill bs rest (add-mark (Hole (slice-string bs s) s) draft)
     Entry s -> fill bs rest (update
         (\d -> Document { ..d, entries = Cons (slice-string bs s, s) d.entries }) draft)
-    Meta key value -> fill bs rest (update (metadata bs (slice-string bs key) value) draft)
+    Meta key -> case rest of
+      Cons (Value value) more -> fill bs more (update (metadata bs (slice-string bs key) value) draft)
+      _ -> fill bs rest draft
     _ -> case draft.words of
       None -> fill bs rest draft
       Some words -> fill bs rest (Draft { ..draft, words = Some (Cons (word-of bs e) words) })
@@ -176,7 +179,7 @@ fill bs es draft = case es of
 word-of: String -> Event -> String
 word-of bs e = case e of
   Text s -> slice-string bs s
-  Escaped at -> slice-string bs (span-of at (wrapping-add-i64 at 1))
+  Escaped s -> slice-string bs s
   Break -> " "
   Code s -> slice-string bs s
   Math s -> slice-string bs s
@@ -192,14 +195,14 @@ give-id id draft = update (\d -> case d.marks of
 metadata: String -> String -> Span -> Document -> Document
 metadata bs key value d = case key of
   "alias" ->
-    let eol = value.end
-        name-end = skip-while (\b -> not (is-blank-byte b)) bs value.start eol
+    let eol = end-of value
+        name-end = skip-while (\b -> not (is-blank-byte b)) bs (start-of value) eol
         id = skip-while is-blank-byte bs name-end eol
-        alias = Alias { name = slice-string bs (span-of value.start name-end)
-            , id = slice-string bs (span-of id eol), at = span-of value.start name-end }
+        alias = Alias { name = slice-string bs (span-of (start-of value) name-end)
+            , id = slice-string bs (span-of id eol), at = span-of (start-of value) name-end }
     in Document { ..d, aliases = Cons alias d.aliases }
-  "heading-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
-  "list-depth" -> Document { ..d, limits = Cons (key, digits bs value.start value.end 0) d.limits }
+  "heading-depth" -> Document { ..d, limits = Cons (key, digits bs (start-of value) (end-of value) 0) d.limits }
+  "list-depth" -> Document { ..d, limits = Cons (key, digits bs (start-of value) (end-of value) 0) d.limits }
   "pad" -> Document { ..d, pad = False }
   "draft" -> Document { ..d, is-draft = True }
   _ -> d
@@ -214,8 +217,9 @@ digits bs pos end n = with (add = WrappingAddI64) in
 open-node: String -> Node -> List Event -> Draft -> Draft
 open-node bs node rest draft = case node of
   Heading level pos ->
-    let eol = line-end bs pos (text-length bs) in
-    fill bs rest (push (InTitle level (span-of pos eol)) (Draft { ..draft, words = Some Nil }))
+    let start = position pos
+        eol = line-end bs start (text-length bs) in
+    fill bs rest (push (InTitle (position level) (span-of start eol)) (Draft { ..draft, words = Some Nil }))
   TermName ->
     fill bs rest (push (InTerm (first-place rest)) (Draft { ..draft, words = Some Nil }))
   Link target -> fill bs rest (push Plain (add-mark (LinkTo (slice-string bs target) target) draft))
@@ -245,14 +249,14 @@ first-place: List Event -> I64
 first-place es = case es of
   Nil -> 0
   Cons e rest -> case e of
-    Text s -> s.start
-    Escaped at -> at
-    Code s -> s.start
-    Math s -> s.start
-    Equation s -> s.start
-    FootnoteRef s -> s.start
-    Parameter s -> s.start
-    Open (Link s) -> s.start
+    Text s -> start-of s
+    Escaped s -> start-of s
+    Code s -> start-of s
+    Math s -> start-of s
+    Equation s -> start-of s
+    FootnoteRef s -> start-of s
+    Parameter s -> start-of s
+    Open (Link s) -> start-of s
     _ -> first-place rest
 
 data Given = { key: String, value: String, at: Span }
@@ -265,12 +269,12 @@ settings bs es acc = case es of
 
 given-in: String -> Span -> Given
 given-in bs s = with (add = WrappingAddI64) in
-  let key-end = skip-while is-name-byte bs s.start s.end
-      has-key = s.start < key-end && key-end < s.end && eq-u8 (byte-at bs key-end) ascii-equals-sign
-      start = if has-key then key-end + 1 else s.start
-      key = if has-key then slice-string bs (span-of s.start key-end) else ""
+  let key-end = skip-while is-name-byte bs (start-of s) (end-of s)
+      has-key = start-of s < key-end && key-end < end-of s && eq-u8 (byte-at bs key-end) ascii-equals-sign
+      start = if has-key then key-end + 1 else start-of s
+      key = if has-key then slice-string bs (span-of (start-of s) key-end) else ""
       quoted = eq-u8 (byte-at bs start) ascii-double-quote
-      at = if quoted then span-of (start + 1) (wrapping-sub-i64 s.end 1) else span-of start s.end
+      at = if quoted then span-of (start + 1) (wrapping-sub-i64 (end-of s) 1) else span-of start (end-of s)
       raw = slice-string bs at
   in Given { key = key, value = if quoted then unescaped raw else raw, at = at }
 
@@ -395,20 +399,20 @@ find-name: String -> Document -> Option Named
 find-name name d = hash-map-lookup-str name d.table
 
 fragment-named: Document -> Named -> Option Fragment
-fragment-named d n = find (\f -> eq-i64 f.at.start n.at.start) d.fragments
+fragment-named d n = find (\f -> eq-i64 (start-of f.at) (start-of n.at)) d.fragments
 
 name-table: Document -> (HashMap String Named, List Diagnostic)
 name-table d = foldl (\acc n -> case acc of
   (table, ps) -> case hash-map-lookup-str n.name table of
     None -> (hash-map-insert-str n.name n table, ps)
-    Some first -> (table, Cons (problem "duplicate-name" n.at.start n.at.end
+    Some first -> (table, Cons (problem "duplicate-name" (start-of n.at) (end-of n.at)
         (string-concat-all
             ["\"", n.name, "\" is already the name of a ", kind-name first.kind, " in line "
-            , string-from-i64 (line-of d.source first.at.start)])) ps)) (hash-map-empty, Nil) d.names
+            , string-from-i64 (line-of d.source (start-of first.at))])) ps)) (hash-map-empty, Nil) d.names
 
 bad-name: Named -> List Diagnostic
 bad-name n =
-  let bad = \why -> [problem "bad-name" n.at.start n.at.end why] in
+  let bad = \why -> [problem "bad-name" (start-of n.at) (end-of n.at) why] in
   if n.name == "" then bad "a name holds at least one character"
   else if string-has-prefix " " n.name || string-has-suffix " " n.name
       then bad "a name can't start or end with a space"
