@@ -1,0 +1,514 @@
+From c9c6c6cc945910edb7f79467fd7b6002f1b52f24 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:14:13 +1100
+Subject: [PATCH] tests: let LDOC name the program to test
+
+There will soon be a second ldoc, in Rust, and also a static one for
+releases. The scripts that test the finished program only ever ran
+build/ldoc.
+
+Let all of them run the program that `LDOC` names instead.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-code.ldoc              | 15 +++++++++++----
+ ldoc-map.ldoc               |  2 +-
+ ldoc-parser.ldoc            |  8 ++++++--
+ ldoc-random.ldoc            |  6 +++---
+ ldoc-serve.ldoc             |  2 +-
+ ldoc-speed.ldoc             |  2 +-
+ ldoc-store.ldoc             |  2 +-
+ ldoc-weave.ldoc             |  2 +-
+ tests/cli_test.bb           |  2 +-
+ tests/documents_test.bb     |  4 +++-
+ tests/grammar_test.bb       |  4 +++-
+ tests/manual_test.bb        |  2 +-
+ tests/map_command_test.bb   |  2 +-
+ tests/planted_test.bb       |  2 +-
+ tests/random_tangle_test.bb |  2 +-
+ tests/random_test.bb        |  2 +-
+ tests/self_test.bb          |  2 +-
+ tests/serve_test.bb         |  2 +-
+ tests/tangle_test.bb        |  2 +-
+ tests/threads_test.bb       |  2 +-
+ tests/weave_test.bb         |  2 +-
+ 21 files changed, 42 insertions(+), 27 deletions(-)
+
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 82d3a96..1d679a2 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1504,11 +1504,11 @@ So the same program always gives the same archive.
+ 
+ == Testing
+ .id 4AfSHpKKF6oeIHD8MKLJpo
+ 
+ There are two kinds of tests.
+-A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs `build/ldoc` and looks at what it prints.
++A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs the finished program and looks at what it prints.
+ Either kind passes if it exits with 0.
+ The last line it prints should be a summary.
+ 
+ === Checks in Cinch
+ .id 3PuW1RDGtbJee9ZIdl9ytZ
+@@ -1616,10 +1616,17 @@ To run only some of them, call the runner yourself, with a part of the name of e
+ test: build
+ 	CINCH=$(CINCH) bb tests/run.bb
+ .PHONY: test
+ .end code
+ 
++The scripts run `build/ldoc`, unless the variable `LDOC` names another program.
++This way they can test a release, or an ldoc that isn't written in Cinch:
++
++.code sh
++LDOC=build/release/ldoc bb tests/run.bb _test.bb
++.end code
++
+ The runner is a Babashka script, like all of our scripts.
+ 
+ .code clojure name=tests/run.bb file=tests/run.bb mode=755
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+@@ -1750,11 +1757,11 @@ So the old and the new ldoc agree about ldoc's own source.
+   (and (fs/exists? b)
+        (= (seq (fs/read-all-bytes a)) (seq (fs/read-all-bytes b)))
+        (= (fs/executable? a) (fs/executable? b))))
+ 
+ (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
+-      ldoc (str (fs/absolutize "build/ldoc"))]
++      ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
+   (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
+     (when (fs/regular-file? f) (fs/copy f dir)))
+   (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
+         files (tangled-files dir)
+         wrong (remove #(same? (str dir "/" %) %) files)]
+@@ -1775,11 +1782,11 @@ It goes through the manual from top to bottom, in an empty directory.
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ <<manual:chunks>>
+ <<manual:sessions>>
+ <<manual:main>>
+ .end code
+@@ -1857,11 +1864,11 @@ It checks the exit status and the output of each command.
+ <<t:cli-check>>
+ <<cli:summary>>
+ .end code
+ 
+ .code clojure name=cli:helpers
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/ldoc-map.ldoc b/ldoc-map.ldoc
+index cd202eb..7798d5d 100644
+--- a/ldoc-map.ldoc
++++ b/ldoc-map.ldoc
+@@ -1137,11 +1137,11 @@ The next test runs both, and compares them.
+ .code clojure name=map-test:helpers
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def script (str (fs/absolutize "tools/ldoc-map.bb")))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+ 
+diff --git a/ldoc-parser.ldoc b/ldoc-parser.ldoc
+index 7680fa2..1185fe5 100644
+--- a/ldoc-parser.ldoc
++++ b/ldoc-parser.ldoc
+@@ -2402,12 +2402,14 @@ So the examples in the grammar are always true.
+ 
+ The grammar says that the wording of the messages is only a suggestion, and doesn't say anything about the order of errors and outline.
+ So we compare the lines of the errors, and not their texts.
+ 
+ .code clojure name=grammar:outlines
++(def program (or (System/getenv "LDOC") "build/ldoc"))
++
+ (defn outlines [files]
+-  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
++  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" program "outline"] files))]
+     (when-not (zero? exit)
+       (println "ldoc outline: exit status" exit))
+     (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))
+                    :let [[file & lines] (str/split-lines part)]]
+                [file lines]))))
+@@ -2439,16 +2441,18 @@ This test compares their outlines of those documents.
+ .code clojure name=t:lilac-documents file=tests/documents_test.bb mode=755
+ #!/usr/bin/env bb
+ (require '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
++(def program (or (System/getenv "LDOC") "build/ldoc"))
++
+ (defn command [& args]
+   (:out (p/sh (into ["timeout" "60"] args))))
+ 
+ (defn compare-outlines [file]
+   (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
+-        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
++        got (rest (str/split-lines (command program "outline" file)))
+         lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
+         [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
+     (when (or wanted found)
+       (println (str "FAILED: " file "\nwanted: " wanted "\ngot:    " found)))
+     (= want got)))
+diff --git a/ldoc-random.ldoc b/ldoc-random.ldoc
+index 7bdfd9a..e956824 100644
+--- a/ldoc-random.ldoc
++++ b/ldoc-random.ldoc
+@@ -200,11 +200,11 @@ It can hold bytes that aren't valid UTF-8, so we work on bytes here:
+ 
+ == Checking them
+ .id 6iN2QDxbBd53HrC1IoKdP9
+ 
+ .code clojure name=random:run
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def program-bugs (atom []))
+ 
+ (defn ldoc [dir & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
+@@ -432,11 +432,11 @@ But all that you see is one message in this file, about the missing heading leve
+ 
+ === Running them
+ .id 1wmL2b3QAqyT8TKJYDdXuA
+ 
+ .code clojure name=planted:ldoc
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (defn ldoc [docs & args]
+   (let [dir (str (fs/create-temp-dir {:prefix "ldoc-planted-"}))]
+     (spit (str dir "/ldoc.toml") "sources = [\".\"]\n")
+     (spit (str dir "/pic.svg") "")
+@@ -625,11 +625,11 @@ If a chunk with several lines would end up in the wrong place, we try no further
+ 
+ === Comparing
+ .id 4uZ1QMFP4YSEQ6An5wB7cO
+ 
+ .code clojure name=tangling:helpers
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/ldoc-serve.ldoc b/ldoc-serve.ldoc
+index 7bc4a82..b1ba3a6 100644
+--- a/ldoc-serve.ldoc
++++ b/ldoc-serve.ldoc
+@@ -525,11 +525,11 @@ This test starts a server for a small project, changes the project, and asks wha
+          '[babashka.http-client :as http]
+          '[babashka.process :as p]
+          '[cheshire.core :as json]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+ (def failures (atom 0))
+ 
+ <<st:helpers>>
+ <<st:project>>
+diff --git a/ldoc-speed.ldoc b/ldoc-speed.ldoc
+index cffd9b4..f14e0a2 100644
+--- a/ldoc-speed.ldoc
++++ b/ldoc-speed.ldoc
+@@ -207,11 +207,11 @@ The design asks for <# 28PVCVxj82UfCVqKJ1o6so a test #> that builds a project wi
+      ["many threads, but no parallel loops" {:sources parts :env {"CINCH_THREADS" "16" "LDOC_ONE_THREAD" "all"}}]
+      ["the documents in another order" {:sources (reverse parts) :env {"CINCH_THREADS" "16"}}]]))
+ .end code
+ 
+ .code clojure name=th:main
+-(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
++(let [program (str (fs/absolutize (or (first *command-line-args*) (System/getenv "LDOC") "build/ldoc")))
+       dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
+   (try
+     (write-project dir 250 5000)
+     (let [results (doall (for [[what way] ways] [what (build program dir way)]))
+           [_ expected] (first results)
+diff --git a/ldoc-store.ldoc b/ldoc-store.ldoc
+index 5fbacf9..a46eecd 100644
+--- a/ldoc-store.ldoc
++++ b/ldoc-store.ldoc
+@@ -540,11 +540,11 @@ The project is in the directory `p`, so that there is room for things outside of
+ .code clojure name=tangle:helpers
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/ldoc-weave.ldoc b/ldoc-weave.ldoc
+index 349562e..f69a7cd 100644
+--- a/ldoc-weave.ldoc
++++ b/ldoc-weave.ldoc
+@@ -213,11 +213,11 @@ These tests run the whole program on a small project.
+ <<t:weave-this>>
+ <<t:weave-end>>
+ .end code
+ 
+ .code clojure name=t:weave-setup
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/tests/cli_test.bb b/tests/cli_test.bb
+index 408faf5..0867644 100755
+--- a/tests/cli_test.bb
++++ b/tests/cli_test.bb
+@@ -1,11 +1,11 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/tests/documents_test.bb b/tests/documents_test.bb
+index 1338b8c..3226cdb 100755
+--- a/tests/documents_test.bb
++++ b/tests/documents_test.bb
+@@ -1,15 +1,17 @@
+ #!/usr/bin/env bb
+ (require '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
++(def program (or (System/getenv "LDOC") "build/ldoc"))
++
+ (defn command [& args]
+   (:out (p/sh (into ["timeout" "60"] args))))
+ 
+ (defn compare-outlines [file]
+   (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
+-        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
++        got (rest (str/split-lines (command program "outline" file)))
+         lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
+         [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
+     (when (or wanted found)
+       (println (str "FAILED: " file "\nwanted: " wanted "\ngot:    " found)))
+     (= want got)))
+diff --git a/tests/grammar_test.bb b/tests/grammar_test.bb
+index a6db366..228b2eb 100755
+--- a/tests/grammar_test.bb
++++ b/tests/grammar_test.bb
+@@ -17,12 +17,14 @@
+ 
+ (defn comparable [lines]
+   (concat (remove error-line? lines)
+           (sort (map #(re-find #"^error \d+" %) (filter error-line? lines)))))
+ 
++(def program (or (System/getenv "LDOC") "build/ldoc"))
++
+ (defn outlines [files]
+-  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
++  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" program "outline"] files))]
+     (when-not (zero? exit)
+       (println "ldoc outline: exit status" exit))
+     (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))
+                    :let [[file & lines] (str/split-lines part)]]
+                [file lines]))))
+diff --git a/tests/manual_test.bb b/tests/manual_test.bb
+index 68032e0..6d69cdb 100755
+--- a/tests/manual_test.bb
++++ b/tests/manual_test.bb
+@@ -1,11 +1,11 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (defn chunks [lines]
+   (when-let [[start & more] (seq (drop-while #(not (str/starts-with? % ".code ")) lines))]
+     (let [end (str ".end " (or (second (re-find #" end=(\S+)" start)) "code"))
+           [body others] (split-with #(not= % end) more)]
+diff --git a/tests/map_command_test.bb b/tests/map_command_test.bb
+index c18346a..f140b4b 100755
+--- a/tests/map_command_test.bb
++++ b/tests/map_command_test.bb
+@@ -1,11 +1,11 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def script (str (fs/absolutize "tools/ldoc-map.bb")))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-map"})))
+ 
+diff --git a/tests/planted_test.bb b/tests/planted_test.bb
+index f018094..aeb3415 100755
+--- a/tests/planted_test.bb
++++ b/tests/planted_test.bb
+@@ -76,11 +76,11 @@
+    "an environment that is left open"
+    (fn [i j] [#(update % i str/replace ".end footnote" "") i "unclosed-environment"])
+    "a chunk that is left open"
+    (fn [i j] [#(update % i str/replace-first ".end code" "") i "skipped-level"])})
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (defn ldoc [docs & args]
+   (let [dir (str (fs/create-temp-dir {:prefix "ldoc-planted-"}))]
+     (spit (str dir "/ldoc.toml") "sources = [\".\"]\n")
+     (spit (str dir "/pic.svg") "")
+diff --git a/tests/random_tangle_test.bb b/tests/random_tangle_test.bb
+index 7efb064..3c884cc 100755
+--- a/tests/random_tangle_test.bb
++++ b/tests/random_tangle_test.bb
+@@ -72,11 +72,11 @@
+        (apply str (for [[n {:keys [document file lines]}] (sort-by key chunks) :when (= document d)]
+                     (str "\nSome words about it.\n\n.code c name=c" n (when file (str " file=" file)) "\n"
+                          (apply str (map-indexed (fn [i line] (str (show-line chunks n i line) "\n")) lines))
+                          ".end code\n")))))
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/tests/random_test.bb b/tests/random_test.bb
+index afb8e27..6e8a097 100755
+--- a/tests/random_test.bb
++++ b/tests/random_test.bb
+@@ -107,11 +107,11 @@
+     (nth (iterate damage piece) (inc (.nextInt random 4)))))
+ 
+ (defn document [i]
+   (case (mod i 3) 0 (.getBytes (soup) "UTF-8") 1 (.getBytes (proper) "UTF-8") 2 (damaged)))
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def program-bugs (atom []))
+ 
+ (defn ldoc [dir & args]
+   (let [{:keys [exit out err]} (apply p/sh {:dir dir} "timeout" "60" program args)]
+diff --git a/tests/self_test.bb b/tests/self_test.bb
+index f6fd169..e7dbd45 100755
+--- a/tests/self_test.bb
++++ b/tests/self_test.bb
+@@ -15,11 +15,11 @@
+   (and (fs/exists? b)
+        (= (seq (fs/read-all-bytes a)) (seq (fs/read-all-bytes b)))
+        (= (fs/executable? a) (fs/executable? b))))
+ 
+ (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
+-      ldoc (str (fs/absolutize "build/ldoc"))]
++      ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
+   (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
+     (when (fs/regular-file? f) (fs/copy f dir)))
+   (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
+         files (tangled-files dir)
+         wrong (remove #(same? (str dir "/" %) %) files)]
+diff --git a/tests/serve_test.bb b/tests/serve_test.bb
+index 936ba2d..3f3f154 100755
+--- a/tests/serve_test.bb
++++ b/tests/serve_test.bb
+@@ -3,11 +3,11 @@
+          '[babashka.http-client :as http]
+          '[babashka.process :as p]
+          '[cheshire.core :as json]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+ (def failures (atom 0))
+ 
+ (defn check [what want got]
+   (when-not (= want got)
+diff --git a/tests/tangle_test.bb b/tests/tangle_test.bb
+index 8db850a..40a545d 100755
+--- a/tests/tangle_test.bb
++++ b/tests/tangle_test.bb
+@@ -1,11 +1,11 @@
+ #!/usr/bin/env bb
+ (require '[babashka.fs :as fs]
+          '[babashka.process :as p]
+          '[clojure.string :as str])
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+ 
+ (def failures (atom 0))
+ 
+diff --git a/tests/threads_test.bb b/tests/threads_test.bb
+index 5358063..9540fe2 100755
+--- a/tests/threads_test.bb
++++ b/tests/threads_test.bb
+@@ -25,11 +25,11 @@
+      ["two threads" {:sources parts :env {"CINCH_THREADS" "2"}}]
+      ["many threads" {:sources parts :env {"CINCH_THREADS" "16"}}]
+      ["many threads, but no parallel loops" {:sources parts :env {"CINCH_THREADS" "16" "LDOC_ONE_THREAD" "all"}}]
+      ["the documents in another order" {:sources (reverse parts) :env {"CINCH_THREADS" "16"}}]]))
+ 
+-(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
++(let [program (str (fs/absolutize (or (first *command-line-args*) (System/getenv "LDOC") "build/ldoc")))
+       dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
+   (try
+     (write-project dir 250 5000)
+     (let [results (doall (for [[what way] ways] [what (build program dir way)]))
+           [_ expected] (first results)
+diff --git a/tests/weave_test.bb b/tests/weave_test.bb
+index 681f1b6..ee6b33b 100755
+--- a/tests/weave_test.bb
++++ b/tests/weave_test.bb
+@@ -4,11 +4,11 @@
+          '[clojure.set :as set]
+          '[clojure.string :as str])
+ 
+ (load-file "tests/site.bb")
+ 
+-(def program (str (fs/absolutize "build/ldoc")))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 
+ (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+ 
+ (def failures (atom 0))
+ 
+
+base-commit: 18761eb99e403df5f825314d1b1e3247e412d062
+-- 
+2.56.1
+

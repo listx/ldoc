@@ -1,0 +1,3555 @@
+series d836b8f7476d75db869bd1d12686fd3d0d58487b
+author noreply@anthropic.com
+
+v1 on 18761eb
+  cover letter:
+    tests: the same tests for any ldoc
+    
+    This is step 4 of 7. There will be a second ldoc, in Rust, and we want
+    to compare how fast two programs do the same work. For that, they must
+    really do the same work, down to the byte.
+    
+    [patch 2] is what this series is for. It adds 322 cases: small
+    projects, some commands, and exactly what those must print. The runner
+    only needs the path of a program. [patch 1] does the same for our other
+    scripts.
+    
+    [patch 3] removes 24 of the 29 Cinch test programs, because the cases
+    check the same things from outside. I didn't trust my own conversion:
+    a script compared every table of the old tests with the recorded
+    output. But the old tests also named things that a case only shows
+    inside of a longer output, so please look there hardest.
+    
+    [patch 4] adds a script that makes up projects and compares two
+    programs on them. It has to wait for the second program to be useful.
+    
+    Not covered by cases: `ldoc serve`, new IDs, and times.
+    
+    The series is based on the one for the release (3ea3299), because the
+    cases contain the version. Merge that one first. All tests pass at
+    every commit, with a faster build of the compiler.
+    
+      [patch 1] tests: let LDOC name the program to test
+      [patch 2] tests: add cases that any ldoc must pass
+      [patch 3] tests: remove the Cinch tests that the cases replace
+      [patch 4] tests: compare two programs on random projects
+  1 c9c6c6c
+  2 303779d
+  3 a2d85f1
+  4 e1a87c1
+
+thread f28d85e on v1 3:a2d85f1 message:1-14, answered
+  f28d85e linus@ucla.edu:
+  │ LArver wrote:
+  │ > tests: remove the Cinch tests that the cases replace
+  │ >
+  │ > The cases from the last commit check the same things from outside.
+  │ >
+  │ > Remove 24 of the 29 test programs, and the module with the sample
+  │ > documents. What stays are tests of things that the command line can't
+  │ > show: the largest possible ID, searches in a text, the parser as a
+  │ > library, the requests to `ldoc serve`, and the checks themselves.
+  │ >
+  │ > This also makes `make test` a lot faster, because compiling a test
+  │ > program takes up to a minute.
+  │ >
+  │ > Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+  │ > Signed-off-by: Linus Arver <linus@ucla.edu>
+  │ 
+  │ For all test cases, can you make sure either (1) we use real-looking files on
+  │ disk which we can inspect easily, or (2) have multiline strings? I HATE IT when
+  │ you use tests of strings with "\n" all on one line --- they are not
+  │ human-readable. Add it as an invariant if you have to.
+  └── bd2234f noreply@anthropic.com:
+        I'll do this in a series of its own on top of these seven, because it also
+        touches tests that this commit doesn't. Text with more than one line becomes a
+        multiline string or a real file, in the Babashka scripts, the Cinch programs
+        and the cases. I'll add it to the design as a rule for tests.
+        
+        The exception is a character that you can't see in a file, such as a carriage
+        return or a zero byte. Those keep their escapes.
+
+v1 of d836b8f, by noreply@anthropic.com
+
+cover letter
+    1  tests: the same tests for any ldoc
+    2  
+    3  This is step 4 of 7. There will be a second ldoc, in Rust, and we want
+    4  to compare how fast two programs do the same work. For that, they must
+    5  really do the same work, down to the byte.
+    6  
+    7  [patch 2] is what this series is for. It adds 322 cases: small
+    8  projects, some commands, and exactly what those must print. The runner
+    9  only needs the path of a program. [patch 1] does the same for our other
+   10  scripts.
+   11  
+   12  [patch 3] removes 24 of the 29 Cinch test programs, because the cases
+   13  check the same things from outside. I didn't trust my own conversion:
+   14  a script compared every table of the old tests with the recorded
+   15  output. But the old tests also named things that a case only shows
+   16  inside of a longer output, so please look there hardest.
+   17  
+   18  [patch 4] adds a script that makes up projects and compares two
+   19  programs on them. It has to wait for the second program to be useful.
+   20  
+   21  Not covered by cases: `ldoc serve`, new IDs, and times.
+   22  
+   23  The series is based on the one for the release (3ea3299), because the
+   24  cases contain the version. Merge that one first. All tests pass at
+   25  every commit, with a faster build of the compiler.
+   26  
+   27    [patch 1] tests: let LDOC name the program to test
+   28    [patch 2] tests: add cases that any ldoc must pass
+   29    [patch 3] tests: remove the Cinch tests that the cases replace
+   30    [patch 4] tests: compare two programs on random projects
+
+commit 1 of 4: c9c6c6c
+    1  tests: let LDOC name the program to test
+    2  
+    3  There will soon be a second ldoc, in Rust, and also a static one for
+    4  releases. The scripts that test the finished program only ever ran
+    5  build/ldoc.
+    6  
+    7  Let all of them run the program that `LDOC` names instead.
+    8  
+    9  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   10  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-code.ldoc @@
+ 1506  1506  .id 4AfSHpKKF6oeIHD8MKLJpo
+ 1507  1507  
+ 1508  1508  There are two kinds of tests.
+ 1509       -A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs `build/ldoc` and looks at what it prints.
+       1509 +A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs the finished program and looks at what it prints.
+ 1510  1510  Either kind passes if it exits with 0.
+ 1511  1511  The last line it prints should be a summary.
+ 1512  1512  
+
+@@ ldoc-code.ldoc @@
+ 1618  1618  .PHONY: test
+ 1619  1619  .end code
+ 1620  1620  
+       1621 +The scripts run `build/ldoc`, unless the variable `LDOC` names another program.
+       1622 +This way they can test a release, or an ldoc that isn't written in Cinch:
+       1623 +
+       1624 +.code sh
+       1625 +LDOC=build/release/ldoc bb tests/run.bb _test.bb
+       1626 +.end code
+       1627 +
+ 1621  1628  The runner is a Babashka script, like all of our scripts.
+ 1622  1629  
+ 1623  1630  .code clojure name=tests/run.bb file=tests/run.bb mode=755
+
+@@ ldoc-code.ldoc @@
+ 1752  1759         (= (fs/executable? a) (fs/executable? b))))
+ 1753  1760  
+ 1754  1761  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-self"}))
+ 1755       -      ldoc (str (fs/absolutize "build/ldoc"))]
+       1762 +      ldoc (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc")))]
+ 1756  1763    (doseq [f (cons "ldoc.toml" (map str (fs/glob "." "*.ldoc")))]
+ 1757  1764      (when (fs/regular-file? f) (fs/copy f dir)))
+ 1758  1765    (let [{:keys [exit err]} (p/sh {:dir dir} ldoc "tangle")
+
+@@ ldoc-code.ldoc @@
+ 1777  1784           '[babashka.process :as p]
+ 1778  1785           '[clojure.string :as str])
+ 1779  1786  
+ 1780       -(def program (str (fs/absolutize "build/ldoc")))
+       1787 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 1781  1788  
+ 1782  1789  <<manual:chunks>>
+ 1783  1790  <<manual:sessions>>
+
+@@ ldoc-code.ldoc @@
+ 1859  1866  .end code
+ 1860  1867  
+ 1861  1868  .code clojure name=cli:helpers
+ 1862       -(def program (str (fs/absolutize "build/ldoc")))
+       1869 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 1863  1870  
+ 1864  1871  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-test"})))
+ 1865  1872  
+
+@@ ldoc-map.ldoc @@
+ 1139  1139           '[babashka.process :as p]
+ 1140  1140           '[clojure.string :as str])
+ 1141  1141  
+ 1142       -(def program (str (fs/absolutize "build/ldoc")))
+       1142 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+ 1143  1143  
+ 1144  1144  (def script (str (fs/absolutize "tools/ldoc-map.bb")))
+ 1145  1145  
+
+@@ ldoc-parser.ldoc @@
+ 2404  2404  So we compare the lines of the errors, and not their texts.
+ 2405  2405  
+ 2406  2406  .code clojure name=grammar:outlines
+       2407 +(def program (or (System/getenv "LDOC") "build/ldoc"))
+       2408 +
+ 2407  2409  (defn outlines [files]
+ 2408       -  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" "build/ldoc" "outline"] files))]
+       2410 +  (let [{:keys [exit out]} (p/sh (into ["timeout" "20" program "outline"] files))]
+ 2409  2411      (when-not (zero? exit)
+ 2410  2412        (println "ldoc outline: exit status" exit))
+ 2411  2413      (into {} (for [part (rest (str/split (str "\n" out) #"\n=== "))
+
+@@ ldoc-parser.ldoc @@
+ 2441  2443  (require '[babashka.process :as p]
+ 2442  2444           '[clojure.string :as str])
+ 2443  2445  
+       2446 +(def program (or (System/getenv "LDOC") "build/ldoc"))
+       2447 +
+ 2444  2448  (defn command [& args]
+ 2445  2449    (:out (p/sh (into ["timeout" "60"] args))))
+ 2446  2450  
+ 2447  2451  (defn compare-outlines [file]
+ 2448  2452    (let [want (str/split-lines (command "bb" "experiments/grammar/check.bb" "--outline" file))
+ 2449       -        got (rest (str/split-lines (command "build/ldoc" "outline" file)))
+       2453 +        got (rest (str/split-lines (command program "outline" file)))
+ 2450  2454          lines (map vector (concat want (repeat nil)) (concat got (repeat nil)))
+ 2451  2455          [wanted found] (first (drop-while (fn [[a b]] (and a (= a b))) lines))]
+ 2452  2456      (when (or wanted found)
+
+@@ ldoc-random.ldoc @@
+  202   202  .id 6iN2QDxbBd53HrC1IoKdP9
+  203   203  
+  204   204  .code clojure name=random:run
+  205       -(def program (str (fs/absolutize "build/ldoc")))
+        205 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  206   206  
+  207   207  (def program-bugs (atom []))
+  208   208  
+
+@@ ldoc-random.ldoc @@
+  434   434  .id 1wmL2b3QAqyT8TKJYDdXuA
+  435   435  
+  436   436  .code clojure name=planted:ldoc
+  437       -(def program (str (fs/absolutize "build/ldoc")))
+        437 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  438   438  
+  439   439  (defn ldoc [docs & args]
+  440   440    (let [dir (str (fs/create-temp-dir {:prefix "ldoc-planted-"}))]
+
+@@ ldoc-random.ldoc @@
+  627   627  .id 4uZ1QMFP4YSEQ6An5wB7cO
+  628   628  
+  629   629  .code clojure name=tangling:helpers
+  630       -(def program (str (fs/absolutize "build/ldoc")))
+        630 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  631   631  
+  632   632  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-random-tangle-"})))
+  633   633  
+
+@@ ldoc-serve.ldoc @@
+  527   527           '[cheshire.core :as json]
+  528   528           '[clojure.string :as str])
+  529   529  
+  530       -(def program (str (fs/absolutize "build/ldoc")))
+        530 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  531   531  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-serve"})))
+  532   532  (def failures (atom 0))
+  533   533  
+
+@@ ldoc-speed.ldoc @@
+  209   209  .end code
+  210   210  
+  211   211  .code clojure name=th:main
+  212       -(let [program (str (fs/absolutize (or (first *command-line-args*) "build/ldoc")))
+        212 +(let [program (str (fs/absolutize (or (first *command-line-args*) (System/getenv "LDOC") "build/ldoc")))
+  213   213        dir (str (fs/create-temp-dir {:prefix "ldoc-threads"}))]
+  214   214    (try
+  215   215      (write-project dir 250 5000)
+
+@@ ldoc-store.ldoc @@
+  542   542           '[babashka.process :as p]
+  543   543           '[clojure.string :as str])
+  544   544  
+  545       -(def program (str (fs/absolutize "build/ldoc")))
+        545 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  546   546  
+  547   547  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-tangle"})))
+  548   548  
+
+@@ ldoc-weave.ldoc @@
+  215   215  .end code
+  216   216  
+  217   217  .code clojure name=t:weave-setup
+  218       -(def program (str (fs/absolutize "build/ldoc")))
+        218 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+  219   219  
+  220   220  (def workspace (str (fs/create-temp-dir {:prefix "ldoc-weave"})))
+  221   221  
+
+@@ tests/cli_test.bb @@ 2 lines folded
+
+@@ tests/documents_test.bb @@ 4 lines folded
+
+@@ tests/grammar_test.bb @@ 4 lines folded
+
+@@ tests/manual_test.bb @@ 2 lines folded
+
+@@ tests/map_command_test.bb @@ 2 lines folded
+
+@@ tests/planted_test.bb @@ 2 lines folded
+
+@@ tests/random_tangle_test.bb @@ 2 lines folded
+
+@@ tests/random_test.bb @@ 2 lines folded
+
+@@ tests/self_test.bb @@ 2 lines folded
+
+@@ tests/serve_test.bb @@ 2 lines folded
+
+@@ tests/tangle_test.bb @@ 2 lines folded
+
+@@ tests/threads_test.bb @@ 2 lines folded
+
+@@ tests/weave_test.bb @@ 2 lines folded
+
+commit 2 of 4: 303779d
+    1  tests: add cases that any ldoc must pass
+    2  
+    3  Most of our tests are Cinch programs that call the modules of ldoc. They
+    4  can't test an ldoc in another language.
+    5  
+    6  Add 322 cases, each with some files, some commands, and exactly what the
+    7  commands must print. They cover what most of the Cinch tests check. The
+    8  first version of these files came from the tables in those tests. Then
+    9  we recorded the output, and compared it with what the tests wanted. Each
+   10  problem, tangled text and piece of HTML was there.
+   11  
+   12  Running all of them takes about 3 seconds.
+   13  
+   14  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   15  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ index.ldoc @@
+    1     1  = Introduction
+    2     2  .id 79kUPZ5zSB8nf5HnvlgGUp
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+    4     5  .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+    5     6  .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+
+@@ index.ldoc @@
+   39    40  ldoc-serve.ldoc
+   40    41  ldoc-speed.ldoc
+   41    42  ldoc-random.ldoc
+         43 +ldoc-cases.ldoc
+   42    44  .end contents
+   43    45  
+   44    46  == The project file
+
+@@ index.ldoc @@
+   79    81    "ldoc-serve.ldoc",
+   80    82    "ldoc-speed.ldoc",
+   81    83    "ldoc-random.ldoc",
+         84 +  "ldoc-cases.ldoc",
+   82    85  ]
+   83    86  .end code
+   84    87  
+
+@@ index.ldoc @@
+  141   144  
+  142   145  .code makefile name=make:lint
+  143   146  lint: tangle
+  144       -        git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
+        147 +        git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' | $(TANGLER) lint
+  145   148  .PHONY: lint
+  146   149  .end code
+  147   150  
+  148   151  This finds files that Git knows but no chunk is tangled to.
+  149   152  Usually that means that someone added a file and forgot to write it in a document.
+  150       -The files that we leave out on purpose are the documents themselves, and those in `experiments`.
+        153 +The files that we leave out on purpose are the documents themselves, those in `experiments`, and the <# ldoc-cases cases #>.
+  151   154  
+  152   155  .code makefile name=make:clean
+  153   156  clean:
+
+@@ ldoc-code.ldoc @@
+    1     1  = The ldoc program
+    2     2  .id 1HLyXOH104cNPxSSu45DIt
+    3     3  .alias index 79kUPZ5zSB8nf5HnvlgGUp
+          4 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    4     5  .alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+    5     6  .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+    6     7  .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+
+@@ ldoc-code.ldoc @@
+ 1505  1506  == Testing
+ 1506  1507  .id 4AfSHpKKF6oeIHD8MKLJpo
+ 1507  1508  
+ 1508       -There are two kinds of tests.
+       1509 +Most of our tests are <# ldoc-cases cases #>: small projects, together with what ldoc must print for them.
+       1510 +The others are programs, of two kinds.
+ 1509  1511  A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs the finished program and looks at what it prints.
+ 1510  1512  Either kind passes if it exits with 0.
+ 1511  1513  The last line it prints should be a summary.
+
+@@ ldoc-cases.ldoc (new file) @@
+          1 += Cases
+          2 +.id 3U9YKMF1PAPZkjkBGLWLSC
+          3 +
+          4 +A <#i case #> is a small project, a few commands, and exactly what they must print.
+          5 +The cases don't know anything about the program, apart from its command line.
+          6 +So the same cases can test an ldoc that is written in any language, and two programs that pass all of them do the same thing, down to the byte.
+          7 +
+          8 +This one tests that a value for a parameter isn't missing:
+          9 +
+         10 +.code txt name=example
+         11 +@@ case a missing value
+         12 +@@ file a.ldoc
+         13 += T
+         14 +.id 3fK9aLm2QxZ8vR1tB7nYc0
+         15 +
+         16 +.fragment name=f params="a b"
+         17 +<#param a #> <#param b #>
+         18 +.end fragment
+         19 +.use f a=x
+         20 +@@ run ldoc check
+         21 +| a.ldoc:7:6: error[missing-parameter]: the parameter "b" has no value
+         22 +|   |
+         23 +| 7 | .use f a=x
+         24 +|   |      ^
+         25 +|
+         26 += 1
+         27 +.end code
+         28 +
+         29 +A case starts with its name, and with a new directory.
+         30 +There is nothing in it but an empty `ldoc.toml`.
+         31 +Then the steps of the case follow, and there are two kinds of them:
+         32 +
+         33 +  - `@@ file` writes a file.
+         34 +    The lines after it are the text of the file, up to the next line that starts with `@@ `.
+         35 +
+         36 +  - `@@ run` runs a command in a shell.
+         37 +    The lines after it are what we expect.
+         38 +    `|` stands in front of the lines of the standard output, and `!` in front of those of the standard error stream.
+         39 +    If the exit status isn't 0, it comes last, after a `=`.
+         40 +
+         41 +If the output doesn't end with a newline, there is one more line, `|...`.
+         42 +Empty lines after a command mean nothing, so they can separate the cases.
+         43 +
+         44 +The commands are shell commands because of the files that ldoc writes.
+         45 +To see one of them, a case runs `cat`.
+         46 +
+         47 +The cases are in `cases`, with one file for each topic.
+         48 +They aren't part of a document, because there are too many of them, and we write only half of each one by hand:
+         49 +
+         50 +.code sh
+         51 +bb tests/cases_test.bb --record links
+         52 +.end code
+         53 +
+         54 +This runs the cases of `cases/links.txt`, and writes what the program did into the file.
+         55 +So to add a case, write its files and its commands, record it, and read what was recorded.
+         56 +After a change to ldoc, `git diff` shows what the change does to the output.
+         57 +
+         58 +What a case can't show has a test of its own.
+         59 +Those are the things that depend on time or chance, such as a new ID, and everything that `ldoc serve` does.
+         60 +The Cinch programs in `tests` look at functions that can't be seen from outside, such as a search in a text.
+         61 +
+         62 +== The runner
+         63 +.id 66OfthjhpwqZHENkCpZySB
+         64 +
+         65 +.code clojure name=tests/cases_test.bb file=tests/cases_test.bb mode=755
+         66 +#!/usr/bin/env bb
+         67 +(require '[babashka.fs :as fs]
+         68 +         '[babashka.process :as p]
+         69 +         '[clojure.string :as str])
+         70 +
+         71 +<<cases:arguments>>
+         72 +<<cases:split-at-marks>>
+         73 +<<cases:read-step>>
+         74 +<<cases:read-cases>>
+         75 +<<cases:text-of>>
+         76 +<<cases:marked>>
+         77 +<<cases:run-command>>
+         78 +<<cases:run-step>>
+         79 +<<cases:run-case>>
+         80 +<<cases:failure>>
+         81 +<<cases:show-case>>
+         82 +<<cases:record>>
+         83 +<<cases:in-parallel>>
+         84 +<<cases:main>>
+         85 +.end code
+         86 +
+         87 +.code clojure name=cases:arguments
+         88 +(def recording? (some #{"--record"} *command-line-args*))
+         89 +(def wanted (remove #{"--record"} *command-line-args*))
+         90 +(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
+         91 +.end code
+         92 +
+         93 +Without a name, the program runs all the cases.
+         94 +
+         95 +.code clojure name=cases:split-at-marks
+         96 +(defn split-at-marks [mark lines]
+         97 +  (loop [lines lines parts []]
+         98 +    (if-let [[line & more] (seq lines)]
+         99 +      (if (str/starts-with? line mark)
+        100 +        (let [[body others] (split-with #(not (str/starts-with? % mark)) more)]
+        101 +          (recur others (conj parts {:title (subs line (count mark)) :body (vec body)})))
+        102 +        (recur more parts))
+        103 +      parts)))
+        104 +.end code
+        105 +
+        106 +Both levels of a file have the same shape: a line with a mark, and the lines below it.
+        107 +So one function can take a file apart into cases, and a case into steps.
+        108 +
+        109 +.code clojure name=cases:read-step
+        110 +(defn read-step [{:keys [title body]}]
+        111 +  (let [[kind text] (str/split title #" " 2)]
+        112 +    (case kind
+        113 +      "file" {:kind :file :text text :body body}
+        114 +      "run" {:kind :run :text text :body (vec (remove #{""} body))})))
+        115 +.end code
+        116 +
+        117 +.code clojure name=cases:read-cases
+        118 +(defn read-cases [file]
+        119 +  (for [{:keys [title body]} (split-at-marks "@@ case " (str/split-lines (slurp file)))]
+        120 +    {:name title :file file :steps (mapv read-step (split-at-marks "@@ " body))}))
+        121 +.end code
+        122 +
+        123 +=== Running a case
+        124 +.id 6EtlZ4TwqGJIKShqyAcKhk
+        125 +
+        126 +.code clojure name=cases:run-case
+        127 +(defn run-case [{:keys [steps] :as c}]
+        128 +  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-case-"}))]
+        129 +    (fs/create-dirs (str dir "/bin"))
+        130 +    (fs/create-dirs (str dir "/project"))
+        131 +    (spit (str dir "/project/ldoc.toml") "")
+        132 +    (fs/create-sym-link (str dir "/bin/ldoc") program)
+        133 +    (try (assoc c :steps (mapv #(run-step dir %) steps))
+        134 +         (finally (fs/delete-tree dir)))))
+        135 +.end code
+        136 +
+        137 +The program gets the name `ldoc` in a directory of its own, and that directory is the first one in the `PATH`.
+        138 +This way the commands can be written as a user would type them.
+        139 +
+        140 +.code clojure name=cases:run-step
+        141 +(defn run-step [dir {:keys [kind text body] :as step}]
+        142 +  (case kind
+        143 +    :file (let [path (str dir "/project/" text)]
+        144 +            (fs/create-dirs (fs/parent path))
+        145 +            (spit path (apply str (map #(str % "\n") body)))
+        146 +            (assoc step :got body))
+        147 +    :run (assoc step :got (run-command dir text))))
+        148 +.end code
+        149 +
+        150 +.code clojure name=cases:run-command
+        151 +(defn run-command [dir command]
+        152 +  (let [path (str dir "/bin:" (System/getenv "PATH"))
+        153 +        {:keys [exit out err]} (p/sh {:dir (str dir "/project") :out :bytes :err :bytes
+        154 +                                      :extra-env {"PATH" path "LC_ALL" "C"}}
+        155 +                                     "timeout" "20" "sh" "-c" command)]
+        156 +    (vec (concat (marked "|" (text-of out)) (marked "!" (text-of err))
+        157 +                 (when-not (zero? exit) [(str "= " exit)])))))
+        158 +.end code
+        159 +
+        160 +.code clojure name=cases:marked
+        161 +(defn marked [mark text]
+        162 +  (let [lines (str/split text #"\n" -1)
+        163 +        show (fn [line] (if (= line "") mark (str mark " " line)))]
+        164 +    (concat (map show (butlast lines))
+        165 +            (when (not= "" (last lines)) [(show (last lines)) (str mark "...")]))))
+        166 +.end code
+        167 +
+        168 +An empty line gets a mark without a space after it, so that the files have no blanks at the ends of lines that ldoc didn't print.
+        169 +
+        170 +.code clojure name=cases:text-of
+        171 +(defn text-of [bytes]
+        172 +  (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap bytes))))
+        173 +.end code
+        174 +
+        175 +Usually a program that reads bytes as text puts another character in place of a bad byte.
+        176 +Then a case could pass although the bytes are different.
+        177 +This decoder throws an exception instead.
+        178 +
+        179 +=== Comparing and recording
+        180 +.id 45j3r1wlRZhpqRSSjRTFIW
+        181 +
+        182 +.code clojure name=cases:failure
+        183 +(defn failure [{:keys [name file steps]}]
+        184 +  (when-let [{:keys [text body got]} (first (filter #(not= (:body %) (:got %)) steps))]
+        185 +    (str "FAILED: " file ", " name "\n$ " text "\nwanted:\n" (str/join "\n" body) "\ngot:\n" (str/join "\n" got) "\n")))
+        186 +.end code
+        187 +
+        188 +Only the first step that went wrong is shown, because the ones after it usually fail for the same reason.
+        189 +
+        190 +.code clojure name=cases:show-case
+        191 +(defn show-case [{:keys [name steps]}]
+        192 +  (str/join "\n" (cons (str "@@ case " name)
+        193 +                       (mapcat (fn [{:keys [kind text got]}] (cons (str "@@ " (clojure.core/name kind) " " text) got)) steps))))
+        194 +.end code
+        195 +
+        196 +.code clojure name=cases:record
+        197 +(defn record [results]
+        198 +  (doseq [[file cs] (group-by :file results)]
+        199 +    (spit file (str (str/join "\n\n" (map show-case cs)) "\n"))))
+        200 +.end code
+        201 +
+        202 +.code clojure name=cases:in-parallel
+        203 +(defn in-parallel [f xs]
+        204 +  (let [pool (java.util.concurrent.Executors/newFixedThreadPool (.availableProcessors (Runtime/getRuntime)))
+        205 +        futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
+        206 +    (.shutdown pool)
+        207 +    (mapv deref futures)))
+        208 +.end code
+        209 +
+        210 +.code clojure name=cases:main
+        211 +(let [files (filter (fn [f] (or (empty? wanted) (some #(str/includes? f %) wanted))) (sort (map str (fs/glob "cases" "*.txt"))))
+        212 +      results (in-parallel run-case (mapcat read-cases files))
+        213 +      failures (keep failure results)]
+        214 +  (if recording?
+        215 +    (record results)
+        216 +    (run! println (take 10 failures)))
+        217 +  (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
+        218 +  (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
+        219 +.end code
+
+@@ Makefile @@ 2 lines folded
+
+@@ ldoc.toml @@ 1 lines folded
+
+@@ cases/chunks.txt (new file) @@ 226 lines folded
+
+@@ cases/command.txt (new file) @@ 82 lines folded
+
+@@ cases/dump.txt (new file) @@ 120 lines folded
+
+@@ cases/fmt.txt (new file) @@ 340 lines folded
+
+@@ cases/input.txt (new file, binary) @@
+
+@@ cases/links.txt (new file) @@ 816 lines folded
+
+@@ cases/map.txt (new file) @@ 234 lines folded
+
+@@ cases/names.txt (new file) @@ 496 lines folded
+
+@@ cases/references.txt (new file) @@ 356 lines folded
+
+@@ cases/report.txt (new file) @@ 137 lines folded
+
+@@ cases/settings.txt (new file) @@ 393 lines folded
+
+@@ cases/syntax.txt (new file) @@ 731 lines folded
+
+@@ cases/tangle.txt (new file) @@ 1728 lines folded
+
+@@ cases/weave.txt (new file) @@ 822 lines folded
+
+@@ cases/where.txt (new file) @@ 878 lines folded
+
+@@ tests/cases_test.bb (new file) @@ 88 lines folded
+
+commit 3 of 4: a2d85f1
+    1  tests: remove the Cinch tests that the cases replace
+    2  
+    3  The cases from the last commit check the same things from outside.
+    4  
+    5  Remove 24 of the 29 test programs, and the module with the sample
+    6  documents. What stays are tests of things that the command line can't
+    7  show: the largest possible ID, searches in a text, the parser as a
+    8  library, the requests to `ldoc serve`, and the checks themselves.
+    9  
+   10  This also makes `make test` a lot faster, because compiling a test
+   11  program takes up to a minute.
+   12  
+   13  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   14  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+    thread f28d85e on v1 3:a2d85f1 message:1-14, answered
+      f28d85e linus@ucla.edu:
+      │ LArver wrote:
+      │ > tests: remove the Cinch tests that the cases replace
+      │ >
+      │ > The cases from the last commit check the same things from outside.
+      │ >
+      │ > Remove 24 of the 29 test programs, and the module with the sample
+      │ > documents. What stays are tests of things that the command line can't
+      │ > show: the largest possible ID, searches in a text, the parser as a
+      │ > library, the requests to `ldoc serve`, and the checks themselves.
+      │ >
+      │ > This also makes `make test` a lot faster, because compiling a test
+      │ > program takes up to a minute.
+      │ >
+      │ > Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+      │ > Signed-off-by: Linus Arver <linus@ucla.edu>
+      │ 
+      │ For all test cases, can you make sure either (1) we use real-looking files on
+      │ disk which we can inspect easily, or (2) have multiline strings? I HATE IT when
+      │ you use tests of strings with "\n" all on one line --- they are not
+      │ human-readable. Add it as an invariant if you have to.
+      └── bd2234f noreply@anthropic.com:
+            I'll do this in a series of its own on top of these seven, because it also
+            touches tests that this commit doesn't. Text with more than one line becomes a
+            multiline string or a real file, in the Babashka scripts, the Cinch programs
+            and the cases. I'll add it to the design as a rule for tests.
+            
+            The exception is a character that you can't see in a file, such as a carriage
+            return or a zero byte. Those keep their escapes.
+
+@@ ldoc-chunks.ldoc @@
+    1     1  = Chunks
+    2     2  .id 2quGwRpcmtvwh3wVGEA40O
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+    4     5  
+    5     6  A chunk can use other chunks, and those can be in other documents.
+
+@@ ldoc-chunks.ldoc @@
+  258   259  == Tests
+  259   260  .id 3C73wPo6YciCZgJo8hVh4l
+  260   261  
+  261       -.code cinch name=module:chunks_test file=tests/chunks_test.cinch
+  262       -import data/list
+  263       -import data/string
+  264       -import ldoc/chunks
+  265       -import ldoc/diagnostic
+  266       -import ldoc/index
+  267       -import ldoc/model
+  268       -import ldoc/samples
+  269       -import ldoc/testing
+  270       -
+  271       -<<t:chunks-tests>>
+  272       -<<f:problems-of>>
+  273       -<<t:chunks>>
+  274       -<<f:chunk-check>>
+  275       -<<t:messages>>
+  276       -.end code
+  277       -
+  278       -.code cinch name=t:chunks-tests
+  279       -#[diverges]
+  280       -main: [IO] Int
+  281       -main = run-checks (append-list t-chunks t-messages)
+  282       -.end code
+  283       -
+  284       -.code cinch name=f:problems-of
+  285       -#[diverges]
+  286       -problems-of: List Document -> List Diagnostic
+  287       -problems-of ds =
+  288       -  let index = make-index True ds
+  289       -      graph = make-graph index
+  290       -  in concat-map (chunk-problems index graph) ds
+  291       -.end code
+  292       -
+  293       -.code cinch name=t:chunks refs=off
+  294       -#[diverges]
+  295       -t-chunks: List Check
+  296       -t-chunks = map chunk-check
+  297       -  [ ("a chunk that is used", ".code c file=x\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
+  298       -  , ("a chunk that isn't there", ".code c file=x\n<<a>>\n.end code\n", "5 unknown-name")
+  299       -  , ("a name that isn't a chunk",
+  300       -      ".code c file=x\n<<a>>\n.end code\n.table name=a\n.end table\n", "5 wrong-kind")
+  301       -  , ("a chunk that uses itself", ".code c name=a file=x\n<<a>>\n.end code\n", "5 chunk-cycle")
+  302       -  , ("a chunk that is used twice",
+  303       -      ".code c file=x\n<<a>>\n<<a>>\n.end code\n.code c name=a\n.end code\n", "")
+  304       -  , ("two cycles through one chunk",
+  305       -      ".code c name=a file=x\n<<b>>\n<<c>>\n.end code\n.code c name=b\n<<a>>\n.end code\n.code c name=c\n<<a>>\n.end code\n"
+  306       -      , "12 chunk-cycle, 9 chunk-cycle")
+  307       -  , ("a cycle that no file uses",
+  308       -      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n<<a>>\n.end code\n",
+  309       -          "8 chunk-cycle, 4 unused-chunk, 7 unused-chunk")
+  310       -  , ("a chunk that only an unused one uses",
+  311       -      ".code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "4 unused-chunk, 7 unused-chunk")
+  312       -  , ("an example that a link leads to",
+  313       -      "<# ::a #>\n\n.code c name=a\n<<b>>\n.end code\n.code c name=b\n.end code\n", "")
+  314       -  , ("a chunk without a name", ".code c\n.end code\n", "")
+  315       -  , ("an example in plain text", ".code txt name=a\n.end code\n", "")
+  316       -  , ("a syntax error somewhere", ".code c name=a\n.end code\n.nonsense\n", "")
+  317       -  ]
+  318       -.end code
+  319       -
+  320       -.code cinch name=f:chunk-check
+  321       -#[diverges]
+  322       -chunk-check: (String, String, String) -> Check
+  323       -chunk-check c = case c of
+  324       -  (what, body, want) ->
+  325       -    let d = sample "a.ldoc" id-a (string-concat "\n" body) in
+  326       -    expect what (codes d (problems-of [d])) want
+  327       -.end code
+  328       -
+  329       -.code cinch name=t:messages refs=off
+  330       -#[diverges]
+  331       -t-messages: List Check
+  332       -t-messages =
+  333       -  let one = sample "a.ldoc" id-a (string-concat-all
+  334       -        [".alias b ", id-b, "\n\n.code c name=one file=x\n<<b::two>>\n.end code\n"])
+  335       -      two = sample "b.ldoc" id-b (string-concat-all
+  336       -        [".alias a ", id-a, "\n\n.code c name=two\n<<a::one>>\n.end code\n"])
+  337       -  in [ expect "a cycle over two documents"
+  338       -      (string-join (map (\p -> p.message) (problems-of [one, two])) "\n")
+  339       -      "these chunks use each other in a circle: one (a.ldoc) -> two -> one (a.ldoc)" ]
+  340       -.end code
+        262 +What we expect here is in <# file:cases/chunks.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-code.ldoc @@
+   73    73    { name = "ldoc/references", path = "src/ldoc/references.cinch" },
+   74    74    { name = "ldoc/render", path = "src/ldoc/render.cinch" },
+   75    75    { name = "ldoc/report", path = "src/ldoc/report.cinch" },
+   76       -  { name = "ldoc/samples", path = "tests/samples.cinch" },
+   77    76    { name = "ldoc/serve", path = "src/ldoc/serve.cinch" },
+   78    77    { name = "ldoc/source-map", path = "src/ldoc/source-map.cinch" },
+   79    78    { name = "ldoc/store", path = "src/ldoc/store.cinch" },
+
+@@ ldoc-dump.ldoc @@
+    1     1  = The dump
+    2     2  .id 7GIPmiN5yil4BlEzLmh3VK
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+    4     5  .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+    5     6  
+
+@@ ldoc-dump.ldoc @@
+  173   174  == Tests
+  174   175  .id 3wYFo9O7VKP39K2GkyZQaG
+  175   176  
+  176       -.code cinch name=module:dump_test file=tests/dump_test.cinch
+  177       -import data/list
+  178       -import data/string
+  179       -import ldoc/dump
+  180       -import ldoc/index
+  181       -import ldoc/model
+  182       -import ldoc/samples
+  183       -import ldoc/testing
+  184       -
+  185       -<<t:dump-tests>>
+  186       -<<ti:document>>
+  187       -<<ti:dump>>
+  188       -<<t:dump>>
+  189       -<<t:chosen>>
+  190       -.end code
+  191       -
+  192       -.code cinch name=t:dump-tests
+  193       -#[diverges]
+  194       -main: [IO] Int
+  195       -main = run-checks (append-list t-dump t-chosen)
+  196       -.end code
+  197       -
+  198       -.code cinch name=ti:document refs=off
+  199       -#[diverges]
+  200       -ti-document: Document
+  201       -ti-document = sample "a.ldoc" id-a
+  202       -  "\n.code c name=one file=x\n<<two>>\n.end code\n\n<# ::one #> <# nobody #>\n"
+  203       -.end code
+  204       -
+  205       -.code cinch name=ti:dump
+  206       -ti-dump: String
+  207       -ti-dump = string-concat-all
+  208       -  [ "{\"path\":\"a.ldoc\""
+  209       -  , ",\"sections\":[{\"level\":1,\"number\":\"\",\"id\":\"3fK9aLm2QxZ8vR1tB7nYc0\",\"title\":\"T\""
+  210       -  , ",\"backlinks\":[],\"start\":0,\"end\":3}]"
+  211       -  , ",\"names\":[{\"name\":\"one\",\"kind\":\"chunk\",\"backlinks\":[{\"path\":\"a.ldoc\",\"link\":1}]"
+  212       -  , ",\"start\":45,\"end\":48}]"
+  213       -  , ",\"chunks\":[{\"name\":\"one\",\"language\":\"c\",\"file\":\"x\""
+  214       -  , ",\"references\":[{\"written\":\"two\",\"target\":null,\"start\":58,\"end\":61}]"
+  215       -  , ",\"start\":33,\"end\":37}]"
+  216       -  , ",\"numbered\":[],\"footnotes\":[]"
+  217       -  , ",\"links\":[{\"number\":1,\"written\":\"::one\",\"target\":{\"path\":\"a.ldoc\",\"name\":\"one\"}"
+  218       -  , ",\"path\":\"a.ldoc\",\"start\":78,\"end\":83}"
+  219       -  , ",{\"number\":2,\"written\":\"nobody\",\"target\":null,\"path\":\"a.ldoc\",\"start\":90,\"end\":96}]}\n"
+  220       -  ]
+  221       -.end code
+  222       -
+  223       -.code cinch name=t:dump
+  224       -#[diverges]
+  225       -t-dump: List Check
+  226       -t-dump = [expect "a small document" (dump (make-index True [ti-document]) [ti-document]) ti-dump]
+  227       -.end code
+  228       -
+  229       -.code cinch name=t:chosen
+  230       -#[diverges]
+  231       -t-chosen: List Check
+  232       -t-chosen =
+  233       -  let other = sample "b.ldoc" id-b "" in
+  234       -  [expect "only the chosen documents" (dump (make-index True [other, ti-document]) [ti-document]) ti-dump]
+  235       -.end code
+        177 +What we expect here is in <# file:cases/dump.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-expand.ldoc @@
+    1     1  = Expanding chunks
+    2     2  .id 0IqBOoyEJsip0l0DeWQnB6
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+    4     5  
+    5     6  Tangling puts a file together from chunks.
+
+@@ ldoc-expand.ldoc @@
+  633   634  == Tests
+  634   635  .id 0n6YI2lK3CFIlHFuBbAG1K
+  635   636  
+  636       -.code cinch name=module:expand_test file=tests/expand_test.cinch
+  637       -import data/list
+  638       -import data/option
+  639       -import data/string
+  640       -import ldoc/chunks
+  641       -import ldoc/expand
+  642       -import ldoc/index
+  643       -import ldoc/model
+  644       -import ldoc/samples
+  645       -import ldoc/testing
+  646       -
+  647       -<<t:expand-tests>>
+  648       -<<f:plans-of>>
+  649       -<<f:files>>
+  650       -<<f:file-check>>
+  651       -<<f:chunks>>
+  652       -<<t:expansion>>
+  653       -<<t:labels>>
+  654       -<<t:other>>
+  655       -<<f:wrong-check>>
+  656       -<<t:wrong>>
+  657       -<<f:doubled>>
+  658       -<<f:doubled-empty>>
+  659       -.end code
+  660       -
+  661       -.code cinch name=t:expand-tests
+  662       -#[diverges]
+  663       -main: [IO] Int
+  664       -main = run-checks (concat [t-expansion, t-labels, t-other, t-wrong])
+  665       -.end code
+  666       -
+  667       -.code cinch name=f:files
+  668       -#[diverges]
+  669       -files: List Document -> List String
+  670       -files ds = case plans-of ds of
+  671       -  (index, plans) -> map (\f -> from-option "not UTF-8" (string-from-bytes (file-bytes f.rows)))
+  672       -    (expand-all plans index)
+  673       -.end code
+  674       -
+  675       -.code cinch name=f:plans-of
+  676       -#[diverges]
+  677       -plans-of: List Document -> (Index, Plans)
+  678       -plans-of ds = let index = make-index True ds in (index, make-plans index (make-graph index))
+  679       -.end code
+  680       -
+  681       -.code cinch name=f:file-check
+  682       -#[diverges]
+  683       -file-check: (String, String, String) -> Check
+  684       -file-check c = case c of
+  685       -  (what, body, want) ->
+  686       -    let all = string-concat-all ["\n.code c file=x\n", body, ".end code\n", chunks] in
+  687       -    expect what (string-join (files [sample "a.ldoc" id-a all]) "|") want
+  688       -.end code
+  689       -
+  690       -.code cinch name=f:chunks refs=off
+  691       -chunks: String
+  692       -chunks = string-concat-all
+  693       -  [ ".code c name=one\n1\n.end code\n"
+  694       -  , ".code c name=two\nx\ny\n.end code\n"
+  695       -  , ".code c name=empty\n.end code\n"
+  696       -  , ".code c name=gap\nx\n\ny\n.end code\n"
+  697       -  , ".code c name=open\n\nx\n\n.end code\n"
+  698       -  , ".code c name=pair\n<<one>>\n<<one>>\n.end code\n"
+  699       -  , ".code c name=deep\n> <<gap>>\n.end code\n" ]
+  700       -.end code
+  701       -
+  702       -.code cinch name=t:expansion refs=off
+  703       -#[diverges]
+  704       -t-expansion: List Check
+  705       -t-expansion = map file-check
+  706       -  [ ("text stays as it is", "a  \n\n\tb\n\n", "a  \n\n\tb\n\n")
+  707       -  , ("an empty chunk makes an empty file", "", "")
+  708       -  , ("a reference", "a\n<<one>>\nb\n", "a\n1\nb\n")
+  709       -  , ("a reference in a line", "f(<<one>>, <<one>>);\n", "f(1, 1);\n")
+  710       -  , ("the prefix is on every line", "  # <<two>>\n", "  # x\n  # y\n")
+  711       -  , ("text after several lines", "  <<two>>;\n", "  x\n  y;\n")
+  712       -  , ("prefixes add up", "  <<deep>>\n", "  > x\n  >\n  > y\n")
+  713       -  , ("an empty line gets no spaces", "  <<gap>>\n", "  x\n\n  y\n")
+  714       -  , ("empty lines at both ends", "  <<open>>\n", "\n  x\n\n")
+  715       -  , ("an empty chunk in a line", "f( <<empty>>)\n", "f( )\n")
+  716       -  , ("an empty chunk on its own line", "a\n  <<empty>>\nb\n", "a\n\nb\n")
+  717       -  , ("a blank line between references", "<<one>>\n  <<one>>\n", "1\n\n  1\n")
+  718       -  , ("no blank line if there is one", "<<one>>\n\n<<one>>\n", "1\n\n1\n")
+  719       -  , ("no blank line inside of code", "<<one>>,\n<<one>>\n", "1,\n1\n")
+  720       -  , ("the blank line has a prefix, too", "# <<pair>>\n", "# 1\n#\n# 1\n")
+  721       -  , ("two references on each line", "<<one>> <<one>>\n<<one>> <<one>>\n", "1 1\n\n1 1\n")
+  722       -  ]
+  723       -.end code
+  724       -
+  725       -.code cinch name=t:labels refs=off
+  726       -#[diverges]
+  727       -t-labels: List Check
+  728       -t-labels = map file-check
+  729       -  [ ("a label in its own comment", "f(); // (ref:a)\ng();\n", "f();\ng();\n")
+  730       -  , ("a comment with text", "f(); // wait (ref:a)\n", "f(); // wait\n")
+  731       -  , ("a comment with an end", "f(); /* (ref:a) */\n", "f();\n")
+  732       -  , ("another comment with an end", "<p> <!-- (ref:a) -->\n", "<p>\n")
+  733       -  , ("text in a comment with an end", "f(); /* wait (ref:a) */\n", "f(); /* wait  */\n")
+  734       -  , ("nothing else on the line", "  # (ref:a)\nx\n", "\nx\n")
+  735       -  , ("this isn't a comment", "x = a$ (ref:a)\n", "x = a$\n")
+  736       -  , ("a part of a word isn't a comment", "http:// (ref:a)\n", "http://\n")
+  737       -  , ("references with a label", "<<one>>(ref:a)\n<<one>>\n", "1\n\n1\n")
+  738       -  , ("references with a comment", "<<one>> -- (ref:a)\n<<one>>\n", "1\n1\n")
+  739       -  ]
+  740       -.end code
+  741       -
+  742       -Each check has the body of a root chunk that can use the chunks in <# ::f:chunks #>.
+  743       -
+  744       -.code cinch name=t:other refs=off
+  745       -#[diverges]
+  746       -t-other: List Check
+  747       -t-other =
+  748       -  let one = sample "a.ldoc" id-a (string-concat-all
+  749       -        [".pad off\n.alias b ", id-b, "\n\n.code c file=x\n  <<b::two>>\n  <<b::two>>\n.end code\n"])
+  750       -      two = sample "b.ldoc" id-b "\n.code c name=two\n<<n>>\n<<n>>\n.end code\n.code c name=n\nn\n.end code\n"
+  751       -  in [ expect "a chunk of another document, and padding for one of them"
+  752       -      (string-concat-all (files [one, two])) "  n\n\n  n\n  n\n\n  n\n" ]
+  753       -.end code
+  754       -
+  755       -.code cinch name=t:wrong refs=off
+  756       -#[diverges]
+  757       -t-wrong: List Check
+  758       -t-wrong = append-list (map wrong-check
+  759       -  [ ("several lines in the middle",
+  760       -      string-concat ".code c file=x\nf(<<one>>, <<two>>, <<two>>)\n.end code\n" chunks,
+  761       -      "5 bad-reference, 5 bad-reference")
+  762       -  , ("several lines at the start",
+  763       -      string-concat ".code c file=x\nf(<<two>>, <<one>>, <<one>>)\n.end code\n" chunks, "")
+  764       -  , ("a file that is too large", string-concat ".code c file=x\n<<c30>>\n.end code\n" (doubled 30), "4 too-large")
+  765       -  , ("many empty chunks", string-concat ".code c file=x\n<<e30>>\n.end code\n" (doubled-empty 30), "4 too-large")
+  766       -  , ("a file that is just large", string-concat ".code c file=x\n<<c20>>\n.end code\n" (doubled 20), "")
+  767       -  ])
+  768       -  (let d = sample "a.ldoc" id-a (string-concat "\n.code c name=top file=x\n<<c30>>\n.end code\n" (doubled 30)) in
+  769       -    case plans-of [d] of
+  770       -      (_, plans) -> [expect "the message shows the way to the largest part"
+  771       -        (string-join (map (\p -> p.message) (size-problems plans d)) "\n")
+  772       -        "this file would be larger than 256 MB, and most of it comes from the chunks top -> c30 -> c29 -> c28 -> c27 -> c26 -> ..."])
+  773       -.end code
+  774       -
+  775       -.code cinch name=f:wrong-check
+  776       -#[diverges]
+  777       -wrong-check: (String, String, String) -> Check
+  778       -wrong-check c = case c of
+  779       -  (what, body, want) ->
+  780       -    let d = sample "a.ldoc" id-a (string-concat "\n" body) in
+  781       -    case plans-of [d] of
+  782       -      (_, plans) -> expect what (codes d (size-problems plans d)) want
+  783       -.end code
+  784       -
+  785       -.code cinch name=f:doubled refs=off
+  786       -doubled: Nat -> String
+  787       -doubled n =
+  788       -  if n == 0 then ".code c name=c0\nx\n.end code\n"
+  789       -  else
+  790       -    let below = string-from-nat (nat-sub n 1) in
+  791       -    string-concat-all [".code c name=c", string-from-nat n, "\n<<c", below, ">>\n<<c", below
+  792       -      , ">>\n.end code\n", doubled (nat-sub n 1)]
+  793       -.end code
+  794       -
+  795       -.code cinch name=f:doubled-empty refs=off
+  796       -doubled-empty: Nat -> String
+  797       -doubled-empty n =
+  798       -  if n == 0 then ".code c name=e0\n.end code\n"
+  799       -  else
+  800       -    let below = string-from-nat (nat-sub n 1) in
+  801       -    string-concat-all [".code c name=e", string-from-nat n, "\n<<e", below, ">><<e", below
+  802       -      , ">>\n.end code\n", doubled-empty (nat-sub n 1)]
+  803       -.end code
+        637 +What we expect here is in <# file:cases/tangle.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-format.ldoc @@
+    1     1  = The formatter
+    2     2  .id 7jyG4M30XZ9SXANuEe41Ma
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-parser 789DCWk68KggJekYaV3fmX
+    4     5  .alias ldoc-syntax 1mb2yFDWzUdN52ggmaOnsu
+    5     6  
+
+@@ ldoc-format.ldoc @@
+  482   483  === Tests
+  483   484  .id 7CUDLFKGR7NtpiFqeGZAMS
+  484   485  
+  485       -.code cinch name=module:format_test file=tests/format_test.cinch
+  486       -import data/list
+  487       -import data/string
+  488       -import ldoc/event
+  489       -import ldoc/format
+  490       -import ldoc/parser
+  491       -import ldoc/testing
+        486 +What we expect here is in <# file:cases/fmt.txt #>, with the other <# ldoc-cases cases #>.
+  492   487  
+  493       -<<t:format-tests>>
+  494       -<<f:formatted>>
+  495       -<<f:format-checks>>
+  496       -<<ti:formats>>
+  497       -.end code
+  498       -
+  499       -.code cinch name=t:format-tests
+  500       -#[diverges]
+  501       -main: [IO] Int
+  502       -main = run-checks (concat-map format-checks ti-formats)
+  503       -.end code
+  504       -
+  505       -.code cinch name=ti:formats refs=off
+  506       -ti-formats: List (String, String, String)
+  507       -ti-formats =
+  508       -  [ ("blank lines", "\n\none  \ntwo\t\n\n\n\nthree\n\n", "one\ntwo\n\nthree\n")
+  509       -  , ("a missing ID", "== A\n\ntext\n", "== A\n.id 1111111111111111111111\n\ntext\n")
+  510       -  , ("an ID that is there", "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\ntext\n"
+  511       -    , "== A\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\ntext\n")
+  512       -  , ("two missing IDs", "== A\n\n== B\n"
+  513       -    , "== A\n.id 1111111111111111111111\n\n== B\n.id 2222222222222222222222\n")
+  514       -  , ("nested lists", "  - a\n    more\n\n\n    para\n\n      + b\n\n  - c\n"
+  515       -    , "  - a\n    more\n\n    para\n\n      + b\n\n  - c\n")
+  516       -  , ("a glossary", "  - <#b a #>  ::  b\n", "  - <#b a #> :: b\n")
+  517       -  , ("an environment", ".quote\n\n\nWords.\n\n.end quote \nMore.\n"
+  518       -    , ".quote\nWords.\n.end quote\n\nMore.\n")
+  519       -  , ("a caption", ".caption\nWords.\n.end caption\n\n\n.figure a.svg\n"
+  520       -    , ".caption\nWords.\n.end caption\n.figure a.svg\n")
+  521       -  , ("a table", ".table\n|a|  b |\n|-----|\n| c || \n.end table\n"
+  522       -    , ".table\n| a | b |\n|-\n| c |  |\n.end table\n")
+  523       -  , ("code", ".code c end=X\n\n  a <<b>>  \n\n.end X\n", ".code c end=X\n\n  a <<b>>  \n\n.end X\n")
+  524       -  , ("nested elements", "<###b a <#i b #> ###>\n", "<##b a <#i b #> ##>\n")
+  525       -  , ("needless signs", "<###b a ###>\n", "<#b a #>\n")
+  526       -  , ("a closing sign as content", "<###b #> ###>\n", "<##b #> ##>\n")
+  527       -  , ("escapes and code", "\\<# `a #>` <#code `b` #>\n", "\\<# `a #>` <#code `b` #>\n")
+  528       -  , ("links", "<# {a b} #> <# ::x see `y` #>\n", "<# {a b} #> <# ::x see `y` #>\n")
+  529       -  ]
+  530       -.end code
+  531       -
+  532       -.code cinch name=f:format-checks
+  533       -#[diverges]
+  534       -format-checks: (String, String, String) -> List Check
+  535       -format-checks c = case c of
+  536       -  (name, before, after) ->
+  537       -    [ expect name (formatted before) after
+  538       -    , expect (string-concat name ", again") (formatted after) after
+  539       -    ]
+  540       -.end code
+  541       -
+  542       -Each case is two checks.
+  543       -The second one formats the wanted result again, and that must not change anything.
+  544       -
+  545       -.code cinch name=f:formatted
+  546       -#[diverges]
+  547       -formatted: String -> String
+  548       -formatted text =
+  549       -  let bs = text
+  550       -      log = parse bs
+  551       -      ids = ["1111111111111111111111", "2222222222222222222222"]
+  552       -  in format bs (reverse log.events) ids
+  553       -.end code
+        488 +The last command of each case shows that formatting the result again changes nothing.
+
+@@ ldoc-html.ldoc @@
+    1     1  = HTML and addresses
+    2     2  .id 6ya2k0YDXy00eIBuwgRuQ8
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+    4     5  
+    5     6  This document has the two modules that know what HTML looks like.
+
+@@ ldoc-html.ldoc @@
+  276   277  == Tests
+  277   278  .id 5VXusnRQr8PiUFaeMlnUV9
+  278   279  
+  279       -.code cinch name=module:html_test file=tests/html_test.cinch
+  280       -import data/list
+  281       -import data/option
+  282       -import data/string
+  283       -import ldoc/address
+  284       -import ldoc/html
+  285       -import ldoc/model
+  286       -import ldoc/testing
+  287       -import text/builder
+  288       -
+  289       -<<t:html-tests>>
+  290       -<<f:shown>>
+  291       -<<t:html>>
+  292       -<<t:relative>>
+  293       -<<t:anchors>>
+  294       -.end code
+  295       -
+  296       -.code cinch name=t:html-tests
+  297       -main: [IO] Int
+  298       -main = run-checks (concat [t-html, t-relative, t-anchors])
+  299       -.end code
+  300       -
+  301       -.code cinch name=f:shown
+  302       -shown: (Builder -> Builder) -> String
+  303       -shown f = from-option "" (string-from-bytes (html-of f))
+  304       -.end code
+  305       -
+  306       -.code cinch name=t:html
+  307       -t-html: List Check
+  308       -t-html =
+  309       -  [ expect "text is escaped" (shown (words "a < b & \"c\"")) "a &lt; b &amp; &#34;c&#34;"
+  310       -  , expect "an element" (shown (wrapped "p" [("class", "x"), ("id", "")] "<")) "<p class=\"x\">&lt;</p>"
+  311       -  , expect "an attribute is escaped" (shown (empty-element "img" [("alt", "\"")]))
+  312       -      "<img alt=\"&#34;\">"
+  313       -  , expect "elements inside of each other" (shown (element "ul" [] (wrapped "li" [] "a")))
+  314       -      "<ul><li>a</li></ul>"
+  315       -  ]
+  316       -.end code
+  317       -
+  318       -.code cinch name=t:relative
+  319       -t-relative: List Check
+  320       -t-relative = map (\c -> case c of
+  321       -  (from, to, want) -> expect (string-concat-all [from, " to ", to]) (relative from to) want)
+  322       -  [ ("a.html", "b.html", "b.html")
+  323       -  , ("a.html", "a.html", "")
+  324       -  , ("d/a.html", "b.html", "../b.html")
+  325       -  , ("a.html", "d/b.html", "d/b.html")
+  326       -  , ("d/a.html", "d/b.html", "b.html")
+  327       -  , ("d/e/a.html", "d/f/b.html", "../f/b.html")
+  328       -  , ("a.html", "my file#1.txt", "my%20file%231.txt")
+  329       -  ]
+  330       -.end code
+  331       -
+  332       -.code cinch name=t:anchors
+  333       -t-anchors: List Check
+  334       -t-anchors =
+  335       -  [ expect "the page of a document" (page-path "d/a.ldoc") "d/a.html"
+  336       -  , expect "a chunk" (name-anchor ChunkName 0 "f:my_name 2") "b-f:my_5Fname_202"
+  337       -  , expect "a figure" (name-anchor FigureName 3 "fig:x") "fig-3-fig:x"
+  338       -  , expect "a table without a name" (name-anchor TableName 3 "") "tbl-3"
+  339       -  , expect "a line label" (name-anchor LineLabel 0 "end") "ll--end-"
+  340       -  , expect "a letter of two bytes" (anchor-part "\u{e9}") "_C3_A9"
+  341       -  , expect "a chunk that is used twice" (use-anchor "b-x" "b-y" 2) "lb-b-x~b-y~2"
+  342       -  ]
+  343       -.end code
+        280 +What we expect here is in <# file:cases/weave.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-index.ldoc @@
+    1     1  = The index
+    2     2  .id 3iExPar7zrnBwnjbVzygB4
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-model 0h2YmkJSbP6iQeJxpFb1qJ
+    4     5  
+    5     6  <# ldoc-model The model #> knows one document.
+
+@@ ldoc-index.ldoc @@
+  284   285  == Tests
+  285   286  .id 4XYEHTvCYRM80RTn9RJCLZ
+  286   287  
+  287       -.code cinch name=module:index_test file=tests/index_test.cinch
+  288       -import data/list
+  289       -import data/string
+  290       -import ldoc/index
+  291       -import ldoc/model
+  292       -import ldoc/samples
+  293       -import ldoc/testing
+  294       -
+  295       -<<t:index-tests>>
+  296       -<<t:ids>>
+  297       -<<f:tangled>>
+  298       -<<t:outputs>>
+  299       -.end code
+  300       -
+  301       -.code cinch name=t:index-tests
+  302       -#[diverges]
+  303       -main: [IO] Int
+  304       -main = run-checks (append-list t-ids t-outputs)
+  305       -.end code
+  306       -
+  307       -.code cinch name=t:ids
+  308       -#[diverges]
+  309       -t-ids: List Check
+  310       -t-ids =
+  311       -  let one = sample "a.ldoc" id-a (string-concat-all ["\n== S\n.id ", id-b, "\n"])
+  312       -      other = sample "b.ldoc" id-c ""
+  313       -      copy = sample "c.ldoc" id-b ""
+  314       -      twice = sample "d.ldoc" id-c (string-concat-all ["\n== S\n.id ", id-c, "\n"])
+  315       -      ids = \ds d -> codes d (repeated-ids (make-index True ds) d)
+  316       -  in
+  317       -  [ expect "different IDs" (ids [one, other] other) ""
+  318       -  , expect "the first of two" (ids [one, copy] one) ""
+  319       -  , expect "the second of two" (ids [one, copy] copy) "1 duplicate-id"
+  320       -  , expect "the same ID in one document" (ids [twice] twice) "4 duplicate-id"
+  321       -  ]
+  322       -.end code
+  323       -
+  324       -.code cinch name=t:outputs
+  325       -#[diverges]
+  326       -t-outputs: List Check
+  327       -t-outputs =
+  328       -  let one = tangled "a.ldoc" "src/main.c"
+  329       -      outputs = \path -> let d = tangled "b.ldoc" path in codes d (repeated-outputs (make-index True [one, d]) d)
+  330       -  in
+  331       -  [ expect "different files" (outputs "src/other.c") ""
+  332       -  , expect "the same file" (outputs "src/main.c") "4 duplicate-file"
+  333       -  , expect "the same file, spelled differently" (outputs "./src/x/../main.c") "4 duplicate-file"
+  334       -  , expect "the same file on some systems" (outputs "src/Main.c") "4 duplicate-file"
+  335       -  , expect "a file outside of the project" (outputs "../main.c") "4 bad-path"
+  336       -  , expect "an absolute path" (outputs "/etc/passwd") "4 bad-path"
+  337       -  , expect "a directory" (outputs "src/") "4 bad-path"
+  338       -  , expect "a directory of Git" (outputs ".Git/hooks/x") "4 bad-path"
+  339       -  , expect "a document" (outputs "a.ldoc") "4 bad-path"
+  340       -  , expect "a file in place of a directory" (outputs "src/main.c/x") "4 bad-path"
+  341       -  , expect "a file with a dot" (outputs ".gitignore") ""
+  342       -  , expect "what is tangled" (string-join (filter (is-tangled (make-index True [one]))
+  343       -      ["src/main.c", "src", "src/main", "a.ldoc"]) " ") "src/main.c src"
+  344       -  ]
+  345       -.end code
+  346       -
+  347       -.code cinch name=f:tangled
+  348       -#[diverges]
+  349       -tangled: String -> String -> Document
+  350       -tangled home path =
+  351       -  sample home id-a (string-concat-all ["\n.code c file=", path, "\n.end code\n"])
+  352       -.end code
+        288 +What we expect here is in <# file:cases/names.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-layout.ldoc @@
+    1     1  = The page around the text
+    2     2  .id 1E024mAYjowymwvoOnNYMM
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
+    4     5  .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+    5     6  
+
+@@ ldoc-layout.ldoc @@
+  438   439  
+  439   440  What the finished pages look like is hard to test, and most of it changes often.
+  440   441  The tests in <# ldoc-weave Weaving #> check that all of their links work.
+  441       -Here we only look at the parts with some logic in them.
+  442   442  
+  443       -.code cinch name=module:layout_test file=tests/layout_test.cinch
+  444       -import data/hash-map
+  445       -import data/list
+  446       -import data/option
+  447       -import data/string
+  448       -import ldoc/index
+  449       -import ldoc/layout
+  450       -import ldoc/page
+  451       -import ldoc/project
+  452       -import ldoc/samples
+  453       -import ldoc/testing
+  454       -
+  455       -<<t:layout-tests>>
+  456       -<<t:layout>>
+  457       -.end code
+  458       -
+  459       -.code cinch name=t:layout-tests
+  460       -#[diverges]
+  461       -main: [IO] Int
+  462       -main = run-checks t-layout
+  463       -.end code
+  464       -
+  465       -.code cinch name=t:layout
+  466       -#[diverges]
+  467       -t-layout: List Check
+  468       -t-layout =
+  469       -  let settings = Settings { ..defaults, name = "N", version = "1.2" }
+  470       -      made = \d -> from-option "" (string-from-bytes
+  471       -        (layout "s.css" (make-page (make-site False settings (make-index True [d]) hash-map-empty) d)))
+  472       -      section = \signs id -> string-concat-all [signs, " ", signs, "\n.id ", id, "\n\n"]
+  473       -      d = sample "a.ldoc" id-a (string-concat-all ["\n", section "==" id-b, section "===" id-c
+  474       -        , section "==" "1aB2cD3eF4gH5iJ6kL7mN8", ".code c name=x file=f\n.end code\n\n.code c name=y hidden\n.end code\n"])
+  475       -      page = made d
+  476       -      has = \name part -> expect-that name (string-has-substring part page)
+  477       -      entry = \id number signs -> string-concat-all
+  478       -        ["<li><a href=\"#h-", id, "\"><span class=\"number\">", number, "</span> ", signs, "</a>"]
+  479       -  in
+  480       -  [ has "the title with the name of the site" "<title>T - N</title>"
+  481       -  , has "the stylesheet" "<link rel=\"stylesheet\" href=\"s.css\">"
+  482       -  , has "the sections are inside of each other" (string-concat-all
+  483       -      [ "<ul>", entry id-b "1" "==", "<ul>", entry id-c "1.1" "===", "</li></ul></li>"
+  484       -      , entry "1aB2cD3eF4gH5iJ6kL7mN8" "2" "==", "</li></ul>" ])
+  485       -  , has "the tangled files" "Files from this page</h2><ul><li><a href=\"#b-x\"><code>f</code></a></li></ul>"
+  486       -  , has "the chunks, without the hidden one"
+  487       -      "Chunks on this page</h2><ul><li><a href=\"#b-x\"><code>x</code></a></li></ul>"
+  488       -  , expect-that "the version is on the first page"
+  489       -      (string-has-substring "<p class=\"bottom\">Version 1.2</p>" (made (sample "index.ldoc" id-a "")))
+  490       -  , expect-that "and on no other" (not (string-has-substring "Version" page))
+  491       -  ]
+  492       -.end code
+        443 +What we expect here is in <# file:cases/weave.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-links.ldoc @@
+    1     1  = Links
+    2     2  .id 7YPfwiuJswj5tfKCgR03WS
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  
+    4     5  A document refers to other things in many ways.
+    5     6  It links to headings, uses chunks and fragments, and points to files.
+
+@@ ldoc-links.ldoc @@
+  166   167  === Tests
+  167   168  .id 5HdVQ6lLq7wXstLDJPwOMH
+  168   169  
+  169       -.code cinch name=module:target_test file=tests/target_test.cinch
+  170       -import data/list
+  171       -import data/string
+  172       -import ldoc/index
+  173       -import ldoc/model
+  174       -import ldoc/samples
+  175       -import ldoc/target
+  176       -import ldoc/testing
+  177       -
+  178       -<<t:target-tests>>
+  179       -<<ti:here>>
+  180       -<<ti:other>>
+  181       -<<f:show-target>>
+  182       -<<t:targets>>
+  183       -<<f:target-check>>
+  184       -<<t:unsure>>
+  185       -.end code
+  186       -
+  187       -.code cinch name=t:target-tests
+  188       -#[diverges]
+  189       -main: [IO] Int
+  190       -main = run-checks (append-list t-targets t-unsure)
+  191       -.end code
+  192       -
+  193       -.code cinch name=ti:here
+  194       -#[diverges]
+  195       -ti-here: Document
+  196       -ti-here = sample "a.ldoc" id-a (string-concat-all
+  197       -  [".alias other ", id-b, "\n.alias part ", id-c, "\n\n.table name=\"my table\"\n.end table\n"])
+  198       -.end code
+  199       -
+  200       -.code cinch name=ti:other
+  201       -#[diverges]
+  202       -ti-other: Document
+  203       -ti-other = sample "b.ldoc" id-b (string-concat-all
+  204       -  ["\n.code c name=one\n.end code\n\n== Part\n.id ", id-c, "\n"])
+  205       -.end code
+  206       -
+  207       -.code cinch name=t:targets
+  208       -#[diverges]
+  209       -t-targets: List Check
+  210       -t-targets = map target-check
+  211       -  [ ("https://example.org/a::b", "outside")
+  212       -  , ("commit:7cfdf2e", "outside")
+  213       -  , ("file:LICENSE", "outside")
+  214       -  , (id-b, "b.ldoc T")
+  215       -  , (id-c, "b.ldoc Part")
+  216       -  , ("other", "b.ldoc T")
+  217       -  , ("::my table", "a.ldoc table my table")
+  218       -  , ("other::one", "b.ldoc chunk one")
+  219       -  , (string-concat id-b "::one", "b.ldoc chunk one")
+  220       -  , ("0000000000000000000000", "unknown-id")
+  221       -  , ("nobody", "unknown-alias")
+  222       -  , ("javascript:alert(1)", "unknown-alias")
+  223       -  , ("::one", "unknown-name")
+  224       -  , ("other::two", "unknown-name")
+  225       -  , (string-concat id-c "::one", "heading-with-name")
+  226       -  ]
+  227       -.end code
+  228       -
+  229       -.code cinch name=f:target-check
+  230       -#[diverges]
+  231       -target-check: (String, String) -> Check
+  232       -target-check c = case c of
+  233       -  (written, want) ->
+  234       -    expect written (show-target (resolve (make-index True [ti-here, ti-other]) ti-here written)) want
+  235       -.end code
+  236       -
+  237       -.code cinch name=f:show-target
+  238       -show-target: Target -> String
+  239       -show-target target = case target of
+  240       -  Outside -> "outside"
+  241       -  ToSection d s -> string-concat-all [d.home, " ", s.title]
+  242       -  ToName d n -> string-concat-all [d.home, " ", kind-name n.kind, " ", n.name]
+  243       -  Broken code _ -> code
+  244       -  Unsure -> "unsure"
+  245       -.end code
+  246       -
+  247       -.code cinch name=t:unsure
+  248       -#[diverges]
+  249       -t-unsure: List Check
+  250       -t-unsure =
+  251       -  let broken = sample "b.ldoc" id-b (string-concat-all
+  252       -        ["\n.code c name=one\n.end cod\n\n== Part\n.id ", id-c, "\n.table name=two\n.end table\n"])
+  253       -      copy = sample "c.ldoc" id-c ""
+  254       -      seen = \written -> show-target (resolve (make-index True [ti-here, broken]) ti-here written)
+  255       -  in
+  256       -  [ expect "a name that may be there" (seen "other::two") "unsure"
+  257       -  , expect "a heading that may be there" (seen id-c) "unsure"
+  258       -  , expect "a name that is still there" (seen "other::one") "b.ldoc chunk one"
+  259       -  , expect "an ID that two headings have"
+  260       -      (show-target (resolve (make-index True [ti-here, ti-other, copy]) ti-here id-c)) "unsure"
+  261       -  , expect "without the whole project"
+  262       -      (show-target (resolve (make-index False [ti-here]) ti-here id-b)) "unsure"
+  263       -  ]
+  264       -.end code
+        170 +What we expect here is in <# file:cases/links.txt #>, with the other <# ldoc-cases cases #>.
+  265   171  
+  266   172  == Checking links
+  267   173  .id 1nqdc2oytBLCBoPBBun9T5
+
+@@ ldoc-links.ldoc @@
+  383   289  === Tests
+  384   290  .id 2gBq6kFJnuZ4ghPBlq6ofU
+  385   291  
+  386       -.code cinch name=module:links_test file=tests/links_test.cinch
+  387       -import data/list
+  388       -import data/option
+  389       -import data/string
+  390       -import ldoc/links
+  391       -import ldoc/index
+  392       -import ldoc/model
+  393       -import ldoc/samples
+  394       -import ldoc/testing
+  395       -
+  396       -<<t:links-tests>>
+  397       -<<f:link-check>>
+  398       -<<t:links>>
+  399       -<<t:aliases>>
+  400       -<<t:files>>
+  401       -.end code
+  402       -
+  403       -.code cinch name=t:links-tests
+  404       -#[diverges]
+  405       -main: [IO] Int
+  406       -main = run-checks (concat [t-links, t-aliases, t-files])
+  407       -.end code
+  408       -
+  409       -.code cinch name=t:links
+  410       -#[diverges]
+  411       -t-links: List Check
+  412       -t-links = map link-check
+  413       -  [ ("good links", string-concat-all ["\n<# ", id-b, " #> <# https://example.org #>\n"], "")
+  414       -  , ("in a list item", "\n  - <# nobody #>\n", "4 unknown-alias")
+  415       -  , ("in a caption", "\n.caption\n<# nobody #>\n.end caption\n.table\n.end table\n", "5 unknown-alias")
+  416       -  , ("in a table", "\n.table\n| <# nobody #> |\n.end table\n", "5 unknown-alias")
+  417       -  , ("in a footnote", "\n.footnote x\n<# nobody #>\n.end footnote\n", "5 unknown-alias")
+  418       -  , ("in a term", "\n  - <# nobody x #> :: Text.\n", "4 unknown-alias")
+  419       -  , ("in bold text", "\n<##b <# nobody #> ##>\n", "4 unknown-alias")
+  420       -  , ("in a fragment", "\n.fragment name=f\n<# nobody #>\n.end fragment\n", "5 unknown-alias")
+  421       -  , ("in an argument", "\n.use f a=\"<# nobody #>\"\n", "4 unknown-alias")
+  422       -  , ("to a fragment", "\n.fragment name=f\nText.\n.end fragment\n\n<# ::f #>\n", "8 wrong-kind")
+  423       -  ]
+  424       -.end code
+  425       -
+  426       -.code cinch name=f:link-check
+  427       -#[diverges]
+  428       -link-check: (String, String, String) -> Check
+  429       -link-check c = case c of
+  430       -  (what, body, want) ->
+  431       -    let d = sample "a.ldoc" id-a body
+  432       -        other = sample "b.ldoc" id-b (string-concat-all ["\n== Part\n.id ", id-c, "\n"])
+  433       -    in expect what (codes d (link-problems (make-index True [d, other]) d)) want
+  434       -.end code
+  435       -
+  436       -.code cinch name=t:aliases
+  437       -#[diverges]
+  438       -t-aliases: List Check
+  439       -t-aliases = map link-check
+  440       -  [ ("a good alias", string-concat-all [".alias b ", id-b, "\n"], "")
+  441       -  , ("an alias for nothing", ".alias b 0000000000000000000000\n\n<# b #> <# b::x #>\n", "3 unknown-id")
+  442       -  , ("an alias for a heading", string-concat-all [".alias b ", id-c, "\n"], "3 bad-alias")
+  443       -  , ("an alias like an ID", string-concat-all [".alias ", id-c, " ", id-b, "\n"], "3 bad-alias")
+  444       -  , ("an alias like a scheme", string-concat-all [".alias http:x ", id-b, "\n"], "3 bad-alias")
+  445       -  , ("an alias that is given twice",
+  446       -      string-concat-all [".alias b ", id-b, "\n.alias b ", id-b, "\n"], "4 repeated-alias")
+  447       -  ]
+  448       -.end code
+  449       -
+  450       -.code cinch name=t:files
+  451       -#[diverges]
+  452       -t-files: List Check
+  453       -t-files =
+  454       -  let d = sample "doc/part/a.ldoc" id-a
+  455       -        "\n.figure ../b.svg\n<# file:c.txt #> <# file:/etc #> <# file:../../../x #>\n"
+  456       -      paths = map (\u -> from-option "outside" u.path) (files-of d)
+  457       -  in [expect "files are looked up from the document's directory" (string-join paths " ")
+  458       -      "doc/b.svg doc/part/c.txt outside outside"]
+  459       -.end code
+        292 +What we expect here is in <# file:cases/links.txt #>, with the other <# ldoc-cases cases #>.
+  460   293  
+  461   294  == Other references
+  462   295  .id 4HfumA4AOhe4r4JnOsbqcI
+
+@@ ldoc-links.ldoc @@
+  686   519  === Tests
+  687   520  .id 14ofgtWjaTvpvOCrtT741g
+  688   521  
+  689       -.code cinch name=module:references_test file=tests/references_test.cinch
+  690       -import data/list
+  691       -import data/string
+  692       -import ldoc/index
+  693       -import ldoc/model
+  694       -import ldoc/references
+  695       -import ldoc/samples
+  696       -import ldoc/testing
+  697       -
+  698       -<<t:references-tests>>
+  699       -<<f:reference-check>>
+  700       -<<t:footnotes>>
+  701       -<<ti:fragment>>
+  702       -<<t:uses>>
+  703       -<<f:contents>>
+  704       -<<t:contents>>
+  705       -<<t:depths>>
+  706       -<<t:prints>>
+  707       -.end code
+  708       -
+  709       -.code cinch name=t:references-tests
+  710       -#[diverges]
+  711       -main: [IO] Int
+  712       -main = run-checks (concat [t-footnotes, t-uses, t-contents, t-depths, t-prints])
+  713       -.end code
+  714       -
+  715       -.code cinch name=f:reference-check
+  716       -#[diverges]
+  717       -reference-check: (String, String, String) -> Check
+  718       -reference-check c = case c of
+  719       -  (what, body, want) ->
+  720       -    let d = sample "a.ldoc" id-a body in expect what (codes d (reference-problems (make-index True [d]) d)) want
+  721       -.end code
+  722       -
+  723       -.code cinch name=t:footnotes
+  724       -#[diverges]
+  725       -t-footnotes: List Check
+  726       -t-footnotes = map reference-check
+  727       -  [ ("a footnote", "\nText.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
+  728       -  , ("two references to it", "\nText.<#fn x #> Text.<#fn x #>\n\n.footnote x\nMore.\n.end footnote\n", "")
+  729       -  , ("a reference to nothing", "\nText.<#fn x #>\n", "4 unknown-footnote")
+  730       -  , ("a reference to a table", "\nText.<#fn x #>\n\n.table name=x\n.end table\n", "4 unknown-footnote")
+  731       -  , ("a footnote that nothing refers to", "\n.footnote x\nMore.\n.end footnote\n", "4 unused-footnote")
+  732       -  ]
+  733       -.end code
+  734       -
+  735       -.code cinch name=ti:fragment
+  736       -ti-fragment: String
+  737       -ti-fragment = "\n.fragment name=f params=\"a b\"\n<#param a #> <#param b #>\n.end fragment\n"
+  738       -.end code
+  739       -
+  740       -.code cinch name=t:uses
+  741       -#[diverges]
+  742       -t-uses: List Check
+  743       -t-uses = map reference-check
+  744       -  [ ("a use", string-concat ti-fragment ".use f a=x b=y\n", "")
+  745       -  , ("a missing value", string-concat ti-fragment ".use f a=x\n", "7 missing-parameter")
+  746       -  , ("a value for nothing", string-concat ti-fragment ".use f a=x b=y c=z\n", "7 unknown-parameter")
+  747       -  , ("a use of nothing", ".use f\n", "3 unknown-name")
+  748       -  , ("a use of a table", "\n.table name=f\n.end table\n.use f\n", "6 wrong-kind")
+  749       -  , ("a parameter that isn't declared",
+  750       -      "\n.fragment name=f\n<#param a #>\n.end fragment\n", "5 unknown-parameter")
+  751       -  , ("a parameter outside of a fragment", "\n<#param a #>\n", "4 stray-parameter")
+  752       -  ]
+  753       -.end code
+  754       -
+  755       -.code cinch name=t:contents
+  756       -#[diverges]
+  757       -t-contents: List Check
+  758       -t-contents =
+  759       -  [ expect "good entries" (contents "doc/index.ldoc" "\n.contents\nb.ldoc\npart/\n.end contents\n") ""
+  760       -  , expect "an entry that isn't there"
+  761       -      (contents "doc/index.ldoc" "\n.contents\nc.ldoc\nb.ldoc/\n.end contents\n")
+  762       -      "5 unknown-document, 6 unknown-document"
+  763       -  , expect "in another file" (contents "doc/a.ldoc" "\n.contents\nb.ldoc\n.end contents\n")
+  764       -      "4 stray-contents"
+  765       -  , expect "twice" (contents "doc/index.ldoc"
+  766       -      "\n.contents\nb.ldoc\n.end contents\n.contents\npart/\n.end contents\n") "7 stray-contents"
+  767       -  ]
+  768       -.end code
+  769       -
+  770       -.code cinch name=f:contents
+  771       -#[diverges]
+  772       -contents: String -> String -> String
+  773       -contents home body =
+  774       -  let d = sample home id-a body
+  775       -      others = [sample "doc/b.ldoc" id-b "", sample "doc/part/index.ldoc" id-c ""]
+  776       -  in codes d (reference-problems (make-index True (Cons d others)) d)
+  777       -.end code
+  778       -
+  779       -.code cinch name=t:depths
+  780       -#[diverges]
+  781       -t-depths: List Check
+  782       -t-depths =
+  783       -  let heading = string-concat-all ["\n== S\n.id ", id-b, "\n"]
+  784       -      nested = "\n  - a\n\n      - b\n"
+  785       -  in map reference-check
+  786       -    [ ("headings that fit", string-concat ".heading-depth 2\n" heading, "")
+  787       -    , ("a heading that is too deep", string-concat ".heading-depth 1\n" heading, "5 too-deep")
+  788       -    , ("lists that fit", string-concat ".list-depth 2\n" nested, "")
+  789       -    , ("a list that is too deep", string-concat ".list-depth 1\n" nested, "7 too-deep")
+  790       -    ]
+  791       -.end code
+  792       -
+  793       -.code cinch name=t:prints
+  794       -#[diverges]
+  795       -t-prints: List Check
+  796       -t-prints = map reference-check
+  797       -  [ ("a glossary", "\n.print glossary\n", "")
+  798       -  , ("a bibliography", "\n.print bibliography\n", "4 citation")
+  799       -  , ("something else", "\n.print money\n", "4 bad-print")
+  800       -  ]
+  801       -.end code
+        522 +What we expect here is in <# file:cases/references.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-map.ldoc @@
+    1     1  = From the tangled files back to the documents
+    2     2  .id 2jpPRP6W197L4SqC674ZeJ
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+    4     5  
+    5     6  A compiler only sees the tangled files.
+
+@@ ldoc-map.ldoc @@
+  376   377  === Tests
+  377   378  .id 4WjYWz7FHyLqSOtlU4DnRH
+  378   379  
+  379       -.code cinch name=module:map_test file=tests/map_test.cinch
+  380       -import data/hash-map
+  381       -import data/list
+  382       -import data/option
+  383       -import data/string
+  384       -import ldoc/chunks
+  385       -import ldoc/expand
+  386       -import ldoc/index
+  387       -import ldoc/model
+  388       -import ldoc/samples
+  389       -import ldoc/source-map
+  390       -import ldoc/testing
+  391       -
+  392       -<<t:map-tests>>
+  393       -<<f:example>>
+  394       -<<f:shown-map>>
+  395       -<<t:map>>
+  396       -<<f:place>>
+  397       -<<f:shown>>
+  398       -<<t:places>>
+  399       -<<t:damaged>>
+  400       -.end code
+  401       -
+  402       -.code cinch name=t:map-tests
+  403       -#[diverges]
+  404       -main: [IO] Int
+  405       -main = run-checks (concat [t-map, t-places, t-damaged])
+  406       -.end code
+  407       -
+  408       -.code cinch name=f:example refs=off
+  409       -example: String
+  410       -example = string-concat-all
+  411       -  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  412       -  , "\nMore.\n\n.code c name=greet\nif (y)\n  z();\n.end code\n"
+  413       -  , "\n.code c name=args\n1 + 2\n.end code\n"
+  414       -  , "\n.code c file=src/y.c\nf(<<greet>>);\n.end code\n" ]
+  415       -.end code
+  416       -
+  417       -.code cinch name=f:shown-map
+  418       -#[diverges]
+  419       -shown-map: String
+  420       -shown-map =
+  421       -  let index = make-index True [sample "a.ldoc" id-a example]
+  422       -      files = expand-all (make-plans index (make-graph index)) index
+  423       -  in map-file (map (\t -> map-part t "abc") files)
+  424       -.end code
+  425       -
+  426       -.code cinch name=t:map
+  427       -#[diverges]
+  428       -t-map: List Check
+  429       -t-map =
+  430       -  [ expect "the map" shown-map (string-concat-all
+  431       -      [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+  432       -      , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n", "C\t5\t6\ta.ldoc\t19\t5\targs\t1\n", "C\t5\t11\ta.ldoc\t8\t-3\tsrc/x.c\t4\n"
+  433       -      , "R\t4\t2\ta.ldoc\t7\t0\tsrc/x.c\t3\n"
+  434       -      , "F\tsrc/y.c\tabc\n", "C\t1\t3\ta.ldoc\t14\t2\tgreet\t1\n"
+  435       -      , "R\t1\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n", "C\t2\t1\ta.ldoc\t23\t0\tsrc/y.c\t1\n"
+  436       -      , "C\t2\t3\ta.ldoc\t15\t2\tgreet\t2\n", "C\t2\t9\ta.ldoc\t23\t-3\tsrc/y.c\t1\n"
+  437       -      , "R\t2\t1\ta.ldoc\t15\t2\tgreet\t2\n" ]) ]
+  438       -.end code
+  439       -
+  440       -.code cinch name=f:place
+  441       -#[diverges]
+  442       -place: I64 -> I64 -> String
+  443       -place line column = case hash-map-lookup-str "src/x.c" (read-map shown-map) of
+  444       -  None -> "no file"
+  445       -  Some f -> shown (find-origin f line (if eq-i64 column 0 then None else Some column))
+  446       -.end code
+  447       -
+  448       -.code cinch name=f:shown
+  449       -shown: Option Origin -> String
+  450       -shown p = case p of
+  451       -  None -> "nothing"
+  452       -  Some p -> string-join
+  453       -    [p.document, string-from-i64 p.line, from-option "-" (map-option string-from-i64 p.column)] ":"
+  454       -.end code
+  455       -
+  456       -.code cinch name=t:places
+  457       -#[diverges]
+  458       -t-places: List Check
+  459       -t-places =
+  460       -  [ expect "a line" (place 3 0) "a.ldoc:15:-"
+  461       -  , expect "a column" (place 1 4) "a.ldoc:5:4"
+  462       -  , expect "a column behind a prefix" (place 3 5) "a.ldoc:15:3"
+  463       -  , expect "a column in the prefix" (place 3 1) "a.ldoc:15:1"
+  464       -  , expect "before the text of another chunk" (place 5 2) "a.ldoc:8:2"
+  465       -  , expect "in the text of another chunk" (place 5 8) "a.ldoc:19:3"
+  466       -  , expect "after the text of another chunk" (place 5 13) "a.ldoc:8:16"
+  467       -  , expect "an empty line" (place 4 0) "a.ldoc:7:-"
+  468       -  , expect "after the end" (place 6 1) "nothing" ]
+  469       -.end code
+  470       -
+  471       -.code cinch name=t:damaged
+  472       -#[diverges]
+  473       -t-damaged: List Check
+  474       -t-damaged =
+  475       -  [ expect "another version" (string-from-nat (hash-map-size (read-map "ldoc-map 2\nF\tx\ty\n"))) "0"
+  476       -  , expect "lines that make no sense" (string-from-nat (hash-map-size
+  477       -      (read-map "ldoc-map 1\nR\t1\t1\ta\t1\t0\tc\t1\nF\nF\tx\ty\nR\t1\n\nR\ta\tb\tc\td\te\tf\n"))) "1" ]
+  478       -.end code
+        380 +What we expect here is in <# file:cases/map.txt #>, with the other <# ldoc-cases cases #>.
+  479   381  
+  480   382  == Looking up a position
+  481   383  .id 1qHR0GhnpHwy1NitulE0Ts
+
+@@ ldoc-map.ldoc @@
+  659   561  === Tests
+  660   562  .id 1PbC3MJr644B7VrSjL3i0T
+  661   563  
+  662       -.code cinch name=module:locate_test file=tests/locate_test.cinch
+  663       -import data/list
+  664       -import data/option
+  665       -import data/string
+  666       -import ldoc/chunks
+  667       -import ldoc/expand
+  668       -import ldoc/index
+  669       -import ldoc/locate
+  670       -import ldoc/model
+  671       -import ldoc/samples
+  672       -import ldoc/testing
+  673       -
+  674       -<<t:locate-tests>>
+  675       -<<t:read-position>>
+  676       -<<f:map-or-none>>
+  677       -<<f:documents>>
+  678       -<<f:files>>
+  679       -<<f:origins>>
+  680       -<<t:origins>>
+  681       -<<f:tangled>>
+  682       -<<t:tangled>>
+  683       -.end code
+  684       -
+  685       -.code cinch name=t:locate-tests
+  686       -#[diverges]
+  687       -main: [IO] Int
+  688       -main = run-checks (concat [t-read-position, t-origins, t-tangled])
+  689       -.end code
+  690       -
+  691       -.code cinch name=f:map-or-none
+  692       -map-or-none: forall a. (a -> String) -> Option a -> String
+  693       -map-or-none f x = case x of
+  694       -  Some y -> f y
+  695       -  None -> "none"
+  696       -.end code
+  697       -
+  698       -.code cinch name=t:read-position
+  699       -#[diverges]
+  700       -t-read-position: List Check
+  701       -t-read-position = map (\c -> case c of
+  702       -    (text, want) -> expect text (map-or-none show-position (read-position text)) want)
+  703       -  [ ("a.c:3", "a.c:3"), ("a.c:3:4", "a.c:3:4"), ("a.c:3:4:", "a.c:3:4"), ("a:b.c:3", "a:b.c:3")
+  704       -  , ("a.c", "none"), ("a.c:", "none"), (":3", "none"), ("3", "none"), ("a.c:0", "none"), ("a.c:x:3", "a.c:x:3") ]
+  705       -.end code
+  706       -
+  707       -.code cinch name=f:documents refs=off
+  708       -documents: String
+  709       -documents = string-concat-all
+  710       -  [ "\n.code c file=src/x.c\nint x;\n  <<greet>>\n\ncall(<<args>>, 3); // (ref:a)\n.end code\n"
+  711       -  , "\nMore.\n\n.code c name=greet\nif (y)\n  z(<<args>>);\n.end code\n"
+  712       -  , "\n.code c name=args\n1 + 2\n.end code\n"
+  713       -  , "\n.code c file=src/y.c\nf(<<args>>);\n.end code\n" ]
+  714       -.end code
+  715       -
+  716       -.code cinch name=f:files
+  717       -#[diverges]
+  718       -files: Document -> List Tangled
+  719       -files d = let index = make-index True [d] in expand-all (make-plans index (make-graph index)) index
+  720       -.end code
+  721       -
+  722       -.code cinch name=f:origins
+  723       -#[diverges]
+  724       -origins: String -> String
+  725       -origins text =
+  726       -  let all = files (sample "a.ldoc" id-a documents) in
+  727       -  case read-position text of
+  728       -    None -> "no position"
+  729       -    Some p -> string-join (map (\o -> case o of
+  730       -      (at, chunk, line) -> string-concat-all [show-position at, " ", chunk, " ", string-from-i64 line])
+  731       -      (concat-map (origins-of p) (filter (\t -> t.path == p.path) all))) ", "
+  732       -.end code
+  733       -
+  734       -.code cinch name=t:origins
+  735       -#[diverges]
+  736       -t-origins: List Check
+  737       -t-origins = map (\c -> case c of (text, want) -> expect text (origins text) want)
+  738       -  [ ("src/x.c:1", "a.ldoc:5 src/x.c 1")
+  739       -  , ("src/x.c:3:5", "a.ldoc:15:3 greet 2, a.ldoc:6:5 src/x.c 2")
+  740       -  , ("src/x.c:3:7", "a.ldoc:19:1 args 1, a.ldoc:15:7 greet 2, a.ldoc:6:5 src/x.c 2")
+  741       -  , ("src/x.c:5:13", "a.ldoc:8:16 src/x.c 4")
+  742       -  , ("src/x.c:6", "") ]
+  743       -.end code
+  744       -
+  745       -.code cinch name=f:tangled
+  746       -#[diverges]
+  747       -tangled: String -> String
+  748       -tangled text =
+  749       -  let d = sample "a.ldoc" id-a documents in
+  750       -  case read-position text of
+  751       -    None -> "no position"
+  752       -    Some p -> string-join (map show-position (tangled-from p d (files d))) ", "
+  753       -.end code
+  754       -
+  755       -.code cinch name=t:tangled
+  756       -#[diverges]
+  757       -t-tangled: List Check
+  758       -t-tangled = map (\c -> case c of (text, want) -> expect text (tangled text) want)
+  759       -  [ ("a.ldoc:5:4", "src/x.c:1:4")
+  760       -  , ("a.ldoc:19", "src/x.c:3, src/x.c:5, src/y.c:1")
+  761       -  , ("a.ldoc:19:3", "src/x.c:3:9, src/x.c:5:8, src/y.c:1:5")
+  762       -  , ("a.ldoc:8:16", "src/x.c:5:13")
+  763       -  , ("a.ldoc:6", "src/x.c:2")
+  764       -  , ("a.ldoc:7", "src/x.c:4")
+  765       -  , ("a.ldoc:11", "")
+  766       -  , ("a.ldoc:4", "") ]
+  767       -.end code
+        564 +What we expect here is in <# file:cases/where.txt #>, with the other <# ldoc-cases cases #>.
+  768   565  
+  769   566  == Translating the messages of a compiler
+  770   567  .id 3WCcvVn4xG7GcKVWJAmep8
+
+@@ ldoc-map.ldoc @@
+  951   748  === Tests
+  952   749  .id 4Qs2cpt55pnqpk5CvItAGb
+  953   750  
+  954       -.code cinch name=module:translate_test file=tests/translate_test.cinch
+  955       -import data/bytes/build (bytes-concat)
+  956       -import data/hash-map
+  957       -import data/list
+  958       -import data/option
+  959       -import data/string
+  960       -import ldoc/source-map
+  961       -import ldoc/testing
+  962       -import ldoc/translate
+  963       -
+  964       -<<t:translate-tests>>
+  965       -<<f:small-map>>
+  966       -<<f:translate>>
+  967       -<<t:translation>>
+  968       -.end code
+  969       -
+  970       -.code cinch name=t:translate-tests
+  971       -#[diverges]
+  972       -main: [IO] Int
+  973       -main = run-checks t-translation
+  974       -.end code
+  975       -
+  976       -.code cinch name=f:small-map
+  977       -small-map: String
+  978       -small-map = string-concat-all
+  979       -  [ "ldoc-map 1\n", "F\tsrc/x.c\tabc\n", "R\t1\t1\ta.ldoc\t5\t0\tsrc/x.c\t1\n"
+  980       -  , "R\t2\t2\ta.ldoc\t14\t2\tgreet\t1\n" ]
+  981       -.end code
+  982       -
+  983       -.code cinch name=f:translate
+  984       -#[diverges]
+  985       -translate: String -> String
+  986       -translate line =
+  987       -  let m = read-map small-map
+  988       -      find-one = \n -> case hash-map-lookup-str n.path m of
+  989       -        Some f -> (n, find-origin f n.line n.column)
+  990       -        None -> (n, None)
+  991       -  in from-option "not UTF-8" (string-from-bytes (bytes-concat (translated (string-to-bytes line) (map find-one (mentions line)))))
+  992       -.end code
+  993       -
+  994       -.code cinch name=t:translation
+  995       -#[diverges]
+  996       -t-translation: List Check
+  997       -t-translation = map (\c -> case c of (what, line, want) -> expect what (translate line) want)
+  998       -  [ ("gcc", "src/x.c:3:5: error: no z", "a.ldoc:15:3: error: no z")
+  999       -  , ("without a column", "src/x.c:3: error", "a.ldoc:15: error")
+ 1000       -  , ("rustc", "  --> src/x.c:1:4", "  --> a.ldoc:5:4")
+ 1001       -  , ("in brackets", "at f (src/x.c:1:4)", "at f (a.ldoc:5:4)")
+ 1002       -  , ("several", "src/x.c:1, src/x.c:3", "a.ldoc:5, a.ldoc:15")
+ 1003       -  , ("Cinch, a syntax error", "cinch: src/x.c: 3:5: expected", "cinch: a.ldoc: 15:3: expected")
+ 1004       -  , ("Cinch, any other error", "cinch: 3:5: bad (it) (in src/x.c)", "cinch: 15:3: bad (it) (in a.ldoc)")
+ 1005       -  , ("a line that isn't there", "src/x.c:9:1: x", "src/x.c:9:1: x")
+ 1006       -  , ("a file that isn't tangled", "src/y.c:1:1: src/x.c", "src/y.c:1:1: src/x.c")
+ 1007       -  , ("no numbers", "src/x.c: 3 errors, src/x.c:", "src/x.c: 3 errors, src/x.c:")
+ 1008       -  , ("a time and a URL", "12:30:10 http://x.c:80/", "12:30:10 http://x.c:80/")
+ 1009       -  , ("text that isn't ASCII", "\u{fc}ber \u{201c}src/x.c:1\u{201d}", "\u{fc}ber \u{201c}src/x.c:1\u{201d}")
+ 1010       -  , ("an empty line", "", "") ]
+ 1011       -.end code
+        751 +What we expect here is in <# file:cases/map.txt #>, with the other <# ldoc-cases cases #>.
+ 1012   752  
+ 1013   753  === Without ldoc
+ 1014   754  .id 6UUog9gFswK7ZeK0p0vY7w
+
+@@ ldoc-model.ldoc @@
+    1     1  = The model
+    2     2  .id 0h2YmkJSbP6iQeJxpFb1qJ
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+    4     5  .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+    5     6  
+
+@@ ldoc-model.ldoc @@
+  741   742  == Tests
+  742   743  .id 0OUItkjPjn09cAU17uOlpW
+  743   744  
+  744       -The tests of the model and of everything after it need small documents.
+  745       -This module makes them.
+  746       -Each document gets a title and an ID, and so the text of a test starts in line 3.
+  747       -
+  748       -.code cinch name=module:samples file=tests/samples.cinch
+  749       -import data/list
+  750       -import data/string
+  751       -import ldoc/diagnostic
+  752       -import ldoc/input
+  753       -import ldoc/model
+  754       -import ldoc/text
+  755       -
+  756       -export sample, id-a, id-b, id-c, codes
+  757       -
+  758       -<<f:id-a>>
+  759       -<<f:id-b>>
+  760       -<<f:id-c>>
+  761       -<<f:sample>>
+  762       -<<f:codes>>
+  763       -.end code
+  764       -
+  765       -.code cinch name=f:id-a
+  766       -id-a: String
+  767       -id-a = "3fK9aLm2QxZ8vR1tB7nYc0"
+  768       -.end code
+  769       -
+  770       -.code cinch name=f:id-b
+  771       -id-b: String
+  772       -id-b = "7Hq2pXw9LmA4cE6tR0zK1s"
+  773       -.end code
+  774       -
+  775       -.code cinch name=f:id-c
+  776       -id-c: String
+  777       -id-c = "0abcdefghijklmnopqrstu"
+  778       -.end code
+  779       -
+  780       -.code cinch name=f:sample
+  781       -#[diverges]
+  782       -sample: String -> String -> String -> Document
+  783       -sample home id body = read-document (Source { path = home, home = home })
+  784       -  (read-text (string-to-bytes (string-concat-all ["= T\n.id ", id, "\n", body])))
+  785       -.end code
+  786       -
+  787       -.code cinch name=f:codes
+  788       -codes: Document -> List Diagnostic -> String
+  789       -codes d ps = string-join (map (\p ->
+  790       -  string-concat-all [string-from-i64 (line-of d.source p.span.start), " ", p.code]) ps) ", "
+  791       -.end code
+  792       -
+  793       -`codes` shows the messages in a short form, such as `4 bad-name`, with the number of the line.
+  794       -
+  795       -.code cinch name=module:model_test file=tests/model_test.cinch
+  796       -import data/list
+  797       -import data/option
+  798       -import data/string
+  799       -import ldoc/model
+  800       -import ldoc/samples
+  801       -import ldoc/testing
+  802       -import ldoc/text
+  803       -
+  804       -<<t:model-tests>>
+  805       -<<f:names>>
+  806       -<<f:names-in>>
+  807       -<<t:names>>
+  808       -<<f:name-check>>
+  809       -<<t:sections>>
+  810       -<<t:name-errors>>
+  811       -<<f:name-error-check>>
+  812       -<<t:settings>>
+  813       -<<t:unusable>>
+  814       -<<t:parts>>
+  815       -<<f:show-part>>
+  816       -.end code
+  817       -
+  818       -.code cinch name=t:model-tests
+  819       -#[diverges]
+  820       -main: [IO] Int
+  821       -main = run-checks (concat [t-names, t-sections, t-name-errors, t-settings, t-unusable, t-parts])
+  822       -.end code
+  823       -
+  824       -.code cinch name=t:names refs=off
+  825       -#[diverges]
+  826       -t-names: List Check
+  827       -t-names = map name-check
+  828       -  [ ("a chunk", "\n.code c name=one\n.end code\n", "chunk one")
+  829       -  , ("a line label", "\n.code c\nx(); // (ref:here)\n.end code\n", "line label here")
+  830       -  , ("a term with markup", "\n  - `a` \\<# <#b b #> :: Text.\n", "term a <# b")
+  831       -  , ("a footnote", "\n.footnote x\nText.\n.end footnote\n", "footnote x")
+  832       -  , ("a figure", "\n.figure a.svg name=\"fig:a b\"\n", "figure fig:a b")
+  833       -  , ("a table", "\n.table name=t\n| a |\n.end table\n", "table t")
+  834       -  , ("an equation", "\n.math name=e\nx\n.end math\n", "equation e")
+  835       -  , ("a fragment", "\n.fragment name=f\nText.\n.end fragment\n", "fragment f")
+  836       -  , ("things without a name", "\n.code c\n.end code\n.figure a.svg\n.math\nx\n.end math\n", "")
+  837       -  ]
+  838       -.end code
+  839       -
+  840       -.code cinch name=f:name-check
+  841       -#[diverges]
+  842       -name-check: (String, String, String) -> Check
+  843       -name-check c = case c of
+  844       -  (what, body, want) -> expect what (names body) want
+  845       -.end code
+  846       -
+  847       -.code cinch name=f:names
+  848       -#[diverges]
+  849       -names: String -> String
+  850       -names body = string-join
+  851       -  (map (\n -> string-concat-all [kind-name n.kind, " ", n.name]) (names-in body)) ", "
+  852       -.end code
+  853       -
+  854       -.code cinch name=f:names-in
+  855       -#[diverges]
+  856       -names-in: String -> List Named
+  857       -names-in body = let d = sample "a.ldoc" id-a body in d.names
+  858       -.end code
+  859       -
+  860       -.code cinch name=t:sections
+  861       -#[diverges]
+  862       -t-sections: List Check
+  863       -t-sections =
+  864       -  let d = sample "a.ldoc" id-a (string-concat-all ["\n== One <#i two #>\n.id ", id-b, "\n"])
+  865       -      show = \s -> string-join [string-from-i64 s.level, from-option "no ID" s.id, s.title] " "
+  866       -  in [expect "sections" (string-join (map show (sections-of d)) ", ")
+  867       -      (string-concat-all ["1 ", id-a, " T, 2 ", id-b, " One two"])]
+  868       -.end code
+  869       -
+  870       -.code cinch name=t:name-errors refs=off
+  871       -#[diverges]
+  872       -t-name-errors: List Check
+  873       -t-name-errors = map name-error-check
+  874       -  [ ("a name that is used twice", "\n.table name=t\n.end table\n.math name=t\nx\n.end math\n",
+  875       -      "6 duplicate-name")
+  876       -  , ("a label like a chunk", "\n.code c name=a\nx // (ref:a)\n.end code\n", "5 duplicate-name")
+  877       -  , ("an empty name", "\n.table name=\"\"\n.end table\n", "4 bad-name")
+  878       -  , ("a space at the end", "\n.table name=\"t \"\n.end table\n", "4 bad-name")
+  879       -  , ("two colons", "\n.table name=a::b\n.end table\n", "4 bad-name")
+  880       -  , ("a single colon", "\n.table name=a:b\n.end table\n", "")
+  881       -  , ("a name in a fragment", "\n.fragment name=f\n.footnote x\nText.\n.end footnote\n.end fragment\n",
+  882       -      "5 bad-fragment")
+  883       -  ]
+  884       -.end code
+  885       -
+  886       -.code cinch name=f:name-error-check
+  887       -#[diverges]
+  888       -name-error-check: (String, String, String) -> Check
+  889       -name-error-check c = case c of
+  890       -  (what, body, want) -> let d = sample "a.ldoc" id-a body in expect what (codes d d.problems) want
+  891       -.end code
+  892       -
+  893       -.code cinch name=t:settings
+  894       -#[diverges]
+  895       -t-settings: List Check
+  896       -t-settings =
+  897       -  [ expect "a quoted name" (names "\n.table name=\"a \\\"b\\\" \\\\ c\"\n.end table\n")
+  898       -      "table a \"b\" \\ c" ]
+  899       -.end code
+  900       -
+  901       -.code cinch name=t:unusable
+  902       -#[diverges]
+  903       -t-unusable: List Check
+  904       -t-unusable =
+  905       -  let d = sample "a.ldoc" id-a "\r\n.table name=t\r\n.end table\r\n" in
+  906       -  [ expect "Windows line endings are the only problem" (codes d d.problems) "3 carriage-return"
+  907       -  , expect-that "but the names are still known" (is-some (find-name "t" d))
+  908       -  ]
+  909       -.end code
+  910       -
+  911       -.code cinch name=t:parts refs=off
+  912       -#[diverges]
+  913       -t-parts: List Check
+  914       -t-parts =
+  915       -  let shown = \body ->
+  916       -        let d = sample "a.ldoc" id-a body in
+  917       -        string-join (map (\c -> string-concat-all (append-list (map (show-part d) c.parts)
+  918       -            [from-option "" c.mode, if c.pad then "" else "no padding"])) d.chunks) "; "
+  919       -  in [ expect "the parts of a chunk"
+  920       -        (shown "\n.code c mode=755\na\n  <<b>>, c // (ref:d)\n\n.end code\n.code c\n.end code\n")
+  921       -        "[a\n  ]<b>[, c // ](d)[\n\n]755; "
+  922       -    , expect "no padding for one chunk" (shown "\n.code c pad=off\n.end code\n") "no padding"
+  923       -    , expect "no padding for a document" (shown ".pad off\n\n.code c\n.end code\n") "no padding"
+  924       -    ]
+  925       -.end code
+  926       -
+  927       -.code cinch name=f:show-part
+  928       -show-part: Document -> Part -> String
+  929       -show-part d p = case p of
+  930       -  Written s -> string-concat-all ["[", slice-string d.source s, "]"]
+  931       -  Referred name _ -> string-concat-all ["<", name, ">"]
+  932       -  Labeled s -> string-concat-all ["(", slice-string d.source s, ")"]
+  933       -.end code
+        745 +What we expect here is in <# file:cases/names.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-numbers.ldoc @@
+    1     1  = Numbers
+    2     2  .id 1y1TZBzFkND4kUXsq1HHRe
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  
+    4     5  Sections, figures, tables, equations and footnotes have numbers.
+    5     6  A page must show the same number at the figure and in the text that refers to it.
+
+@@ ldoc-numbers.ldoc @@
+  276   277  == Tests
+  277   278  .id 5UnQ42t7RRXhogL5eftBww
+  278   279  
+  279       -.code cinch name=module:numbers_test file=tests/numbers_test.cinch
+  280       -import data/hash-map
+  281       -import data/list
+  282       -import data/option
+  283       -import data/string
+  284       -import ldoc/index
+  285       -import ldoc/model
+  286       -import ldoc/numbers
+  287       -import ldoc/samples
+  288       -import ldoc/testing
+  289       -
+  290       -<<t:numbers-tests>>
+  291       -<<f:numbers>>
+  292       -<<t:section-numbers>>
+  293       -<<f:show-things>>
+  294       -<<t:things>>
+  295       -<<ti:shared>>
+  296       -<<ti:reader>>
+  297       -<<t:fragments>>
+  298       -<<t:backlinks>>
+  299       -.end code
+  300       -
+  301       -.code cinch name=t:numbers-tests
+  302       -#[diverges]
+  303       -main: [IO] Int
+  304       -main = run-checks (concat [t-section-numbers, t-things, t-fragments, t-backlinks])
+  305       -.end code
+  306       -
+  307       -.code cinch name=f:numbers
+  308       -#[diverges]
+  309       -numbers: List Document -> Document -> Numbers
+  310       -numbers ds d = numbers-of (make-index True ds) d
+  311       -.end code
+  312       -
+  313       -.code cinch name=t:section-numbers
+  314       -#[diverges]
+  315       -t-section-numbers: List Check
+  316       -t-section-numbers =
+  317       -  let d = sample "a.ldoc" id-a "\n== A\n\n=== B\n\n=== C\n\n== D\n\n=== E\n"
+  318       -      n = numbers [d] d
+  319       -      shown = map (\p -> case p of (s, number) -> string-join [s.title, number] " ") n.sections
+  320       -  in [expect "sections" (string-join shown ", ") "T , A 1, B 1.1, C 1.2, D 2, E 2.1"]
+  321       -.end code
+  322       -
+  323       -.code cinch name=t:things
+  324       -#[diverges]
+  325       -t-things: List Check
+  326       -t-things =
+  327       -  let d = sample "a.ldoc" id-a (string-concat-all
+  328       -        [ "\n.figure a\n.table\n.end table\n.figure b name=b\n"
+  329       -        , ".math\nx\n.end math\n.math name=c\ny\n.end math\n" ])
+  330       -      notes = sample "a.ldoc" id-a (string-concat-all
+  331       -        [ "\n.footnote x\nText.\n.end footnote\n.footnote y\nText.\n.end footnote\n"
+  332       -        , "\n<#fn y #> <#fn x #> <#fn y #>\n" ])
+  333       -      n = numbers [notes] notes
+  334       -  in
+  335       -  [ expect "figures, tables and equations" (show-things (numbers [d] d))
+  336       -      "figure 1, table 1, figure 2, equation 1"
+  337       -  , expect "footnotes count in the order of their references"
+  338       -      (string-join (map (\t -> t.name) n.notes) " ") "y x"
+  339       -  ]
+  340       -.end code
+  341       -
+  342       -.code cinch name=f:show-things
+  343       -show-things: Numbers -> String
+  344       -show-things n = string-join (map (\t -> string-concat-all
+  345       -  [kind-name t.kind, " ", string-from-i64 t.number]) n.things) ", "
+  346       -.end code
+  347       -
+  348       -.code cinch name=ti:shared
+  349       -#[diverges]
+  350       -ti-shared: Document
+  351       -ti-shared = sample "b.ldoc" id-b (string-concat-all
+  352       -  [ "\n.fragment name=f params=p\n.figure a\n\n<#param p #> <# ::t #> <#fn x #>\n.end fragment\n"
+  353       -  , ".table name=t\n.end table\n.footnote x\nText.\n.end footnote\n" ])
+  354       -.end code
+  355       -
+  356       -.code cinch name=ti:reader
+  357       -#[diverges]
+  358       -ti-reader: Document
+  359       -ti-reader = sample "a.ldoc" id-a (string-concat-all
+  360       -  [ ".alias b ", id-b, "\n\n.figure c\n.use b::f p=\"<# b #>\"\n.use b::f p=x\n.figure d\n"
+  361       -  , "\n<#fn y #>\n\n.footnote y\nText.\n.end footnote\n" ])
+  362       -.end code
+  363       -
+  364       -.code cinch name=t:fragments
+  365       -#[diverges]
+  366       -t-fragments: List Check
+  367       -t-fragments =
+  368       -  let n = numbers [ti-reader, ti-shared] ti-reader
+  369       -      home = numbers [ti-reader, ti-shared] ti-shared
+  370       -  in
+  371       -  [ expect "a figure in a fragment counts at each use" (show-things n)
+  372       -      "figure 1, figure 2, figure 3, figure 4"
+  373       -  , expect "but not where the fragment is defined" (show-things home) "table 1"
+  374       -  , expect "links, with those of the argument" (string-join (map (\l -> l.written) n.links) " ")
+  375       -      "b ::t ::t"
+  376       -  , expect "footnotes of the fragment come along"
+  377       -      (string-join (map (\t -> string-concat-all [t.from.home, " ", t.name]) n.notes) ", ")
+  378       -      "b.ldoc x, a.ldoc y"
+  379       -  ]
+  380       -.end code
+  381       -
+  382       -.code cinch name=t:backlinks
+  383       -#[diverges]
+  384       -t-backlinks: List Check
+  385       -t-backlinks =
+  386       -  let ds = [ti-reader, ti-shared]
+  387       -      index = make-index True ds
+  388       -      back = backlinks index (map (\d -> (d, numbers-of index d)) ds)
+  389       -      seen = \key -> string-join (map (\b -> string-concat-all
+  390       -        [b.from.home, " ", string-from-i64 b.number]) (from-option Nil (hash-map-lookup-str key back)))
+  391       -            ", "
+  392       -  in [ expect "a link in a fragment counts once for each reader" (seen (name-key ti-shared "t"))
+  393       -      "a.ldoc 2" ]
+  394       -.end code
+        280 +What we expect here is in <# file:cases/dump.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-page.ldoc @@
+    1     1  = The record of a page
+    2     2  .id 0VnS69chUdqWiZlPTcBSit
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+    4     5  
+    5     6  A page shows more than its own document.
+
+@@ ldoc-page.ldoc @@
+  707   708  == Tests
+  708   709  .id 3oA9Tk5OmV6JV2kCWOXABC
+  709   710  
+  710       -.code cinch name=module:page_test file=tests/page_test.cinch
+  711       -import data/hash-map
+  712       -import data/list
+  713       -import data/option
+  714       -import data/string
+  715       -import ldoc/index
+  716       -import ldoc/model
+  717       -import ldoc/page
+  718       -import ldoc/project
+  719       -import ldoc/samples
+  720       -import ldoc/testing
+  721       -
+  722       -<<t:page-tests>>
+  723       -<<ti:site>>
+  724       -<<f:page-of>>
+  725       -<<f:show-tree>>
+  726       -<<f:tree-at>>
+  727       -<<t:tree>>
+  728       -<<t:below>>
+  729       -<<t:callers>>
+  730       -.end code
+  731       -
+  732       -.code cinch name=t:page-tests
+  733       -#[diverges]
+  734       -main: [IO] Int
+  735       -main = run-checks (concat [t-tree, t-below, t-callers])
+  736       -.end code
+  737       -
+  738       -.code cinch name=ti:site refs=off end=SITE
+  739       -#[diverges]
+  740       -ti-site: List Document
+  741       -ti-site =
+  742       -  [ sample "index.ldoc" id-a (string-concat-all
+  743       -      [".alias b ", id-b, "\n\n<# b #>\n\n.contents\nb.ldoc\nd/\n.end contents\n"])
+  744       -  , sample "b.ldoc" id-b (string-concat-all
+  745       -      [ ".alias c ", id-c, "\n\n.code c name=one\n1\n.end code\n\n<# ::one #>\n\n== In\n.id 5dcMtNFwxcrdHMDGQXFuAW\n\n"
+  746       -      , "<# c #>\n\n.code c file=out\n<<one>>\n<<one>>\n.end code\n" ])
+  747       -  , sample "d/index.ldoc" id-c (string-concat-all
+  748       -      [ ".alias b ", id-b, "\n\n<# b::one #>\n\n.code c name=two\n<<b::one>>\n.end code\n\n"
+  749       -      , ".contents\nmore.ldoc\n.end contents\n" ])
+  750       -  , sample "d/more.ldoc" "1aB2cD3eF4gH5iJ6kL7mN8" ""
+  751       -  ]
+  752       -.end SITE
+  753       -
+  754       -.code cinch name=f:page-of
+  755       -#[diverges]
+  756       -page-of: String -> Option Page
+  757       -page-of home = map-option (make-page (make-site False defaults (make-index True ti-site) hash-map-empty))
+  758       -  (find (\d -> d.home == home) ti-site)
+  759       -.end code
+  760       -
+  761       -.code cinch name=f:show-tree
+  762       -#[diverges]
+  763       -show-tree: PageLink -> String
+  764       -show-tree e = string-concat-all [ if e.here then "*" else "", e.href
+  765       -  , if is-empty e.inside then "" else string-concat-all ["(", string-join (map show-tree e.inside) " ", ")"] ]
+  766       -.end code
+  767       -
+  768       -.code cinch name=t:tree
+  769       -#[diverges]
+  770       -t-tree: List Check
+  771       -t-tree = map (\c -> case c of (home, want) -> expect (string-concat "the pages around " home) (tree-at home) want)
+  772       -  [ ("index.ldoc", "*#top(b.html d/index.html)")
+  773       -  , ("b.ldoc", "index.html(*#top d/index.html)")
+  774       -  , ("d/index.ldoc", "../index.html(../b.html *#top(more.html))")
+  775       -  , ("d/more.ldoc", "../index.html(../b.html index.html(*#top))")
+  776       -  ]
+  777       -.end code
+  778       -
+  779       -.code cinch name=f:tree-at
+  780       -#[diverges]
+  781       -tree-at: String -> String
+  782       -tree-at home = case page-of home of
+  783       -  Some p -> from-option "" (map-option show-tree p.tree)
+  784       -  None -> ""
+  785       -.end code
+  786       -
+  787       -`index.html` only shows two pages here, because `d/more.html` is further down.
+  788       -
+  789       -.code cinch name=t:below
+  790       -#[diverges]
+  791       -t-below: List Check
+  792       -t-below =
+  793       -  let show = \b -> string-concat-all [b.from.href, ": ", string-join (map (\p -> case p of
+  794       -        (to, place) -> string-concat-all [to.shown, " from ", place.shown, " ", place.href]) b.places) ", "]
+  795       -      links = \home -> from-option Nil (map-option (\p -> map show p.below) (page-of home))
+  796       -  in
+  797       -  [ expect "links from other pages, but not its own" (string-join (links "b.ldoc") "; ")
+  798       -      "index.html: T from at the top index.html#linkNumber-1; d/index.html: one from at the top d/index.html#linkNumber-1"
+  799       -  , expect "a link in a section" (string-join (links "d/index.ldoc") "; ")
+  800       -      "../b.html: T from 1 In ../b.html#linkNumber-2"
+  801       -  ]
+  802       -.end code
+  803       -
+  804       -.code cinch name=t:callers
+  805       -#[diverges]
+  806       -t-callers: List Check
+  807       -t-callers =
+  808       -  let views = from-option Nil (map-option (\p -> p.views) (page-of "b.ldoc"))
+  809       -      callers = concat-map (\v -> map (\a -> string-concat-all [a.shown, " ", a.href]) v.callers) views
+  810       -  in
+  811       -  [ expect "every place that uses a chunk" (string-join callers ", ")
+  812       -      "out #lb-ba-1~b-one, out #lb-ba-1~b-one~2, two d/index.html#lb-b-two~b-one"
+  813       -  ]
+  814       -.end code
+        711 +What we expect here is in <# file:cases/weave.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-parser.ldoc @@
+    1     1  = The parser
+    2     2  .id 789DCWk68KggJekYaV3fmX
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+    4     5  
+    5     6  The parser reads the bytes of a document and says what is in it, following <# ldoc-grammar the ldoc grammar #>.
+
+@@ ldoc-parser.ldoc @@
+  432   433  escape-char c = if char-code c == 34 || char-code c == 92 then ['\\', c] else [c]
+  433   434  .end code
+  434   435  
+  435       -=== Test
+  436       -.id 0EJw8mWl99TABVQBJrmheG
+  437       -
+  438       -The grammar's examples test this module well, but they need the whole parser.
+  439       -This test only needs a list of events that we write by hand.
+  440       -
+  441       -.code cinch name=module:outline_test file=tests/outline_test.cinch
+  442       -import data/list
+  443       -import data/string
+  444       -import ldoc/diagnostic
+  445       -import ldoc/event
+  446       -import ldoc/outline
+  447       -import ldoc/testing
+  448       -import ldoc/text
+  449       -
+  450       -<<t:outline-tests>>
+  451       -<<ti:text>>
+  452       -<<ti:log>>
+  453       -<<t:outline>>
+  454       -.end code
+  455       -
+  456       -.code cinch name=t:outline-tests
+  457       -#[diverges]
+  458       -main: [IO] Int
+  459       -main = run-checks [t-outline]
+  460       -.end code
+  461       -
+  462       -.code cinch name=ti:text
+  463       -ti-text: String
+  464       -ti-text = "a \"b\" c"
+  465       -.end code
+  466       -
+  467       -.code cinch name=ti:log
+  468       -ti-log: Log
+  469       -ti-log = report (problem "x" 2 5 "a problem") (emit Close (emit Close (emit (Text (span-of 2 5))
+  470       -  (emit (Open Bold) (emit (Text (span-of 0 2)) (emit (Open Paragraph) empty-log))))))
+  471       -.end code
+  472       -
+  473       -.code cinch name=t:outline
+  474       -#[diverges]
+  475       -t-outline: Check
+  476       -t-outline = expect "a paragraph with bold text" (outline ti-text ti-log)
+  477       -  (string-join
+  478       -    [ "paragraph"
+  479       -    , "  text \"a \""
+  480       -    , "  bold"
+  481       -    , "    text \"\\\"b\\\"\""
+  482       -    , "error 1: a problem"
+  483       -    , ""
+  484       -    ] "\n")
+  485       -.end code
+  486       -
+  487   436  == Inline markup
+  488   437  .id 1vyULQHTt9MGvepQj1Gijc
+  489   438  
+
+@@ ldoc-parser.ldoc @@
+  770   719  === Tests
+  771   720  .id 4xMAzXi14s69TVj68nbJ7O
+  772   721  
+  773       -.code cinch name=module:inline_test file=tests/inline_test.cinch
+  774       -import data/list
+  775       -import data/string
+  776       -import ldoc/diagnostic
+  777       -import ldoc/event
+  778       -import ldoc/inline
+  779       -import ldoc/testing
+  780       -import ldoc/text
+  781       -
+  782       -<<t:inline-tests>>
+  783       -<<f:inline-codes>>
+  784       -<<t:inline-errors>>
+  785       -<<t:find-outside>>
+  786       -<<f:separator>>
+  787       -.end code
+  788       -
+  789       -.code cinch name=t:inline-tests
+  790       -main: [IO] Int
+  791       -main = run-checks (concat [t-inline-errors, t-find-outside])
+  792       -.end code
+  793       -
+  794       -.code cinch name=f:inline-codes
+  795       -inline-codes: String -> String
+  796       -inline-codes text =
+  797       -  let bs = text
+  798       -      log = inline bs 0 (text-length bs) empty-log
+  799       -  in string-join (map (\d -> d.code) (reverse log.problems)) ", "
+  800       -.end code
+  801       -
+  802       -The grammar's examples say which outline to expect.
+  803       -These tests are about the codes of the errors, which the outline doesn't show.
+  804       -
+  805       -.code cinch name=t:inline-errors
+  806       -t-inline-errors: List Check
+  807       -t-inline-errors = map (\c -> case c of (text, want) -> expect text (inline-codes text) want)
+  808       -  [ ("a <#b c #> `d` \\. e", "")
+  809       -  , ("a < b, a <b> and # c", "")
+  810       -  , ("a <#b c", "unclosed-element")
+  811       -  , ("a <#b #> c", "empty-element")
+  812       -  , ("a <#bold c #>", "unknown-tag")
+  813       -  , ("a <#b <#i c #> #>", "unclosed-element")
+  814       -  , ("a <##b <#i c #> ##>", "")
+  815       -  , ("a `b", "unclosed-code-span")
+  816       -  , ("a \\b", "backslash")
+  817       -  , ("a \\", "backslash")
+  818       -  , ("<# {a b #>", "bad-target")
+  819       -  , ("<# {a}b #>", "bad-target")
+  820       -  , ("<# {a b} c #>", "")
+  821       -  , ("<#cite knuth84 #>", "citation")
+  822       -  ]
+  823       -.end code
+  824       -
+  825       -.code cinch name=t:find-outside
+  826       -t-find-outside: List Check
+  827       -t-find-outside = map (\c -> case c of (text, want) -> expect text (separator text) want)
+  828       -  [ ("a :: b", "1")
+  829       -  , ("`a :: b` :: c", "8")
+  830       -  , ("<#b a :: b #> :: c", "13")
+  831       -  , ("a \\:: b", "none")
+  832       -  , ("a:: b", "none")
+  833       -  ]
+  834       -.end code
+  835       -
+  836       -.code cinch name=f:separator
+  837       -separator: String -> String
+  838       -separator text =
+  839       -  let bs = text in
+  840       -  case find-outside bs 0 (text-length bs) " :: " of
+  841       -    None -> "none"
+  842       -    Some at -> string-from-i64 at
+  843       -.end code
+        722 +What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
+  844   723  
+  845   724  == Directives
+  846   725  .id 1ZWqapnoJnFhcLzAjtTSfP
+
+@@ ldoc-parser.ldoc @@
+ 1084   963  === Tests
+ 1085   964  .id 5aerEKEMnCoV7GeEopRXHp
+ 1086   965  
+ 1087       -.code cinch name=module:directive_test file=tests/directive_test.cinch
+ 1088       -import data/list
+ 1089       -import data/string
+ 1090       -import ldoc/diagnostic
+ 1091       -import ldoc/directive
+ 1092       -import ldoc/testing
+ 1093       -import ldoc/text
+ 1094       -
+ 1095       -<<t:directive-tests>>
+ 1096       -<<f:described>>
+ 1097       -<<t:directive-lines>>
+ 1098       -<<t:closing-lines>>
+ 1099       -<<f:closes-code>>
+ 1100       -<<f:length-of>>
+ 1101       -.end code
+ 1102       -
+ 1103       -.code cinch name=t:directive-tests
+ 1104       -main: [IO] Int
+ 1105       -main = run-checks (concat [t-directive-lines, t-closing-lines])
+ 1106       -.end code
+ 1107       -
+ 1108       -.code cinch name=f:described
+ 1109       -described: String -> String
+ 1110       -described text =
+ 1111       -  let bs = text
+ 1112       -      l = directive-line bs 0 (text-length bs)
+ 1113       -      word = \w -> string-concat-all
+ 1114       -        [ case w.key of
+ 1115       -            Some k -> string-concat (slice-string bs k) "="
+ 1116       -            None -> ""
+ 1117       -        , "[", slice-string bs w.value, "]" ]
+ 1118       -  in string-join (concat
+ 1119       -       [[slice-string bs l.name], map word l.words, map (\d -> d.message) l.problems]) " "
+ 1120       -.end code
+ 1121       -
+ 1122       -.code cinch name=t:directive-lines
+ 1123       -t-directive-lines: List Check
+ 1124       -t-directive-lines = map (\c -> case c of (text, want) -> expect text (described text) want)
+ 1125       -  [ (".end aside  ", "end [aside]")
+ 1126       -  , (".code c name=a::b file=\"x y.c\"", "code [c] name=[a::b] file=[x y.c]")
+ 1127       -  , (".heading-depth 3", "heading-depth [3]")
+ 1128       -  , (".use f a=\"say \\\"hi\\\"\"", "use [f] a=[say \\\"hi\\\"]")
+ 1129       -  , (".code c  name=a", "code [c] words are separated by a single space")
+ 1130       -  , (".code c name=", "code [c] expected a value here")
+ 1131       -  , (".code c Name=a"
+ 1132       -    , "code [c] a setting's name holds only lowercase letters and dashes (quote the value if it holds a \"=\")")
+ 1133       -  ]
+ 1134       -.end code
+ 1135       -
+ 1136       -.code cinch name=t:closing-lines
+ 1137       -t-closing-lines: List Check
+ 1138       -t-closing-lines =
+ 1139       -  [ expect-that "a closing line" (closes-code ".end code")
+ 1140       -  , expect-that "blanks after it" (closes-code ".end code \t")
+ 1141       -  , expect-that "a longer name" (not (closes-code ".end codes"))
+ 1142       -  , expect-that "a line cut short" (not (closes-code ".end cod"))
+ 1143       -  , expect-that "blanks before it" (not (closes-code " .end code"))
+ 1144       -  ]
+ 1145       -.end code
+ 1146       -
+ 1147       -.code cinch name=f:closes-code
+ 1148       -closes-code: String -> Bool
+ 1149       -closes-code text =
+ 1150       -  let bs = string-concat text "\ncode" in
+ 1151       -  closes bs 0 (length-of text) (span-of (length-of (string-concat text "\n")) (text-length bs))
+ 1152       -.end code
+ 1153       -
+ 1154       -.code cinch name=f:length-of
+ 1155       -length-of: String -> I64
+ 1156       -length-of s = text-length s
+ 1157       -.end code
+        966 +What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
+ 1158   967  
+ 1159   968  == Blocks
+ 1160   969  .id 6B0qVcBF9kA8rEhGeLkwS4
+
+@@ ldoc-parser.ldoc @@
+ 2262  2071  === Tests
+ 2263  2072  .id 0NO1sO4wqjtXTUbuwjzZOy
+ 2264  2073  
+ 2265       -.code cinch name=module:parser_test file=tests/parser_test.cinch
+ 2266       -import data/list
+ 2267       -import data/string
+ 2268       -import ldoc/diagnostic
+ 2269       -import ldoc/event
+ 2270       -import ldoc/parser
+ 2271       -import ldoc/testing
+ 2272       -import ldoc/text
+ 2273       -
+ 2274       -<<t:parser-tests>>
+ 2275       -<<ti:title>>
+ 2276       -<<f:codes>>
+ 2277       -<<t:documents>>
+ 2278       -<<t:errors>>
+ 2279       -<<f:error-check>>
+ 2280       -<<t:sections>>
+ 2281       -<<f:starts>>
+ 2282       -<<t:snippets>>
+ 2283       -<<f:targets>>
+ 2284       -.end code
+ 2285       -
+ 2286       -.code cinch name=t:parser-tests
+ 2287       -#[diverges]
+ 2288       -main: [IO] Int
+ 2289       -main = run-checks (concat [t-documents, t-errors, t-sections, t-snippets])
+ 2290       -.end code
+ 2291       -
+ 2292       -.code cinch name=ti:title
+ 2293       -ti-title: String
+ 2294       -ti-title = "= Title\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n"
+ 2295       -.end code
+ 2296       -
+ 2297       -.code cinch name=f:codes
+ 2298       -#[diverges]
+ 2299       -codes: String -> String
+ 2300       -codes text =
+ 2301       -  let log = parse-document text in
+ 2302       -  string-join (map (\d -> d.code) (reverse log.problems)) ", "
+ 2303       -.end code
+ 2304       -
+ 2305       -.code cinch name=t:documents
+ 2306       -#[diverges]
+ 2307       -t-documents: List Check
+ 2308       -t-documents =
+ 2309       -  [ expect "a title alone" (codes ti-title) ""
+ 2310       -  , expect "a comment before the title" (codes (string-concat "; Copyright\n\n" ti-title)) ""
+ 2311       -  , expect "an empty file" (codes "") "missing-title"
+ 2312       -  , expect "text before the title" (codes (string-concat "Hello.\n\n" ti-title)) "missing-title"
+ 2313       -  , expect "a level-2 heading first" (codes "== Part\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n") "missing-title"
+ 2314       -  , expect "a second title" (codes (string-concat-all [ti-title, "\n", ti-title])) "second-title"
+ 2315       -  ]
+ 2316       -.end code
+ 2317       -
+ 2318       -.code cinch name=t:errors
+ 2319       -#[diverges]
+ 2320       -t-errors: List Check
+ 2321       -t-errors = map error-check
+ 2322       -  [ ("a missing argument", ".code\n.end code\n", "missing-argument")
+ 2323       -  , ("two spaces in a directive", ".code  c\n.end code\n", "malformed-directive")
+ 2324       -  , ("an open quote", ".tab label=\"a\n.end tab\n", "bad-tabs, malformed-directive")
+ 2325       -  , ("an unknown setting", ".quote by=me\n.end quote\n", "unknown-setting")
+ 2326       -  , ("a repeated setting", ".table name=a name=b\n.end table\n", "repeated-setting")
+ 2327       -  , ("a switch with a value", ".code c hidden=yes\n.end code\n", "bad-setting")
+ 2328       -  , ("a mode that chmod doesn't know", ".code c mode=788\n.end code\n", "bad-setting")
+ 2329       -  , ("a mode in words", ".code c mode=u+x\n.end code\n", "bad-setting")
+ 2330       -  , ("a good mode", ".code c mode=755\n.end code\n", "")
+ 2331       -  , ("a setting without its value", ".code c name\n.end code\n", "bad-setting")
+ 2332       -  , ("a caption without a figure", ".caption\nWords.\n.end caption\n\nMore.\n", "stray-caption")
+ 2333       -  , ("a table row without bars", ".table\na | b\n.end table\n", "bad-row")
+ 2334       -  , ("an ID in the middle", "Words.\n\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n", "unknown-directive")
+ 2335       -  , ("an ID that is too large", "== Part\n.id 7n42DGM5Tflk9n8mt7Fhc8\n", "bad-id")
+ 2336       -  ]
+ 2337       -.end code
+ 2338       -
+ 2339       -.code cinch name=f:error-check
+ 2340       -#[diverges]
+ 2341       -error-check: (String, String, String) -> Check
+ 2342       -error-check c = case c of
+ 2343       -  (name, body, want) -> expect name (codes (string-concat-all [ti-title, "\n", body])) want
+ 2344       -.end code
+ 2345       -
+ 2346       -.code cinch name=t:sections
+ 2347       -#[diverges]
+ 2348       -t-sections: List Check
+ 2349       -t-sections =
+ 2350       -  [ expect "headings split a file" (starts "= A\n\n== B\n\ntext\n\n== C\n") "0 5 17"
+ 2351       -  , expect "a heading inside a paragraph" (starts "= A\n\ntext\n== B\n") "0"
+ 2352       -  , expect "a heading inside code" (starts "= A\n\n.code c\n== B\n.end code\n== C\n") "0 28"
+ 2353       -  , expect "code that ends elsewhere"
+ 2354       -      (starts "= A\n\n.code c end=X\n.end code\n\n== B\n.end X\n\n== C\n") "0 43"
+ 2355       -  ]
+ 2356       -.end code
+ 2357       -
+ 2358       -.code cinch name=f:starts
+ 2359       -#[diverges]
+ 2360       -starts: String -> String
+ 2361       -starts text = string-join (map string-from-i64 (sections text)) " "
+ 2362       -.end code
+       2074 +What we expect here is in <# file:cases/syntax.txt #>, with the other <# ldoc-cases cases #>.
+ 2363  2075  
+ 2364  2076  ==== The grammar's examples
+ 2365  2077  .id 2FWrXYAFragBWXMPOOBSIG
+
+@@ ldoc-parser.ldoc @@
+ 2470  2182  So a short piece of text must parse without a title, and a target that ldoc itself doesn't know is not the parser's business.
+ 2471  2183  These tests use nothing but the parser:
+ 2472  2184  
+       2185 +.code cinch name=module:parser_test file=tests/parser_test.cinch
+       2186 +import data/list
+       2187 +import data/string
+       2188 +import ldoc/diagnostic
+       2189 +import ldoc/event
+       2190 +import ldoc/parser
+       2191 +import ldoc/testing
+       2192 +import ldoc/text
+       2193 +
+       2194 +<<t:parser-tests>>
+       2195 +<<t:snippets>>
+       2196 +<<f:targets>>
+       2197 +.end code
+       2198 +
+       2199 +.code cinch name=t:parser-tests
+       2200 +#[diverges]
+       2201 +main: [IO] Int
+       2202 +main = run-checks t-snippets
+       2203 +.end code
+       2204 +
+ 2473  2205  .code cinch name=t:snippets
+ 2474  2206  #[diverges]
+ 2475  2207  t-snippets: List Check
+
+@@ ldoc-project.ldoc @@
+    1     1  = Projects
+    2     2  .id 476PknRprEmB8HnaWAyHmW
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  
+    4     5  A project is a directory with a file `ldoc.toml` in it.
+    5     6  The file says where the documents are, so that `ldoc check` and `ldoc fmt` can find all of them on their own.
+
+@@ ldoc-project.ldoc @@
+  336   337  == Tests
+  337   338  .id 7ALtqDiCUnQpPBRun9yiNd
+  338   339  
+  339       -These are the tests of the settings.
+  340       -The search for files is tested with the whole program, in <# 3LS6aBwno16XqQUPDM69jh Testing the program #>.
+  341       -
+  342       -.code cinch name=module:project_test file=tests/project_test.cinch
+  343       -import data/list
+  344       -import data/result
+  345       -import data/string
+  346       -import ldoc/project
+  347       -import ldoc/testing
+  348       -
+  349       -<<t:project-tests>>
+  350       -<<f:settings-of>>
+  351       -<<t:settings>>
+  352       -<<t:paths>>
+  353       -<<f:path>>
+  354       -.end code
+  355       -
+  356       -.code cinch name=t:project-tests
+  357       -main: [IO] Int
+  358       -main = run-checks (concat [t-settings, t-paths])
+  359       -.end code
+  360       -
+  361       -.code cinch name=f:settings-of
+  362       -settings-of: String -> String
+  363       -settings-of text = case read-settings text of
+  364       -  Err e -> string-concat "error: " e
+  365       -  Ok s -> string-join (append-list s.sources [s.name, s.site]) " "
+  366       -.end code
+  367       -
+  368       -.code cinch name=t:settings
+  369       -t-settings: List Check
+  370       -t-settings =
+  371       -  [ expect "no settings" (settings-of "") ".  site"
+  372       -  , expect "two sources" (settings-of "sources = [\"doc\", \"./notes/\"]\n") "doc notes  site"
+  373       -  , expect "a name and a site" (settings-of "name = \"N\"\nsite = \"./public/\"\n") ". N public"
+  374       -  , expect "a site outside of the project" (settings-of "site = \"/tmp\"\n")
+  375       -      "error: the site \"/tmp\" is outside of the project"
+  376       -  , expect-that "the address of commits" (case read-settings "commits = \"https://a.org/c/\"\n" of
+  377       -      Ok s -> s.commits == "https://a.org/c/"
+  378       -      Err _ -> False)
+  379       -  , expect "a version that is a number" (settings-of "version = 1.2\n") "error: \"version\" must be a string"
+  380       -  , expect "commits without an address" (settings-of "commits = \"javascript:x\"\n")
+  381       -      "error: \"commits\" must start with http:// or https://"
+  382       -  , expect "an unknown setting" (settings-of "source = \"doc\"\n")
+  383       -      "error: unknown setting \"source\""
+  384       -  , expect "a source that isn't a list" (settings-of "sources = \"doc\"\n")
+  385       -      "error: \"sources\" must be a list of directories"
+  386       -  , expect "a source outside of the project" (settings-of "sources = [\"a/../../b\"]\n")
+  387       -      "error: the source \"a/../../b\" is outside of the project"
+  388       -  ]
+  389       -.end code
+  390       -
+  391       -.code cinch name=t:paths
+  392       -t-paths: List Check
+  393       -t-paths =
+  394       -  [ expect "a plain path" (path "a/./b/../c") "a/c"
+  395       -  , expect "paths that are normal already" (string-join (map path ["a", "a/b.c", "...", ".a/b.."]) " ") "a a/b.c ... .a/b.."
+  396       -  , expect "empty parts" (string-join (map path ["a//b", "a/", "", "/a"]) " ") "a/b a . none"
+  397       -  , expect "directories" (string-join (map directory ["a/b/c.x", "c.x", "/c"]) " ") "a/b/  /"
+  398       -  , expect "the project itself" (path ".") "."
+  399       -  , expect "an absolute path" (path "/etc") "none"
+  400       -  , expect "the parent directory" (path "..") "none"
+  401       -  , expect "a name that starts with dots" (path "..a") "..a"
+  402       -  ]
+  403       -.end code
+  404       -
+  405       -.code cinch name=f:path
+  406       -path: String -> String
+  407       -path s = from-option "none" (normal-path s)
+  408       -.end code
+        340 +What we expect here is in <# file:cases/settings.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-render.ldoc @@
+    1     1  = From events to HTML
+    2     2  .id 3fIT5tHU3Tv7IXQp16UtiY
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+    4     5  .alias ldoc-numbers 1y1TZBzFkND4kUXsq1HHRe
+    5     6  .alias ldoc-page 0VnS69chUdqWiZlPTcBSit
+
+@@ ldoc-render.ldoc @@
+  881   882  == Tests
+  882   883  .id 5c5Rl2c6gc6S7A2mxX6Fhq
+  883   884  
+  884       -Each test is a piece of a document, and the HTML that it turns into.
+  885       -
+  886       -.code cinch name=module:render_test file=tests/render_test.cinch
+  887       -import data/hash-map
+  888       -import data/list
+  889       -import data/option
+  890       -import data/string
+  891       -import ldoc/index
+  892       -import ldoc/model
+  893       -import ldoc/page
+  894       -import ldoc/project
+  895       -import ldoc/render
+  896       -import ldoc/samples
+  897       -import ldoc/testing
+  898       -
+  899       -<<t:render-tests>>
+  900       -<<f:html-in>>
+  901       -<<f:rendered>>
+  902       -<<t:inline>>
+  903       -<<t:blocks>>
+  904       -<<t:links>>
+  905       -<<t:notes>>
+  906       -<<t:chunks>>
+  907       -<<t:tables>>
+  908       -<<t:environments>>
+  909       -<<t:fragments>>
+  910       -<<t:glossaries>>
+  911       -.end code
+  912       -
+  913       -.code cinch name=t:render-tests
+  914       -#[diverges]
+  915       -main: [IO] Int
+  916       -main = run-checks (concat [ t-inline, t-blocks, t-links, t-notes, t-chunks, t-tables, t-environments
+  917       -  , t-fragments, t-glossaries ])
+  918       -.end code
+  919       -
+  920       -.code cinch name=f:html-in
+  921       -#[diverges]
+  922       -html-in: List Document -> Document -> String
+  923       -html-in others d =
+  924       -  let site = make-site False (Settings { ..defaults, commits = "https://c.org/" }) (make-index True (Cons d others)) (hash-map-from-pairs [("a.txt", True)])
+  925       -      text = from-option "" (string-from-bytes (render (make-page site d)))
+  926       -      title = "<h1 id=\"top\">T</h1>"
+  927       -  in if string-has-prefix title text
+  928       -    then string-slice text (string-length title) (string-length text) else text
+  929       -.end code
+  930       -
+  931       -.code cinch name=f:rendered
+  932       -#[diverges]
+  933       -rendered: String -> String
+  934       -rendered body = html-in Nil (sample "a.ldoc" id-a (string-concat-all ["\n", body]))
+  935       -.end code
+  936       -
+  937       -.code cinch name=t:inline
+  938       -#[diverges]
+  939       -t-inline: List Check
+  940       -t-inline = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
+  941       -  [ ("text", "a < b\nc\n", "<p>a &lt; b\nc</p>")
+  942       -  , ("markup", "<#b a #> <#i b #> `<c>`\n", "<p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p>")
+  943       -  , ("a character with a backslash", "\\`a\n", "<p>`a</p>")
+  944       -  ]
+  945       -.end code
+  946       -
+  947       -.code cinch name=t:blocks
+  948       -#[diverges]
+  949       -t-blocks: List Check
+  950       -t-blocks = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
+  951       -  [ ("a list", "  - a\n\n  - b\n", "<ul><li><p>a</p></li><li><p>b</p></li></ul>")
+  952       -  , ("steps", "  + a\n\n  + b\n", "<ol><li><p>a</p></li><li><p>b</p></li></ol>")
+  953       -  , ("a heading", "== Two `x`\n.id 5dcMtNFwxcrdHMDGQXFuAW\n"
+  954       -    , "<h2 id=\"h-5dcMtNFwxcrdHMDGQXFuAW\"><a class=\"number\" href=\"#h-5dcMtNFwxcrdHMDGQXFuAW\">1</a>Two <code>x</code></h2>")
+  955       -  ]
+  956       -.end code
+  957       -
+  958       -.code cinch name=t:links
+  959       -#[diverges]
+  960       -t-links: List Check
+  961       -t-links =
+  962       -  let other = sample "d/b.ldoc" id-b "\n.code c name=one\nx (ref:l)\n.end code\n"
+  963       -      page = \body -> html-in [other] (sample "a.ldoc" id-a (string-concat-all [".alias b ", id-b, "\n\n", body]))
+  964       -  in
+  965       -  [ expect "a link to a document shows its title" (page "<# b #>\n")
+  966       -      "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a></p>"
+  967       -  , expect "a link to a chunk" (page "<# b::one #>\n")
+  968       -      "<p><a id=\"linkNumber-1\" href=\"d/b.html#b-one\"><code>one</code></a></p>"
+  969       -  , expect "a commit" (page "<# commit:7cfdf2e #>\n")
+  970       -      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://c.org/7cfdf2e\"><code>7cfdf2e</code></a></p>"
+  971       -  , expect "a line label of another document has the name of its chunk" (page "<# b::l #>\n")
+  972       -      "<p><a id=\"linkNumber-1\" href=\"d/b.html#ll--l-\"><code>one 1</code></a></p>"
+  973       -  , expect "a link to another site" (page "<# https://example.org/?a&b here #>\n")
+  974       -      "<p><a id=\"linkNumber-1\" class=\"outside\" href=\"https://example.org/?a&amp;b\">here</a></p>"
+  975       -  , expect "a link to a file" (page "<# file:a.txt #>\n")
+  976       -      "<p><a id=\"linkNumber-1\" href=\"a.txt\"><code>a.txt</code></a></p>"
+  977       -  , expect "a link to a directory leads nowhere" (page "<# file:src #>\n")
+  978       -      "<p><span id=\"linkNumber-1\"><code>src</code></span></p>"
+  979       -  ]
+  980       -.end code
+  981       -
+  982       -.code cinch name=t:notes
+  983       -#[diverges]
+  984       -t-notes: List Check
+  985       -t-notes =
+  986       -  [ expect "a footnote that is used twice"
+  987       -      (rendered "a<#fn n #> b<#fn n #>\n\n.footnote n\nN.\n.end footnote\n")
+  988       -      (string-concat-all
+  989       -        [ "<p>a<sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup>"
+  990       -        , " b<sup><a id=\"footnote-ref-1-2\" href=\"#footnote-n\">1</a></sup></p>"
+  991       -        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>N.</p>"
+  992       -        , "<a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a>"
+  993       -        , "<a class=\"back\" href=\"#footnote-ref-1-2\">&#8617;</a></li></ol>" ])
+  994       -  ]
+  995       -.end code
+  996       -
+  997       -.code cinch name=t:chunks
+  998       -#[diverges]
+  999       -t-chunks: List Check
+ 1000       -t-chunks =
+ 1001       -  [ expect "a chunk without a name" (rendered ".code c\nif (a < b)\n.end code\n")
+ 1002       -      "<div class=\"chunk\" id=\"ba-1\"><div class=\"head\"><span class=\"language\">c</span></div><pre><code>if (a &lt; b)\n</code></pre></div>"
+ 1003       -  , expect "a collapsed chunk" (rendered ".code c name=x collapsed\na\n.end code\n")
+ 1004       -      "<div class=\"chunk\" id=\"b-x\"><details><summary><a class=\"name\" href=\"#b-x\">x</a><span class=\"language\">c</span></summary><pre><code>a\n</code></pre></details></div>"
+ 1005       -  ]
+ 1006       -.end code
+ 1007       -
+ 1008       -.code cinch name=t:tables
+ 1009       -#[diverges]
+ 1010       -t-tables: List Check
+ 1011       -t-tables =
+ 1012       -  [ expect "a table with a caption"
+ 1013       -      (rendered ".caption\nC.\n.end caption\n.table\n| a | b |\n|-\n| x | 1 |\n| y | 2 |\n.end table\n")
+ 1014       -      (string-concat-all
+ 1015       -        [ "<div class=\"table\"><table id=\"tbl-1\">"
+ 1016       -        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span><p>C.</p></caption>"
+ 1017       -        , "<thead><tr><th>a</th><th class=\"right\">b</th></tr></thead>"
+ 1018       -        , "<tbody><tr><td>x</td><td class=\"right\">1</td></tr>"
+ 1019       -        , "<tr><td>y</td><td class=\"right\">2</td></tr></tbody></table></div>" ])
+ 1020       -  , expect "marks for the columns"
+ 1021       -      (rendered ".table\n| / | < | < |\n|   | <c> | <l> |\n|   | x | 1 |\n.end table\n")
+ 1022       -      (string-concat-all
+ 1023       -        [ "<div class=\"table\"><table id=\"tbl-1\">"
+ 1024       -        , "<caption class=\"caption\"><span class=\"label\">Table 1.</span></caption>"
+ 1025       -        , "<tbody><tr><td class=\"center group\">x</td><td class=\"group\">1</td></tr></tbody></table></div>" ])
+ 1026       -  ]
+ 1027       -.end code
+ 1028       -
+ 1029       -.code cinch name=t:environments
+ 1030       -#[diverges]
+ 1031       -t-environments: List Check
+ 1032       -t-environments = map (\c -> case c of (name, body, want) -> expect name (rendered body) want)
+ 1033       -  [ ("a warning", ".warning\nHot.\n.end warning\n"
+ 1034       -    , "<div class=\"admonition warning\"><p class=\"label\">Warning</p><p>Hot.</p></div>")
+ 1035       -  , ("tabs", ".tabs\n.tab label=A\na\n.end tab\n.code c\nb\n.end code\n.end tabs\n", string-concat-all
+ 1036       -    [ "<div class=\"tabs\"><section class=\"tab\"><p class=\"label\">A</p><p>a</p></section>"
+ 1037       -    , "<section class=\"tab\"><p class=\"label\">c</p><div class=\"chunk\" id=\"ba-1\">"
+ 1038       -    , "<div class=\"head\"><span class=\"language\">c</span></div><pre><code>b\n</code></pre></div></section></div>" ])
+ 1039       -  , ("a figure", ".caption\nA `b`.\n.end caption\n.figure p.svg width=20\n", string-concat-all
+ 1040       -    [ "<figure id=\"fig-1\"><img src=\"p.svg\" alt=\"A b.\" width=\"20\">"
+ 1041       -    , "<figcaption class=\"caption\"><span class=\"label\">Figure 1.</span><p>A <code>b</code>.</p></figcaption></figure>" ])
+ 1042       -  , ("a formula", ".math name=e\na < b\n.end math\n"
+ 1043       -    , "<div class=\"equation\" id=\"eq-1-e\"><pre class=\"math\">a &lt; b\n</pre><span class=\"label\">(1)</span></div>")
+ 1044       -  ]
+ 1045       -.end code
+ 1046       -
+ 1047       -.code cinch name=t:fragments
+ 1048       -#[diverges]
+ 1049       -t-fragments: List Check
+ 1050       -t-fragments =
+ 1051       -  let shared = sample "d/b.ldoc" id-b
+ 1052       -        "\n.fragment name=f params=p\n<#param p #> <# ::t #><#fn n #>\n.end fragment\n\n.footnote n\nN.\n.end footnote\n\n.table name=t\n| a |\n.end table\n"
+ 1053       -      page = html-in [shared] (sample "a.ldoc" id-a (string-concat-all
+ 1054       -        [".alias b ", id-b, "\n\n<#fn n #>\n\n.use b::f p=\"<# b #>\"\n\n.footnote n\nM.\n.end footnote\n"]))
+ 1055       -  in
+ 1056       -  [ expect "a fragment with a link in its argument, a link of its own, and a footnote" page
+ 1057       -      (string-concat-all
+ 1058       -        [ "<p><sup><a id=\"footnote-ref-1-1\" href=\"#footnote-n\">1</a></sup></p>"
+ 1059       -        , "<p><a id=\"linkNumber-1\" href=\"d/b.html\">T</a>"
+ 1060       -        , " <a id=\"linkNumber-2\" href=\"d/b.html#tbl-1-t\">Table 1</a>"
+ 1061       -        , "<sup><a id=\"footnote-ref-2-1\" href=\"#footnote-n~2\">2</a></sup></p>"
+ 1062       -        , "<ol class=\"footnotes\"><li id=\"footnote-n\"><p>M.</p><a class=\"back\" href=\"#footnote-ref-1-1\">&#8617;</a></li>"
+ 1063       -        , "<li id=\"footnote-n~2\"><p>N.</p><a class=\"back\" href=\"#footnote-ref-2-1\">&#8617;</a></li></ol>" ])
+ 1064       -  ]
+ 1065       -.end code
+ 1066       -
+ 1067       -Both documents have a footnote `n` here, and each of them gets its own number and its own anchor.
+ 1068       -
+ 1069       -.code cinch name=t:glossaries
+ 1070       -#[diverges]
+ 1071       -t-glossaries: List Check
+ 1072       -t-glossaries =
+ 1073       -  let self = \name -> string-concat-all
+ 1074       -        ["<a class=\"self\" href=\"#glossary-", name, "\" aria-label=\"Link to this term\">#</a>"]
+ 1075       -  in
+ 1076       -  [ expect "a glossary, and the same one printed"
+ 1077       -      (rendered "  - b :: Two.\n\n  - A :: One.\n\n.print glossary\n")
+ 1078       -      (string-concat-all
+ 1079       -        [ "<dl><dt id=\"glossary-b\">b", self "b", "</dt><dd><p>Two.</p></dd><dt id=\"glossary-A\">A", self "A", "</dt><dd><p>One.</p></dd></dl>"
+ 1080       -        , "<dl class=\"printed\"><dt>A<a class=\"back\" href=\"#glossary-A\">&#8617;</a></dt><dd><p>One.</p></dd>"
+ 1081       -        , "<dt>b<a class=\"back\" href=\"#glossary-b\">&#8617;</a></dt><dd><p>Two.</p></dd></dl>" ])
+ 1082       -  ]
+ 1083       -.end code
+        885 +What we expect here is in <# file:cases/weave.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-source.ldoc @@
+    1     1  = Sources and errors
+    2     2  .id 6LCHuKuLCgz4N4p3fzawi5
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+    4     5  
+    5     6  Every command of ldoc starts by reading files, and most runs of it end by telling someone what is wrong in them.
+
+@@ ldoc-source.ldoc @@
+  820   821  === Tests
+  821   822  .id 5htSv7pxwD6WPl1lkn44gk
+  822   823  
+  823       -.code cinch name=module:report_test file=tests/report_test.cinch
+  824       -import data/list
+  825       -import data/string
+  826       -import ldoc/diagnostic
+  827       -import ldoc/report
+  828       -import ldoc/testing
+  829       -
+  830       -<<t:report-tests>>
+  831       -<<ti:file>>
+  832       -<<t:terminal>>
+  833       -<<t:warning>>
+  834       -<<t:order>>
+  835       -<<f:early>>
+  836       -<<f:late>>
+  837       -<<t:json>>
+  838       -<<t:long-line>>
+  839       -.end code
+  840       -
+  841       -.code cinch name=t:report-tests
+  842       -main: [IO] Int
+  843       -main = run-checks [t-terminal, t-warning, t-order, t-json, t-long-line]
+  844       -.end code
+  845       -
+  846       -.code cinch name=ti:file
+  847       -ti-file: String
+  848       -ti-file = "first line\nna\u{ef}ve <#b text\n"
+  849       -.end code
+  850       -
+  851       -The second line has a letter that takes two bytes.
+  852       -If we counted bytes, the column in the next two tests would be 8, and the carets would be one place too far to the right.
+  853       -
+  854       -.code cinch name=t:terminal
+  855       -t-terminal: Check
+  856       -t-terminal = expect "a problem in the terminal"
+  857       -  (terminal-report "a.ldoc" ti-file [problem "unclosed-element" 18 27 "not closed"])
+  858       -  (string-join
+  859       -    [ "a.ldoc:2:7: error[unclosed-element]: not closed"
+  860       -    , "  |"
+  861       -    , "2 | na\u{ef}ve <#b text"
+  862       -    , "  |       ^^^^^^^^"
+  863       -    , ""
+  864       -    , ""
+  865       -    ] "\n")
+  866       -.end code
+  867       -
+  868       -.code cinch name=t:warning
+  869       -t-warning: Check
+  870       -t-warning = expect-that "a warning says that it is one"
+  871       -  (string-has-prefix "a.ldoc:1:1: warning[odd]: hm\n"
+  872       -      (terminal-report "a.ldoc" ti-file [warning "odd" 0 5 "hm"]))
+  873       -.end code
+  874       -
+  875       -.code cinch name=t:json
+  876       -t-json: Check
+  877       -t-json = expect "a problem as JSON"
+  878       -  (json-report "a.ldoc" ti-file [problem "quote" 18 26 "say \"hi\""])
+  879       -  "{\"path\":\"a.ldoc\",\"severity\":\"error\",\"code\":\"quote\",\"message\":\"say \\\"hi\\\"\",\"line\":2,\"column\":7,\"end_line\":2,\"end_column\":15,\"start\":18,\"end\":26}\n"
+  880       -.end code
+  881       -
+  882       -.code cinch name=t:order
+  883       -t-order: Check
+  884       -t-order = expect-that "problems are sorted by position"
+  885       -  (terminal-report "a" ti-file [late, early] == terminal-report "a" ti-file [early, late])
+  886       -.end code
+  887       -
+  888       -.code cinch name=f:early
+  889       -early: Diagnostic
+  890       -early = problem "early" 0 5 "x"
+  891       -.end code
+  892       -
+  893       -.code cinch name=f:late
+  894       -late: Diagnostic
+  895       -late = problem "late" 18 20 "x"
+  896       -.end code
+  897       -
+  898       -.code cinch name=t:long-line
+  899       -t-long-line: Check
+  900       -t-long-line = expect-that "the source of a long line is cut"
+  901       -  (string-length (terminal-report "a" (string-repeat 5000 "word ")
+  902       -    [problem "x" 20000 20004 "x"]) < 500)
+  903       -.end code
+        824 +What we expect here is in <# file:cases/report.txt #>, with the other <# ldoc-cases cases #>.
+  904   825  
+  905   826  == Input rules
+  906   827  .id 1wrMwttabd5nWjgH3mIy9K
+
+@@ ldoc-source.ldoc @@
+ 1004   925  === Tests
+ 1005   926  .id 3l4xFQMqo0LSpt4xAWSZS1
+ 1006   927  
+ 1007       -.code cinch name=module:input_test file=tests/input_test.cinch
+ 1008       -import data/bytes
+ 1009       -import data/list
+ 1010       -import data/machine
+ 1011       -import data/string
+ 1012       -import ldoc/diagnostic
+ 1013       -import ldoc/input
+ 1014       -import ldoc/testing
+ 1015       -
+ 1016       -<<t:input-tests>>
+ 1017       -<<f:found>>
+ 1018       -<<t:input-rules>>
+ 1019       -<<t:conversion>>
+ 1020       -.end code
+ 1021       -
+ 1022       -.code cinch name=t:input-tests
+ 1023       -main: [IO] Int
+ 1024       -main = run-checks (concat [t-input-rules, [t-conversion]])
+ 1025       -.end code
+ 1026       -
+ 1027       -.code cinch name=f:found
+ 1028       -found: Bytes -> String
+ 1029       -found bs = case read-text bs of
+ 1030       -  (_, wrong) -> string-join
+ 1031       -    (map (\d -> string-concat-all [d.code, " ", string-from-i64 d.span.start]) wrong) ", "
+ 1032       -.end code
+ 1033       -
+ 1034       -.code cinch name=t:input-rules
+ 1035       -t-input-rules: List Check
+ 1036       -t-input-rules =
+ 1037       -  [ expect "a good file" (found (string-to-bytes "one\ntwo \u{e9}\n")) ""
+ 1038       -  , expect "a byte-order mark" (found (bytes-from-u8s [239, 187, 191, 97])) "byte-order-mark 0"
+ 1039       -  , expect "a stray byte" (found (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "invalid-utf-8 3"
+ 1040       -  , expect "a character cut short" (found (bytes-from-u8s [97, 195])) "invalid-utf-8 1"
+ 1041       -  , expect "a NUL and a carriage return" (found (bytes-from-u8s [97, 13, 10, 0]))
+ 1042       -      "nul-byte 3, carriage-return 1"
+ 1043       -  , expect "the text around a bad byte" (text-of (bytes-from-u8s [97, 10, 98, 255, 99, 10])) "a\nb?c\n"
+ 1044       -  ]
+ 1045       -.end code
+ 1046       -
+ 1047       -.code cinch name=t:conversion
+ 1048       -t-conversion: Check
+ 1049       -t-conversion = expect "Windows line endings are converted"
+ 1050       -  (unix-line-endings "a\r\nb\r\n\r\nc")
+ 1051       -  "a\nb\n\nc"
+ 1052       -.end code
+        928 +What we expect here is in <# file:cases/input.txt #>, with the other <# ldoc-cases cases #>.
+
+@@ ldoc-store.ldoc @@
+    1     1  = Writing the tangled files
+    2     2  .id 1s8mb2TNkEOU0yOsQht2HS
+          3 +.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+    3     4  .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+    4     5  
+    5     6  <# ldoc-expand Expanding the chunks #> gives us the text of every file.
+
+@@ ldoc-store.ldoc @@
+  487   488  == Tests
+  488   489  .id 22zCH2ZHz7MmxIA6SHsV7J
+  489   490  
+  490       -.code cinch name=module:manifest_test file=tests/manifest_test.cinch
+  491       -import data/list
+  492       -import data/string
+  493       -import ldoc/manifest
+  494       -import ldoc/testing
+        491 +What we expect here is in <# file:cases/tangle.txt #>, with the other <# ldoc-cases cases #>.
+  495   492  
+  496       -<<t:manifest-tests>>
+  497       -<<t:manifest>>
+  498       -.end code
+  499       -
+  500       -.code cinch name=t:manifest-tests
+  501       -#[diverges]
+  502       -main: [IO] Int
+  503       -main = run-checks t-manifest
+  504       -.end code
+  505       -
+  506       -.code cinch name=t:manifest
+  507       -#[diverges]
+  508       -t-manifest: List Check
+  509       -t-manifest =
+  510       -  let entry = \path -> Entry { path = path, digest = "abc", size = 5, changed = 1784902713123456789 }
+  511       -      good = show-manifest [entry "src/a.c", entry "a\tb"]
+  512       -      paths = \text -> string-join (map (\e -> e.path) (read-manifest text)) ", "
+  513       -  in
+  514       -  [ expect "a manifest" good "ldoc-manifest 1\nabc\t5\t1784902713123456789\tsrc/a.c\nabc\t5\t1784902713123456789\ta\tb\n"
+  515       -  , expect "it can be read again" (show-manifest (read-manifest good)) good
+  516       -  , expect "another version" (paths "ldoc-manifest 2\nabc\t5\t5\ta.c\n") ""
+  517       -  , expect "bad lines" (paths "ldoc-manifest 1\nabc\nabc\tx\t5\tb.c\nabc\t5\t5\tc.c\n") "c.c"
+  518       -  , expect "paths outside of the project" (paths "ldoc-manifest 1\nabc\t5\t5\t../b.c\nabc\t5\t5\t/etc/passwd\n") ""
+  519       -  ]
+  520       -.end code
+  521       -
+  522       -Everything else needs a real disk.
+  523       -So this test runs the program in a project of its own.
+        493 +This one has more to say about files that somebody changed, and about links on the disk.
+        494 +It runs the program in a project of its own.
+  524   495  
+  525   496  .code clojure name=tests/tangle_test.bb file=tests/tangle_test.bb mode=755
+  526   497  #!/usr/bin/env bb
+
+@@ package.toml @@ 1 lines folded
+
+@@ tests/parser_test.cinch @@ 60 lines folded
+
+@@ tests/chunks_test.cinch (deleted) @@ 62 lines folded
+
+@@ tests/directive_test.cinch (deleted) @@ 50 lines folded
+
+@@ tests/dump_test.cinch (deleted) @@ 42 lines folded
+
+@@ tests/expand_test.cinch (deleted) @@ 127 lines folded
+
+@@ tests/format_test.cinch (deleted) @@ 51 lines folded
+
+@@ tests/html_test.cinch (deleted) @@ 47 lines folded
+
+@@ tests/index_test.cinch (deleted) @@ 51 lines folded
+
+@@ tests/inline_test.cinch (deleted) @@ 50 lines folded
+
+@@ tests/input_test.cinch (deleted) @@ 31 lines folded
+
+@@ tests/layout_test.cinch (deleted) @@ 41 lines folded
+
+@@ tests/links_test.cinch (deleted) @@ 56 lines folded
+
+@@ tests/locate_test.cinch (deleted) @@ 76 lines folded
+
+@@ tests/manifest_test.cinch (deleted) @@ 22 lines folded
+
+@@ tests/map_test.cinch (deleted) @@ 73 lines folded
+
+@@ tests/model_test.cinch (deleted) @@ 100 lines folded
+
+@@ tests/numbers_test.cinch (deleted) @@ 86 lines folded
+
+@@ tests/outline_test.cinch (deleted) @@ 30 lines folded
+
+@@ tests/page_test.cinch (deleted) @@ 76 lines folded
+
+@@ tests/project_test.cinch (deleted) @@ 49 lines folded
+
+@@ tests/references_test.cinch (deleted) @@ 83 lines folded
+
+@@ tests/render_test.cinch (deleted) @@ 157 lines folded
+
+@@ tests/report_test.cinch (deleted) @@ 48 lines folded
+
+@@ tests/samples.cinch (deleted) @@ 26 lines folded
+
+@@ tests/target_test.cinch (deleted) @@ 72 lines folded
+
+@@ tests/translate_test.cinch (deleted) @@ 43 lines folded
+
+commit 4 of 4: e1a87c1
+    1  tests: compare two programs on random projects
+    2  
+    3  The cases only have what we thought of. To see whether two versions of
+    4  ldoc really do the same thing, we need projects that nobody wrote.
+    5  
+    6  Add a script that takes the projects from our random tests, gives each
+    7  one to two programs, and compares the output, the exit status and all
+    8  written files. Only the times in the manifests and new IDs may differ.
+    9  
+   10  There is just one ldoc so far, so the script compares it with itself.
+   11  It found no difference. It does find one between this version and the
+   12  last commit of the "next" branch, which has another stylesheet.
+   13  
+   14  Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+   15  Signed-off-by: Linus Arver <linus@ucla.edu>
+
+@@ ldoc-cases.ldoc @@
+    1     1  = Cases
+    2     2  .id 3U9YKMF1PAPZkjkBGLWLSC
+          3 +.alias ldoc-random 4PD2VuhgkNzcBGlhccfyxa
+    3     4  
+    4     5  A <#i case #> is a small project, a few commands, and exactly what they must print.
+    5     6  The cases don't know anything about the program, apart from its command line.
+
+@@ ldoc-cases.ldoc @@
+  217   218    (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
+  218   219    (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
+  219   220  .end code
+        221 +
+        222 +== Comparing two programs
+        223 +.id 0Hz8JD80Brz3HTkmYB41jX
+        224 +
+        225 +The cases only have what we thought of.
+        226 +So there is also a script that makes up projects, gives each of them to two programs, and compares everything that they print and write.
+        227 +
+        228 +.code sh
+        229 +LDOC=build/ldoc OTHER=/some/other/ldoc bb tests/compare.bb 7 100
+        230 +.end code
+        231 +
+        232 +The numbers are the seed and the number of rounds, as in the <# ldoc-random random tests #>.
+        233 +The projects come from those tests as well.
+        234 +Without `OTHER`, the script compares `build/ldoc` with itself.
+        235 +That's useful too, because it shows whether ldoc always does the same thing.
+        236 +
+        237 +.code clojure name=tests/compare.bb file=tests/compare.bb mode=755
+        238 +#!/usr/bin/env bb
+        239 +<<compare:soup>>
+        240 +<<compare:planted>>
+        241 +<<compare:tangling>>
+        242 +<<compare:programs>>
+        243 +<<compare:run>>
+        244 +<<compare:files>>
+        245 +<<compare:difference>>
+        246 +<<compare:projects>>
+        247 +<<compare:main>>
+        248 +.end code
+        249 +
+        250 +.code clojure name=compare:soup
+        251 +(ns soup
+        252 +  (:require [babashka.fs :as fs]
+        253 +            [clojure.string :as str]))
+        254 +
+        255 +<<ldoc-random::random:arguments>>
+        256 +<<ldoc-random::random:pick>>
+        257 +<<ldoc-random::random:chance>>
+        258 +<<ldoc-random::random:some-of>>
+        259 +<<ldoc-random::random:prose>>
+        260 +<<ldoc-random::random:line>>
+        261 +<<ldoc-random::random:soup>>
+        262 +<<ldoc-random::random:environment>>
+        263 +<<ldoc-random::random:proper>>
+        264 +<<ldoc-random::random:samples>>
+        265 +<<ldoc-random::random:damage>>
+        266 +<<ldoc-random::random:document>>
+        267 +.end code
+        268 +
+        269 +.code clojure name=compare:planted
+        270 +(ns planted
+        271 +  (:require [clojure.string :as str]))
+        272 +
+        273 +(def random (java.util.Random. soup/seed))
+        274 +<<ldoc-random::planted:pick>>
+        275 +<<ldoc-random::planted:ids>>
+        276 +<<ldoc-random::planted:target>>
+        277 +<<ldoc-random::planted:prose>>
+        278 +<<ldoc-random::planted:use-line>>
+        279 +<<ldoc-random::planted:document>>
+        280 +<<ldoc-random::planted:add>>
+        281 +<<ldoc-random::planted:mistakes>>
+        282 +.end code
+        283 +
+        284 +.code clojure name=compare:tangling
+        285 +(ns tangling)
+        286 +<<ldoc-random::tangling:arguments>>
+        287 +<<ldoc-random::tangling:expand>>
+        288 +<<ldoc-random::tangling:word>>
+        289 +<<ldoc-random::tangling:line>>
+        290 +<<ldoc-random::tangling:chunks>>
+        291 +<<ldoc-random::tangling:change>>
+        292 +<<ldoc-random::tangling:document>>
+        293 +.end code
+        294 +
+        295 +The three tests use the same names for different functions, so each of them gets a namespace.
+        296 +
+        297 +.code clojure name=compare:programs
+        298 +(ns compare
+        299 +  (:require [babashka.fs :as fs]
+        300 +            [babashka.process :as p]
+        301 +            [clojure.string :as str]))
+        302 +
+        303 +(def rounds (parse-long (or (second *command-line-args*) "10")))
+        304 +
+        305 +(def programs
+        306 +  (let [one (or (System/getenv "LDOC") "build/ldoc")]
+        307 +    (mapv #(str (fs/absolutize %)) [one (or (System/getenv "OTHER") one)])))
+        308 +.end code
+        309 +
+        310 +=== The projects
+        311 +.id 3vD18S90hevrs14llpKBYe
+        312 +
+        313 +.code clojure name=compare:projects
+        314 +(def every-command
+        315 +  [["check"] ["check" "--json"] ["dump"] ["fmt" "--check"] ["tangle"] ["tangle"] ["weave"] ["weave"] ["fmt"]])
+        316 +
+        317 +(defn soup-project []
+        318 +  (let [files (into {} (for [i (range 12)] [(str "s" i ".ldoc") (soup/document i)]))]
+        319 +    {:name "random text" :steps [files] :commands (cons (into ["outline"] (sort (keys files))) every-command)}))
+        320 +
+        321 +(defn planted-project [what]
+        322 +  (let [docs (mapv planted/document (range planted/size))
+        323 +        [plant] (when what ((planted/mistakes what) (.nextInt planted/random planted/size) (.nextInt planted/random planted/size)))
+        324 +        files (map-indexed (fn [i text] [(planted/path i) text]) (if plant (plant docs) docs))]
+        325 +    {:name (or what "a clean project") :steps [(into {"pic.svg" ""} files)] :commands every-command}))
+        326 +
+        327 +(defn tangling-project []
+        328 +  {:name "random chunks"
+        329 +   :steps (for [chunks (take 4 (iterate tangling/change (tangling/make-chunks)))]
+        330 +            (into {} (for [d (range 3)] [(str "d" d ".ldoc") (tangling/show-document chunks d)])))
+        331 +   :commands every-command})
+        332 +
+        333 +(defn projects []
+        334 +  (concat [(soup-project) (planted-project nil) (tangling-project)]
+        335 +          (map planted-project (sort (keys planted/mistakes)))))
+        336 +.end code
+        337 +
+        338 +One round is a project of every kind, and one for each of the <# ldoc-random::planted:mistakes mistakes #>.
+        339 +A project can have several steps.
+        340 +Each step writes its files over those of the last one, and then runs all the commands again.
+        341 +
+        342 +=== Running and comparing
+        343 +.id 53uh3NE4DoOlIx63ma10lF
+        344 +
+        345 +.code clojure name=compare:run
+        346 +(defn run [program dir command]
+        347 +  (let [{:keys [exit out err]} (apply p/sh {:dir dir :out :bytes :err :bytes} "timeout" "60" program command)]
+        348 +    {:exit exit :out (vec out) :err (vec err)}))
+        349 +.end code
+        350 +
+        351 +.code clojure name=compare:files
+        352 +(defn comparable [file bytes]
+        353 +  (let [text #(String. bytes "ISO-8859-1")]
+        354 +    (cond (str/ends-with? file "manifest") (map #(let [[digest size _ path] (str/split % #"\t")] [digest size path]) (str/split-lines (text)))
+        355 +          (str/ends-with? file ".ldoc") (str/replace (text) #"(?m)^\.id [0-9A-Za-z]{22}$" ".id")
+        356 +          :else (text))))
+        357 +
+        358 +(defn files-in [dir]
+        359 +  (into {} (for [f (fs/glob dir "**" {:hidden true}) :when (fs/regular-file? f)
+        360 +                 :let [path (str (fs/relativize dir f))]]
+        361 +             [path [(fs/posix->str (fs/posix-file-permissions f)) (comparable path (fs/read-all-bytes f))]])))
+        362 +.end code
+        363 +
+        364 +Two things may differ.
+        365 +The manifests have the time when each file was written, and `ldoc fmt` makes up a new ID for each heading that has none.
+        366 +Since those IDs are different, `ldoc fmt` is the last command.
+        367 +In a project with several steps, the documents are written again before the next one.
+        368 +
+        369 +.code clojure name=compare:difference
+        370 +(defn difference [{:keys [name steps commands]}]
+        371 +  (let [root (str (fs/create-temp-dir {:prefix "ldoc-compare-"}))
+        372 +        dirs (mapv #(str root "/" %) ["one" "two"])
+        373 +        found (first
+        374 +                (for [_ [(doseq [dir dirs] (fs/create-dirs dir) (spit (str dir "/ldoc.toml") ""))]
+        375 +                      files steps
+        376 +                      _ [(doseq [dir dirs [path text] files]
+        377 +                           (fs/write-bytes (str dir "/" path) (if (string? text) (.getBytes ^String text "UTF-8") text)))]
+        378 +                      command commands
+        379 +                      :let [[one two] (map #(run %1 %2 command) programs dirs)
+        380 +                            [here there] (map files-in dirs)
+        381 +                            wrong (first (concat (filter #(not= (one %) (two %)) [:exit :out :err])
+        382 +                                                 (filter #(not= (here %) (there %)) (sort (set (concat (keys here) (keys there)))))))]
+        383 +                      :when wrong]
+        384 +                  (str name ", ldoc " (str/join " " command) ": " wrong " differs, see " root)))]
+        385 +    (when-not found (fs/delete-tree root))
+        386 +    found))
+        387 +.end code
+        388 +
+        389 +It stops at the first difference in a project, and leaves both directories there to look at.
+        390 +
+        391 +.code clojure name=compare:main
+        392 +(let [all (vec (mapcat (fn [_] (projects)) (range rounds)))
+        393 +      pool (java.util.concurrent.Executors/newFixedThreadPool 8)
+        394 +      found (vec (keep deref (.invokeAll pool (mapv (fn [project] #(difference project)) all))))]
+        395 +  (.shutdown pool)
+        396 +  (run! println (take 20 found))
+        397 +  (println (count all) "projects," (count found) "with differences")
+        398 +  (System/exit (if (empty? found) 0 1)))
+        399 +.end code
+
+@@ tests/compare.bb (new file) @@ 330 lines folded

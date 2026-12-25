@@ -1,0 +1,7964 @@
+From 303779dfee70d954ac1fda7dd43cd8619fb31581 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 09:14:14 +1100
+Subject: [PATCH] tests: add cases that any ldoc must pass
+
+Most of our tests are Cinch programs that call the modules of ldoc. They
+can't test an ldoc in another language.
+
+Add 322 cases, each with some files, some commands, and exactly what the
+commands must print. They cover what most of the Cinch tests check. The
+first version of these files came from the tables in those tests. Then
+we recorded the output, and compared it with what the tests wanted. Each
+problem, tangled text and piece of HTML was there.
+
+Running all of them takes about 3 seconds.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile             |    2 +-
+ cases/chunks.txt     |  226 ++++++
+ cases/command.txt    |   82 ++
+ cases/dump.txt       |  120 +++
+ cases/fmt.txt        |  340 +++++++++
+ cases/input.txt      |  Bin 0 -> 2605 bytes
+ cases/links.txt      |  816 ++++++++++++++++++++
+ cases/map.txt        |  234 ++++++
+ cases/names.txt      |  496 ++++++++++++
+ cases/references.txt |  356 +++++++++
+ cases/report.txt     |  137 ++++
+ cases/settings.txt   |  393 ++++++++++
+ cases/syntax.txt     |  731 ++++++++++++++++++
+ cases/tangle.txt     | 1728 ++++++++++++++++++++++++++++++++++++++++++
+ cases/weave.txt      |  822 ++++++++++++++++++++
+ cases/where.txt      |  878 +++++++++++++++++++++
+ index.ldoc           |    7 +-
+ ldoc-cases.ldoc      |  219 ++++++
+ ldoc-code.ldoc       |    4 +-
+ ldoc.toml            |    1 +
+ tests/cases_test.bb  |   88 +++
+ 21 files changed, 7676 insertions(+), 4 deletions(-)
+ create mode 100644 cases/chunks.txt
+ create mode 100644 cases/command.txt
+ create mode 100644 cases/dump.txt
+ create mode 100644 cases/fmt.txt
+ create mode 100644 cases/input.txt
+ create mode 100644 cases/links.txt
+ create mode 100644 cases/map.txt
+ create mode 100644 cases/names.txt
+ create mode 100644 cases/references.txt
+ create mode 100644 cases/report.txt
+ create mode 100644 cases/settings.txt
+ create mode 100644 cases/syntax.txt
+ create mode 100644 cases/tangle.txt
+ create mode 100644 cases/weave.txt
+ create mode 100644 cases/where.txt
+ create mode 100644 ldoc-cases.ldoc
+ create mode 100755 tests/cases_test.bb
+
+diff --git a/Makefile b/Makefile
+index eec008c..2d9ea59 100644
+--- a/Makefile
++++ b/Makefile
+@@ -22,11 +22,11 @@ tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+ weave: | $(TANGLER)
+ 	$(TANGLER) weave
+ .PHONY: weave
+ 
+ lint: tangle
+-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
++	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' | $(TANGLER) lint
+ .PHONY: lint
+ 
+ clean:
+ 	rm -rf build tangle
+ .PHONY: clean
+diff --git a/cases/chunks.txt b/cases/chunks.txt
+new file mode 100644
+index 0000000..3814e50
+--- /dev/null
++++ b/cases/chunks.txt
+@@ -0,0 +1,226 @@
++@@ case a chunk that is used
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<a>>
++.end code
++.code c name=a
++.end code
++@@ run ldoc check
++
++@@ case a chunk that isn't there
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<a>>
++.end code
++@@ run ldoc check
++| a.ldoc:5:3: error[unknown-name]: there is nothing with the name "a" in this document
++|   |
++| 5 | <<a>>
++|   |   ^
++|
++= 1
++
++@@ case a name that isn't a chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<a>>
++.end code
++.table name=a
++.end table
++@@ run ldoc check
++| a.ldoc:5:3: error[wrong-kind]: "a" is a table, not a chunk
++|   |
++| 5 | <<a>>
++|   |   ^
++|
++= 1
++
++@@ case a chunk that uses itself
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a file=x
++<<a>>
++.end code
++@@ run ldoc check
++| a.ldoc:5:3: error[chunk-cycle]: these chunks use each other in a circle: a -> a
++|   |
++| 5 | <<a>>
++|   |   ^
++|
++= 1
++
++@@ case a chunk that is used twice
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<a>>
++<<a>>
++.end code
++.code c name=a
++.end code
++@@ run ldoc check
++
++@@ case two cycles through one chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a file=x
++<<b>>
++<<c>>
++.end code
++.code c name=b
++<<a>>
++.end code
++.code c name=c
++<<a>>
++.end code
++@@ run ldoc check
++| a.ldoc:9:3: error[chunk-cycle]: these chunks use each other in a circle: a -> b -> a
++|   |
++| 9 | <<a>>
++|   |   ^
++|
++| a.ldoc:12:3: error[chunk-cycle]: these chunks use each other in a circle: a -> c -> a
++|    |
++| 12 | <<a>>
++|    |   ^
++|
++= 1
++
++@@ case a cycle that no file uses
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a
++<<b>>
++.end code
++.code c name=b
++<<a>>
++.end code
++@@ run ldoc check
++| a.ldoc:4:2: warning[unused-chunk]: no tangled file uses the chunk "a", and no link leads to it
++|   |
++| 4 | .code c name=a
++|   |  ^^^^
++|
++| a.ldoc:7:2: warning[unused-chunk]: no tangled file uses the chunk "b", and no link leads to it
++|   |
++| 7 | .code c name=b
++|   |  ^^^^
++|
++| a.ldoc:8:3: error[chunk-cycle]: these chunks use each other in a circle: a -> b -> a
++|   |
++| 8 | <<a>>
++|   |   ^
++|
++= 1
++
++@@ case a chunk that only an unused one uses
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a
++<<b>>
++.end code
++.code c name=b
++.end code
++@@ run ldoc check
++| a.ldoc:4:2: warning[unused-chunk]: no tangled file uses the chunk "a", and no link leads to it
++|   |
++| 4 | .code c name=a
++|   |  ^^^^
++|
++| a.ldoc:7:2: warning[unused-chunk]: no tangled file uses the chunk "b", and no link leads to it
++|   |
++| 7 | .code c name=b
++|   |  ^^^^
++|
++
++@@ case an example that a link leads to
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# ::a #>
++
++.code c name=a
++<<b>>
++.end code
++.code c name=b
++.end code
++@@ run ldoc check
++
++@@ case a chunk without a name
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++.end code
++@@ run ldoc check
++
++@@ case an example in plain text
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code txt name=a
++.end code
++@@ run ldoc check
++
++@@ case a syntax error somewhere
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a
++.end code
++.nonsense
++@@ run ldoc check
++| a.ldoc:6:1: error[unknown-directive]: unknown directive "nonsense"
++|   |
++| 6 | .nonsense
++|   | ^^^^^^^^^
++|
++= 1
++
++@@ case a cycle over two documents
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one file=x
++<<b::two>>
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++.alias a 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=two
++<<a::one>>
++.end code
++@@ run ldoc check
++| b.ldoc:6:3: error[chunk-cycle]: these chunks use each other in a circle: one (a.ldoc) -> two -> one (a.ldoc)
++|   |
++| 6 | <<a::one>>
++|   |   ^^^^^^
++|
++= 1
+diff --git a/cases/command.txt b/cases/command.txt
+new file mode 100644
+index 0000000..cf42bf5
+--- /dev/null
++++ b/cases/command.txt
+@@ -0,0 +1,82 @@
++@@ case the version
++@@ run ldoc --version
++| ldoc 0.1.0
++
++@@ case help
++@@ run ldoc --help
++| usage: ldoc check [--json] [FILE...]
++|        ldoc dump [FILE...]
++|        ldoc fmt [--check] [FILE...]
++|        ldoc lint
++|        ldoc map
++|        ldoc outline FILE...
++|        ldoc serve [--port PORT]
++|        ldoc tangle [--force]
++|        ldoc weave [--force] [--publish]
++|        ldoc where FILE:LINE[:COLUMN]
++|        ldoc --version
++|
++| Without files, the first three work on every document of the project.
++| "ldoc fmt -" formats its standard input.
++| "ldoc lint" reads a list of files, as in "git ls-files | ldoc lint", and prints those that no chunk is tangled to.
++| "ldoc map" copies its standard input, with positions translated from tangled files to documents.
++
++@@ case no command
++@@ run ldoc
++! usage: ldoc check [--json] [FILE...]
++!        ldoc dump [FILE...]
++!        ldoc fmt [--check] [FILE...]
++!        ldoc lint
++!        ldoc map
++!        ldoc outline FILE...
++!        ldoc serve [--port PORT]
++!        ldoc tangle [--force]
++!        ldoc weave [--force] [--publish]
++!        ldoc where FILE:LINE[:COLUMN]
++!        ldoc --version
++!
++! Without files, the first three work on every document of the project.
++! "ldoc fmt -" formats its standard input.
++! "ldoc lint" reads a list of files, as in "git ls-files | ldoc lint", and prints those that no chunk is tangled to.
++! "ldoc map" copies its standard input, with positions translated from tangled files to documents.
++= 2
++
++@@ case an unknown command
++@@ run ldoc frob 2>&1 | head -n 1
++| usage: ldoc check [--json] [FILE...]
++
++@@ case an unknown option
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check --jsn 2>&1 | head -n 2
++| ldoc: unknown option --jsn
++| usage: ldoc check [--json] [FILE...]
++@@ run ldoc weave --publsh 2>&1 | head -n 2
++| ldoc: unknown option --publsh
++| usage: ldoc check [--json] [FILE...]
++@@ run ldoc tangle now
++! ldoc: tangling always works on the whole project
++= 2
++@@ run ldoc fmt --chek 2>&1 | head -n 2
++| ldoc: unknown option --chek
++| usage: ldoc check [--json] [FILE...]
++@@ run ldoc serve --port x
++! ldoc: "x" isn't a port
++= 2
++
++@@ case files that nothing writes
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++@@ run find . -type f | sort | ldoc lint
++| ./.ldoc/manifest
++| ./.ldoc/tangle.map
++= 1
++@@ run echo src/x.c | ldoc lint
++@@ run ldoc lint < /dev/null
+diff --git a/cases/dump.txt b/cases/dump.txt
+new file mode 100644
+index 0000000..199fb2e
+--- /dev/null
++++ b/cases/dump.txt
+@@ -0,0 +1,120 @@
++@@ case a small document
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=one file=x
++<<two>>
++.end code
++
++<# ::one #> <# nobody #>
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"one","kind":"chunk","backlinks":[{"path":"a.ldoc","link":1}],"start":45,"end":48}],"chunks":[{"name":"one","language":"c","file":"x","references":[{"written":"two","target":null,"start":58,"end":61}],"start":33,"end":37}],"numbered":[],"footnotes":[],"links":[{"number":1,"written":"::one","target":{"path":"a.ldoc","name":"one"},"path":"a.ldoc","start":78,"end":83},{"number":2,"written":"nobody","target":null,"path":"a.ldoc","start":90,"end":96}]}
++
++@@ case only the chosen documents
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=one file=x
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ run ldoc dump a.ldoc
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"one","kind":"chunk","backlinks":[],"start":45,"end":48}],"chunks":[{"name":"one","language":"c","file":"x","references":[],"start":33,"end":37}],"numbered":[],"footnotes":[],"links":[]}
++@@ run ldoc dump b.ldoc
++| {"path":"b.ldoc","sections":[{"level":1,"number":"","id":"7Hq2pXw9LmA4cE6tR0zK1s","title":"T","backlinks":[],"start":0,"end":3}],"names":[],"chunks":[],"numbered":[],"footnotes":[],"links":[]}
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"one","kind":"chunk","backlinks":[],"start":45,"end":48}],"chunks":[{"name":"one","language":"c","file":"x","references":[],"start":33,"end":37}],"numbered":[],"footnotes":[],"links":[]}
++| {"path":"b.ldoc","sections":[{"level":1,"number":"","id":"7Hq2pXw9LmA4cE6tR0zK1s","title":"T","backlinks":[],"start":0,"end":3}],"names":[],"chunks":[],"numbered":[],"footnotes":[],"links":[]}
++
++@@ case the numbers of sections
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== A
++
++=== B
++
++=== C
++
++== D
++
++=== E
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3},{"level":2,"number":"1","id":null,"title":"A","backlinks":[],"start":32,"end":36},{"level":3,"number":"1.1","id":null,"title":"B","backlinks":[],"start":38,"end":43},{"level":3,"number":"1.2","id":null,"title":"C","backlinks":[],"start":45,"end":50},{"level":2,"number":"2","id":null,"title":"D","backlinks":[],"start":52,"end":56},{"level":3,"number":"2.1","id":null,"title":"E","backlinks":[],"start":58,"end":63}],"names":[],"chunks":[],"numbered":[],"footnotes":[],"links":[]}
++
++@@ case figures, tables, equations and footnotes
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.figure a.svg
++.table
++.end table
++.figure b.svg name=b
++.math
++x
++.end math
++.math name=c
++y
++.end math
++
++.footnote x
++Text.
++.end footnote
++.footnote y
++Text.
++.end footnote
++
++<#fn y #> <#fn x #> <#fn y #>
++@@ run touch a.svg b.svg c.svg d.svg
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"b","kind":"figure","backlinks":[],"start":83,"end":84},{"name":"c","kind":"equation","backlinks":[],"start":114,"end":115},{"name":"x","kind":"footnote","backlinks":[],"start":139,"end":140},{"name":"y","kind":"footnote","backlinks":[],"start":171,"end":172}],"chunks":[],"numbered":[{"kind":"figure","number":1,"name":null,"path":"a.ldoc","start":33,"end":39},{"kind":"table","number":1,"name":null,"path":"a.ldoc","start":47,"end":52},{"kind":"figure","number":2,"name":"b","path":"a.ldoc","start":65,"end":71},{"kind":"equation","number":1,"name":"c","path":"a.ldoc","start":104,"end":108}],"footnotes":[{"number":1,"path":"a.ldoc","name":"y"},{"number":2,"path":"a.ldoc","name":"x"}],"links":[]}
++
++@@ case fragments, and links in them
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++.figure c.svg
++.use b::f p="<# b #>"
++.use b::f p=x
++.figure d.svg
++
++<#fn y #>
++
++.footnote y
++Text.
++.end footnote
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.fragment name=f params=p
++.figure a.svg
++
++<#param p #> <# ::t #> <#fn x #>
++.end fragment
++.table name=t
++.end table
++.footnote x
++Text.
++.end footnote
++@@ run touch a.svg b.svg c.svg d.svg
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"y","kind":"footnote","backlinks":[],"start":150,"end":151}],"chunks":[],"numbered":[{"kind":"figure","number":1,"name":null,"path":"a.ldoc","start":65,"end":71},{"kind":"figure","number":2,"name":null,"path":"b.ldoc","start":59,"end":65},{"kind":"figure","number":3,"name":null,"path":"b.ldoc","start":59,"end":65},{"kind":"figure","number":4,"name":null,"path":"a.ldoc","start":115,"end":121}],"footnotes":[{"number":1,"path":"b.ldoc","name":"x"},{"number":2,"path":"a.ldoc","name":"y"}],"links":[{"number":1,"written":"b","target":{"path":"b.ldoc","id":"7Hq2pXw9LmA4cE6tR0zK1s"},"path":"a.ldoc","start":94,"end":95},{"number":2,"written":"::t","target":{"path":"b.ldoc","name":"t"},"path":"b.ldoc","start":89,"end":92},{"number":3,"written":"::t","target":{"path":"b.ldoc","name":"t"},"path":"b.ldoc","start":89,"end":92}]}
++| {"path":"b.ldoc","sections":[{"level":1,"number":"","id":"7Hq2pXw9LmA4cE6tR0zK1s","title":"T","backlinks":[{"path":"a.ldoc","link":1}],"start":0,"end":3}],"names":[{"name":"f","kind":"fragment","backlinks":[],"start":47,"end":48},{"name":"t","kind":"table","backlinks":[{"path":"a.ldoc","link":2}],"start":132,"end":133},{"name":"x","kind":"footnote","backlinks":[],"start":155,"end":156}],"chunks":[],"numbered":[{"kind":"table","number":1,"name":"t","path":"b.ldoc","start":121,"end":126}],"footnotes":[],"links":[]}
++
++@@ case text that JSON escapes
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name="a \"b\" \\ c	é"
++.end table
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"a \"b\" \\ c\té","kind":"table","backlinks":[],"start":45,"end":60}],"chunks":[],"numbered":[{"kind":"table","number":1,"name":"a \"b\" \\ c\té","path":"a.ldoc","start":33,"end":38}],"footnotes":[],"links":[]}
+diff --git a/cases/fmt.txt b/cases/fmt.txt
+new file mode 100644
+index 0000000..32b2dd5
+--- /dev/null
++++ b/cases/fmt.txt
+@@ -0,0 +1,340 @@
++@@ case blank lines
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++
++
++one  
++two	
++
++
++
++three
++
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| one
++| two
++|
++| three
++@@ run ldoc fmt --check a.ldoc
++
++@@ case a missing ID
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== A
++
++text
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| == A
++| .id ID
++|
++| text
++@@ run ldoc fmt --check a.ldoc
++
++@@ case an ID that is there
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== A
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++text
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| == A
++| .id ID
++|
++| text
++@@ run ldoc fmt --check a.ldoc
++
++@@ case two missing IDs
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== A
++
++== B
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| == A
++| .id ID
++|
++| == B
++| .id ID
++@@ run ldoc fmt --check a.ldoc
++
++@@ case nested lists
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - a
++    more
++
++
++    para
++
++      + b
++
++  - c
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++|   - a
++|     more
++|
++|     para
++|
++|       + b
++|
++|   - c
++@@ run ldoc fmt --check a.ldoc
++
++@@ case a glossary
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - <#b a #>  ::  b
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++|   - <#b a #> :: b
++@@ run ldoc fmt --check a.ldoc
++
++@@ case an environment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.quote
++
++
++Words.
++
++.end quote 
++More.
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| .quote
++| Words.
++| .end quote
++|
++| More.
++@@ run ldoc fmt --check a.ldoc
++
++@@ case a caption
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.caption
++Words.
++.end caption
++
++
++.figure a.svg
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| .caption
++| Words.
++| .end caption
++| .figure a.svg
++@@ run ldoc fmt --check a.ldoc
++
++@@ case a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table
++|a|  b |
++|-----|
++| c || 
++.end table
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| .table
++| | a | b |
++| |-
++| | c |  |
++| .end table
++@@ run ldoc fmt --check a.ldoc
++
++@@ case code
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c end=X
++
++  a <<b>>  
++
++.end X
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| = T
++| .id ID
++|
++| .code c end=X
++|
++|   a <<b>>  
++|
++| .end X
++@@ run ldoc fmt --check a.ldoc
++
++@@ case nested elements
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<###b a <#i b #> ###>
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| <##b a <#i b #> ##>
++@@ run ldoc fmt --check a.ldoc
++
++@@ case needless signs
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<###b a ###>
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| <#b a #>
++@@ run ldoc fmt --check a.ldoc
++
++@@ case a closing sign as content
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<###b #> ###>
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| formatted a.ldoc
++| = T
++| .id ID
++|
++| <##b #> ##>
++@@ run ldoc fmt --check a.ldoc
++
++@@ case escapes and code
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++\<# `a #>` <#code `b` #>
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| = T
++| .id ID
++|
++| \<# `a #>` <#code `b` #>
++@@ run ldoc fmt --check a.ldoc
++
++@@ case links
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# {a b} #> <# ::x see `y` #>
++@@ run ldoc fmt a.ldoc; sed 's/^\.id .*/.id ID/' a.ldoc
++| = T
++| .id ID
++|
++| <# {a b} #> <# ::x see `y` #>
++@@ run ldoc fmt --check a.ldoc
++
++@@ case the standard input
++@@ run printf '= T\n.id 3fK9aLm2QxZ8vR1tB7nYc0\n\n\n\nText.  \n' | ldoc fmt -
++| = T
++| .id 3fK9aLm2QxZ8vR1tB7nYc0
++|
++| Text.
++
++@@ case a file that is not formatted
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++Text.
++@@ run ldoc fmt --check
++| a.ldoc is not formatted
++= 1
++@@ run cat a.ldoc
++| = T
++| .id 3fK9aLm2QxZ8vR1tB7nYc0
++| Text.
++@@ run ldoc fmt
++| formatted a.ldoc
++@@ run cat a.ldoc
++| = T
++| .id 3fK9aLm2QxZ8vR1tB7nYc0
++|
++| Text.
++
++@@ case Windows line endings
++@@ run printf '= T\r\n.id 3fK9aLm2QxZ8vR1tB7nYc0\r\n\r\nText.\r\n' > a.ldoc
++@@ run ldoc fmt
++| formatted a.ldoc
++@@ run cat a.ldoc
++| = T
++| .id 3fK9aLm2QxZ8vR1tB7nYc0
++|
++| Text.
++
++@@ case a file with errors
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++
++<#b open
++@@ run ldoc fmt
++! a.ldoc:5:1: error[unclosed-element]: this element is not closed on its line
++!   |
++! 5 | <#b open
++!   | ^^^^^^^^
++!
++= 1
++@@ run cat a.ldoc
++| = T
++| .id 3fK9aLm2QxZ8vR1tB7nYc0
++|
++|
++| <#b open
+diff --git a/cases/input.txt b/cases/input.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..28500772b11b6d101e3171b4fb9a20f9ab875e0c
+GIT binary patch
+literal 2605
+zcmZ>8P)JTJPE|-$NUAJJ)y*$TNi9;yO)Sdha&S;6D$P?UD9X$$NmEddF*Y@iF)}xf
+zF)}x|RS1d6)5}azFi!KfO!Ub$3ap5-C<`(yaWc<~Og4zgQ&+H4NYu+o$xntE17a&A
+zXQU=)E9mNG73b%1)hJXe6(p8qC|M~%lq%^c6{nV^7G;)HDp@I|78T_eDd{LB=clA9
+zSt%i0rwekOl8#btYH@L5I!LZ0BUK?SGbdG{xFoTtq*$Rmvm^u4LploO8JWo$3c01l
+zB??KY3Pq{8`DLjoN;*n8nR%&7R)!$Ea!Paaz|7RVlz6x}h?ATTku%a!0$ZbGWuT*!
+znwO$vWn9Z;t6+%Y(fra9kY-pI)F{~6+9EgwiA9O&MTrF&Tr~;`3MHu(B??OKckj1V
+z2vOpyQ2={f!N^KMNiQ=+3FN1|lwyUH%%arflAKC~(mYTMB`Rd3CZ=TOrE`Jog~niU
+zNl{`YI37WQ$dN}d!ea6gWAc(>jLprHX%Tywd1Z+?nJK!ZC26`A*yAp<SRpUJL;<W$
+zAvDAdtPT{2N>-+bm@xu}IW%TWAskrD7{g=67$T!&Wo$-j+(3g>!B9adL`fkt#TI)K
+z=c-Y_7K@1rN%qM~$Z?XKkyw<NT#{O(kX%}#P@IupR6<td7#kQ<KT}Z_Ehadk#RO-x
+z7=vY$tc*?Q94+=JapD*1qmY=FqL8SNoLE$pnV1eL3`$Ci^2myrqL{oG0|S~AdNAkd
+z7NvrmhdtwDBo-@#XXd5kmlrF5@{2-h9;jd_R?q;I05MA7k~b~4Bt}W0BwrypKd&sc
+zs6?S8BQ;kOUiMKIm86yAd8IkJpwb+NZ}M|eiWL$SKyd_B1@aV1Az%njM%W7hMDaXu
+zg#fPt15$d+%U8%tEeCl*ArTzzpa>!-r4f_=p_Mi`&hb}56c%(y9?VHCDM>9VRw&6x
+zEKx`-O3hO*QE&`)_VgsflX;0T#s<bQMyBRvsl-)8^zw0D;^FmWsYu>VgtR%pzRoNL
+zdAcMcwI~(lX>b%k8azpmmXM+XNX$whIT56|C^a!f0V;#5`2dwBUSnEr3Cv95HKmm1
+I77(Wk0F4hh1ONa4
+
+literal 0
+HcmV?d00001
+
+diff --git a/cases/links.txt b/cases/links.txt
+new file mode 100644
+index 0000000..0e84f06
+--- /dev/null
++++ b/cases/links.txt
+@@ -0,0 +1,816 @@
++@@ case good links
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# 7Hq2pXw9LmA4cE6tR0zK1s #> <# https://example.org #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++
++@@ case in a list item
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - <# nobody #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:8: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 4 |   - <# nobody #>
++|   |        ^^^^^^
++|
++= 1
++
++@@ case in a caption
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.caption
++<# nobody #>
++.end caption
++.table
++.end table
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:5:4: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 5 | <# nobody #>
++|   |    ^^^^^^
++|
++= 1
++
++@@ case in a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table
++| <# nobody #> |
++.end table
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:5:6: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 5 | | <# nobody #> |
++|   |      ^^^^^^
++|
++= 1
++
++@@ case in a footnote
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.footnote x
++<# nobody #>
++.end footnote
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:11: error[unused-footnote]: nothing refers to the footnote "x"
++|   |
++| 4 | .footnote x
++|   |           ^
++|
++| a.ldoc:5:4: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 5 | <# nobody #>
++|   |    ^^^^^^
++|
++= 1
++
++@@ case in a term
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - <# nobody x #> :: Text.
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:8: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 4 |   - <# nobody x #> :: Text.
++|   |        ^^^^^^
++|
++= 1
++
++@@ case in bold text
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<##b <# nobody #> ##>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:9: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 4 | <##b <# nobody #> ##>
++|   |         ^^^^^^
++|
++= 1
++
++@@ case in a fragment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f
++<# nobody #>
++.end fragment
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:5:4: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 5 | <# nobody #>
++|   |    ^^^^^^
++|
++= 1
++
++@@ case in an argument
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.use f a="<# nobody #>"
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:6: error[unknown-name]: there is nothing with the name "f" in this document
++|   |
++| 4 | .use f a="<# nobody #>"
++|   |      ^
++|
++| a.ldoc:4:14: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 4 | .use f a="<# nobody #>"
++|   |              ^^^^^^
++|
++= 1
++
++@@ case to a fragment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f
++Text.
++.end fragment
++
++<# ::f #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:8:4: error[wrong-kind]: "f" is a fragment, and nothing is shown where it stands
++|   |
++| 8 | <# ::f #>
++|   |    ^^^
++|
++= 1
++
++@@ case a good alias
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++
++@@ case an alias for nothing
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 0000000000000000000000
++
++<# b #> <# b::x #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:3:8: error[unknown-id]: there is no document or heading with the ID 0000000000000000000000
++|   |
++| 3 | .alias b 0000000000000000000000
++|   |        ^
++|
++= 1
++
++@@ case an alias for a heading
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 0abcdefghijklmnopqrstu
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:3:8: error[bad-alias]: an alias stands for a document, and this is the ID of a heading
++|   |
++| 3 | .alias b 0abcdefghijklmnopqrstu
++|   |        ^
++|
++= 1
++
++@@ case an alias like an ID
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias 0abcdefghijklmnopqrstu 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:3:8: error[bad-alias]: an alias can't look like another kind of target
++|   |
++| 3 | .alias 0abcdefghijklmnopqrstu 7Hq2pXw9LmA4cE6tR0zK1s
++|   |        ^^^^^^^^^^^^^^^^^^^^^^
++|
++= 1
++
++@@ case an alias like a scheme
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias http:x 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:3:8: error[bad-alias]: an alias can't look like another kind of target
++|   |
++| 3 | .alias http:x 7Hq2pXw9LmA4cE6tR0zK1s
++|   |        ^^^^^^
++|
++= 1
++
++@@ case an alias that is given twice
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| a.ldoc:4:8: error[repeated-alias]: the alias "b" is given twice
++|   |
++| 4 | .alias b 7Hq2pXw9LmA4cE6tR0zK1s
++|   |        ^
++|
++= 1
++
++@@ case the target https://example.org/a::b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {https://example.org/a::b} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"https://example.org/a::b","target":{"outside":true},"path":"a.ldoc","start":142,"end":166}]}
++
++@@ case the target commit:7cfdf2e
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {commit:7cfdf2e} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"commit:7cfdf2e","target":{"outside":true},"path":"a.ldoc","start":142,"end":156}]}
++
++@@ case the target file:LICENSE
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {file:LICENSE} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"file:LICENSE","target":{"outside":true},"path":"a.ldoc","start":142,"end":154}]}
++
++@@ case the target 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {7Hq2pXw9LmA4cE6tR0zK1s} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"7Hq2pXw9LmA4cE6tR0zK1s","target":{"path":"b.ldoc","id":"7Hq2pXw9LmA4cE6tR0zK1s"},"path":"a.ldoc","start":142,"end":164}]}
++
++@@ case the target 0abcdefghijklmnopqrstu
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {0abcdefghijklmnopqrstu} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"0abcdefghijklmnopqrstu","target":{"path":"b.ldoc","id":"0abcdefghijklmnopqrstu"},"path":"a.ldoc","start":142,"end":164}]}
++
++@@ case the target other
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {other} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"other","target":{"path":"b.ldoc","id":"7Hq2pXw9LmA4cE6tR0zK1s"},"path":"a.ldoc","start":142,"end":147}]}
++
++@@ case the target ::my table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {::my table} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"::my table","target":{"path":"a.ldoc","name":"my table"},"path":"a.ldoc","start":142,"end":152}]}
++
++@@ case the target other::one
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {other::one} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"other::one","target":{"path":"b.ldoc","name":"one"},"path":"a.ldoc","start":142,"end":152}]}
++
++@@ case the target 7Hq2pXw9LmA4cE6tR0zK1s::one
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {7Hq2pXw9LmA4cE6tR0zK1s::one} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"7Hq2pXw9LmA4cE6tR0zK1s::one","target":{"path":"b.ldoc","name":"one"},"path":"a.ldoc","start":142,"end":169}]}
++
++@@ case the target 0000000000000000000000
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {0000000000000000000000} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"unknown-id","message":"there is no document or heading with the ID 0000000000000000000000","line":9,"column":5,"end_line":9,"end_column":27,"start":142,"end":164}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"0000000000000000000000","target":null,"path":"a.ldoc","start":142,"end":164}]}
++
++@@ case the target nobody
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {nobody} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"unknown-alias","message":"this document has no alias \"nobody\"","line":9,"column":5,"end_line":9,"end_column":11,"start":142,"end":148}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"nobody","target":null,"path":"a.ldoc","start":142,"end":148}]}
++
++@@ case the target javascript:alert(1)
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {javascript:alert(1)} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"unknown-alias","message":"this document has no alias \"javascript:alert(1)\"","line":9,"column":5,"end_line":9,"end_column":24,"start":142,"end":161}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"javascript:alert(1)","target":null,"path":"a.ldoc","start":142,"end":161}]}
++
++@@ case the target ::one
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {::one} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"unknown-name","message":"there is nothing with the name \"one\" in this document","line":9,"column":5,"end_line":9,"end_column":10,"start":142,"end":147}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"::one","target":null,"path":"a.ldoc","start":142,"end":147}]}
++
++@@ case the target other::two
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {other::two} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"unknown-name","message":"there is nothing with the name \"two\" in b.ldoc","line":9,"column":5,"end_line":9,"end_column":15,"start":142,"end":152}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"other::two","target":null,"path":"a.ldoc","start":142,"end":152}]}
++
++@@ case the target 0abcdefghijklmnopqrstu::one
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++.alias part 0abcdefghijklmnopqrstu
++
++.table name="my table"
++.end table
++
++<# {0abcdefghijklmnopqrstu::one} #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end code
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file LICENSE
++text
++@@ run ldoc check --json a.ldoc
++| {"path":"a.ldoc","severity":"error","code":"bad-alias","message":"an alias stands for a document, and this is the ID of a heading","line":4,"column":8,"end_line":4,"end_column":12,"start":74,"end":78}
++| {"path":"a.ldoc","severity":"error","code":"heading-with-name","message":"names belong to documents, and this is the ID of a heading","line":9,"column":5,"end_line":9,"end_column":32,"start":142,"end":169}
++= 1
++@@ run ldoc dump a.ldoc | grep -o '"links".*'
++| "links":[{"number":1,"written":"0abcdefghijklmnopqrstu::one","target":null,"path":"a.ldoc","start":142,"end":169}]}
++
++@@ case names that may be in a document with errors
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias other 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# other::two #> <# 0abcdefghijklmnopqrstu #> <# other::one #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++.end cod
++
++== Part
++.id 0abcdefghijklmnopqrstu
++.table name=two
++.end table
++@@ run ldoc check --json
++| {"path":"b.ldoc","severity":"error","code":"unclosed-environment","message":"\"code\" is not closed","line":4,"column":1,"end_line":4,"end_column":17,"start":32,"end":48}
++= 1
++@@ run ldoc check --json a.ldoc
++
++@@ case an ID that two headings have
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# 0abcdefghijklmnopqrstu #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++== Part
++.id 0abcdefghijklmnopqrstu
++@@ file c.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check --json
++| {"path":"c.ldoc","severity":"error","code":"duplicate-id","message":"this heading has the same ID as the one at b.ldoc:4","line":1,"column":1,"end_line":1,"end_column":4,"start":0,"end":3}
++= 1
++
++@@ case files are looked up from the document's directory
++@@ file doc/part/a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.figure ../b.svg
++
++<# file:c.txt #> <# file:/etc #> <# file:../../../x #>
++@@ file doc/b.svg
++<svg/>
++@@ run ldoc check --json
++| {"path":"doc/part/a.ldoc","severity":"error","code":"unknown-file","message":"there is no file \"doc/part/c.txt\" in the project","line":6,"column":4,"end_line":6,"end_column":14,"start":53,"end":63}
++| {"path":"doc/part/a.ldoc","severity":"error","code":"bad-path","message":"this path doesn't lead to a file of the project","line":6,"column":21,"end_line":6,"end_column":30,"start":70,"end":79}
++| {"path":"doc/part/a.ldoc","severity":"error","code":"bad-path","message":"this path doesn't lead to a file of the project","line":6,"column":37,"end_line":6,"end_column":52,"start":86,"end":101}
++= 1
++@@ run touch doc/part/c.txt; ldoc check --json
++| {"path":"doc/part/a.ldoc","severity":"error","code":"bad-path","message":"this path doesn't lead to a file of the project","line":6,"column":21,"end_line":6,"end_column":30,"start":70,"end":79}
++| {"path":"doc/part/a.ldoc","severity":"error","code":"bad-path","message":"this path doesn't lead to a file of the project","line":6,"column":37,"end_line":6,"end_column":52,"start":86,"end":101}
++= 1
+diff --git a/cases/map.txt b/cases/map.txt
+new file mode 100644
+index 0000000..13ec6b7
+--- /dev/null
++++ b/cases/map.txt
+@@ -0,0 +1,234 @@
++@@ case the map
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run sed 's/\t[0-9a-f]\{64\}$/\tDIGEST/' .ldoc/tangle.map
++| ldoc-map 1
++| F	src/x.c	DIGEST
++| R	1	1	a.ldoc	5	0	src/x.c	1
++| R	2	2	a.ldoc	14	2	greet	1
++| C	5	6	a.ldoc	19	5	args	1
++| C	5	11	a.ldoc	8	-3	src/x.c	4
++| R	4	2	a.ldoc	7	0	src/x.c	3
++| F	src/y.c	DIGEST
++| C	1	3	a.ldoc	14	2	greet	1
++| R	1	1	a.ldoc	23	0	src/y.c	1
++| C	2	1	a.ldoc	23	0	src/y.c	1
++| C	2	3	a.ldoc	15	2	greet	2
++| C	2	9	a.ldoc	23	-3	src/y.c	1
++| R	2	1	a.ldoc	15	2	greet	2
++
++@@ case messages of a compiler
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ file messages
++src/x.c:3:5: error: no z
++src/x.c:3: error
++  --> src/x.c:1:4
++at f (src/x.c:1:4)
++src/x.c:1, src/x.c:3
++cinch: src/x.c: 3:5: expected
++cinch: 3:5: bad (it) (in src/x.c)
++src/x.c:9:1: x
++src/y.c:1:1: src/x.c
++src/x.c: 3 errors, src/x.c:
++12:30:10 http://x.c:80/
++über “src/x.c:1”
++
++the end
++@@ run ldoc map < messages
++| a.ldoc:15:3: error: no z
++| a.ldoc:15: error
++|   --> a.ldoc:5:4
++| at f (a.ldoc:5:4)
++| a.ldoc:5, a.ldoc:15
++| cinch: a.ldoc: 15:3: expected
++| cinch: 15:3: bad (it) (in a.ldoc)
++| src/x.c:9:1: x
++| a.ldoc:23:1: src/x.c
++| src/x.c: 3 errors, src/x.c:
++| 12:30:10 http://x.c:80/
++| über “src/x.c:1”
++|
++| the end
++
++@@ case the last line has no end
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run printf 'src/x.c:1:1: a' | ldoc map
++| a.ldoc:5:1: a
++|...
++
++@@ case without a map
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run echo src/x.c:1 | ldoc map
++| src/x.c:1
++! ldoc: can't read .ldoc/tangle.map. Run "ldoc tangle" first.
++@@ run ldoc where src/x.c:1
++| a.ldoc:5: line 1 of "src/x.c"
++! ldoc: src/x.c isn't up to date, so its lines may have moved. Run "ldoc tangle" first.
++
++@@ case a map of another version
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run sed -i 's/^ldoc-map 1$/ldoc-map 2/' .ldoc/tangle.map; echo src/x.c:1 | ldoc map
++| src/x.c:1
++
++@@ case a damaged map
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z();
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<greet>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run sed -i '3s/.*/R\tx/' .ldoc/tangle.map; echo src/x.c:1 src/y.c:1 | ldoc map
++| src/x.c:1 a.ldoc:23
+diff --git a/cases/names.txt b/cases/names.txt
+new file mode 100644
+index 0000000..a11cbef
+--- /dev/null
++++ b/cases/names.txt
+@@ -0,0 +1,496 @@
++@@ case a chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=one
++.end code
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"one","kind":"chunk","backlinks":[],"start":45,"end":48}],"chunks"
++
++@@ case a line label
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++x(); // (ref:here)
++.end code
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"here","kind":"line label","backlinks":[],"start":53,"end":57}],"chunks"
++
++@@ case a term with markup
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - `a` \<# <#b b #> :: Text.
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"a <# b","kind":"term","backlinks":[],"start":37,"end":38}],"chunks"
++
++@@ case a footnote
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.footnote x
++Text.
++.end footnote
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"x","kind":"footnote","backlinks":[],"start":42,"end":43}],"chunks"
++
++@@ case a figure
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.figure a.svg name="fig:a b"
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"fig:a b","kind":"figure","backlinks":[],"start":52,"end":59}],"chunks"
++
++@@ case a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=t
++| a |
++.end table
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"t","kind":"table","backlinks":[],"start":44,"end":45}],"chunks"
++
++@@ case an equation
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.math name=e
++x
++.end math
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"e","kind":"equation","backlinks":[],"start":43,"end":44}],"chunks"
++
++@@ case a fragment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f
++Text.
++.end fragment
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[{"name":"f","kind":"fragment","backlinks":[],"start":47,"end":48}],"chunks"
++
++@@ case things without a name
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++.end code
++.figure a.svg
++.math
++x
++.end math
++@@ run ldoc dump | grep -o '"names":.*,"chunks"'
++| "names":[],"chunks"
++
++@@ case a name that is used twice
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=t
++.end table
++.math name=t
++x
++.end math
++@@ run ldoc check
++| a.ldoc:6:12: error[duplicate-name]: "t" is already the name of a table in line 4
++|   |
++| 6 | .math name=t
++|   |            ^
++|
++= 1
++
++@@ case a label like a chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a
++x // (ref:a)
++.end code
++@@ run ldoc check
++| a.ldoc:4:2: warning[unused-chunk]: no tangled file uses the chunk "a", and no link leads to it
++|   |
++| 4 | .code c name=a
++|   |  ^^^^
++|
++| a.ldoc:5:11: error[duplicate-name]: "a" is already the name of a chunk in line 4
++|   |
++| 5 | x // (ref:a)
++|   |           ^
++|
++= 1
++
++@@ case an empty name
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=""
++.end table
++@@ run ldoc check
++| a.ldoc:4:14: error[bad-name]: a name holds at least one character
++|   |
++| 4 | .table name=""
++|   |              ^
++|
++= 1
++
++@@ case a space at the end
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name="t "
++.end table
++@@ run ldoc check
++| a.ldoc:4:14: error[bad-name]: a name can't start or end with a space
++|   |
++| 4 | .table name="t "
++|   |              ^^
++|
++= 1
++
++@@ case two colons
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=a::b
++.end table
++@@ run ldoc check
++| a.ldoc:4:13: error[bad-name]: a name can't hold "::"
++|   |
++| 4 | .table name=a::b
++|   |             ^^^^
++|
++= 1
++
++@@ case a single colon
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=a:b
++.end table
++@@ run ldoc check
++
++@@ case a name in a fragment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f
++.footnote x
++Text.
++.end footnote
++.end fragment
++@@ run ldoc check
++| a.ldoc:5:11: error[bad-fragment]: a fragment can't hold a footnote, because it has a name
++|   |
++| 5 | .footnote x
++|   |           ^
++|
++| a.ldoc:5:11: error[unused-footnote]: nothing refers to the footnote "x"
++|   |
++| 5 | .footnote x
++|   |           ^
++|
++= 1
++
++@@ case a quoted name
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name="a \"b\" \\ c"
++.end table
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3}],"names":[{"name":"a \"b\" \\ c","kind":"table","backlinks":[],"start":45,"end":57}],"chunks":[],"numbered":[{"kind":"table","number":1,"name":"a \"b\" \\ c","path":"a.ldoc","start":33,"end":38}],"footnotes":[],"links":[]}
++
++@@ case sections
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== One <#i two #>
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ run ldoc dump
++| {"path":"a.ldoc","sections":[{"level":1,"number":"","id":"3fK9aLm2QxZ8vR1tB7nYc0","title":"T","backlinks":[],"start":0,"end":3},{"level":2,"number":"1","id":"7Hq2pXw9LmA4cE6tR0zK1s","title":"One two","backlinks":[],"start":32,"end":49}],"names":[],"chunks":[],"numbered":[],"footnotes":[],"links":[]}
++
++@@ case different IDs
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== S
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file b.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++
++@@ case two documents with the same ID
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== S
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file c.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ run ldoc check
++| c.ldoc:1:1: error[duplicate-id]: this heading has the same ID as the one at a.ldoc:4
++|   |
++| 1 | = T
++|   | ^^^
++|
++= 1
++
++@@ case the same ID in one document
++@@ file d.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++== S
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| d.ldoc:4:1: error[duplicate-id]: this heading has the same ID as the one at d.ldoc:1
++|   |
++| 4 | == S
++|   | ^^^^
++|
++= 1
++
++@@ case different files
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=src/other.c
++.end code
++@@ run ldoc check
++
++@@ case the same file
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=src/main.c
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[duplicate-file]: the chunk at a.ldoc:4 is tangled to this file too
++|   |
++| 4 | .code c file=src/main.c
++|   |              ^^^^^^^^^^
++|
++= 1
++
++@@ case the same file, spelled differently
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=./src/x/../main.c
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[duplicate-file]: the chunk at a.ldoc:4 is tangled to this file too
++|   |
++| 4 | .code c file=./src/x/../main.c
++|   |              ^^^^^^^^^^^^^^^^^
++|
++= 1
++
++@@ case the same file on some systems
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=src/Main.c
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[duplicate-file]: the chunk at a.ldoc:4 is tangled to "src/main.c", which is the same file on some systems
++|   |
++| 4 | .code c file=src/Main.c
++|   |              ^^^^^^^^^^
++|
++= 1
++
++@@ case a file outside of the project
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=../main.c
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: a chunk is tangled to a file inside of the project
++|   |
++| 4 | .code c file=../main.c
++|   |              ^^^^^^^^^
++|
++= 1
++
++@@ case an absolute path
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=/etc/passwd
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: a chunk is tangled to a file inside of the project
++|   |
++| 4 | .code c file=/etc/passwd
++|   |              ^^^^^^^^^^^
++|
++= 1
++
++@@ case a directory
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=src/
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: a chunk is tangled to a file inside of the project
++|   |
++| 4 | .code c file=src/
++|   |              ^^^^
++|
++= 1
++
++@@ case a directory of Git
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=.Git/hooks/x
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: no chunk can be tangled into this directory
++|   |
++| 4 | .code c file=.Git/hooks/x
++|   |              ^^^^^^^^^^^^
++|
++= 1
++
++@@ case a document
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=a.ldoc
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: this file is one of the project's documents
++|   |
++| 4 | .code c file=a.ldoc
++|   |              ^^^^^^
++|
++= 1
++
++@@ case a file in place of a directory
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=src/main.c/x
++.end code
++@@ run ldoc check
++| b.ldoc:4:14: error[bad-path]: "src/main.c" can't be a directory, because the chunk at a.ldoc:4 is tangled to it
++|   |
++| 4 | .code c file=src/main.c/x
++|   |              ^^^^^^^^^^^^
++|
++= 1
++
++@@ case a file with a dot
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/main.c
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=.gitignore
++.end code
++@@ run ldoc check
+diff --git a/cases/references.txt b/cases/references.txt
+new file mode 100644
+index 0000000..5ed4bab
+--- /dev/null
++++ b/cases/references.txt
+@@ -0,0 +1,356 @@
++@@ case a footnote
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++Text.<#fn x #>
++
++.footnote x
++More.
++.end footnote
++@@ run ldoc check
++
++@@ case two references to it
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++Text.<#fn x #> Text.<#fn x #>
++
++.footnote x
++More.
++.end footnote
++@@ run ldoc check
++
++@@ case a reference to nothing
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++Text.<#fn x #>
++@@ run ldoc check
++| a.ldoc:4:11: error[unknown-footnote]: there is no footnote "x" in this document
++|   |
++| 4 | Text.<#fn x #>
++|   |           ^
++|
++= 1
++
++@@ case a reference to a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++Text.<#fn x #>
++
++.table name=x
++.end table
++@@ run ldoc check
++| a.ldoc:4:11: error[unknown-footnote]: there is no footnote "x" in this document
++|   |
++| 4 | Text.<#fn x #>
++|   |           ^
++|
++= 1
++
++@@ case a footnote that nothing refers to
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.footnote x
++More.
++.end footnote
++@@ run ldoc check
++| a.ldoc:4:11: error[unused-footnote]: nothing refers to the footnote "x"
++|   |
++| 4 | .footnote x
++|   |           ^
++|
++= 1
++
++@@ case a use
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f params="a b"
++<#param a #> <#param b #>
++.end fragment
++.use f a=x b=y
++@@ run ldoc check
++
++@@ case a missing value
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f params="a b"
++<#param a #> <#param b #>
++.end fragment
++.use f a=x
++@@ run ldoc check
++| a.ldoc:7:6: error[missing-parameter]: the parameter "b" has no value
++|   |
++| 7 | .use f a=x
++|   |      ^
++|
++= 1
++
++@@ case a value for nothing
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f params="a b"
++<#param a #> <#param b #>
++.end fragment
++.use f a=x b=y c=z
++@@ run ldoc check
++| a.ldoc:7:16: error[unknown-parameter]: this fragment has no parameter "c"
++|   |
++| 7 | .use f a=x b=y c=z
++|   |                ^
++|
++= 1
++
++@@ case a use of nothing
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.use f
++@@ run ldoc check
++| a.ldoc:3:6: error[unknown-name]: there is nothing with the name "f" in this document
++|   |
++| 3 | .use f
++|   |      ^
++|
++= 1
++
++@@ case a use of a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=f
++.end table
++.use f
++@@ run ldoc check
++| a.ldoc:6:6: error[wrong-kind]: "f" is a table, not a fragment
++|   |
++| 6 | .use f
++|   |      ^
++|
++= 1
++
++@@ case a parameter that isn't declared
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f
++<#param a #>
++.end fragment
++@@ run ldoc check
++| a.ldoc:5:9: error[unknown-parameter]: "a" is not in the "params" of this fragment
++|   |
++| 5 | <#param a #>
++|   |         ^
++|
++= 1
++
++@@ case a parameter outside of a fragment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<#param a #>
++@@ run ldoc check
++| a.ldoc:4:9: error[stray-parameter]: a parameter can only stand inside a fragment
++|   |
++| 4 | <#param a #>
++|   |         ^
++|
++= 1
++
++@@ case a glossary
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.print glossary
++@@ run ldoc check
++
++@@ case a bibliography
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.print bibliography
++@@ run ldoc check
++| a.ldoc:4:8: error[citation]: citations are not supported yet
++|   |
++| 4 | .print bibliography
++|   |        ^^^^^^^^^^^^
++|
++= 1
++
++@@ case something else
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.print money
++@@ run ldoc check
++| a.ldoc:4:8: error[bad-print]: ldoc can't print "money", only a glossary
++|   |
++| 4 | .print money
++|   |        ^^^^^
++|
++= 1
++
++@@ case good entries
++@@ file doc/index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++b.ldoc
++part/
++.end contents
++@@ file doc/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file doc/part/index.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++
++@@ case an entry that isn't there
++@@ file doc/index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++c.ldoc
++b.ldoc/
++.end contents
++@@ file doc/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file doc/part/index.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| doc/index.ldoc:5:1: error[unknown-document]: there is no document "c.ldoc" in this project
++|   |
++| 5 | c.ldoc
++|   | ^^^^^^
++|
++| doc/index.ldoc:6:1: error[unknown-document]: there is no document "b.ldoc/index.ldoc" in this project
++|   |
++| 6 | b.ldoc/
++|   | ^^^^^^^
++|
++= 1
++
++@@ case contents in another file
++@@ file doc/a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++b.ldoc
++.end contents
++@@ file doc/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file doc/part/index.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| doc/a.ldoc:4:2: error[stray-contents]: only a file named "index.ldoc" can hold "contents"
++|   |
++| 4 | .contents
++|   |  ^^^^^^^^
++|
++= 1
++
++@@ case contents twice
++@@ file doc/index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++b.ldoc
++.end contents
++.contents
++part/
++.end contents
++@@ file doc/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file doc/part/index.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc check
++| doc/index.ldoc:7:2: error[stray-contents]: a document can hold only one "contents"
++|   |
++| 7 | .contents
++|   |  ^^^^^^^^
++|
++= 1
++
++@@ case headings that fit
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.heading-depth 2
++
++== S
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ run ldoc check
++
++@@ case a heading that is too deep
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.heading-depth 1
++
++== S
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ run ldoc check
++| a.ldoc:5:1: error[too-deep]: this document allows headings only down to level 1
++|   |
++| 5 | == S
++|   | ^^^^
++|
++= 1
++
++@@ case lists that fit
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.list-depth 2
++
++  - a
++
++      - b
++@@ run ldoc check
++
++@@ case a list that is too deep
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.list-depth 1
++
++  - a
++
++      - b
++@@ run ldoc check
++| a.ldoc:7:9: error[too-deep]: this document allows lists only down to level 1
++|   |
++| 7 |       - b
++|   |         ^
++|
++= 1
+diff --git a/cases/report.txt b/cases/report.txt
+new file mode 100644
+index 0000000..640112c
+--- /dev/null
++++ b/cases/report.txt
+@@ -0,0 +1,137 @@
++@@ case a problem in the terminal
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++first line
++naïve <#b text
++@@ run ldoc check
++| a.ldoc:5:7: error[unclosed-element]: this element is not closed on its line
++|   |
++| 5 | naïve <#b text
++|   |       ^^^^^^^^
++|
++= 1
++@@ run ldoc check --json
++| {"path":"a.ldoc","severity":"error","code":"unclosed-element","message":"this element is not closed on its line","line":5,"column":7,"end_line":5,"end_column":15,"start":50,"end":58}
++= 1
++
++@@ case a tab and a wide character
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++	a 世 <# nobody #>
++@@ run ldoc check
++| a.ldoc:4:9: error[unknown-alias]: this document has no alias "nobody"
++|   |
++| 4 | 	a 世 <# nobody #>
++|   | 	       ^^^^^^
++|
++= 1
++@@ run ldoc check --json
++| {"path":"a.ldoc","severity":"error","code":"unknown-alias","message":"this document has no alias \"nobody\"","line":4,"column":9,"end_line":4,"end_column":15,"start":42,"end":48}
++= 1
++
++@@ case a quote in a message
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# a"b\c #>
++@@ run ldoc check --json
++| {"path":"a.ldoc","severity":"error","code":"unknown-alias","message":"this document has no alias \"a\"b\\c\"","line":4,"column":4,"end_line":4,"end_column":9,"start":35,"end":40}
++= 1
++
++@@ case a problem over several lines
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++x
++@@ run ldoc check
++| a.ldoc:4:1: error[unclosed-environment]: "code" is not closed
++|   |
++| 4 | .code c
++|   | ^^^^^^^
++|
++= 1
++@@ run ldoc check --json
++| {"path":"a.ldoc","severity":"error","code":"unclosed-environment","message":"\"code\" is not closed","line":4,"column":1,"end_line":4,"end_column":8,"start":32,"end":39}
++= 1
++
++@@ case problems are sorted by position
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# x #>
++
++.nonsense
++
++<# y #> <# z #>
++@@ run ldoc check
++| a.ldoc:6:1: error[unknown-directive]: unknown directive "nonsense"
++|   |
++| 6 | .nonsense
++|   | ^^^^^^^^^
++|
++= 1
++
++@@ case several documents
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# x #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++| a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++@@ run ldoc check b.ldoc
++| b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++@@ run ldoc check b.ldoc a.ldoc
++| a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++
++@@ case a long line is cut
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word <# x #> word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
++@@ run ldoc check
++| a.ldoc:4:1504: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | d word word word word word word word word word word word <# x #> word word word word word word word word word word word word word word word word word word word 
++|   |                                                             ^
++|
++= 1
+diff --git a/cases/settings.txt b/cases/settings.txt
+new file mode 100644
+index 0000000..28646ce
+--- /dev/null
++++ b/cases/settings.txt
+@@ -0,0 +1,393 @@
++@@ case two sources
++@@ file ldoc.toml
++sources = ["doc", "./notes/"]
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++| doc/a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| notes/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++
++@@ case a name and a site
++@@ file ldoc.toml
++name = "N"
++site = "./public/"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++| doc/a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| index.ldoc:6:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 6 | <# x #>
++|   |    ^
++|
++| notes/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++
++@@ case a site outside of the project
++@@ file ldoc.toml
++site = "/tmp"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: the site "/tmp" is outside of the project
++= 2
++
++@@ case a version that is a number
++@@ file ldoc.toml
++version = 1.2
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: "version" must be a string
++= 2
++
++@@ case commits without an address
++@@ file ldoc.toml
++commits = "javascript:x"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: "commits" must start with http:// or https://
++= 2
++
++@@ case an unknown setting
++@@ file ldoc.toml
++source = "doc"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: unknown setting "source"
++= 2
++
++@@ case a source that isn't a list
++@@ file ldoc.toml
++sources = "doc"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: "sources" must be a list of directories
++= 2
++
++@@ case a source outside of the project
++@@ file ldoc.toml
++sources = ["a/../../b"]
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: the source "a/../../b" is outside of the project
++= 2
++
++@@ case a source that isn't there
++@@ file ldoc.toml
++sources = ["none"]
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: can't read none
++= 2
++
++@@ case a syntax error
++@@ file ldoc.toml
++name = 
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: line 1: expected value
++= 2
++
++@@ case one file as a source
++@@ file ldoc.toml
++sources = ["notes/b.ldoc"]
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++| notes/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++
++@@ case the name, a commit and a version
++@@ file ldoc.toml
++name = "N & M"
++version = "1.2"
++commits = "https://c.org/"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++| doc/a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| index.ldoc:6:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 6 | <# x #>
++|   |    ^
++|
++| notes/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++
++@@ case a project without settings
++@@ run rm ldoc.toml; ldoc check
++! ldoc: there is no ldoc.toml in this directory or in one above it
++= 2
++
++@@ case a command in a directory of the project
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# x #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run cd d && ldoc check
++| ../a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++| ../d/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++@@ run cd d && ldoc check b.ldoc
++| b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
++@@ run cd d && ldoc check ../a.ldoc
++| ../a.ldoc:4:4: error[unknown-alias]: this document has no alias "x"
++|   |
++| 4 | <# x #>
++|   |    ^
++|
++= 1
++
++@@ case directories that begin with a dot, and links
++@@ file .x/a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# x #>
++@@ file build/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ln -s build other; ln -s build/b.ldoc c.ldoc; ldoc check
++| build/b.ldoc:4:4: error[unknown-alias]: this document has no alias "y"
++|   |
++| 4 | <# y #>
++|   |    ^
++|
++= 1
+diff --git a/cases/syntax.txt b/cases/syntax.txt
+new file mode 100644
+index 0000000..a0a5653
+--- /dev/null
++++ b/cases/syntax.txt
+@@ -0,0 +1,731 @@
++@@ case a title alone
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++
++@@ case a comment before the title
++@@ file a.ldoc
++; Copyright
++
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++
++@@ case text before the title
++@@ file a.ldoc
++Hello.
++
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++| a.ldoc:1:1: error[missing-title]: a document starts with its title, a level-1 heading (only comments may stand in front of it)
++|   |
++| 1 | Hello.
++|   | ^^^^^^
++|
++= 1
++
++@@ case a level-2 heading first
++@@ file a.ldoc
++== Part
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++| a.ldoc:1:1: error[missing-title]: a document starts with its title, a level-1 heading (only comments may stand in front of it)
++|   |
++| 1 | == Part
++|   | ^^^^^^^
++|
++= 1
++
++@@ case a second title
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++| a.ldoc:4:1: error[duplicate-id]: this heading has the same ID as the one at a.ldoc:1
++|   |
++| 4 | = T
++|   | ^^^
++|
++| a.ldoc:4:1: error[second-title]: a document has only one level-1 heading, its title
++|   |
++| 4 | = T
++|   | ^^^
++|
++= 1
++
++@@ case an empty file
++@@ run : > a.ldoc; ldoc check
++| a.ldoc:1:1: error[missing-title]: a document starts with its title, a level-1 heading (only comments may stand in front of it)
++|   |
++| 1 | 
++|   | ^
++|
++= 1
++
++@@ case a missing argument
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code
++.end code
++@@ run ldoc check
++| a.ldoc:4:1: error[missing-argument]: "code" needs a language (write "txt" for plain text)
++|   |
++| 4 | .code
++|   | ^^^^^
++|
++= 1
++
++@@ case two spaces in a directive
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code  c
++.end code
++@@ run ldoc check
++| a.ldoc:4:6: error[malformed-directive]: words are separated by a single space
++|   |
++| 4 | .code  c
++|   |      ^^^
++|
++= 1
++
++@@ case an open quote
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.tab label="a
++.end tab
++@@ run ldoc check
++| a.ldoc:4:1: error[bad-tabs]: "tab" stands directly inside "tabs"
++|   |
++| 4 | .tab label="a
++|   | ^^^^^^^^^^^^^
++|
++| a.ldoc:4:12: error[malformed-directive]: this quoted value is not closed, or holds a backslash that isn't "\\" or "\""
++|   |
++| 4 | .tab label="a
++|   |            ^^
++|
++= 1
++
++@@ case an unknown setting
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.quote by=me
++.end quote
++@@ run ldoc check
++| a.ldoc:4:8: error[unknown-setting]: "quote" has no setting "by"
++|   |
++| 4 | .quote by=me
++|   |        ^^^^^
++|
++= 1
++
++@@ case a repeated setting
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table name=a name=b
++.end table
++@@ run ldoc check
++| a.ldoc:4:15: error[repeated-setting]: "name" is given twice
++|   |
++| 4 | .table name=a name=b
++|   |               ^^^^^^
++|
++= 1
++
++@@ case a switch with a value
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c hidden=yes
++.end code
++@@ run ldoc check
++| a.ldoc:4:9: error[bad-setting]: "hidden" takes no value
++|   |
++| 4 | .code c hidden=yes
++|   |         ^^^^^^^^^^
++|
++= 1
++
++@@ case a mode that chmod doesn't know
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c mode=788
++.end code
++@@ run ldoc check
++| a.ldoc:4:9: error[bad-setting]: "mode" is three digits from 0 to 7, such as 755
++|   |
++| 4 | .code c mode=788
++|   |         ^^^^^^^^
++|
++= 1
++
++@@ case a mode in words
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c mode=u+x
++.end code
++@@ run ldoc check
++| a.ldoc:4:9: error[bad-setting]: "mode" is three digits from 0 to 7, such as 755
++|   |
++| 4 | .code c mode=u+x
++|   |         ^^^^^^^^
++|
++= 1
++
++@@ case a good mode
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c mode=755
++.end code
++@@ run ldoc check
++
++@@ case a setting without its value
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name
++.end code
++@@ run ldoc check
++| a.ldoc:4:9: error[bad-setting]: "name" needs a value
++|   |
++| 4 | .code c name
++|   |         ^^^^
++|
++= 1
++
++@@ case a caption without a figure
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.caption
++Words.
++.end caption
++
++More.
++@@ run ldoc check
++| a.ldoc:4:1: error[stray-caption]: a caption must stand in front of a code, figure or table directive
++|   |
++| 4 | .caption
++|   | ^^^^^^^^
++|
++= 1
++
++@@ case a table row without bars
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table
++a | b
++.end table
++@@ run ldoc check
++| a.ldoc:5:1: error[bad-row]: a table row starts with a vertical bar
++|   |
++| 5 | a | b
++|   | ^^^^^
++|
++= 1
++
++@@ case an ID in the middle
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++Words.
++
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc check
++| a.ldoc:6:1: error[unknown-directive]: ".id" stands directly under a heading
++|   |
++| 6 | .id 3fK9aLm2QxZ8vR1tB7nYc0
++|   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
++|
++= 1
++
++@@ case an ID that is too large
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== Part
++.id 7n42DGM5Tflk9n8mt7Fhc8
++@@ run ldoc check
++| a.ldoc:5:1: error[bad-id]: an ID is 22 characters from 0-9, A-Z and a-z, and at most 7n42DGM5Tflk9n8mt7Fhc7
++|   |
++| 5 | .id 7n42DGM5Tflk9n8mt7Fhc8
++|   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
++|
++= 1
++
++@@ case in a line: a <#b c #> `d` \. e
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <#b c #> `d` \. e
++@@ run ldoc check
++
++@@ case in a line: a < b, a <b> and # c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a < b, a <b> and # c
++@@ run ldoc check
++
++@@ case in a line: a <#b c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <#b c
++@@ run ldoc check
++| a.ldoc:4:3: error[unclosed-element]: this element is not closed on its line
++|   |
++| 4 | a <#b c
++|   |   ^^^^^
++|
++= 1
++
++@@ case in a line: a <#b #> c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <#b #> c
++@@ run ldoc check
++| a.ldoc:4:3: error[empty-element]: this element has no content
++|   |
++| 4 | a <#b #> c
++|   |   ^^^^^^
++|
++= 1
++
++@@ case in a line: a <#bold c #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <#bold c #>
++@@ run ldoc check
++| a.ldoc:4:3: error[unknown-tag]: unknown tag "bold"
++|   |
++| 4 | a <#bold c #>
++|   |   ^^^^^^^^^^^
++|
++= 1
++
++@@ case in a line: a <#b <#i c #> #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <#b <#i c #> #>
++@@ run ldoc check
++| a.ldoc:4:7: error[unclosed-element]: this italic text is not closed inside the bold text (give the outer element more "#" signs)
++|   |
++| 4 | a <#b <#i c #> #>
++|   |       ^^^^^
++|
++= 1
++
++@@ case in a line: a <##b <#i c #> ##>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a <##b <#i c #> ##>
++@@ run ldoc check
++
++@@ case in a line: a `b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a `b
++@@ run ldoc check
++| a.ldoc:4:3: error[unclosed-code-span]: this code span is not closed on its line
++|   |
++| 4 | a `b
++|   |   ^^
++|
++= 1
++
++@@ case in a line: a \b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a \b
++@@ run ldoc check
++| a.ldoc:4:3: error[backslash]: a backslash must stand in front of a punctuation character (write "\\" for a backslash)
++|   |
++| 4 | a \b
++|   |   ^
++|
++= 1
++
++@@ case in a line: a \
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a \
++@@ run ldoc check
++| a.ldoc:4:3: error[backslash]: a backslash must stand in front of a punctuation character (write "\\" for a backslash)
++|   |
++| 4 | a \
++|   |   ^
++|
++= 1
++
++@@ case in a line: <# {a b #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# {a b #>
++@@ run ldoc check
++| a.ldoc:4:4: error[bad-target]: a target in braces ends with a brace, followed by a space or the end of the link
++|   |
++| 4 | <# {a b #>
++|   |    ^^^^
++|
++= 1
++
++@@ case in a line: <# {a}b #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# {a}b #>
++@@ run ldoc check
++| a.ldoc:4:4: error[bad-target]: a target in braces ends with a brace, followed by a space or the end of the link
++|   |
++| 4 | <# {a}b #>
++|   |    ^^^^
++|
++= 1
++
++@@ case in a line: <# {a b} c #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# {a b} c #>
++@@ run ldoc check
++| a.ldoc:4:5: error[unknown-alias]: this document has no alias "a b"
++|   |
++| 4 | <# {a b} c #>
++|   |     ^^^
++|
++= 1
++
++@@ case in a line: <#cite knuth84 #>
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<#cite knuth84 #>
++@@ run ldoc check
++| a.ldoc:4:8: error[citation]: citations are not supported yet
++|   |
++| 4 | <#cite knuth84 #>
++|   |        ^^^^^^^
++|
++= 1
++
++@@ case a term: a :: b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - a :: b
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| glossary
++|   term "a"
++|     paragraph
++|       text "b"
++
++@@ case a term: `a :: b` :: c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - `a :: b` :: c
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| glossary
++|   term "a :: b"
++|     markup
++|       code "a :: b"
++|     paragraph
++|       text "c"
++
++@@ case a term: <#b a :: b #> :: c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - <#b a :: b #> :: c
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| glossary
++|   term "a :: b"
++|     markup
++|       bold
++|         text "a :: b"
++|     paragraph
++|       text "c"
++
++@@ case a term: a \:: b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - a \:: b
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| list unordered
++|   item
++|     paragraph
++|       text "a :: b"
++
++@@ case a term: a:: b
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - a:: b
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| list unordered
++|   item
++|     paragraph
++|       text "a:: b"
++
++@@ case a directive: .end aside  
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.end aside  
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| error 4: there is no open "aside"
++
++@@ case a directive: .code c name=a::b file="x y.c"
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=a::b file="x y.c"
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c name=a::b file="x y.c"
++| error 4: "code" is not closed
++
++@@ case a directive: .heading-depth 3
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.heading-depth 3
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| error 4: metadata stands directly under the title's ID
++
++@@ case a directive: .use f a="say \"hi\""
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.use f a="say \"hi\""
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| use f
++|   argument a
++|     text "say \"hi\""
++
++@@ case a directive: .code c  name=a
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c  name=a
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++| error 4: "code" is not closed
++| error 4: words are separated by a single space
++
++@@ case a directive: .code c name=
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++| error 4: "code" is not closed
++| error 4: expected a value here
++
++@@ case a directive: .code c Name=a
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c Name=a
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++| error 4: "code" is not closed
++| error 4: a setting's name holds only lowercase letters and dashes (quote the value if it holds a "=")
++
++@@ case blanks after a closing line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++x
++.end code 	
++Text.
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++|   raw "x"
++| paragraph
++|   text "Text."
++
++@@ case a longer name in a closing line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++.end codes
++.end code
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++|   raw ".end codes"
++
++@@ case blanks before a closing line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++ .end code
++.end code
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++|   raw " .end code"
++
++@@ case a heading inside of a paragraph
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++text
++== B
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| paragraph
++|   text "text == B"
++
++@@ case a heading inside of code
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++== B
++.end code
++
++== C
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c
++|   raw "== B"
++| heading 2 "C"
++| error 8: this heading has no ID (run "ldoc fmt" to add one)
++
++@@ case code that ends elsewhere
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c end=X
++.end code
++
++== B
++.end X
++
++== C
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| code c end=X
++|   raw ".end code"
++|   raw ""
++|   raw "== B"
++| heading 2 "C"
++| error 10: this heading has no ID (run "ldoc fmt" to add one)
++
++@@ case quotes in a text
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a "b" c
++@@ run ldoc outline a.ldoc
++| === a.ldoc
++| heading 1 "T" id=3fK9aLm2QxZ8vR1tB7nYc0
++| paragraph
++|   text "a \"b\" c"
+diff --git a/cases/tangle.txt b/cases/tangle.txt
+new file mode 100644
+index 0000000..a4d0084
+--- /dev/null
++++ b/cases/tangle.txt
+@@ -0,0 +1,1728 @@
++@@ case text stays as it is
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++a  
++
++	b
++
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| a  
++|
++| 	b
++|
++
++@@ case an empty chunk makes an empty file
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++
++@@ case a reference
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++a
++<<one>>
++b
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| a
++| 1
++| b
++
++@@ case a reference in a line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(<<one>>, <<one>>);
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f(1, 1);
++
++@@ case the prefix is on every line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  # <<two>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|   # x
++|   # y
++
++@@ case text after several lines
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  <<two>>;
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|   x
++|   y;
++
++@@ case prefixes add up
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  <<deep>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|   > x
++|   >
++|   > y
++
++@@ case an empty line gets no spaces
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  <<gap>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|   x
++|
++|   y
++
++@@ case empty lines at both ends
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  <<open>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|
++|   x
++|
++
++@@ case an empty chunk in a line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f( <<empty>>)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f( )
++
++@@ case an empty chunk on its own line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++a
++  <<empty>>
++b
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| a
++|
++| b
++
++@@ case a blank line between references
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>>
++  <<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1
++|
++|   1
++
++@@ case no blank line if there is one
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>>
++
++<<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1
++|
++| 1
++
++@@ case no blank line inside of code
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>>,
++<<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1,
++| 1
++
++@@ case the blank line has a prefix, too
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++# <<pair>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| # 1
++| #
++| # 1
++
++@@ case two references on each line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>> <<one>>
++<<one>> <<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1 1
++|
++| 1 1
++
++@@ case a label in its own comment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(); // (ref:a)
++g();
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f();
++| g();
++
++@@ case a comment with text
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(); // wait (ref:a)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f(); // wait
++
++@@ case a comment with an end
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(); /* (ref:a) */
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f();
++
++@@ case another comment with an end
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<p> <!-- (ref:a) -->
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| <p>
++
++@@ case text in a comment with an end
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(); /* wait (ref:a) */
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f(); /* wait  */
++
++@@ case nothing else on the line
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++  # (ref:a)
++x
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|
++| x
++
++@@ case this isn't a comment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++x = a$ (ref:a)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| x = a$
++
++@@ case a part of a word isn't a comment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++http:// (ref:a)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| http://
++
++@@ case references with a label
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>>(ref:a)
++<<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1
++|
++| 1
++
++@@ case references with a comment
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<one>> -- (ref:a)
++<<one>>
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| 1
++| 1
++
++@@ case a chunk of another document, and padding for one of them
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.pad off
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c file=x
++  <<b::two>>
++  <<b::two>>
++.end code
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=two
++<<n>>
++<<n>>
++.end code
++.code c name=n
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++|   n
++|
++|   n
++|   n
++|
++|   n
++
++@@ case no padding for one chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x pad=off
++<<n>>
++<<n>>
++.end code
++.code c name=n
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| n
++| n
++
++@@ case a mode
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code sh file=bin/x mode=755
++#!/bin/sh
++echo hello
++.end code
++@@ run ldoc tangle
++| wrote bin/x
++@@ run bin/x
++| hello
++@@ run stat -c '%A %n' bin/x
++| -rwxr-xr-x bin/x
++
++@@ case several lines in the middle
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(<<one>>, <<two>>, <<two>>)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++! a.ldoc:5:14: error[bad-reference]: this chunk has more than one line, so it can only be the first reference on a line
++!   |
++! 5 | f(<<one>>, <<two>>, <<two>>)
++!   |              ^^^
++!
++! a.ldoc:5:23: error[bad-reference]: this chunk has more than one line, so it can only be the first reference on a line
++!   |
++! 5 | f(<<one>>, <<two>>, <<two>>)
++!   |                       ^^^
++!
++= 1
++@@ run ls
++| a.ldoc
++| ldoc.toml
++
++@@ case several lines at the start
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++f(<<two>>, <<one>>, <<one>>)
++.end code
++.code c name=one
++1
++.end code
++.code c name=two
++x
++y
++.end code
++.code c name=empty
++.end code
++.code c name=gap
++x
++
++y
++.end code
++.code c name=open
++
++x
++
++.end code
++.code c name=pair
++<<one>>
++<<one>>
++.end code
++.code c name=deep
++> <<gap>>
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cat x
++| f(x
++| f(y, 1, 1)
++
++@@ case a file that is too large
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<c30>>
++.end code
++.code c name=c30
++<<c29>>
++<<c29>>
++.end code
++.code c name=c29
++<<c28>>
++<<c28>>
++.end code
++.code c name=c28
++<<c27>>
++<<c27>>
++.end code
++.code c name=c27
++<<c26>>
++<<c26>>
++.end code
++.code c name=c26
++<<c25>>
++<<c25>>
++.end code
++.code c name=c25
++<<c24>>
++<<c24>>
++.end code
++.code c name=c24
++<<c23>>
++<<c23>>
++.end code
++.code c name=c23
++<<c22>>
++<<c22>>
++.end code
++.code c name=c22
++<<c21>>
++<<c21>>
++.end code
++.code c name=c21
++<<c20>>
++<<c20>>
++.end code
++.code c name=c20
++<<c19>>
++<<c19>>
++.end code
++.code c name=c19
++<<c18>>
++<<c18>>
++.end code
++.code c name=c18
++<<c17>>
++<<c17>>
++.end code
++.code c name=c17
++<<c16>>
++<<c16>>
++.end code
++.code c name=c16
++<<c15>>
++<<c15>>
++.end code
++.code c name=c15
++<<c14>>
++<<c14>>
++.end code
++.code c name=c14
++<<c13>>
++<<c13>>
++.end code
++.code c name=c13
++<<c12>>
++<<c12>>
++.end code
++.code c name=c12
++<<c11>>
++<<c11>>
++.end code
++.code c name=c11
++<<c10>>
++<<c10>>
++.end code
++.code c name=c10
++<<c9>>
++<<c9>>
++.end code
++.code c name=c9
++<<c8>>
++<<c8>>
++.end code
++.code c name=c8
++<<c7>>
++<<c7>>
++.end code
++.code c name=c7
++<<c6>>
++<<c6>>
++.end code
++.code c name=c6
++<<c5>>
++<<c5>>
++.end code
++.code c name=c5
++<<c4>>
++<<c4>>
++.end code
++.code c name=c4
++<<c3>>
++<<c3>>
++.end code
++.code c name=c3
++<<c2>>
++<<c2>>
++.end code
++.code c name=c2
++<<c1>>
++<<c1>>
++.end code
++.code c name=c1
++<<c0>>
++<<c0>>
++.end code
++.code c name=c0
++x
++.end code
++@@ run ldoc tangle
++! a.ldoc:4:14: error[too-large]: this file would be larger than 256 MB, and most of it comes from the chunks (no name) -> c30 -> c29 -> c28 -> c27 -> c26 -> ...
++!   |
++! 4 | .code c file=x
++!   |              ^
++!
++= 1
++
++@@ case many empty chunks
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<e30>>
++.end code
++.code c name=e30
++<<e29>><<e29>>
++.end code
++.code c name=e29
++<<e28>><<e28>>
++.end code
++.code c name=e28
++<<e27>><<e27>>
++.end code
++.code c name=e27
++<<e26>><<e26>>
++.end code
++.code c name=e26
++<<e25>><<e25>>
++.end code
++.code c name=e25
++<<e24>><<e24>>
++.end code
++.code c name=e24
++<<e23>><<e23>>
++.end code
++.code c name=e23
++<<e22>><<e22>>
++.end code
++.code c name=e22
++<<e21>><<e21>>
++.end code
++.code c name=e21
++<<e20>><<e20>>
++.end code
++.code c name=e20
++<<e19>><<e19>>
++.end code
++.code c name=e19
++<<e18>><<e18>>
++.end code
++.code c name=e18
++<<e17>><<e17>>
++.end code
++.code c name=e17
++<<e16>><<e16>>
++.end code
++.code c name=e16
++<<e15>><<e15>>
++.end code
++.code c name=e15
++<<e14>><<e14>>
++.end code
++.code c name=e14
++<<e13>><<e13>>
++.end code
++.code c name=e13
++<<e12>><<e12>>
++.end code
++.code c name=e12
++<<e11>><<e11>>
++.end code
++.code c name=e11
++<<e10>><<e10>>
++.end code
++.code c name=e10
++<<e9>><<e9>>
++.end code
++.code c name=e9
++<<e8>><<e8>>
++.end code
++.code c name=e8
++<<e7>><<e7>>
++.end code
++.code c name=e7
++<<e6>><<e6>>
++.end code
++.code c name=e6
++<<e5>><<e5>>
++.end code
++.code c name=e5
++<<e4>><<e4>>
++.end code
++.code c name=e4
++<<e3>><<e3>>
++.end code
++.code c name=e3
++<<e2>><<e2>>
++.end code
++.code c name=e2
++<<e1>><<e1>>
++.end code
++.code c name=e1
++<<e0>><<e0>>
++.end code
++.code c name=e0
++.end code
++@@ run ldoc tangle
++! a.ldoc:4:14: error[too-large]: this file would be larger than 256 MB, and most of it comes from the chunks (no name) -> e30 -> e29 -> e28 -> e27 -> e26 -> ...
++!   |
++! 4 | .code c file=x
++!   |              ^
++!
++= 1
++
++@@ case a file that is just large
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<c20>>
++.end code
++.code c name=c20
++<<c19>>
++<<c19>>
++.end code
++.code c name=c19
++<<c18>>
++<<c18>>
++.end code
++.code c name=c18
++<<c17>>
++<<c17>>
++.end code
++.code c name=c17
++<<c16>>
++<<c16>>
++.end code
++.code c name=c16
++<<c15>>
++<<c15>>
++.end code
++.code c name=c15
++<<c14>>
++<<c14>>
++.end code
++.code c name=c14
++<<c13>>
++<<c13>>
++.end code
++.code c name=c13
++<<c12>>
++<<c12>>
++.end code
++.code c name=c12
++<<c11>>
++<<c11>>
++.end code
++.code c name=c11
++<<c10>>
++<<c10>>
++.end code
++.code c name=c10
++<<c9>>
++<<c9>>
++.end code
++.code c name=c9
++<<c8>>
++<<c8>>
++.end code
++.code c name=c8
++<<c7>>
++<<c7>>
++.end code
++.code c name=c7
++<<c6>>
++<<c6>>
++.end code
++.code c name=c6
++<<c5>>
++<<c5>>
++.end code
++.code c name=c5
++<<c4>>
++<<c4>>
++.end code
++.code c name=c4
++<<c3>>
++<<c3>>
++.end code
++.code c name=c3
++<<c2>>
++<<c2>>
++.end code
++.code c name=c2
++<<c1>>
++<<c1>>
++.end code
++.code c name=c1
++<<c0>>
++<<c0>>
++.end code
++.code c name=c0
++x
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run cksum x
++| 3659400824 3145727 x
++
++@@ case a second run writes only what changed
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<n>>
++.end code
++
++.code c file=y
++y
++.end code
++
++.code c name=n
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++| wrote y
++@@ run ldoc tangle
++@@ run sed -i 's/^n$/m/' a.ldoc; ldoc tangle; cat x
++| wrote x
++| m
++@@ run sed -i 's/file=y/file=z/' a.ldoc; ldoc tangle; ls
++| wrote z
++| deleted y
++| a.ldoc
++| ldoc.toml
++| x
++| z
++
++@@ case a file that was edited by hand
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run echo m > x; ldoc tangle
++! ldoc: nothing was written, because these are in the way:
++!   x: it was changed after ldoc wrote it
++! If you don't need what is in them, "ldoc tangle --force" replaces them.
++= 1
++@@ run ldoc tangle --force; cat x
++| wrote x
++| n
++
++@@ case a file that ldoc didn't write
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++n
++.end code
++@@ file x
++mine
++@@ run ldoc tangle
++! ldoc: nothing was written, because these are in the way:
++!   x: it isn't a file that ldoc wrote
++! If you don't need what is in them, "ldoc tangle --force" replaces them.
++= 1
++@@ run cat x
++| mine
++
++@@ case names of files
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=a/./b/../c
++.end code
++.code c file=...
++.end code
++.code c file=.a/b..
++.end code
++.code c file=d//e
++.end code
++.code c file="f g"
++.end code
++@@ run ldoc tangle
++| wrote a/c
++| wrote ...
++| wrote .a/b..
++| wrote d/e
++| wrote f g
++@@ run find . -type f | sort
++| ./...
++| ./.a/b..
++| ./.ldoc/manifest
++| ./.ldoc/tangle.map
++| ./a.ldoc
++| ./a/c
++| ./d/e
++| ./f g
++| ./ldoc.toml
++
++@@ case a manifest of another version
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run sed -i '1s/1/2/' .ldoc/manifest; sed -i 's/^n$/m/' a.ldoc; ldoc tangle
++! ldoc: nothing was written, because these are in the way:
++!   x: it isn't a file that ldoc wrote
++! If you don't need what is in them, "ldoc tangle --force" replaces them.
++= 1
++@@ run cat x
++| n
++@@ run ldoc tangle --force
++| wrote x
++
++@@ case a damaged manifest
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run sed -i '2s/.*/x/' .ldoc/manifest; sed -i 's/^n$/m/' a.ldoc; ldoc tangle
++! ldoc: nothing was written, because these are in the way:
++!   x: it isn't a file that ldoc wrote
++! If you don't need what is in them, "ldoc tangle --force" replaces them.
++= 1
++@@ run cat x
++| n
++@@ run ldoc tangle --force
++| wrote x
++
++@@ case a manifest with files outside of the project
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++n
++.end code
++@@ run ldoc tangle
++| wrote x
++@@ run echo keep > ../y; sed '2s/x$/..\/y/' .ldoc/manifest >> .ldoc/manifest2; mv .ldoc/manifest2 .ldoc/manifest; ldoc tangle
++@@ run cat ../y
++| keep
++
++@@ case errors stop it
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=x
++<<n>>
++.end code
++@@ run ldoc tangle
++! a.ldoc:5:3: error[unknown-name]: there is nothing with the name "n" in this document
++!   |
++! 5 | <<n>>
++!   |   ^
++!
++= 1
++@@ run ls
++| a.ldoc
++| ldoc.toml
+diff --git a/cases/weave.txt b/cases/weave.txt
+new file mode 100644
+index 0000000..e08b174
+--- /dev/null
++++ b/cases/weave.txt
+@@ -0,0 +1,822 @@
++@@ case the files of a site
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++d/
++.end contents
++@@ file d/index.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# file:x.txt #>
++@@ file d/x.txt
++x
++@@ run ldoc weave
++| wrote site/style-118631325f10.css
++| wrote site/d/index.html
++| wrote site/index.html
++| wrote site/d/x.txt
++@@ run ldoc weave
++@@ run cat site/*.css
++| :root {
++|   color-scheme: light dark;
++|   --back: light-dark(#fff, #16181b);
++|   --ink: light-dark(#1b1b1b, #dcdcdc);
++|   --quiet: light-dark(#666, #9a9a9a);
++|   --line: light-dark(#ccc, #3b3f45);
++|   --panel: light-dark(#f7f7f7, #1f2226);
++|   --link: light-dark(#2161ac, #7fb2ec);
++|   --visited: light-dark(#7d3c98, #c39bd9);
++|   --mark: light-dark(#fff3bf, #4a4113);
++| }
++|
++| * { box-sizing: border-box; }
++| html { scroll-padding-top: 3.5rem; }
++| body {
++|   margin: 0;
++|   background: var(--back);
++|   color: var(--ink);
++|   font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
++| }
++| header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
++|   font-family: "Source Sans 3", system-ui, sans-serif;
++| }
++| code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
++| pre code { font-size: 1em; }
++| p { margin: 0.8em 0; }
++| img { max-width: 100%; height: auto; }
++|
++| header {
++|   position: fixed;
++|   z-index: 1;
++|   inset: 0 0 auto 0;
++|   height: 2.75rem;
++|   padding: 0 1rem;
++|   overflow: hidden;
++|   background: var(--panel);
++|   border-bottom: 1px solid var(--line);
++|   line-height: 2.75rem;
++|   white-space: nowrap;
++|   text-overflow: ellipsis;
++| }
++| header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
++| main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
++|
++| nav.side {
++|   position: fixed;
++|   inset: 2.75rem auto 0 0;
++|   width: 17.5rem;
++|   padding: 0 1rem 2rem;
++|   overflow-y: auto;
++|   border-right: 1px solid var(--line);
++|   font-size: 0.9rem;
++|   line-height: 1.4;
++| }
++| nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
++| nav.side ul { margin: 0; padding: 0; list-style: none; }
++| nav.side ul ul { padding-left: 0.9rem; }
++| nav.side li { margin: 0.2rem 0; }
++| nav.side a { color: inherit; }
++| nav.side [aria-current] { font-weight: 700; }
++| .number { color: var(--quiet); }
++|
++| h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
++| h1 { margin-top: 0; font-size: 2rem; }
++| h2 { font-size: 1.5rem; }
++| h3 { font-size: 1.25rem; }
++| h4, h5, h6 { font-size: 1.0625rem; }
++| h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
++|
++| a { color: var(--link); text-decoration: none; }
++| main a:visited { color: var(--visited); }
++| main a.number:visited, main a.line-label:visited { color: var(--quiet); }
++| a:hover { text-decoration: underline; }
++| a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
++| :target { background: var(--mark); }
++|
++| main ul, main ol { padding-left: 1.6em; }
++| li > p { margin: 0.35em 0; }
++| dt { margin-top: 0.8em; font-weight: 700; }
++| dd { margin-left: 1.6em; }
++| .self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
++| dt:hover .self, .self:focus { opacity: 1; }
++| @media (hover: none) { .self { opacity: 0.6; } }
++| dd > p { margin: 0.35em 0; }
++|
++| :not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
++| .chunk { margin: 1.2em 0; border: 1px solid var(--line); border-radius: 4px; }
++| .chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
++| .chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
++| .chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
++| .chunk .file::before { content: "\2192\20"; }
++| .chunk .language { float: right; color: var(--quiet); }
++| .chunk > .caption { padding: 0 0.8em; }
++| .used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
++| .used-by code { background: none; }
++| .call { font-style: italic; }
++| .line-label {
++|   padding: 0 0.4em;
++|   border: 1px solid var(--line);
++|   border-radius: 1em;
++|   color: var(--quiet);
++|   font-size: 0.8em;
++| }
++|
++| .table { margin: 1.2em 0; overflow: auto; max-height: calc(100vh - 6rem); }
++| table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
++| th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
++| th { position: sticky; top: 0; font-weight: 700; background: var(--back); box-shadow: 0 2px var(--line); }
++| tbody { border-bottom: 1px solid var(--line); }
++| .right { text-align: right; }
++| .center { text-align: center; }
++| .group:not(:first-child) { border-left: 1px solid var(--line); }
++| caption, figcaption { text-align: left; }
++| .caption { padding: 0.3em 0; font-size: 0.95em; }
++| .caption p { display: inline; }
++| .caption .label { margin-right: 0.4em; font-weight: 700; }
++| figure { margin: 1.2em 0; }
++|
++| .admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
++| .warning, .caution { border-color: #c98a00; }
++| .tabs { border-color: var(--line); background: none; }
++| .admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
++| blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
++| .equation { display: flex; align-items: center; justify-content: space-between; }
++| .footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
++| .back { margin-left: 0.4em; }
++|
++| .bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
++| .bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
++| .names ul { columns: 15rem; padding: 0; list-style: none; }
++|
++| header .menu { display: none; }
++| @media (max-width: 60rem) {
++|   body { display: flex; flex-direction: column; }
++|   header .menu { display: inline; float: right; }
++|   nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
++|   main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
++| }
++|
++| @media print {
++|   header, nav.side, .bottom { display: none; }
++|   main { max-width: none; margin: 0; padding: 0; }
++|   .chunk pre { white-space: pre-wrap; }
++|   .table { max-height: none; overflow: visible; }
++|   .self { display: none; }
++| }
++@@ run cat .ldoc/site-manifest | cut -f 1,2,4
++| ldoc-manifest 1
++| 118631325f10f0294b35252348edeb9937694f4488b6a464127f97c97d6d218e	5693	site/style-118631325f10.css
++| 1b746bc2a34987805e8b25e9cbaa87558753bdd88352f9e5ddaa3011c5d01a38	578	site/d/index.html
++| 6b013b6771dcf7332e3140085231cd8ff1bf468502a248ae75611006f4de2e98	482	site/index.html
++| 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac	2	site/d/x.txt
++
++@@ case text
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a < b
++c
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a &lt; b
++| c</p></main></body></html>
++|...
++
++@@ case markup
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<#b a #> <#i b #> `<c>`
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p></main></body></html>
++|...
++
++@@ case a character with a backslash
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++\`a
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>`a</p></main></body></html>
++|...
++
++@@ case a list
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - a
++
++  - b
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ul><li><p>a</p></li><li><p>b</p></li></ul></main></body></html>
++|...
++
++@@ case steps
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  + a
++
++  + b
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ol><li><p>a</p></li><li><p>b</p></li></ol></main></body></html>
++|...
++
++@@ case a heading
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== Two `x`
++.id 5dcMtNFwxcrdHMDGQXFuAW
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>On this page</h2><ul><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> Two x</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>Two <code>x</code></h2></main></body></html>
++|...
++
++@@ case a warning
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.warning
++Hot.
++.end warning
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="admonition warning"><p class="label">Warning</p><p>Hot.</p></div></main></body></html>
++|...
++
++@@ case tabs
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.tabs
++.tab label=A
++a
++.end tab
++.code c
++b
++.end code
++.end tabs
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="tabs"><section class="tab"><p class="label">A</p><p>a</p></section><section class="tab"><p class="label">c</p><div class="chunk" id="ba-1"><div class="head"><span class="language">c</span></div><pre><code>b
++| </code></pre></div></section></div></main></body></html>
++|...
++
++@@ case a figure
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.caption
++A `b`.
++.end caption
++.figure p.svg width=20
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><figure id="fig-1"><img src="p.svg" alt="A b." width="20"><figcaption class="caption"><span class="label">Figure 1.</span><p>A <code>b</code>.</p></figcaption></figure></main></body></html>
++|...
++
++@@ case a formula
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.math name=e
++a < b
++.end math
++@@ run touch p.svg
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="equation" id="eq-1-e"><pre class="math">a &lt; b
++| </pre><span class="label">(1)</span></div></main></body></html>
++|...
++
++@@ case a link to a document shows its title
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html">T</a></p></main></body></html>
++|...
++
++@@ case a link to a chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b::one #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#b-one"><code>one</code></a></p></main></body></html>
++|...
++
++@@ case a commit
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# commit:7cfdf2e #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://c.org/7cfdf2e"><code>7cfdf2e</code></a></p></main></body></html>
++|...
++
++@@ case a line label of another document has the name of its chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b::l #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#ll--l-"><code>one 1</code></a></p></main></body></html>
++|...
++
++@@ case a link to another site
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# https://example.org/?a&b here #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://example.org/?a&amp;b">here</a></p></main></body></html>
++|...
++
++@@ case a link to a file
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# file:a.txt #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="a.txt"><code>a.txt</code></a></p></main></body></html>
++|...
++
++@@ case a link to a directory leads nowhere
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# file:src #>
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.code c name=one
++x (ref:l)
++.end code
++@@ file ldoc.toml
++commits = "https://c.org/"
++@@ file a.txt
++x
++@@ file src/x
++x
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>src</code></span></p></main></body></html>
++|...
++
++@@ case a commit without an address
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>7cfdf2e</code></span></p></main></body></html>
++|...
++
++@@ case a footnote that is used twice
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++a<#fn n #> b<#fn n #>
++
++.footnote n
++N.
++.end footnote
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a<sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup> b<sup><a id="footnote-ref-1-2" href="#footnote-n">1</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>N.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a><a class="back" href="#footnote-ref-1-2">&#8617;</a></li></ol></main></body></html>
++|...
++
++@@ case a chunk without a name
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c
++if (a < b)
++.end code
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="ba-1"><div class="head"><span class="language">c</span></div><pre><code>if (a &lt; b)
++| </code></pre></div></main></body></html>
++|...
++
++@@ case a collapsed chunk
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name=x collapsed
++a
++.end code
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="b-x"><details><summary><a class="name" href="#b-x">x</a><span class="language">c</span></summary><pre><code>a
++| </code></pre></details></div><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section></main></body></html>
++|...
++
++@@ case a table with a caption
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.caption
++C.
++.end caption
++.table
++| a | b |
++|-
++| x | 1 |
++| y | 2 |
++.end table
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><span class="label">Table 1.</span><p>C.</p></caption><thead><tr><th>a</th><th class="right">b</th></tr></thead><tbody><tr><td>x</td><td class="right">1</td></tr><tr><td>y</td><td class="right">2</td></tr></tbody></table></div></main></body></html>
++|...
++
++@@ case marks for the columns of a table
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.table
++| / | < | < |
++|   | <c> | <l> |
++|   | x | 1 |
++.end table
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><span class="label">Table 1.</span></caption><tbody><tr><td class="center group">x</td><td class="group">1</td></tr></tbody></table></div></main></body></html>
++|...
++
++@@ case a fragment with a link in its argument, a link of its own, and a footnote
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<#fn n #>
++
++.use b::f p="<# b #>"
++
++.footnote n
++M.
++.end footnote
++@@ file d/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++.fragment name=f params=p
++<#param p #> <# ::t #><#fn n #>
++.end fragment
++
++.footnote n
++N.
++.end footnote
++
++.table name=t
++| a |
++.end table
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup></p><p><a id="linkNumber-1" href="d/b.html">T</a> <a id="linkNumber-2" href="d/b.html#tbl-1-t">Table 1</a><sup><a id="footnote-ref-2-1" href="#footnote-n~2">2</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>M.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a></li><li id="footnote-n~2"><p>N.</p><a class="back" href="#footnote-ref-2-1">&#8617;</a></li></ol></main></body></html>
++|...
++
++@@ case a glossary, and the same one printed
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++  - b :: Two.
++
++  - A :: One.
++
++.print glossary
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><dl><dt id="glossary-b">b<a class="self" href="#glossary-b" aria-label="Link to this term">#</a></dt><dd><p>Two.</p></dd><dt id="glossary-A">A<a class="self" href="#glossary-A" aria-label="Link to this term">#</a></dt><dd><p>One.</p></dd></dl><dl class="printed"><dt>A<a class="back" href="#glossary-A">&#8617;</a></dt><dd><p>One.</p></dd><dt>b<a class="back" href="#glossary-b">&#8617;</a></dt><dd><p>Two.</p></dd></dl></main></body></html>
++|...
++
++@@ case names that need an escape
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c name="f:my_name 2"
++x // (ref:end)
++.end code
++
++.figure "my file#1.svg" name=fig:x
++
++.table
++| a |
++.end table
++
++.table name="é"
++| a |
++.end table
++
++<# ::f:my_name 2 #> <# {::f:my_name 2} #> <# ::end #> <# ::fig:x #> <# ::é #>
++@@ run touch 'my file#1.svg'
++@@ run ldoc weave > /dev/null; cat site/a.html
++! a.ldoc:18:4: error[unknown-name]: there is nothing with the name "f:my_name" in this document
++!    |
++! 18 | <# ::f:my_name 2 #> <# {::f:my_name 2} #> <# ::end #> <# ::fig:x #> <# ::é #>
++!    |    ^^^^^^^^^^^
++!
++! cat: site/a.html: No such file or directory
++= 1
++
++@@ case one directory links to another
++@@ file d/e/a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++.alias c 0abcdefghijklmnopqrstu
++
++<# b #> <# c #>
++@@ file d/f/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++@@ file d/e/c.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc weave; cat site/d/e/a.html site/d/f/b.html
++| wrote site/style-118631325f10.css
++| wrote site/d/e/a.html
++| wrote site/d/e/c.html
++| wrote site/d/f/b.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../f/b.html">T</a> <a id="linkNumber-2" href="c.html">T</a></p></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><section class="bottom"><h2>Links to this page</h2><details><summary><a href="../e/a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../e/a.html#linkNumber-1">at the top</a></li></ul></details></section></main></body></html>
++|...
++
++@@ case the pages around each page, links from other pages, and callers of chunks
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b #>
++
++.contents
++b.ldoc
++d/
++.end contents
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++.alias c 0abcdefghijklmnopqrstu
++
++.code c name=one
++1
++.end code
++
++<# ::one #>
++
++== In
++.id 5dcMtNFwxcrdHMDGQXFuAW
++
++<# c #>
++
++.code c file=out
++<<one>>
++<<one>>
++.end code
++@@ file d/index.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b::one #>
++
++.code c name=two
++<<b::one>>
++.end code
++
++.contents
++more.ldoc
++.end contents
++@@ file d/more.ldoc
++= T
++.id 1aB2cD3eF4gH5iJ6kL7mN8
++@@ run ldoc weave > /dev/null; cat site/index.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="#top" aria-current="page">T</a><ul><li><a href="b.html">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p></main></body></html>
++|...
++@@ run cat site/b.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul><h2>On this page</h2><ul><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> In</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-one"><div class="head"><a class="name" href="#b-one">one</a><span class="language">c</span></div><pre><code>1
++| </code></pre><p class="used-by">Used in <a href="#lb-ba-1~b-one"><code>out</code></a> <a href="#lb-ba-1~b-one~2"><code>out</code></a> <a href="d/index.html#lb-b-two~b-one"><code>two</code></a></p></div><p><a id="linkNumber-1" href="#b-one"><code>one</code></a></p><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>In</h2><p><a id="linkNumber-2" href="d/index.html">T</a></p><div class="chunk" id="ba-1"><div class="head"><span class="file">out</span><span class="language">c</span></div><pre><code><a class="call" id="lb-ba-1~b-one" href="#b-one">&lt;&lt;one&gt;&gt;</a>
++| <a class="call" id="lb-ba-1~b-one~2" href="#b-one">&lt;&lt;one&gt;&gt;</a>
++| </code></pre></div><section class="bottom"><h2>Links to this page</h2><details><summary><a href="d/index.html">T</a></summary><ul><li><a href="#b-one"><code>one</code></a> from <a href="d/index.html#linkNumber-1">at the top</a></li></ul></details><details><summary><a href="index.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="index.html#linkNumber-1">at the top</a></li></ul></details></section><section class="bottom"><h2>Files from this page</h2><ul><li><a href="#ba-1"><code>out</code></a></li></ul></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-one"><code>one</code></a></li></ul></section></main></body></html>
++|...
++@@ run cat site/d/index.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="#top" aria-current="page">T</a><ul><li><a href="more.html">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../b.html#b-one"><code>one</code></a></p><div class="chunk" id="b-two"><div class="head"><a class="name" href="#b-two">two</a><span class="language">c</span></div><pre><code><a class="call" id="lb-b-two~b-one" href="../b.html#b-one">&lt;&lt;one&gt;&gt;</a>
++| </code></pre></div><section class="bottom"><h2>Links to this page</h2><details><summary><a href="../b.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../b.html#linkNumber-2">1 In</a></li></ul></details></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-two"><code>two</code></a></li></ul></section></main></body></html>
++|...
++@@ run cat site/d/more.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1></main></body></html>
++|...
++
++@@ case sections, files and chunks at the side
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++== == ==
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++=== === ===
++.id 0abcdefghijklmnopqrstu
++
++== Two
++.id 1aB2cD3eF4gH5iJ6kL7mN8
++
++.code c name=x file=f
++.end code
++
++.code c name=y hidden
++.end code
++
++<# ::y #>
++@@ file ldoc.toml
++name = "N"
++version = "1.2"
++@@ run ldoc weave > /dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T - N</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>On this page</h2><ul><li><a href="#h-7Hq2pXw9LmA4cE6tR0zK1s"><span class="number">1</span> == ==</a><ul><li><a href="#h-0abcdefghijklmnopqrstu"><span class="number">1.1</span> === ===</a></li></ul></li><li><a href="#h-1aB2cD3eF4gH5iJ6kL7mN8"><span class="number">2</span> Two</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-7Hq2pXw9LmA4cE6tR0zK1s"><a class="number" href="#h-7Hq2pXw9LmA4cE6tR0zK1s">1</a>== ==</h2><h3 id="h-0abcdefghijklmnopqrstu"><a class="number" href="#h-0abcdefghijklmnopqrstu">1.1</a>=== ===</h3><h2 id="h-1aB2cD3eF4gH5iJ6kL7mN8"><a class="number" href="#h-1aB2cD3eF4gH5iJ6kL7mN8">2</a>Two</h2><div class="chunk" id="b-x"><div class="head"><a class="name" href="#b-x">x</a><span class="file">f</span><span class="language">c</span></div><pre><code></code></pre></div><div class="chunk" id="b-y"><div class="head"><a class="name" href="#b-y">y</a><span class="language">c</span></div><pre><code></code></pre></div><p><a id="linkNumber-1" href="#b-y"><code>y</code></a></p><section class="bottom"><h2>Files from this page</h2><ul><li><a href="#b-x"><code>f</code></a></li></ul></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section></main></body></html>
++|...
++
++@@ case the version is on the first page
++@@ file ldoc.toml
++version = "1.2"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++@@ run ldoc weave; cat site/index.html
++| wrote site/style-118631325f10.css
++| wrote site/index.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p class="bottom">Version 1.2</p></main></body></html>
++|...
++
++@@ case drafts
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++.alias b 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# b #>
++@@ file b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++.draft
++
++Text.
++@@ run ldoc weave; cat site/a.html site/b.html
++| wrote site/style-118631325f10.css
++| wrote site/a.html
++| wrote site/b.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><p class="label">Draft</p><h1 id="top">T</h1><p>Text.</p><section class="bottom"><h2>Links to this page</h2><details><summary><a href="a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="a.html#linkNumber-1">at the top</a></li></ul></details></section></main></body></html>
++|...
++@@ run ldoc weave --publish; cat site/a.html; ls site
++| wrote site/a.html
++| deleted site/b.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-118631325f10.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1">T</span></p></main></body></html>a.html
++| style-118631325f10.css
+diff --git a/cases/where.txt b/cases/where.txt
+new file mode 100644
+index 0000000..3311e91
+--- /dev/null
++++ b/cases/where.txt
+@@ -0,0 +1,878 @@
++@@ case src/x.c:1
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:1
++| a.ldoc:5: line 1 of "src/x.c"
++
++@@ case src/x.c:1:4
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:1:4
++| a.ldoc:5:4: line 1 of "src/x.c"
++
++@@ case src/x.c:3
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:3
++| a.ldoc:15: line 2 of "greet"
++|   used in a.ldoc:6:5: line 2 of "src/x.c"
++
++@@ case src/x.c:3:1
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:3:1
++| a.ldoc:15:1: line 2 of "greet"
++|   used in a.ldoc:6:5: line 2 of "src/x.c"
++
++@@ case src/x.c:3:5
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:3:5
++| a.ldoc:15:3: line 2 of "greet"
++|   used in a.ldoc:6:5: line 2 of "src/x.c"
++
++@@ case src/x.c:3:7
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:3:7
++| a.ldoc:19:1: line 1 of "args"
++|   used in a.ldoc:15:7: line 2 of "greet"
++|   used in a.ldoc:6:5: line 2 of "src/x.c"
++
++@@ case src/x.c:4
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:4
++| a.ldoc:7: line 3 of "src/x.c"
++
++@@ case src/x.c:5:2
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:5:2
++| a.ldoc:8:2: line 4 of "src/x.c"
++
++@@ case src/x.c:5:8
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:5:8
++| a.ldoc:19:3: line 1 of "args"
++|   used in a.ldoc:8:8: line 4 of "src/x.c"
++
++@@ case src/x.c:5:13
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:5:13
++| a.ldoc:8:16: line 4 of "src/x.c"
++
++@@ case src/x.c:6
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:6
++! ldoc: there is no line 6 in src/x.c
++= 1
++
++@@ case a.ldoc:5:4
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:5:4
++| src/x.c:1:4
++
++@@ case a.ldoc:19
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:19
++| src/x.c:3
++| src/x.c:5
++| src/y.c:1
++
++@@ case a.ldoc:19:3
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:19:3
++| src/x.c:3:9
++| src/x.c:5:8
++| src/y.c:1:5
++
++@@ case a.ldoc:8:16
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:8:16
++| src/x.c:5:13
++
++@@ case a.ldoc:6
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:6
++| src/x.c:2
++
++@@ case a.ldoc:7
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:7
++| src/x.c:4
++
++@@ case a.ldoc:11
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:11
++! ldoc: nothing is tangled from a.ldoc:11
++= 1
++
++@@ case a.ldoc:4
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where a.ldoc:4
++! ldoc: nothing is tangled from a.ldoc:4
++= 1
++
++@@ case src/z.c:1
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/z.c:1
++! ldoc: no chunk is tangled to src/z.c
++= 1
++
++@@ case src/x.c:3:4:
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:3:4:
++| a.ldoc:15:2: line 2 of "greet"
++|   used in a.ldoc:6:5: line 2 of "src/x.c"
++
++@@ case not a position: src/x.c
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c 2>&1 | head -n 1
++| usage: ldoc check [--json] [FILE...]
++
++@@ case not a position: src/x.c:
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c: 2>&1 | head -n 1
++| usage: ldoc check [--json] [FILE...]
++
++@@ case not a position: src/x.c:0
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:0 2>&1 | head -n 1
++| usage: ldoc check [--json] [FILE...]
++
++@@ case not a position: :3
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where :3 2>&1 | head -n 1
++| usage: ldoc check [--json] [FILE...]
++
++@@ case not a position: src/x.c:x:3
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run ldoc where src/x.c:x:3 2>&1 | head -n 1
++| ldoc: no chunk is tangled to src/x.c:x
++
++@@ case from another directory
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.code c file=src/x.c
++int x;
++  <<greet>>
++
++call(<<args>>, 3); // (ref:a)
++.end code
++
++More.
++
++.code c name=greet
++if (y)
++  z(<<args>>);
++.end code
++
++.code c name=args
++1 + 2
++.end code
++
++.code c file=src/y.c
++f(<<args>>);
++.end code
++@@ run ldoc tangle
++| wrote src/x.c
++| wrote src/y.c
++@@ run cd src && ldoc where x.c:1
++| ../a.ldoc:5: line 1 of "src/x.c"
+diff --git a/index.ldoc b/index.ldoc
+index 4a714e5..ca3141d 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -1,7 +1,8 @@
+ = Introduction
+ .id 79kUPZ5zSB8nf5HnvlgGUp
++.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
+ .alias ldoc-manual 6INakPbFXvl02m9Q4LlKAS
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+@@ -37,10 +38,11 @@ ldoc-render.ldoc
+ ldoc-layout.ldoc
+ ldoc-weave.ldoc
+ ldoc-serve.ldoc
+ ldoc-speed.ldoc
+ ldoc-random.ldoc
++ldoc-cases.ldoc
+ .end contents
+ 
+ == The project file
+ .id 1T5nzVfvH2aUwpLtQK4L9M
+ 
+@@ -77,10 +79,11 @@ sources = [
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
+   "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
++  "ldoc-cases.ldoc",
+ ]
+ .end code
+ 
+ We list every document, and don't let ldoc search the whole directory, because there are other `.ldoc` files in `experiments`.
+ If you forget to add a new document here, but add it to the contents above, `ldoc check` says so.
+@@ -139,17 +142,17 @@ The site ends up in `build/site`.
+ There is an older one in `site` if you have built these documents with Lilac.
+ ldoc leaves it alone, because it didn't write it.
+ 
+ .code makefile name=make:lint
+ lint: tangle
+-	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' | $(TANGLER) lint
++	git ls-files -- ':!*.ldoc' ':!experiments' ':!.gitmodules' ':!LICENSE' ':!cases' | $(TANGLER) lint
+ .PHONY: lint
+ .end code
+ 
+ This finds files that Git knows but no chunk is tangled to.
+ Usually that means that someone added a file and forgot to write it in a document.
+-The files that we leave out on purpose are the documents themselves, and those in `experiments`.
++The files that we leave out on purpose are the documents themselves, those in `experiments`, and the <# ldoc-cases cases #>.
+ 
+ .code makefile name=make:clean
+ clean:
+ 	rm -rf build tangle
+ .PHONY: clean
+diff --git a/ldoc-cases.ldoc b/ldoc-cases.ldoc
+new file mode 100644
+index 0000000..240b231
+--- /dev/null
++++ b/ldoc-cases.ldoc
+@@ -0,0 +1,219 @@
++= Cases
++.id 3U9YKMF1PAPZkjkBGLWLSC
++
++A <#i case #> is a small project, a few commands, and exactly what they must print.
++The cases don't know anything about the program, apart from its command line.
++So the same cases can test an ldoc that is written in any language, and two programs that pass all of them do the same thing, down to the byte.
++
++This one tests that a value for a parameter isn't missing:
++
++.code txt name=example
++@@ case a missing value
++@@ file a.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.fragment name=f params="a b"
++<#param a #> <#param b #>
++.end fragment
++.use f a=x
++@@ run ldoc check
++| a.ldoc:7:6: error[missing-parameter]: the parameter "b" has no value
++|   |
++| 7 | .use f a=x
++|   |      ^
++|
++= 1
++.end code
++
++A case starts with its name, and with a new directory.
++There is nothing in it but an empty `ldoc.toml`.
++Then the steps of the case follow, and there are two kinds of them:
++
++  - `@@ file` writes a file.
++    The lines after it are the text of the file, up to the next line that starts with `@@ `.
++
++  - `@@ run` runs a command in a shell.
++    The lines after it are what we expect.
++    `|` stands in front of the lines of the standard output, and `!` in front of those of the standard error stream.
++    If the exit status isn't 0, it comes last, after a `=`.
++
++If the output doesn't end with a newline, there is one more line, `|...`.
++Empty lines after a command mean nothing, so they can separate the cases.
++
++The commands are shell commands because of the files that ldoc writes.
++To see one of them, a case runs `cat`.
++
++The cases are in `cases`, with one file for each topic.
++They aren't part of a document, because there are too many of them, and we write only half of each one by hand:
++
++.code sh
++bb tests/cases_test.bb --record links
++.end code
++
++This runs the cases of `cases/links.txt`, and writes what the program did into the file.
++So to add a case, write its files and its commands, record it, and read what was recorded.
++After a change to ldoc, `git diff` shows what the change does to the output.
++
++What a case can't show has a test of its own.
++Those are the things that depend on time or chance, such as a new ID, and everything that `ldoc serve` does.
++The Cinch programs in `tests` look at functions that can't be seen from outside, such as a search in a text.
++
++== The runner
++.id 66OfthjhpwqZHENkCpZySB
++
++.code clojure name=tests/cases_test.bb file=tests/cases_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++<<cases:arguments>>
++<<cases:split-at-marks>>
++<<cases:read-step>>
++<<cases:read-cases>>
++<<cases:text-of>>
++<<cases:marked>>
++<<cases:run-command>>
++<<cases:run-step>>
++<<cases:run-case>>
++<<cases:failure>>
++<<cases:show-case>>
++<<cases:record>>
++<<cases:in-parallel>>
++<<cases:main>>
++.end code
++
++.code clojure name=cases:arguments
++(def recording? (some #{"--record"} *command-line-args*))
++(def wanted (remove #{"--record"} *command-line-args*))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
++.end code
++
++Without a name, the program runs all the cases.
++
++.code clojure name=cases:split-at-marks
++(defn split-at-marks [mark lines]
++  (loop [lines lines parts []]
++    (if-let [[line & more] (seq lines)]
++      (if (str/starts-with? line mark)
++        (let [[body others] (split-with #(not (str/starts-with? % mark)) more)]
++          (recur others (conj parts {:title (subs line (count mark)) :body (vec body)})))
++        (recur more parts))
++      parts)))
++.end code
++
++Both levels of a file have the same shape: a line with a mark, and the lines below it.
++So one function can take a file apart into cases, and a case into steps.
++
++.code clojure name=cases:read-step
++(defn read-step [{:keys [title body]}]
++  (let [[kind text] (str/split title #" " 2)]
++    (case kind
++      "file" {:kind :file :text text :body body}
++      "run" {:kind :run :text text :body (vec (remove #{""} body))})))
++.end code
++
++.code clojure name=cases:read-cases
++(defn read-cases [file]
++  (for [{:keys [title body]} (split-at-marks "@@ case " (str/split-lines (slurp file)))]
++    {:name title :file file :steps (mapv read-step (split-at-marks "@@ " body))}))
++.end code
++
++=== Running a case
++.id 6EtlZ4TwqGJIKShqyAcKhk
++
++.code clojure name=cases:run-case
++(defn run-case [{:keys [steps] :as c}]
++  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-case-"}))]
++    (fs/create-dirs (str dir "/bin"))
++    (fs/create-dirs (str dir "/project"))
++    (spit (str dir "/project/ldoc.toml") "")
++    (fs/create-sym-link (str dir "/bin/ldoc") program)
++    (try (assoc c :steps (mapv #(run-step dir %) steps))
++         (finally (fs/delete-tree dir)))))
++.end code
++
++The program gets the name `ldoc` in a directory of its own, and that directory is the first one in the `PATH`.
++This way the commands can be written as a user would type them.
++
++.code clojure name=cases:run-step
++(defn run-step [dir {:keys [kind text body] :as step}]
++  (case kind
++    :file (let [path (str dir "/project/" text)]
++            (fs/create-dirs (fs/parent path))
++            (spit path (apply str (map #(str % "\n") body)))
++            (assoc step :got body))
++    :run (assoc step :got (run-command dir text))))
++.end code
++
++.code clojure name=cases:run-command
++(defn run-command [dir command]
++  (let [path (str dir "/bin:" (System/getenv "PATH"))
++        {:keys [exit out err]} (p/sh {:dir (str dir "/project") :out :bytes :err :bytes
++                                      :extra-env {"PATH" path "LC_ALL" "C"}}
++                                     "timeout" "20" "sh" "-c" command)]
++    (vec (concat (marked "|" (text-of out)) (marked "!" (text-of err))
++                 (when-not (zero? exit) [(str "= " exit)])))))
++.end code
++
++.code clojure name=cases:marked
++(defn marked [mark text]
++  (let [lines (str/split text #"\n" -1)
++        show (fn [line] (if (= line "") mark (str mark " " line)))]
++    (concat (map show (butlast lines))
++            (when (not= "" (last lines)) [(show (last lines)) (str mark "...")]))))
++.end code
++
++An empty line gets a mark without a space after it, so that the files have no blanks at the ends of lines that ldoc didn't print.
++
++.code clojure name=cases:text-of
++(defn text-of [bytes]
++  (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap bytes))))
++.end code
++
++Usually a program that reads bytes as text puts another character in place of a bad byte.
++Then a case could pass although the bytes are different.
++This decoder throws an exception instead.
++
++=== Comparing and recording
++.id 45j3r1wlRZhpqRSSjRTFIW
++
++.code clojure name=cases:failure
++(defn failure [{:keys [name file steps]}]
++  (when-let [{:keys [text body got]} (first (filter #(not= (:body %) (:got %)) steps))]
++    (str "FAILED: " file ", " name "\n$ " text "\nwanted:\n" (str/join "\n" body) "\ngot:\n" (str/join "\n" got) "\n")))
++.end code
++
++Only the first step that went wrong is shown, because the ones after it usually fail for the same reason.
++
++.code clojure name=cases:show-case
++(defn show-case [{:keys [name steps]}]
++  (str/join "\n" (cons (str "@@ case " name)
++                       (mapcat (fn [{:keys [kind text got]}] (cons (str "@@ " (clojure.core/name kind) " " text) got)) steps))))
++.end code
++
++.code clojure name=cases:record
++(defn record [results]
++  (doseq [[file cs] (group-by :file results)]
++    (spit file (str (str/join "\n\n" (map show-case cs)) "\n"))))
++.end code
++
++.code clojure name=cases:in-parallel
++(defn in-parallel [f xs]
++  (let [pool (java.util.concurrent.Executors/newFixedThreadPool (.availableProcessors (Runtime/getRuntime)))
++        futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
++    (.shutdown pool)
++    (mapv deref futures)))
++.end code
++
++.code clojure name=cases:main
++(let [files (filter (fn [f] (or (empty? wanted) (some #(str/includes? f %) wanted))) (sort (map str (fs/glob "cases" "*.txt"))))
++      results (in-parallel run-case (mapcat read-cases files))
++      failures (keep failure results)]
++  (if recording?
++    (record results)
++    (run! println (take 10 failures)))
++  (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
++  (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
++.end code
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index 1d679a2..e0c6f0a 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1,8 +1,9 @@
+ = The ldoc program
+ .id 1HLyXOH104cNPxSSu45DIt
+ .alias index 79kUPZ5zSB8nf5HnvlgGUp
++.alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+ .alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+ .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+ .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
+@@ -1503,11 +1504,12 @@ The archive has no dates and no user names in it.
+ So the same program always gives the same archive.
+ 
+ == Testing
+ .id 4AfSHpKKF6oeIHD8MKLJpo
+ 
+-There are two kinds of tests.
++Most of our tests are <# ldoc-cases cases #>: small projects, together with what ldoc must print for them.
++The others are programs, of two kinds.
+ A file `tests/*_test.cinch` is a Cinch program that calls ldoc's modules, and a file `tests/*_test.bb` is a Babashka script that runs the finished program and looks at what it prints.
+ Either kind passes if it exits with 0.
+ The last line it prints should be a summary.
+ 
+ === Checks in Cinch
+diff --git a/ldoc.toml b/ldoc.toml
+index a0ce7ee..b3cff1a 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -28,6 +28,7 @@ sources = [
+   "ldoc-layout.ldoc",
+   "ldoc-weave.ldoc",
+   "ldoc-serve.ldoc",
+   "ldoc-speed.ldoc",
+   "ldoc-random.ldoc",
++  "ldoc-cases.ldoc",
+ ]
+diff --git a/tests/cases_test.bb b/tests/cases_test.bb
+new file mode 100755
+index 0000000..8b76a06
+--- /dev/null
++++ b/tests/cases_test.bb
+@@ -0,0 +1,88 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(def recording? (some #{"--record"} *command-line-args*))
++(def wanted (remove #{"--record"} *command-line-args*))
++(def program (str (fs/absolutize (or (System/getenv "LDOC") "build/ldoc"))))
++
++(defn split-at-marks [mark lines]
++  (loop [lines lines parts []]
++    (if-let [[line & more] (seq lines)]
++      (if (str/starts-with? line mark)
++        (let [[body others] (split-with #(not (str/starts-with? % mark)) more)]
++          (recur others (conj parts {:title (subs line (count mark)) :body (vec body)})))
++        (recur more parts))
++      parts)))
++
++(defn read-step [{:keys [title body]}]
++  (let [[kind text] (str/split title #" " 2)]
++    (case kind
++      "file" {:kind :file :text text :body body}
++      "run" {:kind :run :text text :body (vec (remove #{""} body))})))
++
++(defn read-cases [file]
++  (for [{:keys [title body]} (split-at-marks "@@ case " (str/split-lines (slurp file)))]
++    {:name title :file file :steps (mapv read-step (split-at-marks "@@ " body))}))
++
++(defn text-of [bytes]
++  (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap bytes))))
++
++(defn marked [mark text]
++  (let [lines (str/split text #"\n" -1)
++        show (fn [line] (if (= line "") mark (str mark " " line)))]
++    (concat (map show (butlast lines))
++            (when (not= "" (last lines)) [(show (last lines)) (str mark "...")]))))
++
++(defn run-command [dir command]
++  (let [path (str dir "/bin:" (System/getenv "PATH"))
++        {:keys [exit out err]} (p/sh {:dir (str dir "/project") :out :bytes :err :bytes
++                                      :extra-env {"PATH" path "LC_ALL" "C"}}
++                                     "timeout" "20" "sh" "-c" command)]
++    (vec (concat (marked "|" (text-of out)) (marked "!" (text-of err))
++                 (when-not (zero? exit) [(str "= " exit)])))))
++
++(defn run-step [dir {:keys [kind text body] :as step}]
++  (case kind
++    :file (let [path (str dir "/project/" text)]
++            (fs/create-dirs (fs/parent path))
++            (spit path (apply str (map #(str % "\n") body)))
++            (assoc step :got body))
++    :run (assoc step :got (run-command dir text))))
++
++(defn run-case [{:keys [steps] :as c}]
++  (let [dir (str (fs/create-temp-dir {:prefix "ldoc-case-"}))]
++    (fs/create-dirs (str dir "/bin"))
++    (fs/create-dirs (str dir "/project"))
++    (spit (str dir "/project/ldoc.toml") "")
++    (fs/create-sym-link (str dir "/bin/ldoc") program)
++    (try (assoc c :steps (mapv #(run-step dir %) steps))
++         (finally (fs/delete-tree dir)))))
++
++(defn failure [{:keys [name file steps]}]
++  (when-let [{:keys [text body got]} (first (filter #(not= (:body %) (:got %)) steps))]
++    (str "FAILED: " file ", " name "\n$ " text "\nwanted:\n" (str/join "\n" body) "\ngot:\n" (str/join "\n" got) "\n")))
++
++(defn show-case [{:keys [name steps]}]
++  (str/join "\n" (cons (str "@@ case " name)
++                       (mapcat (fn [{:keys [kind text got]}] (cons (str "@@ " (clojure.core/name kind) " " text) got)) steps))))
++
++(defn record [results]
++  (doseq [[file cs] (group-by :file results)]
++    (spit file (str (str/join "\n\n" (map show-case cs)) "\n"))))
++
++(defn in-parallel [f xs]
++  (let [pool (java.util.concurrent.Executors/newFixedThreadPool (.availableProcessors (Runtime/getRuntime)))
++        futures (.invokeAll pool (mapv (fn [x] #(f x)) xs))]
++    (.shutdown pool)
++    (mapv deref futures)))
++
++(let [files (filter (fn [f] (or (empty? wanted) (some #(str/includes? f %) wanted))) (sort (map str (fs/glob "cases" "*.txt"))))
++      results (in-parallel run-case (mapcat read-cases files))
++      failures (keep failure results)]
++  (if recording?
++    (record results)
++    (run! println (take 10 failures)))
++  (println (count results) "cases," (count failures) (if recording? "changed" "failed"))
++  (System/exit (if (or recording? (and (seq results) (empty? failures))) 0 1)))
+-- 
+2.56.1
+
