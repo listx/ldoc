@@ -1,0 +1,473 @@
+From d6b3679ef986f7fe40c3e342011a6997d3f0a1a7 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Fri, 25 Dec 2026 08:52:04 +1100
+Subject: [PATCH] ldoc-manual: show how to use ldoc
+
+We have documents about how ldoc is designed and built, but none about
+how to use it.
+
+Start a manual with a tour. The reader writes a small shell script in a
+document, tangles and weaves it, and sees what happens after a mistake.
+
+A new test does everything in the manual, in the same order, and
+compares what the commands print. So the examples can't get out of date.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ index.ldoc           |   6 +-
+ ldoc-code.ldoc       |  72 +++++++++++++
+ ldoc-manual.ldoc     | 237 +++++++++++++++++++++++++++++++++++++++++++
+ ldoc.toml            |   1 +
+ tests/manual_test.bb |  42 ++++++++
+ 5 files changed, 357 insertions(+), 1 deletion(-)
+ create mode 100644 ldoc-manual.ldoc
+ create mode 100755 tests/manual_test.bb
+
+diff --git a/index.ldoc b/index.ldoc
+index 063d3ea..ecbe45b 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -1,17 +1,20 @@
+ = Introduction
+ .id 79kUPZ5zSB8nf5HnvlgGUp
+ .alias ldoc-code 1HLyXOH104cNPxSSu45DIt
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-grammar 4o6lrCMQT1y5FWTqkVSOpE
++.alias ldoc-manual 6INakPbFXvl02m9Q4LlKAS
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+ 
+ This is the source of ldoc, a tool for literate programs and the sites made from them.
+-The documents below hold its design and all of its code.
++To learn how to use it, read <# ldoc-manual the user manual #>.
++The other documents below hold its design and all of its code.
+ 
+ .contents
++ldoc-manual.ldoc
+ ldoc-design.ldoc
+ ldoc-design-cinch.ldoc
+ ldoc-syntax.ldoc
+ ldoc-grammar.ldoc
+ ldoc-code.ldoc
+@@ -46,10 +49,11 @@ ldoc tangles its own source, so this repository is an <# ldoc-project ldoc proje
+ .code toml file=ldoc.toml
+ name = "ldoc"
+ site = "build/site"
+ sources = [
+   "index.ldoc",
++  "ldoc-manual.ldoc",
+   "ldoc-design.ldoc",
+   "ldoc-design-cinch.ldoc",
+   "ldoc-syntax.ldoc",
+   "ldoc-grammar.ldoc",
+   "ldoc-code.ldoc",
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index e3d3fcf..66d90c2 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -4,10 +4,11 @@
+ .alias ldoc-chunks 2quGwRpcmtvwh3wVGEA40O
+ .alias ldoc-design-cinch 2HjpX2sW7lEYaULZzBhp3J
+ .alias ldoc-dump 7GIPmiN5yil4BlEzLmh3VK
+ .alias ldoc-expand 0IqBOoyEJsip0l0DeWQnB6
+ .alias ldoc-index 3iExPar7zrnBwnjbVzygB4
++.alias ldoc-manual 6INakPbFXvl02m9Q4LlKAS
+ .alias ldoc-map 2jpPRP6W197L4SqC674ZeJ
+ .alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ .alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+ .alias ldoc-store 1s8mb2TNkEOU0yOsQht2HS
+ .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+@@ -1666,10 +1667,81 @@ So the old and the new ldoc agree about ldoc's own source.
+     (fs/delete-tree dir)
+     (println (count files) "files," (count wrong) "failed")
+     (System/exit (if (and (zero? exit) (< 50 (count files)) (empty? wrong)) 0 1))))
+ .end code
+ 
++=== The manual tells the truth
++.id 2yAeRTXDvjbNopsOlvUw5z
++
++This test does what a reader of <# ldoc-manual the user manual #> would do.
++It goes through the manual from top to bottom, in an empty directory.
++
++.code clojure name=t:manual file=tests/manual_test.bb mode=755
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(def program (str (fs/absolutize "build/ldoc")))
++
++<<manual:chunks>>
++<<manual:sessions>>
++<<manual:main>>
++.end code
++
++.code clojure name=manual:chunks
++(defn chunks [lines]
++  (when-let [[start & more] (seq (drop-while #(not (str/starts-with? % ".code ")) lines))]
++    (let [end (str ".end " (or (second (re-find #" end=(\S+)" start)) "code"))
++          [body others] (split-with #(not= % end) more)]
++      (cons {:start start :body body} (chunks others)))))
++.end code
++
++This finds all chunks of the manual.
++We don't use ldoc for it, because it is the program that we test.
++
++A chunk whose name starts with `write` is a file.
++The second word of the name is its path.
++A chunk in the language `console` has commands, each after a `$`, and under each what it prints.
++
++.code clojure name=manual:sessions
++(defn commands [body]
++  (when-let [[command & more] (seq body)]
++    (let [[output others] (split-with #(not (str/starts-with? % "$ ")) more)]
++      (cons [(subs command 2) (str/join "\n" output)] (commands others)))))
++
++(defn without-hash [s] (str/replace s #"style-[0-9a-f]+" "style"))
++
++(defn run-command [dir command]
++  (let [path (str (fs/path dir "bin") ":" (System/getenv "PATH"))]
++    (str/trim-newline (:out (p/sh {:dir (fs/path dir "project") :err :out :extra-env {"PATH" path}} "sh" "-c" command)))))
++
++(defn check-chunk [dir {:keys [start body]}]
++  (if-let [[_ path] (re-find #" name=\"write (\S+)[^\"]*\"" start)]
++    (spit (str (fs/path dir "project" path)) (str (str/join "\n" body) "\n"))
++    (when (str/starts-with? start ".code console")
++      (for [[command wanted] (commands body)
++            :let [got (run-command dir command)]]
++        (if (= (without-hash (str/trim-newline wanted)) (without-hash got))
++          :ok
++          (println (str "FAILED: " command "\nwanted:\n" wanted "\ngot:\n" got)))))))
++.end code
++
++The name of the style sheet holds a hash of what is in it.
++It changes whenever we touch the style, so we don't compare it.
++
++.code clojure name=manual:main
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-manual"}))]
++  (fs/create-dirs (fs/path dir "bin"))
++  (fs/create-dirs (fs/path dir "project"))
++  (fs/create-sym-link (fs/path dir "bin" "ldoc") program)
++  (let [results (doall (mapcat #(doall (check-chunk dir %)) (chunks (str/split-lines (slurp "ldoc-manual.ldoc")))))]
++    (fs/delete-tree dir)
++    (println (count results) "commands," (count (remove #{:ok} results)) "failed")
++    (System/exit (if (and (seq results) (every? #{:ok} results)) 0 1))))
++.end code
++
+ === Testing the program
+ .id 3LS6aBwno16XqQUPDM69jh
+ 
+ This script runs the program the way a user would.
+ It checks the exit status and the output of each command.
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+new file mode 100644
+index 0000000..a4dc3bb
+--- /dev/null
++++ b/ldoc-manual.ldoc
+@@ -0,0 +1,237 @@
++= User manual
++.id 6INakPbFXvl02m9Q4LlKAS
++.alias ldoc-code 1HLyXOH104cNPxSSu45DIt
++
++With ldoc you write a program and its explanation in the same documents.
++From them, ldoc makes two things: the source files for the compiler, and a website for people.
++Making the source files is called <#i tangling #>, and making the website is called <#i weaving #>.
++
++This manual is for people who want to use ldoc.
++For now it only has <# 5afzTRxmycuRweJYIyaSYm a small project #>, which shows most of what ldoc does.
++
++If you want to know how ldoc itself works, start with <# ldoc-code The ldoc program #> instead.
++
++== Installing ldoc
++.id 2aDF6CTlKqU528sHC8K5NG
++
++ldoc is a single program without any other files.
++There are no releases to download yet, so you have to build it.
++For this you need Git and the Cinch compiler.
++Run this in a checkout of ldoc:
++
++.code sh
++make build/ldoc
++.end code
++
++Then copy `build/ldoc` into any directory of your `PATH`.
++
++== A first project
++.id 5afzTRxmycuRweJYIyaSYm
++
++We'll write a shell script that greets people.
++
++A project is a directory with a file named `ldoc.toml`.
++Make a new directory, and write <# {::write ldoc.toml} this file #> in it:
++
++.code toml name="write ldoc.toml"
++name = "Greeter"
++.end code
++
++The file may also be empty, but the name looks good at the top of the site.
++
++=== The first document
++.id 3tdyyC7Ujj7iBP0nnlIGPd
++
++Documents are text files that end in `.ldoc`.
++Write this one, and call it `index.ldoc`:
++
++.code txt name="write index.ldoc" refs=off end=SAMPLE
++= A greeter
++
++This program greets people.
++
++.code sh name=main file=greet.sh mode=755
++#!/bin/sh
++<<name>>
++echo "Hello, $name!"
++.end code
++
++If you don't say who you are, <# ::name #> greets the whole world.
++
++.code sh name=name
++name=${1:-world}
++.end code
++.end SAMPLE
++
++The first line is the title.
++Between `.code` and `.end code` is a <#i chunk #>, which is a piece of code.
++This document has two of them:
++
++  - The first one is called `main`.
++    Because of `file=greet.sh`, ldoc writes it to a file.
++
++  - The second one is called `name`.
++    It has no file of its own.
++    The line `<<name>>` in the first chunk says where its code goes.
++
++So we can explain the pieces of a program in the order that is best for the reader, and not in the order that the computer needs.
++
++=== IDs
++.id 25jBv0n24ioCZgMQRzXN3K
++
++Let's ask ldoc whether everything is fine:
++
++.code console
++$ ldoc check
++index.ldoc:1:1: error[missing-id]: this heading has no ID (run "ldoc fmt" to add one)
++  |
++1 | = A greeter
++  | ^^^^^^^^^^^
++
++.end code
++
++Every heading needs an ID.
++Links use it, so that they still work when you change the heading or move it to another document.
++You never have to make up an ID, because ldoc does it for you:
++
++.code console
++$ ldoc fmt
++formatted index.ldoc
++.end code
++
++Look at the document again.
++There is a new line under the title.
++Only the ID in it is different on your computer:
++
++.code txt name="write index.ldoc with an ID" refs=off end=SAMPLE
++= A greeter
++.id 15FwATEH9KgY3hyNEw7jmt
++
++This program greets people.
++
++.code sh name=main file=greet.sh mode=755
++#!/bin/sh
++<<name>>
++echo "Hello, $name!"
++.end code
++
++If you don't say who you are, <# ::name #> greets the whole world.
++
++.code sh name=name
++name=${1:-world}
++.end code
++.end SAMPLE
++
++Now `ldoc check` prints nothing, which means that there are no mistakes.
++
++=== Tangling
++.id 67TgGhHL8NSxP3HwR809N3
++
++This writes the script:
++
++.code console
++$ ldoc tangle
++wrote greet.sh
++$ cat greet.sh
++#!/bin/sh
++name=${1:-world}
++echo "Hello, $name!"
++$ ./greet.sh
++Hello, world!
++$ ./greet.sh Ada
++Hello, Ada!
++.end code
++
++The code of `name` is where the reference to it was.
++The setting `mode=755` made the file executable.
++
++If you run `ldoc tangle` again, it doesn't write anything, because nothing has changed.
++This is good for tools like Make, which look at the time of a file to find out what they have to build again.
++
++=== Don't edit the tangled files
++.id 3RHmSxEhQpvhCQE14AzYPs
++
++It's easy to forget that `greet.sh` comes from a document, and to edit it directly.
++ldoc notices that, and doesn't overwrite your changes:
++
++.code console
++$ echo '# A change' >> greet.sh
++$ ldoc tangle
++ldoc: nothing was written, because these are in the way:
++  greet.sh: it was changed after ldoc wrote it
++If you don't need what is in them, "ldoc tangle --force" replaces them.
++.end code
++
++Copy what you want to keep into the document.
++Then you can replace the file:
++
++.code console
++$ ldoc tangle --force
++wrote greet.sh
++.end code
++
++To find the right place in the document, give `ldoc where` a line of the tangled file:
++
++.code console
++$ ldoc where greet.sh:2
++index.ldoc:15: line 1 of "name"
++  used in index.ldoc:8:3: line 2 of "main"
++.end code
++
++=== Weaving
++.id 1L5rMjJBZP8RBE1klsSx93
++
++This makes the website:
++
++.code console
++$ ldoc weave
++wrote site/style-825b5e969004.css
++wrote site/index.html
++.end code
++
++Open `site/index.html` in a browser.
++The reference in `main` is a link that leads to the other chunk, and so is the link in the text.
++
++While you write, it's easier to let ldoc do this for you:
++
++.code sh
++ldoc serve
++.end code
++
++Open http://127.0.0.1:8080/ and change something in the document.
++As soon as you save it, the page in the browser changes too.
++Press Ctrl-C to stop the server.
++
++=== Mistakes
++.id 5iCCN7GZUBiKr74MdCG8HH
++
++ldoc checks all links and references.
++Let's break the link to `name`:
++
++.code console
++$ sed -i 's/<# ::name #>/<# ::nam #>/' index.ldoc
++$ ldoc weave
++index.ldoc:12:34: error[unknown-name]: there is nothing with the name "nam" in this document
++   |
++12 | If you don't say who you are, <# ::nam #> greets the whole world.
++   |                                  ^^^^^
++
++$ sed -i 's/<# ::nam #>/<# ::name #>/' index.ldoc
++.end code
++
++If there is any mistake, ldoc writes no files at all.
++So the source files and the site always belong to a version of the documents that was correct.
++
++=== What to put under version control
++.id 4rXoM9o5behcaRtBtJv5QW
++
++ldoc keeps its notes in a directory named `.ldoc`.
++Leave it out of version control, and the site as well:
++
++.code txt name="write .gitignore"
++.ldoc/
++site/
++.end code
++
++We recommend to add the tangled files.
++Then other people can build your program without ldoc, and you can see in a diff what a change in a document does to the code.
+diff --git a/ldoc.toml b/ldoc.toml
+index d81f7b2..9da8473 100644
+--- a/ldoc.toml
++++ b/ldoc.toml
+@@ -1,9 +1,10 @@
+ name = "ldoc"
+ site = "build/site"
+ sources = [
+   "index.ldoc",
++  "ldoc-manual.ldoc",
+   "ldoc-design.ldoc",
+   "ldoc-design-cinch.ldoc",
+   "ldoc-syntax.ldoc",
+   "ldoc-grammar.ldoc",
+   "ldoc-code.ldoc",
+diff --git a/tests/manual_test.bb b/tests/manual_test.bb
+new file mode 100755
+index 0000000..68032e0
+--- /dev/null
++++ b/tests/manual_test.bb
+@@ -0,0 +1,42 @@
++#!/usr/bin/env bb
++(require '[babashka.fs :as fs]
++         '[babashka.process :as p]
++         '[clojure.string :as str])
++
++(def program (str (fs/absolutize "build/ldoc")))
++
++(defn chunks [lines]
++  (when-let [[start & more] (seq (drop-while #(not (str/starts-with? % ".code ")) lines))]
++    (let [end (str ".end " (or (second (re-find #" end=(\S+)" start)) "code"))
++          [body others] (split-with #(not= % end) more)]
++      (cons {:start start :body body} (chunks others)))))
++
++(defn commands [body]
++  (when-let [[command & more] (seq body)]
++    (let [[output others] (split-with #(not (str/starts-with? % "$ ")) more)]
++      (cons [(subs command 2) (str/join "\n" output)] (commands others)))))
++
++(defn without-hash [s] (str/replace s #"style-[0-9a-f]+" "style"))
++
++(defn run-command [dir command]
++  (let [path (str (fs/path dir "bin") ":" (System/getenv "PATH"))]
++    (str/trim-newline (:out (p/sh {:dir (fs/path dir "project") :err :out :extra-env {"PATH" path}} "sh" "-c" command)))))
++
++(defn check-chunk [dir {:keys [start body]}]
++  (if-let [[_ path] (re-find #" name=\"write (\S+)[^\"]*\"" start)]
++    (spit (str (fs/path dir "project" path)) (str (str/join "\n" body) "\n"))
++    (when (str/starts-with? start ".code console")
++      (for [[command wanted] (commands body)
++            :let [got (run-command dir command)]]
++        (if (= (without-hash (str/trim-newline wanted)) (without-hash got))
++          :ok
++          (println (str "FAILED: " command "\nwanted:\n" wanted "\ngot:\n" got)))))))
++
++(let [dir (str (fs/create-temp-dir {:prefix "ldoc-manual"}))]
++  (fs/create-dirs (fs/path dir "bin"))
++  (fs/create-dirs (fs/path dir "project"))
++  (fs/create-sym-link (fs/path dir "bin" "ldoc") program)
++  (let [results (doall (mapcat #(doall (check-chunk dir %)) (chunks (str/split-lines (slurp "ldoc-manual.ldoc")))))]
++    (fs/delete-tree dir)
++    (println (count results) "commands," (count (remove #{:ok} results)) "failed")
++    (System/exit (if (and (seq results) (every? #{:ok} results)) 0 1))))
+
+base-commit: 9b9eb01d1873f06d9f2bcd0c1acca7b6a20e1fcc
+-- 
+2.56.1
+
