@@ -1,9 +1,9 @@
-import data/hash-map
-import data/list
+import data/hash-map as hash-map
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/path
-import data/string
+import data/path as path
+import data/string as string
 import ldoc/diagnostic
 import ldoc/index
 import ldoc/links
@@ -28,23 +28,23 @@ reference-problems index d =
     ]
 
 complaint: String -> Span -> List String -> Diagnostic
-complaint code at parts = problem code (start-of at) (end-of at) (string-concat-all parts)
+complaint code at parts = problem code (start-of at) (end-of at) (string/concat-all parts)
 
 footnote-problems: Document -> List Mark -> List Diagnostic
 footnote-problems d marks =
   let references = filter-map (\m -> case m of
         NoteRef name at -> Some (name, at)
         _ -> None) marks
-      used = foldl (\m r -> case r of (name, _) -> hash-map-insert-str name True m) hash-map-empty
+      used = foldl (\m r -> case r of (name, _) -> hash-map/insert-str name True m) hash-map/empty
           references
       is-footnote = \name -> case find-name name d of
         Some n -> is-kind FootnoteName n.kind
         None -> False
       missing = filter (\r -> case r of (name, _) -> not (is-footnote name)) references
       unused = filter (\n -> is-kind FootnoteName n.kind
-          && is-none (hash-map-lookup-str n.name used)) d.names
+          && is-none (hash-map/lookup-str n.name used)) d.names
   in if d.broken then Nil
-    else append-list
+    else list/append
       (map unknown-footnote missing)
       (map (\n -> complaint "unused-footnote" n.at ["nothing refers to the footnote \"", n.name, "\""])
           unused)
@@ -68,7 +68,7 @@ parameter-problems f at given =
   let names = map (\g -> case g of (name, _, _) -> name) given
       extra = filter (\g -> case g of (name, _, _) -> not (elem name f.parameters)) given
       missing = filter (\p -> not (elem p names)) f.parameters
-  in append-list
+  in list/append
     (map extra-parameter extra)
     (map (\p -> complaint "missing-parameter" at ["the parameter \"", p, "\" has no value"]) missing)
 
@@ -95,27 +95,27 @@ unknown-parameters f = filter-map (\m -> case m of
 
 contents-problems: Index -> Document -> List Diagnostic
 contents-problems index d =
-  let is-index = path-basename (path-from-string d.home) == "index.ldoc" in
+  let is-index = path/basename (path/from-string d.home) == "index.ldoc" in
   case d.contents of
     Nil -> Nil
     Cons at more ->
       if not is-index then [complaint "stray-contents" at ["only a file named \"index.ldoc\" can hold \"contents\""]]
-      else append-list
+      else list/append
         (map (\b -> complaint "stray-contents" b ["a document can hold only one \"contents\""]) more)
         (if index.whole then filter-map (bad-entry index d) d.entries else Nil)
 
 bad-entry: Index -> Document -> (String, Span) -> Option Diagnostic
 bad-entry index d entry = case entry of
   (written, at) ->
-    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written
+    let file = if string/has-suffix "/" written then string/concat written "index.ldoc" else written
         known = case beside d.home file of
-          Some path -> is-some (hash-map-lookup-str path index.homes)
+          Some path -> is-some (hash-map/lookup-str path index.homes)
           None -> False
     in if known then None
       else Some (complaint "unknown-document" at ["there is no document \"", file, "\" in this project"])
 
 depth-problems: Document -> List Diagnostic
-depth-problems d = append-list
+depth-problems d = list/append
   (case lookup "heading-depth" d.limits of
     None -> Nil
     Some most -> map (\s -> too-deep "headings" most s.at)
@@ -127,7 +127,7 @@ depth-problems d = append-list
 
 too-deep: String -> I64 -> Span -> Diagnostic
 too-deep what most at =
-  complaint "too-deep" at ["this document allows ", what, " only down to level ", string-from-i64 most]
+  complaint "too-deep" at ["this document allows ", what, " only down to level ", string/from-i64 most]
 
 bad-print: (String, Span) -> Option Diagnostic
 bad-print p = case p of

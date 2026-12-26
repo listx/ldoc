@@ -1,13 +1,13 @@
-import data/list
 import data/machine
-import data/option
-import data/string
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan (string-split-on)
 import ldoc/chunks
 import ldoc/expand
 import ldoc/model
 import ldoc/source-map
 import ldoc/text
-import text/scan (string-split-on)
 
 export Position (..), read-position, show-position, origins-of, tangled-from
 
@@ -24,24 +24,24 @@ read-position text = case reverse (string-split-on ":" text) of
 
 position: List String -> I64 -> Option I64 -> Option Position
 position backwards line column =
-  let path = string-join (reverse backwards) ":" in
+  let path = string/join (reverse backwards) ":" in
   if path == "" || line <= 0 then None
     else Some (Position { path = path, line = line, column = column })
 
 show-position: Position -> String
-show-position p = string-concat-all [p.path, ":", string-from-i64 p.line, case p.column of
-  Some c -> string-concat ":" (string-from-i64 c)
+show-position p = string/concat-all [p.path, ":", string/from-i64 p.line, case p.column of
+  Some c -> string/concat ":" (string/from-i64 c)
   None -> ""]
 
 #[diverges]
 origins-of: Position -> Tangled -> List (Position, String, I64)
-origins-of p t = case drop (from-option 0 (checked-nat-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
+origins-of p t = case drop (option/from 0 (nat/checked-from-i64 (wrapping-sub-i64 p.line 1))) t.rows of
   Nil -> Nil
   Cons row _ -> case spot-at p.column (spots row) of
     None -> Nil
     Some s ->
       let here = Position { path = s.use.document.home, line = spot-line s
-            , column = map-option (source-column s) p.column }
+            , column = option/map (source-column s) p.column }
       in Cons (here, chunk-title s.use.chunk, s.number) (users s.use)
 
 source-column: Spot -> I64 -> I64
@@ -88,7 +88,7 @@ visit p d whole path s row =
       let best = foldl (\b x -> case p.column of
             Some c | wrapping-sub-i64 x.column x.shift <= c -> x
             _ -> b) o rest
-          place = at (map-option (tangled-column best) p.column)
+          place = at (option/map (tangled-column best) p.column)
       in Search { line = next, inside = called, found = Cons place s.found }
     Nil -> Search { line = next, inside = called
         , found = if called && not s.inside then Cons (at None) s.found else s.found }

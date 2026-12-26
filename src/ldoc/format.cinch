@@ -1,7 +1,7 @@
-import data/list
 import data/machine
-import data/string
-import text/builder
+import data/nat as nat
+import data/string as string
+import text/builder as builder
 import ldoc/ascii
 import ldoc/event
 import ldoc/text
@@ -15,13 +15,13 @@ count-missing: List Event -> Nat -> Nat
 count-missing es n = case es of
   Nil -> n
   Cons (Open (Heading _ _)) rest -> count-missing rest (n + 1)
-  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat-sub n 1 else 0)
+  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat/sub n 1 else 0)
   Cons _ rest -> count-missing rest n
 
-data Page = { text: Builder, ids: List String, gap: Bool }
+data Page = { text: builder/Builder, ids: List String, gap: Bool }
 
 put: String -> Page -> Page
-put s out = Page { ..out, text = builder-add-string s out.text }
+put s out = Page { ..out, text = builder/add-string s out.text }
 
 begin: Page -> Page
 begin out = if out.gap then put "\n" out else out
@@ -30,8 +30,8 @@ ended: Page -> Page
 ended out = Page { ..out, gap = True }
 
 format: String -> List Event -> List String -> String
-format bs es ids = case cells bs "" es (Page { text = builder-new, ids = ids, gap = False }) of
-  (_, out) -> builder-run out.text
+format bs es ids = case cells bs "" es (Page { text = builder/new, ids = ids, gap = False }) of
+  (_, out) -> builder/run out.text
 
 #[diverges]
 cells: String -> String -> List Event -> Page -> (List Event, Page)
@@ -40,7 +40,7 @@ cells bs indent es out = case es of
   Cons Close rest -> (rest, out)
   Cons (Open node) rest -> case cell bs indent node rest out of
     (rest2, out2) -> cells bs indent rest2 out2
-  Cons (Entry s) rest -> cells bs indent rest (put (string-concat (slice-string bs s) "\n") out)
+  Cons (Entry s) rest -> cells bs indent rest (put (string/concat (slice-string bs s) "\n") out)
   Cons Separator rest -> cells bs indent rest (put "|-\n" out)
   Cons _ rest -> cells bs indent rest out
 
@@ -55,21 +55,21 @@ cell bs indent node es out = case node of
   Glossary -> list bs indent "  - " es out
   Environment name ->
       environment bs (slice-string bs name) es
-          (put (string-concat "." (slice-string bs name)) (begin out))
+          (put (string/concat "." (slice-string bs name)) (begin out))
   Row -> row bs es (put "|" out)
   _ -> cells bs indent es out
 
 #[diverges]
 paragraph: String -> String -> List Event -> Page -> (List Event, Page)
-paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil of
+paragraph bs indent es out = case inline bs (string/concat "\n" indent) es Nil of
   (rest, s) -> (rest, ended (put "\n" (put s out)))
 
 #[diverges]
 heading: String -> I64 -> List Event -> Page -> (List Event, Page)
 heading bs level es out = case inline bs " " es Nil of
   (rest, title) ->
-    let signs = string-repeat (if 1 <= level then nat-from-i64 level else 1) "="
-        named = put (string-concat-all [signs, " ", title, "\n"]) out
+    let signs = string/repeat (if 1 <= level then nat/from-i64 level else 1) "="
+        named = put (string/concat-all [signs, " ", title, "\n"]) out
     in case rest of
       Cons (Id s) rest2 -> metadata bs rest2 (put (id-line (slice-string bs s)) named)
       _ -> case named.ids of
@@ -77,22 +77,22 @@ heading bs level es out = case inline bs " " es Nil of
         Cons id ids -> (rest, ended (put (id-line id) (Page { ..named, ids = ids })))
 
 id-line: String -> String
-id-line id = string-concat-all [".id ", id, "\n"]
+id-line id = string/concat-all [".id ", id, "\n"]
 
 metadata: String -> List Event -> Page -> (List Event, Page)
 metadata bs es out = case es of
   Cons (Meta key) (Cons (Value value) rest) ->
     let v = slice-string bs value in
     metadata bs rest
-        (put (string-concat-all
-            [".", slice-string bs key, if v == "" then "" else string-concat " " v, "\n"]) out)
+        (put (string/concat-all
+            [".", slice-string bs key, if v == "" then "" else string/concat " " v, "\n"]) out)
   _ -> (es, ended out)
 
 #[diverges]
 list: String -> String -> String -> List Event -> Page -> (List Event, Page)
 list bs indent marker es out = case es of
   Cons (Open Item) rest ->
-    case item bs indent marker rest (put (string-concat indent marker) (begin out)) of
+    case item bs indent marker rest (put (string/concat indent marker) (begin out)) of
       (rest2, out2) -> list bs indent marker rest2 out2
   Cons _ rest -> (rest, out)
   Nil -> (Nil, out)
@@ -100,10 +100,10 @@ list bs indent marker es out = case es of
 #[diverges]
 item: String -> String -> String -> List Event -> Page -> (List Event, Page)
 item bs indent marker es out =
-  let inner = string-concat indent "    " in
+  let inner = string/concat indent "    " in
   case es of
     Cons (Open TermName) rest -> case inline bs " " rest Nil of
-      (rest2, term) -> item bs indent marker rest2 (put (string-concat term " :: ") out)
+      (rest2, term) -> item bs indent marker rest2 (put (string/concat term " :: ") out)
     Cons (Open Paragraph) rest -> case paragraph bs inner rest out of
       (rest2, out2) -> cells bs inner rest2 out2
     _ -> cells bs inner es out
@@ -115,10 +115,10 @@ environment bs name es out = case opener bs es out Nil of
     if name == "figure" || name == "use" || name == "print" then (after-close rest, ended opened)
     else if name == "code" || name == "math" then case verbatim bs rest opened of
       (rest2, out2) ->
-          (rest2, ended (put (string-concat-all [".end ", closer name settings, "\n"]) out2))
+          (rest2, ended (put (string/concat-all [".end ", closer name settings, "\n"]) out2))
     else case cells bs "" rest (Page { ..opened, gap = False }) of
       (rest2, out2) ->
-        let out3 = put (string-concat-all [".end ", name, "\n"]) out2 in
+        let out3 = put (string/concat-all [".end ", name, "\n"]) out2 in
         (rest2, Page { ..out3, gap = not (name == "caption") })
 
 after-close: List Event -> List Event
@@ -131,7 +131,7 @@ opener: String -> List Event -> Page -> List String -> (List Event, Page, List S
 opener bs es out settings = case es of
   Cons (Setting s) rest ->
     let text = slice-string bs s in
-    opener bs (without-arguments rest) (put (string-concat " " text) out) (Cons text settings)
+    opener bs (without-arguments rest) (put (string/concat " " text) out) (Cons text settings)
   _ -> (es, put "\n" out, settings)
 
 #[diverges]
@@ -149,14 +149,14 @@ skip-node es = case es of
   Cons _ rest -> skip-node rest
 
 closer: String -> List String -> String
-closer name settings = case find (\s -> string-has-prefix "end=" s) settings of
-  Some s -> unquoted (string-slice-bytes s 4 (string-byte-length s))
+closer name settings = case find (\s -> string/has-prefix "end=" s) settings of
+  Some s -> unquoted (string/slice-bytes s 4 (string/byte-length s))
   None -> name
 
 unquoted: String -> String
 unquoted s =
-  let n = string-byte-length s in
-  if string-has-prefix "\"" s && 1 <= n then string-slice-bytes s 1 (nat-sub n 1) else s
+  let n = string/byte-length s in
+  if string/has-prefix "\"" s && 1 <= n then string/slice-bytes s 1 (nat/sub n 1) else s
 
 verbatim: String -> List Event -> Page -> (List Event, Page)
 verbatim bs es out = case es of
@@ -164,9 +164,9 @@ verbatim bs es out = case es of
   Cons Close rest -> (rest, out)
   Cons (Raw s) rest -> verbatim bs rest (put (slice-string bs s) out)
   Cons (Ref s) rest ->
-      verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+      verbatim bs rest (put (string/concat-all ["<<", slice-string bs s, ">>"]) out)
   Cons (Label s) rest ->
-      verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+      verbatim bs rest (put (string/concat-all ["(ref:", slice-string bs s, ")"]) out)
   Cons _ rest -> verbatim bs rest out
 
 #[diverges]
@@ -174,7 +174,7 @@ row: String -> List Event -> Page -> (List Event, Page)
 row bs es out = case es of
   Cons (Open Cell) rest -> case inline bs " " rest Nil of
     (rest2, s) ->
-        row bs rest2 (put (if s == "" then "  |" else string-concat-all [" ", s, " |"]) out)
+        row bs rest2 (put (if s == "" then "  |" else string/concat-all [" ", s, " |"]) out)
   Cons _ rest -> (rest, put "\n" out)
   Nil -> (Nil, put "\n" out)
 
@@ -193,7 +193,7 @@ inline bs line-break es acc = case es of
       let text = slice-string bs s in
       inline bs line-break rest
           (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-backtick
-        then string-concat-all ["`", text, "`"] else element "code" text) acc)
+        then string/concat-all ["`", text, "`"] else element "code" text) acc)
     Math s -> inline bs line-break rest (Cons (element "m" (slice-string bs s)) acc)
     Equation s -> inline bs line-break rest (Cons (element "eq" (slice-string bs s)) acc)
     FootnoteRef s -> inline bs line-break rest (Cons (element "fn" (slice-string bs s)) acc)
@@ -203,7 +203,7 @@ inline bs line-break es acc = case es of
     _ -> inline bs line-break rest acc
 
 joined: List String -> String
-joined acc = string-concat-all (reverse acc)
+joined acc = string/concat-all (reverse acc)
 
 #[diverges]
 wrapped: String -> Node -> String -> String
@@ -213,8 +213,8 @@ wrapped bs node content = case node of
   Link s ->
     let target = slice-string bs s
         shown = if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-open-brace
-            then string-concat-all ["{", target, "}"] else target
-    in element "" (if content == "" then shown else string-concat-all [shown, " ", content])
+            then string/concat-all ["{", target, "}"] else target
+    in element "" (if content == "" then shown else string/concat-all [shown, " ", content])
   _ -> content
 
 #[diverges]
@@ -224,7 +224,7 @@ element tag content = with-signs tag content "#"
 #[diverges]
 with-signs: String -> String -> String -> String
 with-signs tag content signs =
-  let inside = string-concat " " content in
-  if string-has-substring (string-concat-all [" ", signs, ">"]) inside
-      then with-signs tag content (string-concat signs "#")
-  else string-concat-all ["<", signs, tag, inside, " ", signs, ">"]
+  let inside = string/concat " " content in
+  if string/has-substring (string/concat-all [" ", signs, ">"]) inside
+      then with-signs tag content (string/concat signs "#")
+  else string/concat-all ["<", signs, tag, inside, " ", signs, ">"]

@@ -26,11 +26,10 @@ The body of `code` and `math` stays as it is, to the byte.
 An <# 4PwVcjMaLDOGnAIRNgpAuj ID #> is a random number of 128 bits, written with the 62 letters and digits.
 
 .code cinch name=module:id file=src/ldoc/id.cinch
-import data/bytes
-import data/list
-import data/nat
-import data/string
-import effect/random
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import effect/random as random
 
 export id-from-bytes, new-id
 
@@ -45,7 +44,7 @@ export id-from-bytes, new-id
 .code cinch name=f:new-id
 new-id: [IO] String
 new-id = do
-  bs <- random-bytes 16
+  bs <- random/bytes 16
   id-from-bytes bs
 .end code
 
@@ -60,8 +59,8 @@ It fills up the front with zeros.
 .code cinch name=f:number
 number: Bytes -> I64 -> Nat -> Nat
 number bs pos acc =
-  if 0 <= pos && pos < bytes-len-i64 bs then
-    number bs (wrapping-add-i64 pos 1) (acc * 256 + u32-to-nat (u8-to-u32 (bytes-get-u8-at bs pos)))
+  if 0 <= pos && pos < bytes/len-i64 bs then
+    number bs (wrapping-add-i64 pos 1) (acc * 256 + u32-to-nat (u8-to-u32 (bytes/get-u8-at bs pos)))
   else acc
 .end code
 
@@ -69,13 +68,13 @@ number bs pos acc =
 base62: Nat -> Nat -> String -> String
 base62 width n acc =
   if width == 0 then acc
-  else base62 (nat-sub width 1) (nat-div n 62)
-      (string-concat (digit (nat-rem n 62)) acc)
+  else base62 (nat/sub width 1) (nat/div n 62)
+      (string/concat (digit (nat/rem n 62)) acc)
 .end code
 
 .code cinch name=f:digit
 digit: Nat -> String
-digit n = string-slice-bytes digits n (n + 1)
+digit n = string/slice-bytes digits n (n + 1)
 .end code
 
 .code cinch name=f:digits
@@ -86,9 +85,8 @@ digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 The digits are in the order of their ASCII codes, as the parser's check of an ID relies on (see <# ldoc-parser::f:is-id #>).
 
 .code cinch name=module:id_test file=tests/id_test.cinch
-import data/bytes
+import data/bytes as bytes
 import data/machine
-import data/string
 import ldoc/id
 import ldoc/testing
 
@@ -106,17 +104,17 @@ main = run-checks
 
 .code cinch name=f:repeated
 repeated: U8 -> Bytes
-repeated b = bytes-from-u8s [b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b]
+repeated b = bytes/from-u8s [b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b]
 .end code
 
 == Formatting
 .id 4SQ5sXtwftdhZz2BQiyvXN
 
 .code cinch name=module:format file=src/ldoc/format.cinch
-import data/list
 import data/machine
-import data/string
-import text/builder
+import data/nat as nat
+import data/string as string
+import text/builder as builder
 import ldoc/ascii
 import ldoc/event
 import ldoc/text
@@ -160,12 +158,12 @@ It goes through the list of events once, and adds to a text.
 
 .code cinch name=f:format
 format: String -> List Event -> List String -> String
-format bs es ids = case cells bs "" es (Page { text = builder-new, ids = ids, gap = False }) of
-  (_, out) -> builder-run out.text
+format bs es ids = case cells bs "" es (Page { text = builder/new, ids = ids, gap = False }) of
+  (_, out) -> builder/run out.text
 .end code
 
 .code cinch name=data:Page
-data Page = { text: Builder, ids: List String, gap: Bool }
+data Page = { text: builder/Builder, ids: List String, gap: Bool }
 .end code
 
 A `Page` is what we have written so far.
@@ -183,13 +181,13 @@ count-missing: List Event -> Nat -> Nat
 count-missing es n = case es of
   Nil -> n
   Cons (Open (Heading _ _)) rest -> count-missing rest (n + 1)
-  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat-sub n 1 else 0)
+  Cons (Id _) rest -> count-missing rest (if 1 <= n then nat/sub n 1 else 0)
   Cons _ rest -> count-missing rest n
 .end code
 
 .code cinch name=f:put
 put: String -> Page -> Page
-put s out = Page { ..out, text = builder-add-string s out.text }
+put s out = Page { ..out, text = builder/add-string s out.text }
 .end code
 
 .code cinch name=f:begin
@@ -216,7 +214,7 @@ cells bs indent es out = case es of
   Cons Close rest -> (rest, out)
   Cons (Open node) rest -> case cell bs indent node rest out of
     (rest2, out2) -> cells bs indent rest2 out2
-  Cons (Entry s) rest -> cells bs indent rest (put (string-concat (slice-string bs s) "\n") out)
+  Cons (Entry s) rest -> cells bs indent rest (put (string/concat (slice-string bs s) "\n") out)
   Cons Separator rest -> cells bs indent rest (put "|-\n" out)
   Cons _ rest -> cells bs indent rest out
 .end code
@@ -233,7 +231,7 @@ cell bs indent node es out = case node of
   Glossary -> list bs indent "  - " es out
   Environment name ->
       environment bs (slice-string bs name) es
-          (put (string-concat "." (slice-string bs name)) (begin out))
+          (put (string/concat "." (slice-string bs name)) (begin out))
   Row -> row bs es (put "|" out)
   _ -> cells bs indent es out
 .end code
@@ -244,7 +242,7 @@ It takes the events that are left, prints one thing, and returns the events that
 .code cinch name=f:paragraph
 #[diverges]
 paragraph: String -> String -> List Event -> Page -> (List Event, Page)
-paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil of
+paragraph bs indent es out = case inline bs (string/concat "\n" indent) es Nil of
   (rest, s) -> (rest, ended (put "\n" (put s out)))
 .end code
 
@@ -253,8 +251,8 @@ paragraph bs indent es out = case inline bs (string-concat "\n" indent) es Nil o
 heading: String -> I64 -> List Event -> Page -> (List Event, Page)
 heading bs level es out = case inline bs " " es Nil of
   (rest, title) ->
-    let signs = string-repeat (if 1 <= level then nat-from-i64 level else 1) "="
-        named = put (string-concat-all [signs, " ", title, "\n"]) out
+    let signs = string/repeat (if 1 <= level then nat/from-i64 level else 1) "="
+        named = put (string/concat-all [signs, " ", title, "\n"]) out
     in case rest of
       Cons (Id s) rest2 -> metadata bs rest2 (put (id-line (slice-string bs s)) named)
       _ -> case named.ids of
@@ -264,7 +262,7 @@ heading bs level es out = case inline bs " " es Nil of
 
 .code cinch name=f:id-line
 id-line: String -> String
-id-line id = string-concat-all [".id ", id, "\n"]
+id-line id = string/concat-all [".id ", id, "\n"]
 .end code
 
 .code cinch name=f:metadata
@@ -273,8 +271,8 @@ metadata bs es out = case es of
   Cons (Meta key) (Cons (Value value) rest) ->
     let v = slice-string bs value in
     metadata bs rest
-        (put (string-concat-all
-            [".", slice-string bs key, if v == "" then "" else string-concat " " v, "\n"]) out)
+        (put (string/concat-all
+            [".", slice-string bs key, if v == "" then "" else string/concat " " v, "\n"]) out)
   _ -> (es, ended out)
 .end code
 
@@ -283,7 +281,7 @@ metadata bs es out = case es of
 list: String -> String -> String -> List Event -> Page -> (List Event, Page)
 list bs indent marker es out = case es of
   Cons (Open Item) rest ->
-    case item bs indent marker rest (put (string-concat indent marker) (begin out)) of
+    case item bs indent marker rest (put (string/concat indent marker) (begin out)) of
       (rest2, out2) -> list bs indent marker rest2 out2
   Cons _ rest -> (rest, out)
   Nil -> (Nil, out)
@@ -293,10 +291,10 @@ list bs indent marker es out = case es of
 #[diverges]
 item: String -> String -> String -> List Event -> Page -> (List Event, Page)
 item bs indent marker es out =
-  let inner = string-concat indent "    " in
+  let inner = string/concat indent "    " in
   case es of
     Cons (Open TermName) rest -> case inline bs " " rest Nil of
-      (rest2, term) -> item bs indent marker rest2 (put (string-concat term " :: ") out)
+      (rest2, term) -> item bs indent marker rest2 (put (string/concat term " :: ") out)
     Cons (Open Paragraph) rest -> case paragraph bs inner rest out of
       (rest2, out2) -> cells bs inner rest2 out2
     _ -> cells bs inner es out
@@ -315,10 +313,10 @@ environment bs name es out = case opener bs es out Nil of
     if name == "figure" || name == "use" || name == "print" then (after-close rest, ended opened)
     else if name == "code" || name == "math" then case verbatim bs rest opened of
       (rest2, out2) ->
-          (rest2, ended (put (string-concat-all [".end ", closer name settings, "\n"]) out2))
+          (rest2, ended (put (string/concat-all [".end ", closer name settings, "\n"]) out2))
     else case cells bs "" rest (Page { ..opened, gap = False }) of
       (rest2, out2) ->
-        let out3 = put (string-concat-all [".end ", name, "\n"]) out2 in
+        let out3 = put (string/concat-all [".end ", name, "\n"]) out2 in
         (rest2, Page { ..out3, gap = not (name == "caption") })
 .end code
 
@@ -335,7 +333,7 @@ opener: String -> List Event -> Page -> List String -> (List Event, Page, List S
 opener bs es out settings = case es of
   Cons (Setting s) rest ->
     let text = slice-string bs s in
-    opener bs (without-arguments rest) (put (string-concat " " text) out) (Cons text settings)
+    opener bs (without-arguments rest) (put (string/concat " " text) out) (Cons text settings)
   _ -> (es, put "\n" out, settings)
 .end code
 
@@ -362,16 +360,16 @@ skip-node es = case es of
 
 .code cinch name=f:closer
 closer: String -> List String -> String
-closer name settings = case find (\s -> string-has-prefix "end=" s) settings of
-  Some s -> unquoted (string-slice-bytes s 4 (string-byte-length s))
+closer name settings = case find (\s -> string/has-prefix "end=" s) settings of
+  Some s -> unquoted (string/slice-bytes s 4 (string/byte-length s))
   None -> name
 .end code
 
 .code cinch name=f:unquoted
 unquoted: String -> String
 unquoted s =
-  let n = string-byte-length s in
-  if string-has-prefix "\"" s && 1 <= n then string-slice-bytes s 1 (nat-sub n 1) else s
+  let n = string/byte-length s in
+  if string/has-prefix "\"" s && 1 <= n then string/slice-bytes s 1 (nat/sub n 1) else s
 .end code
 
 .code cinch name=f:verbatim refs=off
@@ -381,9 +379,9 @@ verbatim bs es out = case es of
   Cons Close rest -> (rest, out)
   Cons (Raw s) rest -> verbatim bs rest (put (slice-string bs s) out)
   Cons (Ref s) rest ->
-      verbatim bs rest (put (string-concat-all ["<<", slice-string bs s, ">>"]) out)
+      verbatim bs rest (put (string/concat-all ["<<", slice-string bs s, ">>"]) out)
   Cons (Label s) rest ->
-      verbatim bs rest (put (string-concat-all ["(ref:", slice-string bs s, ")"]) out)
+      verbatim bs rest (put (string/concat-all ["(ref:", slice-string bs s, ")"]) out)
   Cons _ rest -> verbatim bs rest out
 .end code
 
@@ -393,7 +391,7 @@ row: String -> List Event -> Page -> (List Event, Page)
 row bs es out = case es of
   Cons (Open Cell) rest -> case inline bs " " rest Nil of
     (rest2, s) ->
-        row bs rest2 (put (if s == "" then "  |" else string-concat-all [" ", s, " |"]) out)
+        row bs rest2 (put (if s == "" then "  |" else string/concat-all [" ", s, " |"]) out)
   Cons _ rest -> (rest, put "\n" out)
   Nil -> (Nil, put "\n" out)
 .end code
@@ -417,7 +415,7 @@ inline bs line-break es acc = case es of
       let text = slice-string bs s in
       inline bs line-break rest
           (Cons (if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-backtick
-        then string-concat-all ["`", text, "`"] else element "code" text) acc)
+        then string/concat-all ["`", text, "`"] else element "code" text) acc)
     Math s -> inline bs line-break rest (Cons (element "m" (slice-string bs s)) acc)
     Equation s -> inline bs line-break rest (Cons (element "eq" (slice-string bs s)) acc)
     FootnoteRef s -> inline bs line-break rest (Cons (element "fn" (slice-string bs s)) acc)
@@ -432,7 +430,7 @@ Most events print the text of their span, just as the author wrote it.
 
 .code cinch name=f:joined
 joined: List String -> String
-joined acc = string-concat-all (reverse acc)
+joined acc = string/concat-all (reverse acc)
 .end code
 
 .code cinch name=f:wrapped
@@ -444,8 +442,8 @@ wrapped bs node content = case node of
   Link s ->
     let target = slice-string bs s
         shown = if eq-u8 (byte-at bs (wrapping-sub-i64 (start-of s) 1)) ascii-open-brace
-            then string-concat-all ["{", target, "}"] else target
-    in element "" (if content == "" then shown else string-concat-all [shown, " ", content])
+            then string/concat-all ["{", target, "}"] else target
+    in element "" (if content == "" then shown else string/concat-all [shown, " ", content])
   _ -> content
 .end code
 
@@ -464,10 +462,10 @@ element tag content = with-signs tag content "#"
 #[diverges]
 with-signs: String -> String -> String -> String
 with-signs tag content signs =
-  let inside = string-concat " " content in
-  if string-has-substring (string-concat-all [" ", signs, ">"]) inside
-      then with-signs tag content (string-concat signs "#")
-  else string-concat-all ["<", signs, tag, inside, " ", signs, ">"]
+  let inside = string/concat " " content in
+  if string/has-substring (string/concat-all [" ", signs, ">"]) inside
+      then with-signs tag content (string/concat signs "#")
+  else string/concat-all ["<", signs, tag, inside, " ", signs, ">"]
 .end code
 
 An element ends at the first closing sign that has its number of `#` signs.

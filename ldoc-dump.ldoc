@@ -10,18 +10,20 @@ Such a tool could draw a map of the documents, or look up where a chunk is defin
 We also use it to look at the results of <# ldoc-index the index #> and <# ldoc-numbers the numbers #>.
 
 .code cinch name=module:dump file=src/ldoc/dump.cinch
-import data/hash-map
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/int as int
 import data/json
-import data/list
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
+import text/json as json
 import ldoc/index
 import ldoc/model
 import ldoc/numbers
 import ldoc/target
 import ldoc/text
-import text/json (print-json)
 
 export dump
 
@@ -48,25 +50,25 @@ dump: Index -> List Document -> String
 dump index chosen =
   let numbered = map (\d -> (d, numbers-of index d)) index.documents
       back = backlinks index numbered
-      shown = hash-map-from-pairs (map (\d -> (d.home, True)) chosen)
-      wanted = filter (\p -> case p of (d, _) -> is-some (hash-map-lookup-str d.home shown)) numbered
-  in string-concat-all (concat-map (\p -> case p of
-    (d, n) -> [print-json (show-document index back d n), "\n"]) wanted)
+      shown = hash-map/from-pairs (map (\d -> (d.home, True)) chosen)
+      wanted = filter (\p -> case p of (d, _) -> is-some (hash-map/lookup-str d.home shown)) numbered
+  in string/concat-all (concat-map (\p -> case p of
+    (d, n) -> [json/print (show-document index back d n), "\n"]) wanted)
 .end code
 
 .code cinch name=f:show-document
 #[diverges]
 show-document: Index -> HashMap String (List Backlink) -> Document -> Numbers -> Json
 show-document index back d n =
-  let linked = \key -> array (map show-backlink (from-option Nil (hash-map-lookup-str key back))) in
+  let linked = \key -> array (map show-backlink (option/from Nil (hash-map/lookup-str key back))) in
   object
     [ ("path", JStr d.path)
     , ("sections", array (map (\p -> case p of
-        (s, text) -> object (append-list
+        (s, text) -> object (list/append
           [ ("level", number s.level), ("number", JStr text), ("id", optional s.id)
           , ("title", JStr s.title), ("backlinks", linked (section-key d s)) ] (place s.at)))
               n.sections))
-    , ("names", array (map (\t -> object (append-list
+    , ("names", array (map (\t -> object (list/append
         [("name", JStr t.name), ("kind", JStr (kind-name t.kind)), ("backlinks", linked (name-key d t.name))]
             (place t.at))) d.names))
     , ("chunks", array (map (show-chunk index d) d.chunks))
@@ -87,25 +89,25 @@ So we number all of them, even if only one was asked for.
 
 .code cinch name=f:show-chunk
 show-chunk: Index -> Document -> Chunk -> Json
-show-chunk index d c = object (append-list
+show-chunk index d c = object (list/append
   [ ("name", optional c.name), ("language", JStr c.language)
-  , ("file", optional (map-option (\f -> case f of (path, _) -> path) c.file))
+  , ("file", optional (option/map (\f -> case f of (path, _) -> path) c.file))
   , ("references", array (map (\r -> case r of
-      (written, at) -> object (append-list [("written", JStr written)
+      (written, at) -> object (list/append [("written", JStr written)
           , ("target", show-target (resolve-name index d written))] (place at))) (refs-of c))) ]
               (place c.at))
 .end code
 
 .code cinch name=f:show-numbered
 show-numbered: Numbered -> Json
-show-numbered t = object (append-list
+show-numbered t = object (list/append
   [ ("kind", JStr (kind-name t.kind)), ("number", number t.number), ("name", optional t.name)
   , ("path", JStr t.from.path) ] (place t.at))
 .end code
 
 .code cinch name=f:show-link
 show-link: Index -> NumberedLink -> Json
-show-link index l = object (append-list
+show-link index l = object (list/append
   [ ("number", number l.number), ("written", JStr l.written)
   , ("target", show-target (resolve index l.from l.written)), ("path", JStr l.from.path) ]
       (place l.at))
@@ -161,7 +163,7 @@ array values = case values of
 
 .code cinch name=f:number
 number: I64 -> Json
-number n = JNum (int-from-i64 n)
+number n = JNum (int/from-i64 n)
 .end code
 
 .code cinch name=f:optional

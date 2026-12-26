@@ -8,12 +8,11 @@ The <# ldoc-render renderer #> makes HTML out of the text of a document.
 This document adds everything around it, such as the list of pages, and also has the stylesheet.
 
 .code cinch name=module:layout file=src/ldoc/layout.cinch
-import data/bytes
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/address
 import ldoc/html
 import ldoc/model
@@ -68,7 +67,7 @@ head-of: String -> Page -> Buffer -> Buffer
 head-of style page b = element "head" [] (\x ->
   let site = page.site
       title = if page.title == site || site == "" then page.title
-        else string-concat-all [page.title, " - ", site]
+        else string/concat-all [page.title, " - ", site]
   in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
     (wrapped "title" [] title
       (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
@@ -94,7 +93,7 @@ site-list: HashMap String PageList -> Page -> Buffer -> Buffer
 site-list lists page b = case page.tree of
   Some top -> if is-empty top.inside then b else whole-list top b
   None -> case page.shared of
-    Some up -> from-option b (map-option (\l -> shared-list page l b) (hash-map-lookup-str up lists))
+    Some up -> option/from b (option/map (\l -> shared-list page l b) (hash-map/lookup-str up lists))
     None -> b
 .end code
 
@@ -129,10 +128,10 @@ data PageList = { before: String, entries: List (String, String), after: String 
 .code cinch name=f:page-lists
 #[diverges]
 page-lists: Site -> HashMap String PageList
-page-lists site = hash-map-from-pairs (filter-map (\p -> case p of
-  (home, below) -> case hash-map-lookup-str home site.index.homes of
+page-lists site = hash-map/from-pairs (filter-map (\p -> case p of
+  (home, below) -> case hash-map/lookup-str home site.index.homes of
     Some up | any (\c -> is-some (shares-list site c)) below -> Some (home, page-list site up below)
-    _ -> None) (hash-map-to-list site.children))
+    _ -> None) (hash-map/to-list site.children))
 .end code
 
 There is one list for each document with `contents`.
@@ -142,14 +141,14 @@ It has the HTML of the entries below that document, and all the HTML around them
 #[diverges]
 page-list: Site -> Document -> List Document -> PageList
 page-list site up below =
-  let path = string-concat (directory up.home) "\u{0}"
+  let path = string/concat (directory up.home) "\u{0}"
       gap = PageLink { title = "\u{0}", href = "", here = False, inside = Nil }
       tree = tree-of site path (ancestors site up Nil) [gap]
-      text = \f -> from-option "" (string-from-bytes (html-of f))
-      whole = text (from-option (\b -> b) (map-option whole-list tree))
+      text = \f -> option/from "" (string/from-bytes (html-of f))
+      whole = text (option/from (\b -> b) (option/map whole-list tree))
       mark = text (\b -> site-item b gap)
       end = text-length whole
-      at = from-option 0 (find-text whole 0 end mark)
+      at = option/from 0 (find-text whole 0 end mark)
   in PageList
     { before = slice-string whole (span-of 0 at)
     , entries = map (\c -> (c.home, text (\b -> site-item b (entry-of site path c Nil)))) below
@@ -188,7 +187,7 @@ toc-items sections b = case sections of
   Nil -> b
   Cons (s, number) rest ->
     let (inside, after) = deeper s.level rest Nil
-        name = \x -> element "a" [("href", string-concat "#" (section-anchor s))] (\y ->
+        name = \x -> element "a" [("href", string/concat "#" (section-anchor s))] (\y ->
           words s.title (words " " (wrapped "span" [("class", "number")] number y))) x
         item = \x -> if is-empty inside then name x else element "ul" [] (toc-items inside) (name x)
     in toc-items after (element "li" [] item b)
@@ -222,7 +221,7 @@ bottom page b = version-line page (names-list page (files-list page (backlinks-l
 version-line: Page -> Buffer -> Buffer
 version-line page b =
   if page.version == "" || not (page.path == "index.html") then b
-  else wrapped "p" [("class", "bottom")] (string-concat "Version " page.version) b
+  else wrapped "p" [("class", "bottom")] (string/concat "Version " page.version) b
 .end code
 
 Only the first page shows the version of the site.
@@ -268,7 +267,7 @@ files-list page b =
 
 one-name: Buffer -> (String, String) -> Buffer
 one-name b p = case p of
-  (name, anchor) -> element "li" [] (element "a" [("href", string-concat "#" anchor)]
+  (name, anchor) -> element "li" [] (element "a" [("href", string/concat "#" anchor)]
     (wrapped "code" [] name)) b
 .end code
 
@@ -290,7 +289,6 @@ One with the setting `hidden` is left out.
 .id 25sSfkItFtparuVeIrDwp4
 
 .code cinch name=module:theme file=src/ldoc/theme.cinch
-import data/string
 
 export stylesheet
 

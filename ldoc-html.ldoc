@@ -11,9 +11,10 @@ Before them comes the buffer that the HTML goes into.
 .id 4mQv7ZtRk2XcW9sLpY3bJd
 
 .code cinch name=module:buffer file=src/ldoc/buffer.cinch
-import data/bytes
+import data/bytes as bytes
 import data/machine
-import data/string
+import data/nat as nat
+import data/string as string
 import ldoc/ascii
 import ldoc/text
 
@@ -63,20 +64,20 @@ That's how all of our functions work anyway, because each of them takes a buffer
 .code cinch name=f:new-buffer
 new-buffer: Nat -> Buffer
 new-buffer size =
-  let bs = bytes-new (size + 8)
+  let bs = bytes/new (size + 8)
       _ = store-eight bs 0 8
   in bs
 .end code
 
 .code cinch name=f:used
 used: Bytes -> I64
-used bs = if 8 <= bytes-len-i64 bs then wrapping-u64-to-i64 (bytes-load-le64-at bs 0) else 0
+used bs = if 8 <= bytes/len-i64 bs then wrapping-u64-to-i64 (bytes/load-le64-at bs 0) else 0
 .end code
 
 .code cinch name=f:with-room
 with-room: I64 -> Bytes -> Bytes
 with-room n bs =
-  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes-len-i64 bs then bs else grown n bs
+  if wrapping-add-i64 (used bs) (wrapping-add-i64 n 16) <= bytes/len-i64 bs then bs else grown n bs
 .end code
 
 There are always 16 bytes more than we asked for.
@@ -85,9 +86,9 @@ This is why the functions below may write eight bytes at once, even if fewer of 
 .code cinch name=f:grown
 grown: I64 -> Bytes -> Bytes
 grown n bs =
-  let size = bytes-len bs
-      out = bytes-new (size + size + natural n + 16)
-      _ = if size <= bytes-len out then bytes-copy-range out bs 0 0 size else ()
+  let size = bytes/len bs
+      out = bytes/new (size + size + natural n + 16)
+      _ = if size <= bytes/len out then bytes/copy-range out bs 0 0 size else ()
   in out
 .end code
 
@@ -97,12 +98,12 @@ So a long page is only moved a few times.
 .code cinch name=f:store-eight
 store-eight: Bytes -> I64 -> U64 -> Unit
 store-eight bs at word =
-  if 0 <= at && nat-from-i64 at + 8 <= bytes-len bs then bytes-store-le64-at bs at word else ()
+  if 0 <= at && nat/from-i64 at + 8 <= bytes/len bs then bytes/store-le64-at bs at word else ()
 .end code
 
 .code cinch name=f:store-byte
 store-byte: Bytes -> I64 -> U8 -> Unit
-store-byte bs at b = if 0 <= at && at < bytes-len-i64 bs then bytes-set-u8-at bs at b else ()
+store-byte bs at b = if 0 <= at && at < bytes/len-i64 bs then bytes/set-u8-at bs at b else ()
 .end code
 
 Neither of them can write outside of the memory.
@@ -111,7 +112,7 @@ The compiler wants a proof of that, and the condition is the proof.
 .code cinch name=f:store
 store: Bytes -> I64 -> Buffer
 store bs end =
-  let _ = if 8 <= bytes-len-i64 bs then bytes-store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
+  let _ = if 8 <= bytes/len-i64 bs then bytes/store-le64-at bs 0 (wrapping-i64-to-u64 end) else ()
   in bs
 .end code
 
@@ -138,11 +139,11 @@ copy: String -> I64 -> I64 -> I64 -> Bytes -> I64 -> Unit
 copy s at end size bs to = with (add = WrappingAddI64) in
   if end <= at then ()
   else if at + 8 <= size then
-    let _ = store-eight bs to (string-load-le64-at s at) in
+    let _ = store-eight bs to (string/load-le64-at s at) in
     copy s (at + 8) end size bs (to + 8)
   else if 8 <= size then
     let missing = wrapping-sub-i64 (at + 8) size
-        word = string-load-le64-at s (wrapping-sub-i64 size 8)
+        word = string/load-le64-at s (wrapping-sub-i64 size 8)
     in store-eight bs to (wrapping-shr-u64 word (wrapping-i64-to-u32 (wrapping-mul-i64 missing 8)))
   else copy-bytes s at end bs to
 .end code
@@ -172,10 +173,10 @@ A piece of HTML that is finished already can go into another buffer.
 .code cinch name=f:add-bytes
 add-bytes: Bytes -> Buffer -> Buffer
 add-bytes piece b =
-  let n = bytes-len-i64 piece
+  let n = bytes/len-i64 piece
       bs = with-room n b
       to = used bs
-      _ = if natural to + bytes-len piece <= bytes-len bs then bytes-copy-range bs piece (natural to) 0 (bytes-len piece) else ()
+      _ = if natural to + bytes/len piece <= bytes/len bs then bytes/copy-range bs piece (natural to) 0 (bytes/len piece) else ()
   in store bs (wrapping-add-i64 to n)
 .end code
 
@@ -206,7 +207,7 @@ escape s at end last bs to =
   if end <= at then store bs to
   else if last < at then escape-tail s at end bs to
   else
-    let word = string-load-le64-at s at
+    let word = string/load-le64-at s at
         found = special-in word
         n = if eq-u64 found 0 then 8 else wrapping-shr-i64 (u32-to-i64 (trailing-zeros-u64 found)) 3
         stop = wrapping-add-i64 at n
@@ -269,9 +270,6 @@ finished b = slice b (span-of 8 (used b))
 .id 5ciwDFg7WnWtFjyFUWPQCv
 
 .code cinch name=module:html file=src/ldoc/html.cinch
-import data/bytes
-import data/list
-import data/string
 import ldoc/ascii
 import ldoc/buffer
 import ldoc/text
@@ -361,10 +359,9 @@ html-of f = finished (f (new-buffer 8000))
 .id 2ebyk845FijfLPcYVvbufh
 
 .code cinch name=module:address file=src/ldoc/address.cinch
-import data/list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/ascii
 import ldoc/model
 import ldoc/text
@@ -390,8 +387,8 @@ export page-path, relative, anchor-part, section-anchor, name-anchor, chunk-anch
 .code cinch name=f:page-path
 page-path: String -> String
 page-path home =
-  let n = string-byte-length home in
-  string-concat (if 5 <= n then string-slice-bytes home 0 (n - 5) else home) ".html"
+  let n = string/byte-length home in
+  string/concat (if 5 <= n then string/slice-bytes home 0 (n - 5) else home) ".html"
 .end code
 
 The page of `design/syntax.ldoc` is `design/syntax.html`.
@@ -403,9 +400,9 @@ relative from to =
   if from == to then ""
   else
     let shared = shared-end from to 0 0
-        up = string-repeat (slashes from shared 0) "../"
+        up = string/repeat (slashes from shared 0) "../"
         down = slice-string to (span-of shared (text-length to))
-    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (string-concat up down)
+    in encoded "%" (\b -> b == 45 || b == 46 || b == 47 || b == 95 || b == 126) (string/concat up down)
 .end code
 
 A link from one page to another says how to get there from the directory of the first page.
@@ -442,7 +439,7 @@ Anchors have to stay the same for as long as possible, because other sites link 
 .code cinch name=f:section-anchor
 section-anchor: Section -> String
 section-anchor s =
-  if s.level <= 1 then "" else string-concat "h-" (from-option "" s.id)
+  if s.level <= 1 then "" else string/concat "h-" (option/from "" s.id)
 .end code
 
 The anchor of a heading is made from its ID, so it doesn't change when somebody rewords the heading or moves it.
@@ -451,20 +448,20 @@ The title of the document has no anchor, because a link to it leads to the page 
 .code cinch name=f:name-anchor
 name-anchor: Kind -> I64 -> String -> String
 name-anchor kind number name = case kind of
-  ChunkName -> string-concat "b-" (anchor-part name)
+  ChunkName -> string/concat "b-" (anchor-part name)
   FigureName -> numbered-anchor "fig-" number name
   TableName -> numbered-anchor "tbl-" number name
   EquationName -> numbered-anchor "eq-" number name
-  TermEntry -> string-concat "glossary-" (anchor-part name)
-  FootnoteName -> string-concat "footnote-" (anchor-part name)
+  TermEntry -> string/concat "glossary-" (anchor-part name)
+  FootnoteName -> string/concat "footnote-" (anchor-part name)
   FragmentName -> ""
-  LineLabel -> string-concat-all ["ll--", anchor-part name, "-"]
+  LineLabel -> string/concat-all ["ll--", anchor-part name, "-"]
 .end code
 
 .code cinch name=f:numbered-anchor
 numbered-anchor: String -> I64 -> String -> String
-numbered-anchor prefix number name = string-concat-all
-  [ prefix, string-from-i64 number, if name == "" then "" else string-concat "-" (anchor-part name) ]
+numbered-anchor prefix number name = string/concat-all
+  [ prefix, string/from-i64 number, if name == "" then "" else string/concat "-" (anchor-part name) ]
 .end code
 
 These are the anchors that Lilac 0.4 makes, so links to the names on an existing site keep working.
@@ -481,7 +478,7 @@ encoded: String -> (U8 -> Bool) -> String -> String
 encoded sign stays s =
   let kept = \b -> is-base62 b || stays b
       n = text-length s
-  in if eq-i64 (skip-while kept s 0 n) n then s else string-concat-all (encode sign kept s 0 n Nil)
+  in if eq-i64 (skip-while kept s 0 n) n then s else string/concat-all (encode sign kept s 0 n Nil)
 .end code
 
 .code cinch name=f:encode
@@ -493,7 +490,7 @@ encode sign stays bs pos end acc =
     let plain = skip-while stays bs pos end in
     if pos < plain then encode sign stays bs plain end (Cons (slice-string bs (span-of pos plain)) acc)
     else encode sign stays bs (wrapping-add-i64 pos 1) end
-      (Cons (string-concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
+      (Cons (string/concat sign (hex (u8-to-i64 (byte-at bs pos)))) acc)
 .end code
 
 .code cinch name=f:hex
@@ -502,7 +499,7 @@ hex n =
   let digits = "0123456789ABCDEF"
       high = natural (wrapping-shr-i64 n 4)
       low = natural (bit-and-i64 n 15)
-  in string-concat (string-slice-bytes digits high (high + 1)) (string-slice-bytes digits low (low + 1))
+  in string/concat (string/slice-bytes digits high (high + 1)) (string/slice-bytes digits low (low + 1))
 .end code
 
 In an anchor, letters, digits, `-`, `.` and `:` stay as they are.
@@ -513,7 +510,7 @@ Two different names can never get the same anchor this way, because `_` itself i
 chunk-anchor: Option String -> I64 -> String
 chunk-anchor name number = case name of
   Some n -> name-anchor ChunkName 0 n
-  None -> string-concat "ba-" (string-from-i64 number)
+  None -> string/concat "ba-" (string/from-i64 number)
 .end code
 
 A chunk without a name is numbered.
@@ -521,8 +518,8 @@ Nothing in the documents can link to it, but a reader may want to.
 
 .code cinch name=f:use-anchor
 use-anchor: String -> String -> I64 -> String
-use-anchor chunk used times = string-concat-all
-  [ "lb-", chunk, "~", used, if times <= 1 then "" else string-concat "~" (string-from-i64 times) ]
+use-anchor chunk used times = string/concat-all
+  [ "lb-", chunk, "~", used, if times <= 1 then "" else string/concat "~" (string/from-i64 times) ]
 .end code
 
 This is the anchor of the place where one chunk uses another one.
@@ -530,7 +527,7 @@ If it does that more than once, the places are numbered.
 
 .code cinch name=f:link-anchor
 link-anchor: I64 -> String
-link-anchor number = string-concat "linkNumber-" (string-from-i64 number)
+link-anchor number = string/concat "linkNumber-" (string/from-i64 number)
 .end code
 
 Every link in the prose is numbered as well (see <# ldoc-numbers Numbers #>), so that <# 64nHmkNNkeKeXiHJDSCgUn a backlink #> can lead right to it.

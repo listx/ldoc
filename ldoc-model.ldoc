@@ -14,12 +14,15 @@ The model never looks at another document.
 That comes later, in <# ldoc-index The index #>.
 
 .code cinch name=module:model file=src/ldoc/model.cinch
-import data/array-list
-import data/hash-map
-import data/list
+import data/array-list (ArrayList, arraylist-from-list)
+import data/char as char
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/event
@@ -241,7 +244,7 @@ read-document from input =
       other = any (\d -> not (d.code == "missing-id")) log.problems
       empty = Document
         { path = from.path, home = from.home, original = text, source = fixed, events = arraylist-from-list events
-        , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map-empty, chunks = Nil
+        , usable = is-empty wrong, broken = other || not (is-empty wrong), names = Nil, table = hash-map/empty, chunks = Nil
         , fragments = Nil, aliases = Nil, limits = Nil, pad = True, is-draft = False, lists = Nil, images = Nil, prints = Nil
         , contents = Nil, entries = Nil, marks = Nil, problems = Nil }
       draft = fill fixed events
@@ -390,7 +393,7 @@ add-name kind name at draft =
   let named = Named { name = name, kind = kind, at = at }
       trapped = any is-fragment draft.frames
       p = problem "bad-fragment" (start-of at) (end-of at)
-          (string-concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
+          (string/concat-all ["a fragment can't hold a ", kind-name kind, ", because it has a name"])
   in update (\d -> Document { ..d, names = Cons named d.names
       , problems = if trapped then Cons p d.problems else d.problems }) draft
 .end code
@@ -437,13 +440,13 @@ open-environment kind at given draft =
       named = \k d -> case setting-of "name" given of
         Some g -> add-name k g.value g.at d
         None -> d
-      counted = \k d -> add-mark (Counted k (map-option (\g -> g.value) (setting-of "name" given)) at) d
+      counted = \k d -> add-mark (Counted k (option/map (\g -> g.value) (setting-of "name" given)) at) d
   in case kind of
     "code" -> push (InChunk (Chunk
-          { name = map-option (\g -> g.value) (setting-of "name" given), at = at
-          , language = from-option "" (map-option (\g -> g.value) argument)
-          , file = map-option (\g -> (g.value, g.at)) (setting-of "file" given)
-          , mode = map-option (\g -> g.value) (setting-of "mode" given)
+          { name = option/map (\g -> g.value) (setting-of "name" given), at = at
+          , language = option/from "" (option/map (\g -> g.value) argument)
+          , file = option/map (\g -> (g.value, g.at)) (setting-of "file" given)
+          , mode = option/map (\g -> g.value) (setting-of "mode" given)
           , pad = doc.pad && is-none (setting-of "pad" given), is-hidden = switched "hidden" given
           , parts = Nil }))
         (named ChunkName (Draft { ..draft, parts = Nil }))
@@ -530,7 +533,7 @@ close-frame draft = case draft.frames of
   Nil -> draft
   Cons frame rest ->
     let popped = Draft { ..draft, frames = rest }
-        words = string-concat-all (reverse (from-option Nil draft.words))
+        words = string/concat-all (reverse (option/from Nil draft.words))
         quiet = Draft { ..popped, words = None }
     in case frame of
       Plain -> popped
@@ -611,13 +614,13 @@ The key of an argument is empty.
 
 .code cinch name=f:unescaped
 unescaped: String -> String
-unescaped s = if string-has-substring "\\" s then pack (without-backslashes (unpack s)) else s
+unescaped s = if string/has-substring "\\" s then pack (without-backslashes (unpack s)) else s
 .end code
 
 .code cinch name=f:without-backslashes
 without-backslashes: List Char -> List Char
 without-backslashes cs = case cs of
-  Cons c rest | char-code c == 92 -> case rest of
+  Cons c rest | char/code c == 92 -> case rest of
     Cons d more -> Cons d (without-backslashes more)
     Nil -> Nil
   Cons c rest -> Cons c (without-backslashes rest)
@@ -636,7 +639,7 @@ split-blanks: List Char -> List Char -> List (List Char)
 split-blanks cs word = case cs of
   Nil -> [reverse word]
   Cons c rest ->
-    if char-code c == 32 then Cons (reverse word) (split-blanks rest Nil)
+    if char/code c == 32 then Cons (reverse word) (split-blanks rest Nil)
     else split-blanks rest (Cons c word)
 .end code
 
@@ -674,12 +677,12 @@ We stop reading it once it's larger than any document could need.
 .code cinch name=f:name-table
 name-table: Document -> (HashMap String Named, List Diagnostic)
 name-table d = foldl (\acc n -> case acc of
-  (table, ps) -> case hash-map-lookup-str n.name table of
-    None -> (hash-map-insert-str n.name n table, ps)
+  (table, ps) -> case hash-map/lookup-str n.name table of
+    None -> (hash-map/insert-str n.name n table, ps)
     Some first -> (table, Cons (problem "duplicate-name" (start-of n.at) (end-of n.at)
-        (string-concat-all
+        (string/concat-all
             ["\"", n.name, "\" is already the name of a ", kind-name first.kind, " in line "
-            , string-from-i64 (line-of d.source (start-of first.at))])) ps)) (hash-map-empty, Nil) d.names
+            , string/from-i64 (line-of d.source (start-of first.at))])) ps)) (hash-map/empty, Nil) d.names
 .end code
 
 If a name is given twice, the first one stays in the table.
@@ -690,10 +693,10 @@ bad-name: Named -> List Diagnostic
 bad-name n =
   let bad = \why -> [problem "bad-name" (start-of n.at) (end-of n.at) why] in
   if n.name == "" then bad "a name holds at least one character"
-  else if string-has-prefix " " n.name || string-has-suffix " " n.name
+  else if string/has-prefix " " n.name || string/has-suffix " " n.name
       then bad "a name can't start or end with a space"
-  else case find (\s -> string-has-substring s n.name) ["::", "<<", ">>", "{", "}"] of
-    Some s -> bad (string-concat-all ["a name can't hold \"", s, "\""])
+  else case find (\s -> string/has-substring s n.name) ["::", "<<", ">>", "{", "}"] of
+    Some s -> bad (string/concat-all ["a name can't hold \"", s, "\""])
     None -> Nil
 .end code
 
@@ -707,7 +710,7 @@ If the two spellings meet, the link is reported as broken, so nothing goes wrong
 
 .code cinch name=f:find-name
 find-name: String -> Document -> Option Named
-find-name name d = hash-map-lookup-str name d.table
+find-name name d = hash-map/lookup-str name d.table
 .end code
 
 .code cinch name=f:sections-of
@@ -724,17 +727,17 @@ fragment-named d n = find (\f -> eq-i64 (start-of f.at) (start-of n.at)) d.fragm
 
 .code cinch name=f:name-key
 name-key: Document -> String -> String
-name-key d name = string-concat-all [d.home, "::", name]
+name-key d name = string/concat-all [d.home, "::", name]
 .end code
 
 .code cinch name=f:place-text
 place-text: Document -> I64 -> String
-place-text d at = string-concat-all [d.path, ":", string-from-i64 (line-of d.source at)]
+place-text d at = string/concat-all [d.path, ":", string/from-i64 (line-of d.source at)]
 .end code
 
 .code cinch name=f:all-marks
 all-marks: Document -> List Mark
-all-marks d = append-list (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
+all-marks d = list/append (flat d.marks) (concat-map (\f -> flat f.marks) d.fragments)
 .end code
 
 .code cinch name=f:flat

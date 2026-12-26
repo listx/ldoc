@@ -33,18 +33,19 @@ This module decides what to answer.
 It doesn't read files or use the network, so the tests can call it with made-up requests.
 
 .code cinch name=module:serve file=src/ldoc/serve.cinch
-import data/bytes
-import data/bytes/build (bytes-concat)
-import data/bytes/utf8 (utf8-valid)
-import data/hash-map
+import data/bytes/build as build
+import data/bytes/utf8 as utf8
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/int as int
 import data/json
-import data/list
 import data/machine
-import data/option
-import data/string
+import data/option as option
+import data/string as string
+import text/http (req-host, req-method, req-path, req-query-param, resp-with-header)
+import text/http as http
+import text/json as json
 import ldoc/text
-import text/http
-import text/json (print-json)
 
 export Status (..), next-status, Reply (..), reply-to, send-file, send-reply
 
@@ -75,17 +76,17 @@ data Status = { number: I64, problem: String, files: HashMap String I64 }
 .code cinch name=f:next-status
 next-status: Status -> List String -> List String -> String -> Status
 next-status old files written problem =
-  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map-empty files }
+  if is-empty written && problem == old.problem then Status { ..old, files = foldl (keep old) hash-map/empty files }
   else
     let number = wrapping-add-i64 old.number 1
-        kept = foldl (keep old) hash-map-empty files
+        kept = foldl (keep old) hash-map/empty files
     in Status { number = number, problem = problem
-        , files = foldl (\m path -> hash-map-insert-str path number m) kept written }
+        , files = foldl (\m path -> hash-map/insert-str path number m) kept written }
 .end code
 
 .code cinch name=f:keep
 keep: Status -> HashMap String I64 -> String -> HashMap String I64
-keep old m path = hash-map-insert-str path (from-option old.number (hash-map-lookup-str path old.files)) m
+keep old m path = hash-map/insert-str path (option/from old.number (hash-map/lookup-str path old.files)) m
 .end code
 
 A build without errors gives us the list of all files, and of those that it has written.
@@ -101,20 +102,20 @@ data Reply
 .end code
 
 .code cinch name=f:reply-to
-reply-to: Status -> HttpWireRequest -> Reply
+reply-to: Status -> http/WireRequest -> Reply
 reply-to status r =
   if not (is-local (req-host r)) then Refused 403 "this server only answers to localhost"
   else if not (req-method r == "GET" || req-method r == "HEAD") then Refused 405 "this server only knows GET and HEAD"
   else if req-path r == "/.ldoc/changes" then Changes (changes status
-    (from-option "" (req-query-param r "page"))
-    (from-option 0 (read-number (from-option "" (req-query-param r "after")))))
+    (option/from "" (req-query-param r "page"))
+    (option/from 0 (read-number (option/from "" (req-query-param r "after")))))
   else find-file status (req-path r)
 .end code
 
 .code cinch name=f:is-local
 is-local: String -> Bool
 is-local host =
-  any (\name -> host == name || string-has-prefix (string-concat name ":") host) ["localhost", "127.0.0.1"]
+  any (\name -> host == name || string/has-prefix (string/concat name ":") host) ["localhost", "127.0.0.1"]
 .end code
 
 The server only listens on the local machine, but that alone doesn't keep a strange website from reading your drafts.
@@ -125,12 +126,12 @@ So we refuse all names other than our own.
 .code cinch name=f:find-file
 find-file: Status -> String -> Reply
 find-file status path =
-  let name = string-slice path 1 (string-length path)
-      has = \file -> is-some (hash-map-lookup-str file status.files)
-      page = string-concat name "index.html"
-  in if (name == "" || string-has-suffix "/" name) && has page then SendFile page
+  let name = string/slice path 1 (string/length path)
+      has = \file -> is-some (hash-map/lookup-str file status.files)
+      page = string/concat name "index.html"
+  in if (name == "" || string/has-suffix "/" name) && has page then SendFile page
     else if has name then SendFile name
-    else if has (string-concat name "/index.html") then Moved (string-concat path "/")
+    else if has (string/concat name "/index.html") then Moved (string/concat path "/")
     else Missing
 .end code
 
@@ -146,10 +147,10 @@ changes status page after =
   let path = case find-file status page of
         SendFile file -> file
         _ -> ""
-      reload = case hash-map-lookup-str path status.files of
+      reload = case hash-map/lookup-str path status.files of
         Some n -> after < n
         None -> False
-  in print-json (JObj "number" (JNum (int-from-i64 status.number))
+  in json/print (JObj "number" (JNum (int/from-i64 status.number))
     (JObj "reload" (JBool reload) (JObj "problem" (JStr status.problem) JObjEnd)))
 .end code
 
@@ -157,31 +158,31 @@ A page only loads itself again if its own file has changed.
 If you work on one document, the others stay where they are.
 
 .code cinch name=f:send-reply
-send-reply: Status -> Reply -> HttpWireResponse
+send-reply: Status -> Reply -> http/WireResponse
 send-reply status reply = case reply of
-  Changes text -> send 200 "application/json" (string-to-bytes text)
-  Moved path -> http-response-redirect 302 path
-  Refused code message -> http-response-error code message
-  _ -> send-page status 404 (string-to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
+  Changes text -> send 200 "application/json" (string/to-bytes text)
+  Moved path -> http/response-redirect 302 path
+  Refused code message -> http/response-error code message
+  _ -> send-page status 404 (string/to-bytes "<!DOCTYPE html>\n<title>Not found</title>\n<p>The site has no such page.\n")
 .end code
 
 .code cinch name=f:send-page
-send-page: Status -> Nat -> Bytes -> HttpWireResponse
-send-page status code bs = send code "text/html; charset=utf-8" (bytes-concat [bs, string-to-bytes (with-script status)])
+send-page: Status -> Nat -> Bytes -> http/WireResponse
+send-page status code bs = send code "text/html; charset=utf-8" (build/concat [bs, string/to-bytes (with-script status)])
 .end code
 
 The page for a wrong address has the script too.
 So if you add the document that was missing, its page appears.
 
 .code cinch name=f:send-file
-send-file: Status -> String -> Bytes -> HttpWireResponse
+send-file: Status -> String -> Bytes -> http/WireResponse
 send-file status path bs =
-  if string-has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
+  if string/has-suffix ".html" path then send-page status 200 bs else send 200 (type-of path bs) bs
 .end code
 
 .code cinch name=f:send
-send: Nat -> String -> Bytes -> HttpWireResponse
-send code kind bs = resp-with-header (resp-with-header (http-response-bytes code kind bs)
+send: Nat -> String -> Bytes -> http/WireResponse
+send code kind bs = resp-with-header (resp-with-header (http/response-bytes code kind bs)
   "Cache-Control" "no-store") "X-Content-Type-Options" "nosniff"
 .end code
 
@@ -190,13 +191,13 @@ The browser must not keep anything, because everything can change at any time.
 .code cinch name=f:type-of
 type-of: String -> Bytes -> String
 type-of path bs =
-  let known = find (\p -> case p of (ending, _) -> string-has-suffix ending path)
+  let known = find (\p -> case p of (ending, _) -> string/has-suffix ending path)
         [ (".css", "text/css; charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png")
         , (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")
         , (".avif", "image/avif"), (".pdf", "application/pdf") ]
   in case known of
     Some (_, kind) -> kind
-    None -> if utf8-valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
+    None -> if utf8/valid bs then "text/plain; charset=utf-8" else "application/octet-stream"
 .end code
 
 The rest are files that a document links to, such as programs.
@@ -217,8 +218,8 @@ JS
 
 .code cinch name=f:with-script
 with-script: Status -> String
-with-script status = string-concat-all
-  ["<script>\nlet seen = ", string-from-i64 status.number, ";\n", script, "</script>\n"]
+with-script status = string/concat-all
+  ["<script>\nlet seen = ", string/from-i64 status.number, ";\n", script, "</script>\n"]
 .end code
 
 .code js name=js:reload
@@ -275,7 +276,7 @@ serve args = case args of
   Cons "--port" (Cons text Nil) -> case read-number text of
     Some port | port < 65536 -> serve-on port
     _ -> do
-      _ <- warn (string-concat-all ["ldoc: \"", text, "\" isn't a port\n"])
+      _ <- warn (string/concat-all ["ldoc: \"", text, "\" isn't a port\n"])
       2
   _ -> do
     _ <- warn usage
@@ -287,35 +288,35 @@ serve args = case args of
 serve-on: I64 -> [Global, IO] Int
 serve-on port = case find-project "." of
   Err e -> do
-    _ <- warn (string-concat-all ["ldoc: ", e, "\n"])
+    _ <- warn (string/concat-all ["ldoc: ", e, "\n"])
     2
   Ok None -> do
-    _ <- warn (string-concat-all ["ldoc: ", no-project, "\n"])
+    _ <- warn (string/concat-all ["ldoc: ", no-project, "\n"])
     2
-  Ok (Some project) -> case (net-listen "127.0.0.1" (wrapping-i64-to-u64 port), watch-open project.root default-watch-config) of
+  Ok (Some project) -> case (net/listen "127.0.0.1" (wrapping-i64-to-u64 port), watch/open project.root watch/default-config) of
     (Err _, _) -> do
-      _ <- warn (string-concat-all ["ldoc: can't listen on port ", string-from-i64 port
+      _ <- warn (string/concat-all ["ldoc: can't listen on port ", string/from-i64 port
         , ". If another program is using it, choose another one with --port.\n"])
       1
     (_, Err e) -> do
-      _ <- warn (string-concat-all ["ldoc: can't watch the project: ", watch-error-message e, "\n"])
+      _ <- warn (string/concat-all ["ldoc: can't watch the project: ", watch/error-message e, "\n"])
       1
     (Ok listener, Ok watcher) -> do
-      now <- clock-wall-ns
-      clock <- case watch-clock watcher of
+      now <- clock/wall-ns
+      clock <- case watch/clock watcher of
             Ok c -> c
-            Err _ -> watch-clock-fresh
-      let status = Status { number = milliseconds now, problem = "", files = hash-map-empty }
+            Err _ -> watch/clock-fresh
+      let status = Status { number = milliseconds now, problem = "", files = hash-map/empty }
       ready <- rebuild (Server { root = project.root, site = project.settings.site, watcher = watcher
         , clock = clock, linked = Nil, status = status })
-      address <- net-listener-addr listener
-      _ <- say (string-concat-all ["The site is at http://", from-result "127.0.0.1" address, "/\n"])
+      address <- net/listener-addr listener
+      _ <- say (string/concat-all ["The site is at http://", result/from "127.0.0.1" address, "/\n"])
       answer-all listener ready
 .end code
 
 .code cinch name=f:milliseconds
 milliseconds: U64 -> I64
-milliseconds ns = from-option 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
+milliseconds ns = option/from 0 (checked-div-i64 (wrapping-u64-to-i64 ns) 1000000)
 .end code
 
 Other computers can't reach the address `127.0.0.1`, and there is no option to choose another one.
@@ -323,7 +324,7 @@ With `--port 0`, the system picks a port that is free.
 
 .code cinch name=data:Server
 data Server =
-  { root: String, site: String, watcher: WatchRoot, clock: WatchClock, linked: List String, status: Status }
+  { root: String, site: String, watcher: watch/Root, clock: watch/Clock, linked: List String, status: Status }
 .end code
 
 This is everything that the server remembers between two requests.
@@ -337,16 +338,16 @@ This way they are larger than all of the numbers from an earlier server, and its
 .code cinch name=f:answer-all
 #[diverges]
 answer-all: Listener -> Server -> [Global, IO] Int
-answer-all listener server = case net-accept listener of
+answer-all listener server = case net/accept listener of
   Err _ -> do
     _ <- warn "ldoc: can't accept any more connections\n"
     1
   Ok socket -> do
     current <- refresh server
-    _ <- ignore (net-set-read-timeout socket 100)
-    _ <- ignore (net-set-write-timeout socket 5000)
-    _ <- answer current socket (bytes-new 0)
-    _ <- ignore (net-close socket)
+    _ <- ignore (net/set-read-timeout socket 100)
+    _ <- ignore (net/set-write-timeout socket 5000)
+    _ <- answer current socket (bytes/new 0)
+    _ <- ignore (net/close socket)
     answer-all listener current
 .end code
 
@@ -357,24 +358,24 @@ We must not wait for them for long, because nobody else gets an answer in the me
 .code cinch name=f:answer
 #[diverges]
 answer: Server -> Socket -> Bytes -> [IO] Unit
-answer server socket before = case net-read socket 16384 of
+answer server socket before = case net/read socket 16384 of
   Err _ -> ()
   Ok more ->
-    let bs = bytes-concat [before, more] in
-    if bytes-len more == 0 then ()
-    else case http-parse-request-limit 65536 65536 bs of
-      Err HttpProtoIncomplete -> answer server socket bs
-      Err _ -> ignore (net-write socket (http-render-response (http-response-error 400 "this isn't a request")))
+    let bs = build/concat [before, more] in
+    if bytes/len more == 0 then ()
+    else case http/parse-request-limit 65536 65536 bs of
+      Err http/ProtoIncomplete -> answer server socket bs
+      Err _ -> ignore (net/write socket (http/render-response (http/response-error 400 "this isn't a request")))
       Ok (request, _) -> do
         response <- respond server (reply-to server.status request)
-        ignore (net-write socket (http-render-response-for (req-method request)
+        ignore (net/write socket (http/render-response-for (req-method request)
           (resp-with-header response "Connection" "close")))
 .end code
 
 A request can arrive in several pieces, so we read until it is complete.
 
 .code cinch name=f:respond
-respond: Server -> Reply -> [IO] HttpWireResponse
+respond: Server -> Reply -> [IO] http/WireResponse
 respond server reply = case reply of
   SendFile path -> case read-file (join server.root (join server.site path)) of
     Ok bs -> send-file server.status path bs
@@ -388,12 +389,12 @@ respond server reply = case reply of
 .code cinch name=f:refresh
 #[diverges]
 refresh: Server -> [Global, IO] Server
-refresh server = case watch-wait server.watcher server.clock (watched server) 0 of
-  Ok (Some batch) -> rebuild (Server { ..server, clock = watch-batch-clock batch })
+refresh server = case watch/wait server.watcher server.clock (watched server) 0 of
+  Ok (Some batch) -> rebuild (Server { ..server, clock = watch/batch-clock batch })
   _ -> server
 .end code
 
-With a time limit of zero, `watch-wait` returns at once.
+With a time limit of zero, `watch/wait` returns at once.
 It doesn't tell us about a change until the directory has been quiet for 30 ms.
 Many editors need several steps to save a file, and we don't want to see it when it is only half done.
 
@@ -401,9 +402,9 @@ Many editors need several steps to save a file, and we don't want to see it when
 watched: Server -> String
 watched server =
   let strings = \xs -> foldr (\x rest -> JArr (JStr x) rest) JArrEnd xs
-      wanted = append-list ["**/*.ldoc", "ldoc.toml"] server.linked
-      ours = [string-concat server.site "/**", ".ldoc/**"]
-  in print-json (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
+      wanted = list/append ["**/*.ldoc", "ldoc.toml"] server.linked
+      ours = [string/concat server.site "/**", ".ldoc/**"]
+  in json/print (JObj "glob" (strings wanted) (JObj "exclude" (strings ours) JObjEnd))
 .end code
 
 The site depends on the documents, on the project file, and on the files that the documents link to.
@@ -430,8 +431,8 @@ rebuild server = do
         Ok s -> (s.written, store-problems "weave" server.root s)
   entries <- old-manifest server.root "site-manifest"
   _ <- warn problem
-  _ <- if is-empty written then () else say (string-concat-all
-    ["files written: ", string-from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
+  _ <- if is-empty written then () else say (string/concat-all
+    ["files written: ", string/from-i64 (foldl (\n _ -> wrapping-add-i64 n 1) 0 written), "\n"])
   let inside = \path -> home-in server.site path
   let status = next-status server.status (map (\e -> inside e.path) entries) (map inside written) problem
   Server { ..server, linked = linked, status = status }
@@ -447,35 +448,36 @@ If you change the directory of the site in the project file, you have to start t
 .id 3HrSialMPSWVDAOoVrXdhn
 
 .code cinch name=module:serve_test file=tests/serve_test.cinch
-import data/bytes
-import data/hash-map
-import data/list
-import data/option
-import data/string
+import data/bytes as bytes
+import data/hash-map as hash-map
+import data/list as list
+import data/option as option
+import data/string as string
+import text/http (req-with-host)
+import text/http as http
 import ldoc/serve
 import ldoc/testing
-import text/http
 
 <<t:requests>>
 <<t:builds>>
 
 #[diverges]
 main: [IO r] Int
-main = run-checks (append-list t-requests t-builds)
+main = run-checks (list/append t-requests t-builds)
 .end code
 
 .code cinch name=t:requests
 ti-status: Status
-ti-status = Status { number = 7, problem = "", files = hash-map-from-pairs
+ti-status = Status { number = 7, problem = "", files = hash-map/from-pairs
   [("index.html", 5), ("a/index.html", 7), ("b.html", 5), ("x y.bb", 5)] }
 
 ask: String -> String -> String
 ask host uri =
-  let r = req-with-host (http-new-request "GET" uri (bytes-new 0)) host in
+  let r = req-with-host (http/new-request "GET" uri (bytes/new 0)) host in
   case reply-to ti-status r of
     Changes text -> text
-    SendFile path -> string-concat "file " path
-    Moved path -> string-concat "moved " path
+    SendFile path -> string/concat "file " path
+    Moved path -> string/concat "moved " path
     Missing -> "missing"
     Refused _ _ -> "refused"
 
@@ -502,8 +504,8 @@ t-requests =
 t-builds: List Check
 t-builds =
   let files = ["index.html", "a/index.html", "b.html", "x y.bb"]
-      show = \s -> string-concat-all [string-from-i64 s.number, " ", s.problem, " "
-        , string-join (map (\f -> string-from-i64 (from-option 0 (hash-map-lookup-str f s.files))) files) ","]
+      show = \s -> string/concat-all [string/from-i64 s.number, " ", s.problem, " "
+        , string/join (map (\f -> string/from-i64 (option/from 0 (hash-map/lookup-str f s.files))) files) ","]
       broken = next-status ti-status files Nil "oh no"
   in
   [ expect "a build that changes nothing" (show (next-status ti-status files Nil "")) "7  5,7,5,5"

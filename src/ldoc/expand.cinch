@@ -1,9 +1,10 @@
-import data/bytes
-import data/hash-map
-import data/list
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list as list
 import data/machine
-import data/option
-import data/string
+import data/nat as nat
+import data/option as option
+import data/string as string
 import ldoc/ascii
 import ldoc/chunks
 import ldoc/diagnostic
@@ -55,8 +56,8 @@ make-plans alone index graph =
   let plan = \d -> plans-in index d d.chunks 0 1
       found = if alone then map plan index.documents else parMap (\d -> plan d) index.documents
       plans = foldl (\m ps -> foldl (\acc p -> case p of
-        (key, p) -> hash-map-insert-str key p acc) m ps) hash-map-empty found
-      start = Plans { plans = plans, sizes = hash-map-empty, problems = hash-map-empty }
+        (key, p) -> hash-map/insert-str key p acc) m ps) hash-map/empty found
+      start = Plans { plans = plans, sizes = hash-map/empty, problems = hash-map/empty }
   in foldl measure start graph.order
 
 #[diverges]
@@ -173,21 +174,21 @@ capped: I64 -> I64
 capped n = if size-limit < n then wrapping-add-i64 size-limit 1 else n
 
 size-of: Plans -> String -> Size
-size-of ps key = from-option (Size { bytes = 0, breaks = 0 }) (hash-map-lookup-str key ps.sizes)
+size-of ps key = option/from (Size { bytes = 0, breaks = 0 }) (hash-map/lookup-str key ps.sizes)
 
 measure: Plans -> String -> Plans
-measure ps key = case hash-map-lookup-str key ps.plans of
+measure ps key = case hash-map/lookup-str key ps.plans of
   None -> ps
   Some plan ->
     let size = case plan.lines of
           Nil -> Size { bytes = 0, breaks = 0 }
           _ -> foldl (add-line ps) (Size { bytes = 0, breaks = -1 }) plan.lines
-        sized = Plans { ..ps, sizes = hash-map-insert-str key size ps.sizes }
-        found = append-list (too-large sized plan size) (concat-map (misplaced ps) plan.lines)
+        sized = Plans { ..ps, sizes = hash-map/insert-str key size ps.sizes }
+        found = list/append (too-large sized plan size) (concat-map (misplaced ps) plan.lines)
     in if is-empty found then sized else
       let home = plan.document.home
-          before = from-option Nil (hash-map-lookup-str home ps.problems)
-      in Plans { ..sized, problems = hash-map-insert-str home (append-list found before) ps.problems }
+          before = option/from Nil (hash-map/lookup-str home ps.problems)
+      in Plans { ..sized, problems = hash-map/insert-str home (list/append found before) ps.problems }
 
 add-line: Plans -> Size -> Line -> Size
 add-line ps size l =
@@ -216,8 +217,8 @@ misplaced ps l = filter-map (\t -> case t of
 too-large: Plans -> Plan -> Size -> List Diagnostic
 too-large ps plan size = case plan.chunk.file of
   Some (_, at) | size-limit < size.bytes -> [problem "too-large" (start-of at) (end-of at)
-    (string-concat "this file would be larger than 256 MB, and most of it comes from the chunks "
-      (string-join (largest ps plan 5) " -> "))]
+    (string/concat "this file would be larger than 256 MB, and most of it comes from the chunks "
+      (string/join (largest ps plan 5) " -> "))]
   _ -> Nil
 
 largest: Plans -> Plan -> Nat -> List String
@@ -228,15 +229,15 @@ largest ps plan left =
       most = foldl (\best c -> case (best, c) of
         (Some (_, a), (_, b)) | b <= a -> best
         _ -> Some c) None calls
-      name = from-option "(no name)" plan.chunk.name
+      name = option/from "(no name)" plan.chunk.name
   in case most of
-    Some (key, _) -> case hash-map-lookup-str key ps.plans of
-      Some next | 0 < left -> Cons name (largest ps next (nat-sub left 1))
+    Some (key, _) -> case hash-map/lookup-str key ps.plans of
+      Some next | 0 < left -> Cons name (largest ps next (nat/sub left 1))
       _ -> [name, "..."]
     None -> [name]
 
 size-problems: Plans -> Document -> List Diagnostic
-size-problems ps d = from-option Nil (hash-map-lookup-str d.home ps.problems)
+size-problems ps d = option/from Nil (hash-map/lookup-str d.home ps.problems)
 
 roots: Index -> List (Document, Chunk)
 roots index = concat-map (\d -> filter-map (\c -> if is-some c.file then Some (d, c) else None) d.chunks) index.documents
@@ -247,7 +248,7 @@ expand-all ps index = filter-map (\r -> case r of (d, c) -> expand-root ps d c) 
 
 #[diverges]
 expand-root: Plans -> Document -> Chunk -> Option Tangled
-expand-root ps d c = case (c.file, hash-map-lookup-str (chunk-key d c) ps.plans) of
+expand-root ps d c = case (c.file, hash-map/lookup-str (chunk-key d c) ps.plans) of
   (Some (written, _), Some plan) -> case output-path written of
     Some path -> Some (Tangled { path = path, mode = c.mode, rows = expand ps plan })
     None -> None
@@ -287,7 +288,7 @@ run ps frames x = case frames of
         _ -> run ps below x
 
 enter-chunk: Plans -> Frame -> Reference -> List Frame -> List Frame
-enter-chunk ps f r after = case hash-map-lookup-str r.key ps.plans of
+enter-chunk ps f r after = case hash-map/lookup-str r.key ps.plans of
   Some plan -> case plan.lines of
     Cons l rest ->
       let use = Use { document = plan.document, chunk = plan.chunk, row = plan.row

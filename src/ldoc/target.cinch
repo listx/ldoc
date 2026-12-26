@@ -1,7 +1,5 @@
-import data/hash-map
-import data/list
-import data/option
-import data/string
+import data/hash-map as hash-map
+import data/string as string
 import ldoc/index
 import ldoc/model
 import ldoc/text
@@ -18,24 +16,24 @@ data Target
 resolve: Index -> Document -> String -> Target
 resolve index d target =
   if is-some (file-target target) || is-outside target then Outside
-  else if string-has-substring "::" target then resolve-name index d target
+  else if string/has-substring "::" target then resolve-name index d target
   else find-section index d target
 
 file-target: String -> Option String
 file-target target =
   if has-scheme target "file:"
-    then Some (string-slice target 5 (string-length target)) else None
+    then Some (string/slice target 5 (string/length target)) else None
 
 is-outside: String -> Bool
 is-outside target = any (has-scheme target) ["http:", "https:", "mailto:", "commit:"]
 
 has-scheme: String -> String -> Bool
-has-scheme target scheme = string-has-prefix scheme target
-  && not (string-has-prefix (string-concat scheme ":") target)
+has-scheme target scheme = string/has-prefix scheme target
+  && not (string/has-prefix (string/concat scheme ":") target)
 
 is-reserved: String -> Bool
 is-reserved name =
-  is-id-text name || string-has-substring "::" name || is-some (file-target name) || is-outside name
+  is-id-text name || string/has-substring "::" name || is-some (file-target name) || is-outside name
 
 is-id-text: String -> Bool
 is-id-text s = eq-i64 (text-length s) 22 && eq-i64 (skip-while is-base62 s 0 22) 22
@@ -48,23 +46,23 @@ find-section index d written =
       ToSection e s | s.level == 1 -> ToSection e s
       _ -> Unsure
     None -> if d.broken then Unsure
-      else Broken "unknown-alias" (string-concat-all ["this document has no alias \"", written, "\""])
+      else Broken "unknown-alias" (string/concat-all ["this document has no alias \"", written, "\""])
 
 find-id: Index -> String -> Target
-find-id index id = case hash-map-lookup-str id index.ids of
-  Some _ | is-some (hash-map-lookup-str id index.repeated) -> Unsure
+find-id index id = case hash-map/lookup-str id index.ids of
+  Some _ | is-some (hash-map/lookup-str id index.repeated) -> Unsure
   Some p -> ToSection p.document p.section
   None ->
-    if not index.whole || is-some (hash-map-lookup-str id index.lost) then Unsure
+    if not index.whole || is-some (hash-map/lookup-str id index.lost) then Unsure
     else Broken "unknown-id"
-        (string-concat-all ["there is no document or heading with the ID ", id])
+        (string/concat-all ["there is no document or heading with the ID ", id])
 
 resolve-name: Index -> Document -> String -> Target
-resolve-name index d written = case string-substring-index "::" written of
+resolve-name index d written = case string/substring-index "::" written of
   None -> named-in d d written
   Some at ->
-    let name = string-slice written (at + 2) (string-length written)
-        before = string-slice written 0 at
+    let name = string/slice written (at + 2) (string/length written)
+        before = string/slice written 0 at
     in if before == "" then named-in d d name
       else case find-section index d before of
         ToSection e s ->
@@ -78,6 +76,6 @@ named-in from d name = case find-name name d of
   Some n -> ToName d n
   None ->
     if d.broken then Unsure
-    else Broken "unknown-name" (string-concat-all
+    else Broken "unknown-name" (string/concat-all
       [ "there is nothing with the name \"", name, "\" in "
       , if from.home == d.home then "this document" else d.path ])

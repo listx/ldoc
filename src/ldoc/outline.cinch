@@ -1,8 +1,8 @@
-import data/list
+import data/char as char
+import data/list as list
 import data/machine
-import data/option
-import data/string
-import text/builder
+import data/string as string
+import text/builder as builder
 import ldoc/ascii
 import ldoc/diagnostic
 import ldoc/event
@@ -14,29 +14,29 @@ data Tree = { label: String, plain: String, kids: List Tree }
 
 leaf: String -> String -> Tree
 leaf kind text =
-    Tree { label = string-concat-all [kind, " ", quoted text], plain = text, kids = Nil }
+    Tree { label = string/concat-all [kind, " ", quoted text], plain = text, kids = Nil }
 
 quoted: String -> String
-quoted s = string-concat-all ["\"", escape s, "\""]
+quoted s = string/concat-all ["\"", escape s, "\""]
 
 escape: String -> String
 escape s = pack (concat-map escape-char (unpack s))
 
 escape-char: Char -> List Char
-escape-char c = if char-code c == 34 || char-code c == 92 then ['\\', c] else [c]
+escape-char c = if char/code c == 34 || char/code c == 92 then ['\\', c] else [c]
 
 #[diverges]
 outline: String -> Log -> String
 outline bs log = case trees bs (reverse log.events) Nil Nil None of
   (ts, _) ->
-    let shown = foldl (\b t -> render 0 t b) builder-new ts
+    let shown = foldl (\b t -> render 0 t b) builder/new ts
         errors = sort-by by-place log.problems
-        add = \b d -> builder-add-line (error-line bs d) b
-    in builder-run (foldl add shown errors)
+        add = \b d -> builder/add-line (error-line bs d) b
+    in builder/run (foldl add shown errors)
 
 error-line: String -> Diagnostic -> String
 error-line bs d =
-  string-concat-all ["error ", string-from-i64 (line-of bs (start-of d.span)), ": ", d.message]
+  string/concat-all ["error ", string/from-i64 (line-of bs (start-of d.span)), ": ", d.message]
 
 by-place: Diagnostic -> Diagnostic -> Ordering
 by-place a b =
@@ -44,15 +44,15 @@ by-place a b =
   else if start-of b.span < start-of a.span then GT
   else EQ
 
-render: Nat -> Tree -> Builder -> Builder
+render: Nat -> Tree -> builder/Builder -> builder/Builder
 render depth t b =
   foldl (\acc k -> render (depth + 1) k acc)
-    (builder-add-line (string-concat (string-repeat (2 * depth) " ") t.label) b) t.kids
+    (builder/add-line (string/concat (string/repeat (2 * depth) " ") t.label) b) t.kids
 
 flush: List String -> List Tree -> List Tree
 flush texts acc = case texts of
   Nil -> acc
-  _ -> Cons (leaf "text" (string-concat-all (reverse texts))) acc
+  _ -> Cons (leaf "text" (string/concat-all (reverse texts))) acc
 
 #[diverges]
 trees: String -> List Event -> List String -> List Tree -> Option Tree -> (List Tree, List Event)
@@ -75,7 +75,7 @@ trees bs es texts acc caption = case es of
       Entry s -> add (leaf "path" (source s))
       Separator -> add (simple "separator" Nil)
       Id s -> trees bs rest Nil
-          (on-heading (\h -> Tree { ..h, label = string-concat-all [h.label, " id=", source s] })
+          (on-heading (\h -> Tree { ..h, label = string/concat-all [h.label, " id=", source s] })
               acc) caption
       Meta k -> trees bs (drop 1 rest) Nil
           (on-heading (add-kid (meta-tree (source k) (value-text bs rest))) acc) caption
@@ -106,7 +106,7 @@ on-heading f acc = case acc of
   Cons h rest -> Cons (f h) rest
 
 add-kid: Tree -> Tree -> Tree
-add-kid k t = Tree { ..t, kids = append-list t.kids [k] }
+add-kid k t = Tree { ..t, kids = list/append t.kids [k] }
 
 value-text: String -> List Event -> String
 value-text bs es = case es of
@@ -115,12 +115,12 @@ value-text bs es = case es of
 
 meta-tree: String -> String -> Tree
 meta-tree key value =
-  let shown = if key == "alias" then case string-scalar-index ' ' value of
-            Some i -> string-concat-all
-                [quoted (string-slice value 0 i), string-slice value i (string-length value)]
+  let shown = if key == "alias" then case string/scalar-index ' ' value of
+            Some i -> string/concat-all
+                [quoted (string/slice value 0 i), string/slice value i (string/length value)]
             None -> value
           else quoted value
-  in simple (string-concat-all
+  in simple (string/concat-all
        (if value == "" then ["meta ", key] else ["meta ", key, " ", shown])) Nil
 
 #[diverges]
@@ -129,9 +129,9 @@ raw-body bs es parts acc = case es of
   Cons (Raw s) rest -> case raw-pieces bs (start-of s) (end-of s) parts acc of
     (parts2, acc2) -> raw-body bs rest parts2 acc2
   Cons (Ref s) rest ->
-      raw-body bs rest (Cons (string-concat "ref " (quoted (slice-string bs s))) parts) acc
+      raw-body bs rest (Cons (string/concat "ref " (quoted (slice-string bs s))) parts) acc
   Cons (Label s) rest ->
-      raw-body bs rest (Cons (string-concat "label " (quoted (slice-string bs s))) parts) acc
+      raw-body bs rest (Cons (string/concat "label " (quoted (slice-string bs s))) parts) acc
   _ -> (if is-empty parts then acc else Cons (raw-tree parts) acc, es)
 
 #[diverges]
@@ -144,22 +144,22 @@ raw-pieces bs from to parts acc =
      else (parts2, acc)
 
 raw-tree: List String -> Tree
-raw-tree parts = simple (string-concat "raw " (case parts of
+raw-tree parts = simple (string/concat "raw " (case parts of
   Nil -> "\"\""
-  _ -> string-join (reverse parts) " ")) Nil
+  _ -> string/join (reverse parts) " ")) Nil
 
 only-text: List Tree -> Bool
 only-text kids = case kids of
   Nil -> True
-  Cons t rest -> string-has-prefix "text " t.label && is-empty rest
+  Cons t rest -> string/has-prefix "text " t.label && is-empty rest
 
 #[diverges]
 plain-text: List Tree -> String
-plain-text kids = string-concat-all (map plain-of kids)
+plain-text kids = string/concat-all (map plain-of kids)
 
 #[diverges]
 plain-of: Tree -> String
-plain-of t = string-concat t.plain (plain-text t.kids)
+plain-of t = string/concat t.plain (plain-text t.kids)
 
 #[diverges]
 node-tree: String -> Node -> List Tree -> Tree
@@ -167,15 +167,15 @@ node-tree bs node kids = case node of
   Paragraph -> simple "paragraph" kids
   Comment -> leaf "comment" (plain-text kids)
   Heading level _ ->
-    let start = string-concat "heading " (string-from-i64 (position level)) in
-    if only-text kids then simple (string-concat-all [start, " ", quoted (plain-text kids)]) Nil
+    let start = string/concat "heading " (string/from-i64 (position level)) in
+    if only-text kids then simple (string/concat-all [start, " ", quoted (plain-text kids)]) Nil
         else simple start kids
   UnorderedList -> simple "list unordered" kids
   OrderedList -> simple "list ordered" kids
   Glossary -> simple "glossary" kids
   Item -> case kids of
     Cons t rest | t.label == "term-name" ->
-      simple (string-concat "term " (quoted (plain-text t.kids)))
+      simple (string/concat "term " (quoted (plain-text t.kids)))
           (if only-text t.kids then rest else Cons (simple "markup" t.kids) rest)
     _ -> simple "item" kids
   TermName -> simple "term-name" kids
@@ -183,12 +183,12 @@ node-tree bs node kids = case node of
   Cell -> simple "cell" kids
   Bold -> simple "bold" kids
   Italic -> simple "italic" kids
-  Link s -> simple (string-concat "link " (quoted (slice-string bs s))) kids
-  Argument s -> simple (string-concat "argument " (slice-string bs s)) kids
+  Link s -> simple (string/concat "link " (quoted (slice-string bs s))) kids
+  Argument s -> simple (string/concat "argument " (slice-string bs s)) kids
   Environment s ->
     let is-setting = \t -> t.label == "setting"
         name = slice-string bs s
         given = map (\t -> t.plain) (filter is-setting kids)
-        shown = if name == "use" then filter (\x -> not (string-has-substring "=" x)) given
+        shown = if name == "use" then filter (\x -> not (string/has-substring "=" x)) given
             else given
-    in simple (string-join (Cons name shown) " ") (filter (\t -> not (is-setting t)) kids)
+    in simple (string/join (Cons name shown) " ") (filter (\t -> not (is-setting t)) kids)

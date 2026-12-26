@@ -15,14 +15,15 @@ There are two steps.
 The pages don't depend on each other, so the second step can happen in any order.
 
 .code cinch name=module:page file=src/ldoc/page.cinch
-import data/array-list
-import data/hash-map
-import data/list
+import data/array-list (arraylist-to-list)
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
+import data/list (concat)
+import data/list as list
 import data/machine
-import data/option
-import data/path
-import data/string
-import data/unicode/kernel (unicode-to-lower)
+import data/option as option
+import data/string as string
+import data/unicode/kernel as kernel
 import ldoc/address
 import ldoc/event
 import ldoc/index
@@ -117,15 +118,15 @@ make-site published settings index files =
       with-children = map (\d -> (d, filter is-shown (children-of index d))) (filter (\d -> not (is-empty d.entries)) shown)
   in Site
     { settings = settings, published = published, index = index, files = files
-    , numbers = hash-map-from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
-    , things = foldl add-numbers hash-map-empty numbered
-    , labels = foldl add-labels hash-map-empty index.documents
+    , numbers = hash-map/from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
+    , things = foldl add-numbers hash-map/empty numbered
+    , labels = foldl add-labels hash-map/empty index.documents
     , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
-    , callers = foldl (add-callers index) hash-map-empty shown
-    , titles = hash-map-from-pairs (map (\d -> (d.home, title-of d)) index.documents)
-    , order = hash-map-from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list-length index.documents) (\n -> wrapping-add-i64 n 1) 0))
-    , children = hash-map-from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
-    , parents = foldl add-parents hash-map-empty with-children
+    , callers = foldl (add-callers index) hash-map/empty shown
+    , titles = hash-map/from-pairs (map (\d -> (d.home, title-of d)) index.documents)
+    , order = hash-map/from-pairs (zip (map (\d -> d.home) index.documents) (iterate (list/length-nat index.documents) (\n -> wrapping-add-i64 n 1) 0))
+    , children = hash-map/from-pairs (map (\p -> case p of (d, below) -> (d.home, below)) with-children)
+    , parents = foldl add-parents hash-map/empty with-children
     , glossary = if wants-all then concat-map terms-in shown else Nil }
 .end code
 
@@ -147,7 +148,7 @@ Somebody else has to look for them on the disk, because everything in this modul
 add-numbers: HashMap String I64 -> (Document, Numbers) -> HashMap String I64
 add-numbers m p = case p of
   (d, n) -> foldl (\acc t -> case t.name of
-    Some name | t.from.home == d.home -> hash-map-insert-str (name-key d name) t.number acc
+    Some name | t.from.home == d.home -> hash-map/insert-str (name-key d name) t.number acc
     _ -> acc) m n.things
 .end code
 
@@ -157,7 +158,7 @@ Another page needs it to say "Table 3".
 .code cinch name=f:add-labels
 add-labels: HashMap String (String, I64) -> Document -> HashMap String (String, I64)
 add-labels m d = case foldl (\acc c -> case acc of
-  (seen, n) -> labels-in d c.parts (from-option "" c.name) seen n) (m, 1) d.chunks of
+  (seen, n) -> labels-in d c.parts (option/from "" c.name) seen n) (m, 1) d.chunks of
     (done, _) -> done
 .end code
 
@@ -167,7 +168,7 @@ labels-in: Document -> List Part -> String -> HashMap String (String, I64) -> I6
 labels-in d parts chunk m n = case parts of
   Nil -> (m, n)
   Cons (Labeled s) rest -> labels-in d rest chunk
-    (hash-map-insert-str (name-key d (slice-string d.source s)) (chunk, n) m) (wrapping-add-i64 n 1)
+    (hash-map/insert-str (name-key d (slice-string d.source s)) (chunk, n) m) (wrapping-add-i64 n 1)
   Cons _ rest -> labels-in d rest chunk m n
 .end code
 
@@ -201,14 +202,14 @@ outside-address: Site -> String -> Document -> String -> Address
 outside-address site path d written = case file-target written of
   Some file ->
     let href = case beside d.home file of
-          Some there | is-some (hash-map-lookup-str there site.files) -> relative path there
+          Some there | is-some (hash-map/lookup-str there site.files) -> relative path there
           _ -> ""
     in Address { shown = file, is-code = True, href = href, outside = False }
   None ->
-    if string-has-prefix "commit:" written
-      then commit-address site (string-slice written 7 (string-length written))
-    else if string-has-prefix "mailto:" written
-      then Address { shown = string-slice written 7 (string-length written), is-code = False, href = written, outside = True }
+    if string/has-prefix "commit:" written
+      then commit-address site (string/slice written 7 (string/length written))
+    else if string/has-prefix "mailto:" written
+      then Address { shown = string/slice written 7 (string/length written), is-code = False, href = written, outside = True }
     else Address { shown = written, is-code = False, href = written, outside = True }
 .end code
 
@@ -221,7 +222,7 @@ commit-address: Site -> String -> Address
 commit-address site hash =
   let start = site.settings.commits in
   Address { shown = hash, is-code = True, outside = not (start == "")
-    , href = if start == "" then "" else string-concat start hash }
+    , href = if start == "" then "" else string/concat start hash }
 .end code
 
 A link to a commit needs the <# ldoc-project setting #> `commits`.
@@ -246,14 +247,14 @@ The page of a draft isn't on the published site, so there is no address to give.
 with-anchor: String -> String -> String
 with-anchor page anchor =
   if anchor == "" then (if page == "" then "#top" else page)
-  else string-concat-all [page, "#", anchor]
+  else string/concat-all [page, "#", anchor]
 .end code
 
 .code cinch name=f:name-address
 name-address: Site -> String -> Document -> Document -> Named -> Address
 name-address site path from d n =
   let number = number-of site d n.name
-      counted = \what -> string-concat-all [what, " ", string-from-i64 number]
+      counted = \what -> string/concat-all [what, " ", string/from-i64 number]
       (shown, is-code) = case n.kind of
         ChunkName -> (n.name, True)
         FigureName -> (counted "Figure", False)
@@ -267,15 +268,15 @@ name-address site path from d n =
 
 .code cinch name=f:number-of
 number-of: Site -> Document -> String -> I64
-number-of site d name = from-option 0 (hash-map-lookup-str (name-key d name) site.things)
+number-of site d name = option/from 0 (hash-map/lookup-str (name-key d name) site.things)
 .end code
 
 .code cinch name=f:label-text
 label-text: Site -> Document -> Document -> String -> String
-label-text site from d name = case hash-map-lookup-str (name-key d name) site.labels of
+label-text site from d name = case hash-map/lookup-str (name-key d name) site.labels of
   Some (chunk, n) ->
-    if from.home == d.home || chunk == "" then string-from-i64 n
-    else string-concat-all [chunk, " ", string-from-i64 n]
+    if from.home == d.home || chunk == "" then string/from-i64 n
+    else string/concat-all [chunk, " ", string/from-i64 n]
   None -> name
 .end code
 
@@ -314,9 +315,9 @@ calls-in index d anchor refs seen = case refs of
   Cons (written, _) rest -> case resolve-name index d written of
     ToName e n ->
       let used = name-anchor ChunkName 0 n.name
-          times = wrapping-add-i64 (from-option 0 (hash-map-lookup-str used seen)) 1
+          times = wrapping-add-i64 (option/from 0 (hash-map/lookup-str used seen)) 1
       in Cons (e, n, use-anchor anchor used times)
-        (calls-in index d anchor rest (hash-map-insert-str used times seen))
+        (calls-in index d anchor rest (hash-map/insert-str used times seen))
     _ -> calls-in index d anchor rest seen
 .end code
 
@@ -330,9 +331,9 @@ add-callers index m d = foldl (\acc p -> case p of
   (c, anchor) -> foldl (\inner call -> case call of
     (e, n, place) ->
       let key = name-key e n.name
-          before = from-option Nil (hash-map-lookup-str key inner)
-      in hash-map-insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
-          acc (calls-in index d anchor (refs-of c) hash-map-empty)) m (chunk-anchors d.chunks 1)
+          before = option/from Nil (hash-map/lookup-str key inner)
+      in hash-map/insert-str key (Cons (Caller { document = d, chunk = c, anchor = place }) before) inner)
+          acc (calls-in index d anchor (refs-of c) hash-map/empty)) m (chunk-anchors d.chunks 1)
 .end code
 
 .code cinch name=f:view-chunk
@@ -342,18 +343,18 @@ view-chunk site path d p = case p of
   (c, anchor) ->
     let callers = case c.name of
           None -> Nil
-          Some name -> from-option Nil (hash-map-lookup-str (name-key d name) site.callers)
+          Some name -> option/from Nil (hash-map/lookup-str (name-key d name) site.callers)
     in ChunkView { chunk = c, anchor = anchor, callers = map (caller-address path) (reverse callers)
         , calls = map (\call -> case call of
             (e, n, place) -> (place, name-address site path d e n))
-                (calls-in site.index d anchor (refs-of c) hash-map-empty) }
+                (calls-in site.index d anchor (refs-of c) hash-map/empty) }
 .end code
 
 .code cinch name=f:caller-address
 caller-address: String -> Caller -> Address
 caller-address path c =
-  let file = from-option "" (map-option (\f -> case f of (written, _) -> written) c.chunk.file) in
-  Address { shown = from-option file c.chunk.name, is-code = True, outside = False
+  let file = option/from "" (option/map (\f -> case f of (written, _) -> written) c.chunk.file) in
+  Address { shown = option/from file c.chunk.name, is-code = True, outside = False
       , href = with-anchor (relative path (page-path c.document.home)) c.anchor }
 .end code
 
@@ -419,7 +420,7 @@ used-in d es = filter-map (\p -> case p of
 #[diverges]
 fragment-passage: Index -> Document -> Mark -> List (String, Passage)
 fragment-passage index d m = case m of
-  Used written _ given -> append-list (case resolve-name index d written of
+  Used written _ given -> list/append (case resolve-name index d written of
       ToName e n -> [(target-key-in d written, Passage
         { document = e, title = n.name, events = environment-at e "fragment" n.at (events-of e) })]
       _ -> Nil)
@@ -440,9 +441,9 @@ view-note: Document -> Note -> NoteView
 view-note d n =
   let ours = n.from.home == d.home
       anchor = name-anchor FootnoteName 0 n.name
-      at = from-option (span-of -1 -1) (map-option (\t -> t.at) (find-name n.name n.from))
+      at = option/from (span-of -1 -1) (option/map (\t -> t.at) (find-name n.name n.from))
   in NoteView { number = n.number, name = n.name, ours = ours
-      , anchor = if ours then anchor else string-concat-all [anchor, "~", string-from-i64 n.number]
+      , anchor = if ours then anchor else string/concat-all [anchor, "~", string/from-i64 n.number]
       , passage = Passage { document = n.from, title = n.name
         , events = if ours then Nil else environment-at n.from "footnote" at (events-of n.from) } }
 .end code
@@ -480,9 +481,9 @@ glossary-of d es = case es of
 .code cinch name=f:folded-title
 folded-title: Passage -> Passage -> Ordering
 folded-title a b =
-  let lower = \p -> pack (map unicode-to-lower (unpack p.title))
-      c = string-compare (lower a) (lower b)
-      same = string-compare a.title b.title
+  let lower = \p -> pack (map kernel/to-lower (unpack p.title))
+      c = string/compare (lower a) (lower b)
+      same = string/compare a.title b.title
   in if c < 0 then LT else if 0 < c then GT else if same < 0 then LT else if 0 < same then GT else EQ
 .end code
 
@@ -497,18 +498,18 @@ data PageLink = { title: String, href: String, here: Bool, inside: List PageLink
 children-of: Index -> Document -> List Document
 children-of index d = filter-map (\e -> case e of
   (written, _) ->
-    let file = if string-has-suffix "/" written then string-concat written "index.ldoc" else written in
+    let file = if string/has-suffix "/" written then string/concat written "index.ldoc" else written in
     case beside d.home file of
-      Some home -> hash-map-lookup-str home index.homes
+      Some home -> hash-map/lookup-str home index.homes
       None -> None) d.entries
 .end code
 
 .code cinch name=f:add-parents
 add-parents: HashMap String Document -> (Document, List Document) -> HashMap String Document
 add-parents m p = case p of
-  (d, below) -> foldl (\acc child -> case hash-map-lookup-str child.home acc of
+  (d, below) -> foldl (\acc child -> case hash-map/lookup-str child.home acc of
     Some _ -> acc
-    None -> hash-map-insert-str child.home d acc) m below
+    None -> hash-map/insert-str child.home d acc) m below
 .end code
 
 The `contents` of each `index.ldoc` say which documents belong to it.
@@ -516,13 +517,13 @@ Here we turn that around, so that a document can find its way up.
 
 .code cinch name=f:title-of
 title-of: Document -> String
-title-of d = from-option d.home (map-option (\s -> s.title) (head (sections-of d)))
+title-of d = option/from d.home (option/map (\s -> s.title) (head (sections-of d)))
 .end code
 
 .code cinch name=f:ancestors
 #[diverges]
 ancestors: Site -> Document -> List Document -> List Document
-ancestors site d below = case hash-map-lookup-str d.home site.parents of
+ancestors site d below = case hash-map/lookup-str d.home site.parents of
   Some up | not (any (\x -> x.home == up.home) (Cons d below)) -> ancestors site up (Cons d below)
   _ -> Cons d below
 .end code
@@ -537,9 +538,9 @@ tree-of site path chain lowest = case chain of
   Nil -> None
   Cons d Nil -> Some (entry-of site path d lowest)
   Cons d rest ->
-    let next = from-option "" (map-option (\x -> x.home) (head rest))
+    let next = option/from "" (option/map (\x -> x.home) (head rest))
         inside = map (\c ->
-          if c.home == next then from-option (entry-of site path c Nil) (tree-of site path rest lowest)
+          if c.home == next then option/from (entry-of site path c Nil) (tree-of site path rest lowest)
           else entry-of site path c Nil) (below-in site d)
     in Some (entry-of site path d inside)
 .end code
@@ -548,13 +549,13 @@ tree-of site path chain lowest = case chain of
 
 .code cinch name=f:below-in
 below-in: Site -> Document -> List Document
-below-in site d = from-option Nil (hash-map-lookup-str d.home site.children)
+below-in site d = option/from Nil (hash-map/lookup-str d.home site.children)
 .end code
 
 .code cinch name=f:entry-of
 entry-of: Site -> String -> Document -> List PageLink -> PageLink
 entry-of site path d inside =
-  let title = from-option d.home (hash-map-lookup-str d.home site.titles)
+  let title = option/from d.home (hash-map/lookup-str d.home site.titles)
       there = page-path d.home
   in PageLink { title = title, href = with-anchor (relative path there) "", here = there == path, inside = inside }
 .end code
@@ -568,7 +569,7 @@ A page that uses such a list has it in `shared`, and no `tree` of its own.
 
 .code cinch name=f:shares-list
 shares-list: Site -> Document -> Option Document
-shares-list site d = case hash-map-lookup-str d.home site.parents of
+shares-list site d = case hash-map/lookup-str d.home site.parents of
   Some up | is-empty (below-in site d) && directory d.home == directory up.home -> Some up
   _ -> None
 .end code
@@ -593,12 +594,12 @@ Each of its places has what the link leads to, and where the link stands.
 backlink-groups: Site -> String -> Document -> List Below
 backlink-groups site path d =
   let of-section = \s -> map (\b -> (section-address site path d s, b))
-          (from-option Nil (hash-map-lookup-str (section-key d s) site.links))
+          (option/from Nil (hash-map/lookup-str (section-key d s) site.links))
       of-name = \n -> map (\b -> (name-address site path d d n, b))
-          (from-option Nil (hash-map-lookup-str (name-key d n.name) site.links))
+          (option/from Nil (hash-map/lookup-str (name-key d n.name) site.links))
       all = filter (\p -> case p of (_, b) -> not (b.from.home == d.home))
-        (append-list (concat-map of-section (sections-of d)) (concat-map of-name d.names))
-      place = \b -> from-option 0 (hash-map-lookup-str b.from.home site.order)
+        (list/append (concat-map of-section (sections-of d)) (concat-map of-name d.names))
+      place = \b -> option/from 0 (hash-map/lookup-str b.from.home site.order)
       before = \x y -> case (x, y) of ((_, a), (_, b)) -> by-number (place a) (place b)
   in groups-from site path (sort-by before all)
 .end code
@@ -654,7 +655,7 @@ make-page: Site -> Document -> Page
 make-page site d =
   let path = page-path d.home
       events = events-of d
-      numbers = from-option (numbers-of site.index d) (hash-map-lookup-str d.home site.numbers)
+      numbers = option/from (numbers-of site.index d) (hash-map/lookup-str d.home site.numbers)
       fragments = concat-map (fragment-passage site.index d) d.marks
       notes = map (view-note d) numbers.notes
       prints = not (is-empty d.prints)
@@ -663,16 +664,16 @@ make-page site d =
       passages = concat [ [Passage { document = d, title = "", events = events }]
         , map (\f -> case f of (_, p) -> p) fragments, map (\n -> n.passage) notes, glossary-all ]
       chain = ancestors site d Nil
-      shared = map-option (\up -> up.home) (shares-list site d)
+      shared = option/map (\up -> up.home) (shares-list site d)
       entry = entry-of site path d Nil
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
-      own-chunks = hash-map-from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
+      own-chunks = hash-map/from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
   in Page
     { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
-    , events = events, targets = foldl (add-targets site path) hash-map-empty passages
+    , events = events, targets = foldl (add-targets site path) hash-map/empty passages
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views
-    , fragments = hash-map-from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+    , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
     , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
     , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
     , below = backlink-groups site path d }
@@ -685,9 +686,9 @@ add-targets site path m p = foldl (\acc e -> case e of
   Open (Link s) ->
     let written = slice-string p.document.source s
         key = target-key-in p.document written
-    in case hash-map-lookup-str key acc of
+    in case hash-map/lookup-str key acc of
       Some _ -> acc
-      None -> hash-map-insert-str key (address-of site path p.document written) acc
+      None -> hash-map/insert-str key (address-of site path p.document written) acc
   _ -> acc) m p.events
 .end code
 
@@ -699,11 +700,11 @@ add-views site path m p =
     Open (Environment s) -> is-text p.document.source s "code"
     _ -> False) p.events) then m
   else foldl (\acc c -> case c of
-    (k, _) -> hash-map-insert-str (chunk-place p.document (start-of k.at)) (view-chunk site path p.document c) acc)
+    (k, _) -> hash-map/insert-str (chunk-place p.document (start-of k.at)) (view-chunk site path p.document c) acc)
       m (chunk-anchors p.document.chunks 1)
 
 chunk-place: Document -> I64 -> String
-chunk-place d at = string-concat-all [d.home, "#", string-from-i64 at]
+chunk-place d at = string/concat-all [d.home, "#", string/from-i64 at]
 .end code
 
 A fragment can have a chunk in it, and this chunk can use others.
@@ -712,22 +713,22 @@ Those of the page's own document are there already, because the lists at the bot
 
 .code cinch name=f:target-in
 target-key-in: Document -> String -> String
-target-key-in d written = string-concat-all [d.home, "\n", written]
+target-key-in d written = string/concat-all [d.home, "\n", written]
 
 target-in: Page -> Document -> String -> Address
-target-in page d written = from-option
+target-in page d written = option/from
   (Address { shown = written, is-code = True, href = "", outside = False })
-  (hash-map-lookup-str (target-key-in d written) page.targets)
+  (hash-map/lookup-str (target-key-in d written) page.targets)
 .end code
 
 .code cinch name=f:chunk-at
 chunk-at: Page -> Document -> I64 -> Option ChunkView
-chunk-at page d at = hash-map-lookup-str (chunk-place d at) page.chunks
+chunk-at page d at = hash-map/lookup-str (chunk-place d at) page.chunks
 .end code
 
 .code cinch name=f:fragment-in
 fragment-in: Page -> Document -> String -> Option Passage
-fragment-in page d written = hash-map-lookup-str (target-key-in d written) page.fragments
+fragment-in page d written = hash-map/lookup-str (target-key-in d written) page.fragments
 .end code
 
 == Tests
