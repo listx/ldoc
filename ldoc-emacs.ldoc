@@ -521,12 +521,19 @@ Elements can be inside of each other, so we remove them until nothing changes.
                (while (and (not found) (re-search-forward ldoc--reference-regexp end t))
                  (when (<= (match-beginning 0) position (1- (match-end 0)))
                    (setq found (match-string-no-properties 1))))
-               (and found (if (string-search "::" found) found (concat "::" found))))))))
+               (and found (if (string-search "::" found) found (concat "::" found))))))
+      (save-excursion
+        (goto-char position)
+        (beginning-of-line)
+        (and (looking-at (concat "\\.alias [^ \n]+ \\(" ldoc--id-regexp "\\)"))
+             (not (ldoc--block-at position))
+             (match-string-no-properties 1)))))
 .end code
 
 The links in the text get the property `ldoc-target` when <# ::f:ldoc--fontify-link we color them #>.
 References to chunks don't have it, so we look for them in the line.
 In a chunk, `<<name>>` means the same as the link `::name`.
+A line with an `.alias` leads to the document that the alias stands for.
 
 .code elisp name=f:ldoc--locate
 (defun ldoc--locate (target)
@@ -623,10 +630,13 @@ Return nil if there is no such document or heading."
 .code elisp name=f:ldoc-follow-link
 (defun ldoc-follow-link (&optional event)
   "Follow the link at point, or at the mouse EVENT.
+If there is none, follow the nearest one before point in the same line.
 `xref-go-back' goes back."
   (interactive (list last-nonmenu-event))
   (when (mouse-event-p event) (mouse-set-point event))
-  (let ((target (or (ldoc--target-at (point)) (user-error "There is no link here"))))
+  (let ((target (or (cl-loop for position downfrom (point) to (line-beginning-position)
+                             thereis (ldoc--target-at position))
+                    (user-error "There is no link here"))))
     (cond
      ((string-match "\\`\\(?:https?\\|mailto\\):[^:]" target) (browse-url target))
      ((string-match "\\`file:\\([^:].*\\)" target) (find-file (match-string 1 target)))
@@ -635,6 +645,9 @@ Return nil if there is no such document or heading."
           (xref-push-marker-stack)
           (ldoc--show place))))))
 .end code
+
+You don't have to move the cursor back to a link that you've just read past, because we take the nearest one before it.
+ddx does the same.
 
 Before we leave, we store the position where Emacs keeps those of all such jumps.
 So `M-,` goes back, as it does everywhere else.
@@ -1879,7 +1892,9 @@ We type something in front of the element, and then something inside of it.
                  '(("<# 33333" "two.ldoc" "== The `other` one")
                    ("<# two::f:greet" "two.ldoc" ".code sh name=f:greet")
                    ("<# ::main" "one.ldoc" ".code sh name=main")
-                   ("<<two::f:greet" "two.ldoc" ".code sh name=f:greet")))
+                   ("<<two::f:greet" "two.ldoc" ".code sh name=f:greet")
+                   ("two 2222" "two.ldoc" "= Two")
+                   (" or <# 9999" "one.ldoc" ".code sh name=main")))
     (ldoc-tests-with-project
       (font-lock-ensure)
       (goto-char (point-min))

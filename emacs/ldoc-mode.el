@@ -311,7 +311,13 @@ Return nil if there is no such document or heading."
                (while (and (not found) (re-search-forward ldoc--reference-regexp end t))
                  (when (<= (match-beginning 0) position (1- (match-end 0)))
                    (setq found (match-string-no-properties 1))))
-               (and found (if (string-search "::" found) found (concat "::" found))))))))
+               (and found (if (string-search "::" found) found (concat "::" found))))))
+      (save-excursion
+        (goto-char position)
+        (beginning-of-line)
+        (and (looking-at (concat "\\.alias [^ \n]+ \\(" ldoc--id-regexp "\\)"))
+             (not (ldoc--block-at position))
+             (match-string-no-properties 1)))))
 
 (defun ldoc--name-regexp (name)
   "Return a regexp for the places that can define NAME."
@@ -356,10 +362,13 @@ Return whether there is one."
 
 (defun ldoc-follow-link (&optional event)
   "Follow the link at point, or at the mouse EVENT.
+If there is none, follow the nearest one before point in the same line.
 `xref-go-back' goes back."
   (interactive (list last-nonmenu-event))
   (when (mouse-event-p event) (mouse-set-point event))
-  (let ((target (or (ldoc--target-at (point)) (user-error "There is no link here"))))
+  (let ((target (or (cl-loop for position downfrom (point) to (line-beginning-position)
+                             thereis (ldoc--target-at position))
+                    (user-error "There is no link here"))))
     (cond
      ((string-match "\\`\\(?:https?\\|mailto\\):[^:]" target) (browse-url target))
      ((string-match "\\`file:\\([^:].*\\)" target) (find-file (match-string 1 target)))
