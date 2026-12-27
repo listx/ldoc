@@ -112,6 +112,55 @@ echo '<<f:greet>>' # (ref:hello)
       (should-not (bold-p "What"))
       (should-not (bold-p "No")))))
 
+(defconst ldoc-tests-table
+  (ldoc-tests-lines ".table"
+                    "| Name | Meaning |"
+                    "|-"
+                    "| `x|y` |    a \\| b |"
+                    "||<#b bold #>      |"
+                    "| long | See <# 3333333333333333333333 the parser #>. |"
+                    "| not closed, and very long indeed"
+                    ".end table"))
+
+(ert-deftest ldoc-table ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (should (equal (butlast (cdr (ldoc-tests-seen)))
+                   '("| Name | Meaning         |"
+                     "|------|-----------------|"
+                     "| x|y  | a | b           |"
+                     "|      |bold             |"
+                     "| long | See the parser. |"
+                     "| not closed, and very long indeed")))
+    (should (equal (buffer-substring-no-properties (point-min) (point-max)) ldoc-tests-table))))
+
+(ert-deftest ldoc-table-editing ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (search-forward "Name")
+    (insert " of it")
+    (should (member "| long       | See the parser. |" (ldoc-tests-seen)))
+    (search-forward "the par")
+    (ldoc--after-command)
+    (let ((lines (ldoc-tests-seen)))
+      (should (member "| Name of it | Meaning         |" lines))
+      (should (member "| long       | See <# 3333333333333333333333 the parser #>. |" lines)))))
+
+(ert-deftest ldoc-table-source ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-toggle-markup)
+    (should (equal (string-join (ldoc-tests-seen) "\n") (string-trim-right ldoc-tests-table))))
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code txt end=X" ".table" "| a | b |" "| long | c |" ".end table" ".end X"))
+    (ldoc-mode)
+    (should (member "| a | b |" (ldoc-tests-seen)))))
+
 (ert-deftest ldoc-new-heading ()
   (ldoc-tests-with-project
     (let ((ldoc-heading-bullet "#"))

@@ -748,11 +748,13 @@ Two headings can have the same title in the same document, and then only the las
 <<f:ldoc--fontify-link>>
 <<f:ldoc--fontify-headings>>
 <<f:ldoc--heading-prefix>>
+<<tables>>
 .end code
 
 .code elisp name=v:ldoc--keywords
 (defconst ldoc--keywords
-  '((ldoc--fontify-blocks) (ldoc--fontify-lines) (ldoc--fontify-inline) (ldoc--fontify-headings))
+  '((ldoc--fontify-blocks) (ldoc--fontify-lines) (ldoc--fontify-inline) (ldoc--fontify-headings)
+    (ldoc--fontify-tables))
   "The functions that color a document, in this order.")
 .end code
 
@@ -769,12 +771,15 @@ They return nil, because they do all the work themselves.
 
 .code elisp name=f:ldoc--extend-region
 (defun ldoc--extend-region ()
-  "Let a block or a comment always be colored as a whole."
+  "Let a block, a table or a comment always be colored as a whole."
   (let ((start font-lock-beg) (end font-lock-end))
     (dolist (position (list font-lock-beg (max (point-min) (1- font-lock-end))))
       (when-let* ((block (ldoc--block-at position)))
         (setq font-lock-beg (min font-lock-beg (ldoc-block-start block))
-              font-lock-end (max font-lock-end (ldoc-block-end block)))))
+              font-lock-end (max font-lock-end (ldoc-block-end block))))
+      (when-let* ((table (ldoc--table-at position)))
+        (setq font-lock-beg (min font-lock-beg (car table))
+              font-lock-end (max font-lock-end (cdr table)))))
     (save-excursion
       (goto-char font-lock-beg)
       (unless (ldoc--block-at (point))
@@ -786,6 +791,7 @@ They return nil, because they do all the work themselves.
 
 A string in a program can run over several lines, so its language has to see the whole chunk to find the right colors.
 The same goes for a comment, which only starts with a `;` in its first line.
+And if a cell gets wider, all other rows of its table have to make room.
 
 .code elisp name=f:ldoc--put
 (defun ldoc--put (start end &rest properties)
@@ -799,11 +805,17 @@ A `face' is added to the faces that the text has already."
 .end code
 
 .code elisp name=f:ldoc--hide
-(defun ldoc--hide (start end)
-  "Hide the marks from START to END."
+(defun ldoc--hide (start end &optional instead)
+  "Hide the marks from START to END, or show the text INSTEAD of them."
+  (put-text-property start end 'ldoc-seen (or instead ""))
   (unless (ldoc--marks-shown-p start)
-    (put-text-property start end 'invisible 'ldoc-markup)))
+    (if instead
+        (put-text-property start end 'display instead)
+      (put-text-property start end 'invisible 'ldoc-markup))))
 .end code
+
+The property `ldoc-seen` says what a reader sees there, even while the marks are shown.
+We need it to <# ::f:ldoc--width measure the cells of a table #>.
 
 .code elisp name=f:ldoc--marks-shown-p
 (defun ldoc--marks-shown-p (position)
@@ -1029,7 +1041,7 @@ Only bold and italic text can have other elements inside.
        (own-text (ldoc--hide content (1+ target-end))
                  (goto-char (1+ target-end))
                  (ldoc--fontify-line close))
-       ((and title (not (ldoc--marks-shown-p content))) (put-text-property content close 'display title))))))
+       (title (ldoc--hide content close title))))))
 .end code
 
 A link without a text of its own shows the title of its target.
@@ -1072,6 +1084,157 @@ We don't check names here, because that would mean opening the other document.
 
 The number is only there to look at.
 It replaces the `=` signs on the screen, and the text in the buffer stays the same.
+
+=== Tables
+.id 1uSjJdyLtb4VpABf80EYGS
+
+.code elisp name=tables
+<<f:ldoc--table-at>>
+<<f:ldoc--fontify-tables>>
+<<f:ldoc--align-table>>
+<<f:ldoc--cells>>
+<<f:ldoc--width>>
+<<f:ldoc--align-row>>
+.end code
+
+Nobody wants to line up the cells of a table by hand, and `ldoc fmt` doesn't do it either.
+It wouldn't help much, because a link takes up more room in the file than on the screen.
+Take this table:
+
+.code txt refs=off
+| Name | Meaning |
+|-
+| `x` | See <# 4o6lrCMQT1y5FWTqkVSOpE the parser #>. |
+.end code
+
+We show it like this, and leave the text in the buffer alone:
+
+.code txt
+| Name | Meaning         |
+|------|-----------------|
+| x    | See the parser. |
+.end code
+
+.code elisp name=f:ldoc--table-at
+(defun ldoc--table-at (position)
+  "Return the start and the end of the rows of the table at POSITION, or nil."
+  (save-excursion
+    (goto-char position)
+    (beginning-of-line)
+    (when (and (eq (char-after) ?|) (not (ldoc--block-at (point))))
+      (while (and (zerop (forward-line -1)) (eq (char-after) ?|)))
+      (when (looking-at-p "\\.table\\(?: \\|$\\)")
+        (forward-line 1)
+        (let ((start (point)))
+          (while (eq (char-after) ?|) (forward-line 1))
+          (cons start (point)))))))
+.end code
+
+A table in the example of a chunk is only code, and stays as it is.
+
+.code elisp name=f:ldoc--fontify-tables
+(defun ldoc--fontify-tables (limit)
+  "Line up the cells of the tables from point to LIMIT."
+  (while (and ldoc-hide-markup (re-search-forward "^|" limit t))
+    (if-let* ((table (ldoc--table-at (match-beginning 0))))
+        (progn (ldoc--align-table (car table) (cdr table))
+               (goto-char (cdr table)))
+      (forward-line 1)))
+  nil)
+.end code
+
+This has to come last, because the width of a cell depends on what is hidden in it.
+If all marks are shown, you want to see the source, so then we don't change the tables either.
+
+.code elisp name=f:ldoc--align-table
+(defun ldoc--align-table (start end)
+  "Line up the cells of the table whose rows are from START to END."
+  (let (rows widths)
+    (goto-char start)
+    (while (< (point) end)
+      (unless (looking-at-p "|-")
+        (when-let* ((cells (ldoc--cells)))
+          (push cells rows)
+          (setq widths (cl-loop for (_ from to _) in cells
+                                for rest = widths then (cdr rest)
+                                collect (max (ldoc--width from to) (or (car rest) 0)) into most
+                                finally return (append most (cdr rest))))))
+      (forward-line 1))
+    (dolist (cells rows) (ldoc--align-row cells widths))
+    (goto-char start)
+    (while (and widths (re-search-forward "^|-.*" end t))
+      (ldoc--put (match-beginning 0) (match-end 0) 'face 'ldoc-id
+                 'display (concat "|" (mapconcat (lambda (width) (make-string (+ width 2) ?-)) widths "|")
+                                  "|")))))
+.end code
+
+First we find the widest cell of each column, and then we go through the rows again.
+A row like `|-` separates the names of the columns from the rest, and we draw it over the whole width.
+
+.code elisp name=f:ldoc--cells
+(defun ldoc--cells ()
+  "Return the cells of the row at point, as lists (START FROM TO END).
+The text is from FROM to TO, and the bars are in front of START and at END.
+Return nil if there is no bar at the end of the row."
+  (save-excursion
+    (let ((line-end (line-end-position)) (start (1+ (point))) cells)
+      (goto-char start)
+      (while (search-forward "|" line-end t)
+        (unless (get-text-property (1- (point)) 'ldoc-element)
+          (let* ((end (1- (point)))
+                 (to (save-excursion (goto-char end) (skip-chars-backward " \t" start) (point)))
+                 (from (save-excursion (goto-char start) (skip-chars-forward " \t" to) (point))))
+            (push (list start from to end) cells)
+            (setq start (point)))))
+      (and (string-blank-p (buffer-substring-no-properties start line-end))
+           (nreverse cells)))))
+.end code
+
+A bar in some code, or with a backslash in front of it, is inside of an element, and doesn't end a cell.
+You may be in the middle of typing a row, and it has no bar at its end yet.
+Such a row stays as it is, and the others don't make room for it.
+
+.code elisp name=f:ldoc--width
+(defun ldoc--width (start end &optional now)
+  "Return the width of the text from START to END with its marks hidden.
+With NOW, count those marks that are shown at the moment."
+  (let ((width 0))
+    (while (< start end)
+      (let ((next (next-single-property-change start 'ldoc-seen nil end))
+            (seen (get-text-property start 'ldoc-seen)))
+        (cl-incf width (string-width (if (and seen (not (and now (ldoc--marks-shown-p start))))
+                                         seen
+                                       (buffer-substring-no-properties start next))))
+        (setq start next)))
+    width))
+.end code
+
+When the cursor is in a link, we show its marks, and its cell gets a lot wider.
+If the whole column followed, the table would jump each time that you pass a link.
+So the width of a column doesn't count them, and only the row at the cursor sticks out.
+
+.code elisp name=f:ldoc--align-row
+(defun ldoc--align-row (cells widths)
+  "Fill up the CELLS of a row on the screen to the WIDTHS of the columns."
+  (ldoc--put (1- (caar cells)) (caar cells) 'face 'ldoc-id)
+  (cl-loop
+   for (start from to end) in cells
+   for width in widths
+   for before = (max 0 (- from start 1))
+   for missing = (- (+ width 2) (- (ldoc--width start end t) before))
+   for after = (min (max 0 (- missing)) (max 0 (- end to 1)))
+   do
+   (put-text-property start (+ start before) 'display "")
+   (put-text-property (- end after) end 'display "")
+   (ldoc--put end (1+ end) 'face 'ldoc-id)
+   (when (> missing 0)
+     (put-text-property end (1+ end) 'display (concat (make-string missing ?\s) "|")))))
+.end code
+
+A cell takes the width of its column, and a space on each side.
+If it has less than that, we show the bar behind it as some spaces and a bar.
+If it has more spaces than it needs, we hide those that are too many.
+We always hide the last ones, so the cursor still moves when you type a space at the end of a cell.
 
 == After each command
 .id 1DItT3FWJta2xlRsk5Riym
@@ -1211,7 +1374,7 @@ It only replaces the parts of the text that are different, so the cursor stays w
               font-lock-defaults '(ldoc--keywords t)
               font-lock-multiline nil
               font-lock-extra-managed-props
-              '(display invisible keymap mouse-face help-echo ldoc-target ldoc-element))
+              '(display invisible keymap mouse-face help-echo ldoc-target ldoc-element ldoc-seen))
   (add-to-invisibility-spec 'ldoc-markup)
   (add-hook 'font-lock-extend-region-functions #'ldoc--extend-region t t)
   (add-hook 'post-command-hook #'ldoc--after-command nil t)
@@ -1331,6 +1494,10 @@ Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
 <<t:ldoc-markup>>
 <<t:ldoc-escape>>
 <<t:ldoc-term>>
+<<ti:ldoc-table>>
+<<t:ldoc-table>>
+<<t:ldoc-table-editing>>
+<<t:ldoc-table-source>>
 <<t:ldoc-new-heading>>
 <<t:ldoc-shown-marks>>
 <<t:ldoc-folding>>
@@ -1478,6 +1645,67 @@ The line in the chunk that looks like a heading isn't in the list, and doesn't c
       (should-not (bold-p "What"))
       (should-not (bold-p "No")))))
 .end code
+
+.code elisp name=ti:ldoc-table
+(defconst ldoc-tests-table
+  (ldoc-tests-lines ".table"
+                    "| Name | Meaning |"
+                    "|-"
+                    "| `x|y` |    a \\| b |"
+                    "||<#b bold #>      |"
+                    "| long | See <# 3333333333333333333333 the parser #>. |"
+                    "| not closed, and very long indeed"
+                    ".end table"))
+.end code
+
+.code elisp name=t:ldoc-table
+(ert-deftest ldoc-table ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (should (equal (butlast (cdr (ldoc-tests-seen)))
+                   '("| Name | Meaning         |"
+                     "|------|-----------------|"
+                     "| x|y  | a | b           |"
+                     "|      |bold             |"
+                     "| long | See the parser. |"
+                     "| not closed, and very long indeed")))
+    (should (equal (buffer-substring-no-properties (point-min) (point-max)) ldoc-tests-table))))
+.end code
+
+The text in the buffer has to stay the same.
+
+.code elisp name=t:ldoc-table-editing
+(ert-deftest ldoc-table-editing ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (search-forward "Name")
+    (insert " of it")
+    (should (member "| long       | See the parser. |" (ldoc-tests-seen)))
+    (search-forward "the par")
+    (ldoc--after-command)
+    (let ((lines (ldoc-tests-seen)))
+      (should (member "| Name of it | Meaning         |" lines))
+      (should (member "| long       | See <# 3333333333333333333333 the parser #>. |" lines)))))
+.end code
+
+A wider cell moves the other rows, but the marks at the cursor don't.
+
+.code elisp name=t:ldoc-table-source refs=off end=SAMPLE
+(ert-deftest ldoc-table-source ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-toggle-markup)
+    (should (equal (string-join (ldoc-tests-seen) "\n") (string-trim-right ldoc-tests-table))))
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code txt end=X" ".table" "| a | b |" "| long | c |" ".end table" ".end X"))
+    (ldoc-mode)
+    (should (member "| a | b |" (ldoc-tests-seen)))))
+.end SAMPLE
 
 .code elisp name=t:ldoc-new-heading
 (ert-deftest ldoc-new-heading ()
