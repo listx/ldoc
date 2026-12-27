@@ -160,6 +160,18 @@ echo '<<f:greet>>' # (ref:hello)
     (search-forward "<# 9999")
     (should-error (ldoc-follow-link) :type 'user-error)))
 
+(ert-deftest ldoc-source-at-point ()
+  (ldoc-tests-with-project
+    (font-lock-ensure)
+    (cl-flet ((source-at (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (goto-char (match-beginning 0))
+                (run-hook-with-args-until-success 'eldoc-documentation-functions #'ignore)))
+      (should (equal (source-at "greeting") "<# two::f:greet the greeting #>"))
+      (should (equal (source-at "33333") "<# 3333333333333333333333 #>"))
+      (should-not (source-at "It has")))))
+
 (ert-deftest ldoc-renamed ()
   (ldoc-tests-with-project
     (should (equal (ldoc--title "3333333333333333333333") "The other one"))

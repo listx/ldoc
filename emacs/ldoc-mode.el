@@ -376,6 +376,13 @@ Return whether there is one."
       (magit-show-commit commit)
     (user-error "Showing the commit %s needs Magit" commit)))
 
+(defun ldoc--source-at-point (&rest _)
+  "Return the source of the link at point, for ElDoc."
+  (when (get-text-property (point) 'ldoc-target)
+    (buffer-substring-no-properties
+     (previous-single-property-change (1+ (point)) 'ldoc-target nil (point-min))
+     (next-single-property-change (point) 'ldoc-target nil (point-max)))))
+
 (defun ldoc--xref-backend () "Let `xref-find-definitions' follow links." 'ldoc)
 
 (cl-defmethod xref-backend-identifier-at-point ((_ (eql 'ldoc)))
@@ -753,6 +760,7 @@ SIGNS and TAG are what it starts with."
   (add-hook 'post-command-hook #'ldoc--after-command nil t)
   (add-hook 'after-save-hook #'ldoc--after-save nil t)
   (add-hook 'xref-backend-functions #'ldoc--xref-backend nil t)
+  (add-hook 'eldoc-documentation-functions #'ldoc--source-at-point nil t)
   (outline-minor-mode 1))
 
 ;;;###autoload

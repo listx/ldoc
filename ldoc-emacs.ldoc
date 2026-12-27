@@ -378,6 +378,7 @@ So we open that section, and all the ones around it.
 <<f:ldoc-follow-link>>
 <<f:ldoc--show>>
 <<f:ldoc--show-commit>>
+<<f:ldoc--source-at-point>>
 <<f:ldoc--xref-backend>>
 <<m:xref-backend-identifier-at-point>>
 <<m:xref-backend-identifier-completion-table>>
@@ -649,6 +650,20 @@ So `M-,` goes back, as it does everywhere else.
       (magit-show-commit commit)
     (user-error "Showing the commit %s needs Magit" commit)))
 .end code
+
+.code elisp name=f:ldoc--source-at-point
+(defun ldoc--source-at-point (&rest _)
+  "Return the source of the link at point, for ElDoc."
+  (when (get-text-property (point) 'ldoc-target)
+    (buffer-substring-no-properties
+     (previous-single-property-change (1+ (point)) 'ldoc-target nil (point-min))
+     (next-single-property-change (point) 'ldoc-target nil (point-max)))))
+.end code
+
+The text of a link doesn't say where it leads, and we hide the part that does.
+So when the cursor rests on a link, the echo area shows the link as it is in the file.
+ElDoc, which comes with Emacs, does this for us.
+All that it needs is a function that returns the text.
 
 .code elisp name=f:ldoc--xref-backend
 (defun ldoc--xref-backend () "Let `xref-find-definitions' follow links." 'ldoc)
@@ -1178,6 +1193,7 @@ It only replaces the parts of the text that are different, so the cursor stays w
   (add-hook 'post-command-hook #'ldoc--after-command nil t)
   (add-hook 'after-save-hook #'ldoc--after-save nil t)
   (add-hook 'xref-backend-functions #'ldoc--xref-backend nil t)
+  (add-hook 'eldoc-documentation-functions #'ldoc--source-at-point nil t)
   (outline-minor-mode 1))
 .end code
 
@@ -1293,6 +1309,7 @@ Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
 <<t:ldoc-shown-marks>>
 <<t:ldoc-folding>>
 <<t:ldoc-follow>>
+<<t:ldoc-source-at-point>>
 <<t:ldoc-renamed>>
 <<t:ldoc-refs-off>>
 <<t:ldoc-format>>
@@ -1488,6 +1505,20 @@ We type something in front of the element, and then something inside of it.
     (font-lock-ensure)
     (search-forward "<# 9999")
     (should-error (ldoc-follow-link) :type 'user-error)))
+.end code
+
+.code elisp name=t:ldoc-source-at-point
+(ert-deftest ldoc-source-at-point ()
+  (ldoc-tests-with-project
+    (font-lock-ensure)
+    (cl-flet ((source-at (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (goto-char (match-beginning 0))
+                (run-hook-with-args-until-success 'eldoc-documentation-functions #'ignore)))
+      (should (equal (source-at "greeting") "<# two::f:greet the greeting #>"))
+      (should (equal (source-at "33333") "<# 3333333333333333333333 #>"))
+      (should-not (source-at "It has")))))
 .end code
 
 .code elisp name=t:ldoc-renamed
