@@ -1336,6 +1336,7 @@ We always hide the last ones, so the cursor still moves when you type a space at
 <<f:ldoc--editing-p>>
 <<f:ldoc--update-shown>>
 <<f:ldoc--color-again>>
+<<f:ldoc--search-filter>>
 <<f:ldoc-toggle-markup>>
 .end code
 
@@ -1372,15 +1373,16 @@ Emacs still does this only for what is on the screen.
 .code elisp name=f:ldoc--update-shown
 (defun ldoc--update-shown ()
   "Show the marks of the element at point, and hide those of the last one."
-  (let ((wanted (and ldoc-hide-markup (ldoc--editing-p))))
+  (let ((wanted (and ldoc-hide-markup (or isearch-mode (ldoc--editing-p))))
+        (position (if isearch-mode (min (point) (or isearch-other-end (point))) (point))))
     (unless (and wanted ldoc--shown
-                 (<= (car ldoc--shown) (point)) (< (point) (cdr ldoc--shown)))
+                 (<= (car ldoc--shown) position) (< position (cdr ldoc--shown)))
       (when ldoc--shown
         (ldoc--color-again (car ldoc--shown) (cdr ldoc--shown))
         (set-marker (car ldoc--shown) nil)
         (set-marker (cdr ldoc--shown) nil)
         (setq ldoc--shown nil))
-      (when-let* ((element (and wanted (ldoc--element-at (point)))))
+      (when-let* ((element (and wanted (ldoc--element-at position))))
         (setq ldoc--shown (cons (copy-marker (car element)) (copy-marker (cdr element))))
         (ldoc--color-again (car element) (cdr element))))))
 .end code
@@ -1401,6 +1403,20 @@ Usually, `font-lock-flush` is enough, and Emacs colors the text once it draws it
 But if a directive changes while Emacs draws its line, some of the characters can be missing on the screen.
 For example, `.code elisp` turned into `.elisp` with Evil's `A`.
 So we don't wait for that.
+
+While you search, the cursor is at the end of what Emacs has found, which can be behind the element.
+So then we look at where the match starts.
+
+.code elisp name=f:ldoc--search-filter
+(defun ldoc--search-filter (start end)
+  "Return whether Isearch may stop at the text from START to END."
+  (let ((buffer-invisibility-spec (remq 'ldoc-markup buffer-invisibility-spec)))
+    (isearch-filter-visible start end)))
+.end code
+
+Isearch passes over hidden text, so it would never find an ID or the target of a link.
+We tell it that our marks aren't hidden, and since the marks at a match are shown, you can see what it found.
+Folded sections work as before, and open when there is a match inside.
 
 .code elisp name=f:ldoc--editing-p
 (defun ldoc--editing-p ()
@@ -1474,6 +1490,7 @@ It only replaces the parts of the text that are different, so the cursor stays w
               outline-search-function #'ldoc--outline-search
               outline-level #'ldoc--outline-level
               imenu-create-index-function #'ldoc--imenu
+              isearch-filter-predicate #'ldoc--search-filter
               font-lock-defaults '(ldoc--keywords t)
               font-lock-multiline nil
               font-lock-extra-managed-props
@@ -1604,6 +1621,7 @@ Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
 <<t:ldoc-table-source>>
 <<t:ldoc-new-heading>>
 <<t:ldoc-shown-marks>>
+<<t:ldoc-search>>
 <<t:ldoc-folding>>
 <<t:ldoc-follow>>
 <<t:ldoc-source-at-point>>
@@ -1867,6 +1885,20 @@ A wider cell moves the other rows, but the marks at the cursor don't.
 .end code
 
 We type something in front of the element, and then something inside of it.
+
+.code elisp name=t:ldoc-search
+(ert-deftest ldoc-search ()
+  (ldoc-tests-with-project
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (isearch-mode t)
+    (isearch-yank-string "two::f:greet")
+    (ldoc--after-command)
+    (should isearch-success)
+    (should (member "See <# two::f:greet the greeting #>, main or 9999999999999999999999."
+                    (ldoc-tests-seen)))
+    (isearch-exit)))
+.end code
 
 .code elisp name=t:ldoc-folding
 (ert-deftest ldoc-folding ()

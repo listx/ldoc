@@ -208,6 +208,18 @@ echo '<<f:greet>>' # (ref:hello)
       (goto-char (point-min))
       (should (seen-p "text, common code and The")))))
 
+(ert-deftest ldoc-search ()
+  (ldoc-tests-with-project
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (isearch-mode t)
+    (isearch-yank-string "two::f:greet")
+    (ldoc--after-command)
+    (should isearch-success)
+    (should (member "See <# two::f:greet the greeting #>, main or 9999999999999999999999."
+                    (ldoc-tests-seen)))
+    (isearch-exit)))
+
 (ert-deftest ldoc-folding ()
   (ldoc-tests-with-project
     (let ((ldoc-heading-bullet "#") (this-command 'ldoc-cycle-buffer) (last-command nil))

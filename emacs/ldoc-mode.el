@@ -817,15 +817,16 @@ With NOW, count those marks that are shown at the moment."
 
 (defun ldoc--update-shown ()
   "Show the marks of the element at point, and hide those of the last one."
-  (let ((wanted (and ldoc-hide-markup (ldoc--editing-p))))
+  (let ((wanted (and ldoc-hide-markup (or isearch-mode (ldoc--editing-p))))
+        (position (if isearch-mode (min (point) (or isearch-other-end (point))) (point))))
     (unless (and wanted ldoc--shown
-                 (<= (car ldoc--shown) (point)) (< (point) (cdr ldoc--shown)))
+                 (<= (car ldoc--shown) position) (< position (cdr ldoc--shown)))
       (when ldoc--shown
         (ldoc--color-again (car ldoc--shown) (cdr ldoc--shown))
         (set-marker (car ldoc--shown) nil)
         (set-marker (cdr ldoc--shown) nil)
         (setq ldoc--shown nil))
-      (when-let* ((element (and wanted (ldoc--element-at (point)))))
+      (when-let* ((element (and wanted (ldoc--element-at position))))
         (setq ldoc--shown (cons (copy-marker (car element)) (copy-marker (cdr element))))
         (ldoc--color-again (car element) (cdr element))))))
 
@@ -833,6 +834,11 @@ With NOW, count those marks that are shown at the moment."
   "Color the text from START to END again, before it's drawn."
   (font-lock-flush start end)
   (font-lock-ensure start end))
+
+(defun ldoc--search-filter (start end)
+  "Return whether Isearch may stop at the text from START to END."
+  (let ((buffer-invisibility-spec (remq 'ldoc-markup buffer-invisibility-spec)))
+    (isearch-filter-visible start end)))
 
 (defun ldoc-toggle-markup ()
   "Hide or show the marks around bold text, links and so on."
@@ -915,6 +921,7 @@ With NOW, count those marks that are shown at the moment."
               outline-search-function #'ldoc--outline-search
               outline-level #'ldoc--outline-level
               imenu-create-index-function #'ldoc--imenu
+              isearch-filter-predicate #'ldoc--search-filter
               font-lock-defaults '(ldoc--keywords t)
               font-lock-multiline nil
               font-lock-extra-managed-props
