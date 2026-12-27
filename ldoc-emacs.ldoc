@@ -742,6 +742,7 @@ Two headings can have the same title in the same document, and then only the las
 <<f:ldoc--fontify-lines>>
 <<f:ldoc--fontify-inline>>
 <<f:ldoc--fontify-line>>
+<<f:ldoc--fontify-term>>
 <<f:ldoc--fontify-element>>
 <<v:ldoc-link-map>>
 <<f:ldoc--fontify-link>>
@@ -940,7 +941,9 @@ There is one such buffer for each mode, so that we only have to start each mode 
   "Color the markup within lines from point to LIMIT."
   (while (< (point) limit)
     (when (ldoc--prose-p (point))
-      (ldoc--fontify-line (min limit (line-end-position))))
+      (let ((end (min limit (line-end-position))))
+        (save-excursion (ldoc--fontify-line end))
+        (ldoc--fontify-term end)))
     (forward-line 1))
   nil)
 .end code
@@ -958,10 +961,31 @@ There is one such buffer for each mode, so that we only have to start each mode 
         (ldoc--hide (match-end 1) (match-end 0)))
        ((match-beginning 2)
         (ldoc--fontify-element (match-beginning 0) (match-end 0) end
-                               (match-string-no-properties 2) (match-string-no-properties 3)))))))
+                               (match-string-no-properties 2) (match-string-no-properties 3)))
+       (t
+        (ldoc--mark-element (match-beginning 0) (match-end 0))
+        (ldoc--hide (match-beginning 0) (1+ (match-beginning 0))))))))
 .end code
 
 A backslash comes first in the search, so that the character behind it doesn't start anything.
+We hide the backslash, because it isn't a part of the text either.
+
+.code elisp name=f:ldoc--fontify-term
+(defun ldoc--fontify-term (end)
+  "Color the term up to END, if the line at point is an item of a glossary."
+  (when (looking-at " +- ")
+    (let ((start (match-end 0)) (found nil))
+      (goto-char start)
+      (while (and (not found) (re-search-forward " \\(::\\)\\(?: \\|$\\)" end t))
+        (unless (get-text-property (match-beginning 1) 'ldoc-element)
+          (setq found t)
+          (ldoc--put start (match-beginning 0) 'face 'bold)
+          (ldoc--put (match-beginning 1) (match-end 1) 'face 'ldoc-id))))))
+.end code
+
+The term of a glossary is bold, as it is on the page.
+A `::` inside of an element, such as some code, doesn't end the term.
+So we can only look for it after we've found the elements of the line.
 
 .code elisp name=f:ldoc--fontify-element
 (defun ldoc--fontify-element (start content end signs tag)
@@ -1305,6 +1329,8 @@ Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
 <<ti:ldoc-two>>
 <<t:ldoc-headings>>
 <<t:ldoc-markup>>
+<<t:ldoc-escape>>
+<<t:ldoc-term>>
 <<t:ldoc-new-heading>>
 <<t:ldoc-shown-marks>>
 <<t:ldoc-folding>>
@@ -1427,6 +1453,30 @@ The line in the chunk that looks like a heading isn't in the list, and doesn't c
     (goto-char (point-min))
     (search-forward "9999")
     (should (memq 'ldoc-broken-link (ensure-list (get-text-property (point) 'face))))))
+.end code
+
+.code elisp name=t:ldoc-escape
+(ert-deftest ldoc-escape ()
+  (with-temp-buffer
+    (insert "Write \\<#b or C:\\\\temp, but `\\n`.\n")
+    (ldoc-mode)
+    (should (equal (ldoc-tests-seen) '("Write <#b or C:\\temp, but \\n.")))))
+.end code
+
+.code elisp name=t:ldoc-term
+(ert-deftest ldoc-term ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines "  - an `a :: b` term :: What it means." "" "  - No \\:: term."))
+    (ldoc-mode)
+    (font-lock-ensure)
+    (cl-flet ((bold-p (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (memq 'bold (ensure-list (get-text-property (match-beginning 0) 'face)))))
+      (should (bold-p "an"))
+      (should (bold-p "term ::"))
+      (should-not (bold-p "What"))
+      (should-not (bold-p "No")))))
 .end code
 
 .code elisp name=t:ldoc-new-heading

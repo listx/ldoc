@@ -554,7 +554,9 @@ A `face' is added to the faces that the text has already."
   "Color the markup within lines from point to LIMIT."
   (while (< (point) limit)
     (when (ldoc--prose-p (point))
-      (ldoc--fontify-line (min limit (line-end-position))))
+      (let ((end (min limit (line-end-position))))
+        (save-excursion (ldoc--fontify-line end))
+        (ldoc--fontify-term end)))
     (forward-line 1))
   nil)
 
@@ -570,7 +572,21 @@ A `face' is added to the faces that the text has already."
         (ldoc--hide (match-end 1) (match-end 0)))
        ((match-beginning 2)
         (ldoc--fontify-element (match-beginning 0) (match-end 0) end
-                               (match-string-no-properties 2) (match-string-no-properties 3)))))))
+                               (match-string-no-properties 2) (match-string-no-properties 3)))
+       (t
+        (ldoc--mark-element (match-beginning 0) (match-end 0))
+        (ldoc--hide (match-beginning 0) (1+ (match-beginning 0))))))))
+
+(defun ldoc--fontify-term (end)
+  "Color the term up to END, if the line at point is an item of a glossary."
+  (when (looking-at " +- ")
+    (let ((start (match-end 0)) (found nil))
+      (goto-char start)
+      (while (and (not found) (re-search-forward " \\(::\\)\\(?: \\|$\\)" end t))
+        (unless (get-text-property (match-beginning 1) 'ldoc-element)
+          (setq found t)
+          (ldoc--put start (match-beginning 0) 'face 'bold)
+          (ldoc--put (match-beginning 1) (match-end 1) 'face 'ldoc-id))))))
 
 (defun ldoc--fontify-element (start content end signs tag)
   "Color the element from START, whose CONTENT has to close before END.

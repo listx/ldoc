@@ -92,6 +92,26 @@ echo '<<f:greet>>' # (ref:hello)
     (search-forward "9999")
     (should (memq 'ldoc-broken-link (ensure-list (get-text-property (point) 'face))))))
 
+(ert-deftest ldoc-escape ()
+  (with-temp-buffer
+    (insert "Write \\<#b or C:\\\\temp, but `\\n`.\n")
+    (ldoc-mode)
+    (should (equal (ldoc-tests-seen) '("Write <#b or C:\\temp, but \\n.")))))
+
+(ert-deftest ldoc-term ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines "  - an `a :: b` term :: What it means." "" "  - No \\:: term."))
+    (ldoc-mode)
+    (font-lock-ensure)
+    (cl-flet ((bold-p (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (memq 'bold (ensure-list (get-text-property (match-beginning 0) 'face)))))
+      (should (bold-p "an"))
+      (should (bold-p "term ::"))
+      (should-not (bold-p "What"))
+      (should-not (bold-p "No")))))
+
 (ert-deftest ldoc-new-heading ()
   (ldoc-tests-with-project
     (let ((ldoc-heading-bullet "#"))
