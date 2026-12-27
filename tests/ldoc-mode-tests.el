@@ -112,6 +112,23 @@ echo '<<f:greet>>' # (ref:hello)
       (should-not (bold-p "What"))
       (should-not (bold-p "No")))))
 
+(ert-deftest ldoc-directive ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code sh name=\"a file=b\" file=x.sh mode=755" "ls" ".end code"
+                              ".table name=tbl:x" ".end table" ".figure a.svg name=fig:a" ".unknown name=x"
+                              ".code"))
+    (ldoc-mode)
+    (let ((ldoc-open-corner "/") (ldoc-close-corner "\\"))
+      (should (equal (ldoc-tests-seen)
+                     '("/ sh  \"a file=b\"  x.sh mode=755" "ls" "\\" "/ table  tbl:x" "\\"
+                       "figure a.svg  fig:a" ".unknown name=x" ".code")))
+      (goto-char (point-min))
+      (search-forward ".end table")
+      (ldoc--after-command)
+      (let ((lines (ldoc-tests-seen)))
+        (should (member ".end table" lines))
+        (should (member "figure a.svg  fig:a" lines))))))
+
 (defconst ldoc-tests-table
   (ldoc-tests-lines ".table"
                     "| Name | Meaning |"
@@ -239,7 +256,10 @@ echo '<<f:greet>>' # (ref:hello)
                 (run-hook-with-args-until-success 'eldoc-documentation-functions #'ignore)))
       (should (equal (source-at "greeting") "<# two::f:greet the greeting #>"))
       (should (equal (source-at "33333") "<# 3333333333333333333333 #>"))
-      (should-not (source-at "It has")))))
+      (should-not (source-at "It has"))
+      (should (equal (source-at "sh name") ".code sh name=main"))
+      (ldoc--after-command)
+      (should-not (source-at "sh name")))))
 
 (ert-deftest ldoc-renamed ()
   (ldoc-tests-with-project

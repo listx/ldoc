@@ -57,6 +57,12 @@ It is a single file without any dependencies, so it's enough to put it into a di
 
 (defcustom ldoc-item-bullet "\N{BLACK CIRCLE}" "What to show for the `-' of a list item." :type 'string)
 
+(defcustom ldoc-open-corner "\N{BOX DRAWINGS LIGHT ARC DOWN AND RIGHT}"
+  "What to show at the start of a chunk, a table and so on." :type 'string)
+
+(defcustom ldoc-close-corner "\N{BOX DRAWINGS LIGHT ARC UP AND RIGHT}"
+  "What to show at the end of a chunk, a table and so on." :type 'string)
+
 (defcustom ldoc-language-modes
   '(("c" . c-mode) ("clojure" . clojure-mode) ("elisp" . emacs-lisp-mode) ("js" . js-mode)
     ("json" . js-json-mode) ("makefile" . makefile-gmake-mode) ("make" . makefile-gmake-mode)
@@ -653,17 +659,23 @@ So `M-,` goes back, as it does everywhere else.
 
 .code elisp name=f:ldoc--source-at-point
 (defun ldoc--source-at-point (&rest _)
-  "Return the source of the link at point, for ElDoc."
-  (when (get-text-property (point) 'ldoc-target)
+  "Return the source of the link or the directive at point, for ElDoc."
+  (cond
+   ((get-text-property (point) 'ldoc-target)
     (buffer-substring-no-properties
      (previous-single-property-change (1+ (point)) 'ldoc-target nil (point-min))
-     (next-single-property-change (point) 'ldoc-target nil (point-max)))))
+     (next-single-property-change (point) 'ldoc-target nil (point-max))))
+   ((and (eq (char-after (line-beginning-position)) ?.)
+         (get-text-property (point) 'ldoc-element)
+         (not (ldoc--marks-shown-p (point))))
+    (buffer-substring-no-properties (line-beginning-position) (line-end-position)))))
 .end code
 
 The text of a link doesn't say where it leads, and we hide the part that does.
 So when the cursor rests on a link, the echo area shows the link as it is in the file.
 ElDoc, which comes with Emacs, does this for us.
 All that it needs is a function that returns the text.
+It does the same for <# ::f:ldoc--fontify-directive a directive #>, unless you can see the source already.
 
 .code elisp name=f:ldoc--xref-backend
 (defun ldoc--xref-backend () "Let `xref-find-definitions' follow links." 'ldoc)
@@ -740,6 +752,8 @@ Two headings can have the same title in the same document, and then only the las
 <<f:ldoc--language-mode>>
 <<f:ldoc--copy-colors>>
 <<f:ldoc--fontify-lines>>
+<<v:ldoc--environments>>
+<<f:ldoc--fontify-directive>>
 <<f:ldoc--fontify-inline>>
 <<f:ldoc--fontify-line>>
 <<f:ldoc--fontify-term>>
@@ -821,7 +835,7 @@ We need it to <# ::f:ldoc--width measure the cells of a table #>.
 (defun ldoc--marks-shown-p (position)
   "Return whether the marks at POSITION are meant to be seen."
   (or (not ldoc-hide-markup)
-      (and ldoc--shown (<= (car ldoc--shown) position (cdr ldoc--shown)))))
+      (and ldoc--shown (<= (car ldoc--shown) position) (< position (cdr ldoc--shown)))))
 .end code
 
 We show them in <# ::f:ldoc--update-shown the element at the cursor #>.
@@ -921,10 +935,7 @@ There is one such buffer for each mode, so that we only have to start each mode 
        ((looking-at "\\.\\(?:id\\|date\\|tags\\|alias\\|draft\\|heading-depth\\|list-depth\\|pad\\)\\_>.*")
         (ldoc--put (match-beginning 0) (match-end 0) 'face 'ldoc-id))
        ((looking-at "\\.[a-z].*")
-        (let ((end (match-end 0)))
-          (ldoc--put (match-beginning 0) end 'face 'ldoc-directive)
-          (when (re-search-forward " name=\\(\"[^\"\n]*\"\\|[^ \n]+\\)" end t)
-            (put-text-property (match-beginning 1) (match-end 1) 'face 'ldoc-name))))
+        (ldoc--fontify-directive (match-beginning 0) (match-end 0)))
        ((looking-at ";.*\\(?:\n.+\\)*")
         (ldoc--put (match-beginning 0) (match-end 0) 'face 'font-lock-comment-face)
         (goto-char (match-end 0)))
@@ -937,6 +948,72 @@ There is one such buffer for each mode, so that we only have to start each mode 
     (forward-line 1))
   nil)
 .end code
+
+=== Directives
+.id 3ubrYOlwXLYOFJvTQwdvSh
+
+A chunk starts with a line such as this:
+
+.code txt
+.code rust name=f:shape file=src/shape.rs mode=755
+.end code
+
+We only want to know that it's in Rust, and what it's called.
+So we show this instead, and a corner in place of the `.end code`:
+
+.code txt
+╭ rust  f:shape  src/shape.rs mode=755
+╰
+.end code
+
+All that we hide is syntax.
+A setting such as `mode=755` is rare, and its value doesn't speak for itself, so it stays as it is.
+ddx shows such lines in almost the same way, but puts the name first.
+We can't do that here, because the cursor has to move through the line in the order of the file.
+
+.code elisp name=v:ldoc--environments
+(defconst ldoc--environments
+  '("math" "table" "quote" "aside" "note" "tip" "important" "warning" "caution"
+    "tabs" "tab" "caption" "fragment" "footnote" "contents")
+  "The directives that open an environment, other than `.code'.")
+.end code
+
+.code elisp name=f:ldoc--fontify-directive
+(defun ldoc--fontify-directive (start end)
+  "Color the directive from START to END, and hide its syntax."
+  (looking-at "\\.\\([a-z]+\\)")
+  (let* ((kind (match-string-no-properties 1))
+         (words (match-end 0))
+         (block (ldoc--last-before (car (ldoc--shape)) #'ldoc-block-start start))
+         (opens (or (member kind ldoc--environments) (and (equal kind "code") (< words end))))
+         (known (and (or opens (member kind '("end" "figure" "use" "print")))
+                     (< end (point-max)))))
+    (ldoc--put start end 'face 'ldoc-directive)
+    (when known
+      (ldoc--mark-element start (1+ end))
+      (cond ((equal kind "end") (ldoc--hide start end ldoc-close-corner))
+            ((equal kind "code") (ldoc--hide start (1+ words) (concat ldoc-open-corner " ")))
+            (opens (ldoc--hide start (1+ start) (concat ldoc-open-corner " ")))
+            (t (ldoc--hide start (1+ start)))))
+    (goto-char words)
+    (while (re-search-forward " \\(?:\\([a-z]+\\)=\\)?\\(\"\\(?:[^\"\\\n]\\|\\\\.\\)*\"\\|[^ \n]+\\)" end t)
+      (let ((key (match-string-no-properties 1)))
+        (when (equal key "name")
+          (put-text-property (match-beginning 2) (match-end 2) 'face 'ldoc-name))
+        (when (and known (member key '("name" "file")))
+          (ldoc--hide (match-beginning 0) (match-beginning 2) "  "))))
+    (when (and block (memq start (list (ldoc-block-start block) (ldoc-block-end block))))
+      (add-face-text-property start (min (point-max) (1+ end)) 'ldoc-block t))))
+.end code
+
+The whole line is one element, so we show its source while the cursor is there.
+The end of the line belongs to it too, because that's where the cursor is when you add a setting.
+At the end of the buffer there is no such place, so there we don't hide anything.
+
+A directive that we don't know stays as it is.
+It's most likely a mistake, or you haven't typed all of it yet.
+
+The first and the last line of a chunk have the background of its code, so that all of it looks like one box.
 
 === Text
 .id 5IKPFi22IgGjPjjH2cVqgN
@@ -1245,6 +1322,7 @@ We always hide the last ones, so the cursor still moves when you type a space at
 <<f:ldoc--update-numbers>>
 <<f:ldoc--editing-p>>
 <<f:ldoc--update-shown>>
+<<f:ldoc--color-again>>
 <<f:ldoc-toggle-markup>>
 .end code
 
@@ -1285,19 +1363,31 @@ Emacs still does this only for what is on the screen.
     (unless (and wanted ldoc--shown
                  (<= (car ldoc--shown) (point)) (< (point) (cdr ldoc--shown)))
       (when ldoc--shown
-        (font-lock-flush (car ldoc--shown) (cdr ldoc--shown))
+        (ldoc--color-again (car ldoc--shown) (cdr ldoc--shown))
         (set-marker (car ldoc--shown) nil)
         (set-marker (cdr ldoc--shown) nil)
         (setq ldoc--shown nil))
       (when-let* ((element (and wanted (ldoc--element-at (point)))))
         (setq ldoc--shown (cons (copy-marker (car element)) (copy-marker (cdr element))))
-        (font-lock-flush (car element) (cdr element))))))
+        (ldoc--color-again (car element) (cdr element))))))
 .end code
 
 It's hard to edit marks that you can't see.
 So we show those of the element at the cursor, and hide them again when the cursor leaves.
 We only store where the element is, and let the functions that color it do the rest.
 If we changed the text ourselves, Emacs would hide the marks again as soon as you type.
+
+.code elisp name=f:ldoc--color-again
+(defun ldoc--color-again (start end)
+  "Color the text from START to END again, before it's drawn."
+  (font-lock-flush start end)
+  (font-lock-ensure start end))
+.end code
+
+Usually, `font-lock-flush` is enough, and Emacs colors the text once it draws it.
+But if a directive changes while Emacs draws its line, some of the characters can be missing on the screen.
+For example, `.code elisp` turned into `.elisp` with Evil's `A`.
+So we don't wait for that.
 
 .code elisp name=f:ldoc--editing-p
 (defun ldoc--editing-p ()
@@ -1494,6 +1584,7 @@ Not everybody who works on ldoc has Emacs, so we skip them if it isn't there.
 <<t:ldoc-markup>>
 <<t:ldoc-escape>>
 <<t:ldoc-term>>
+<<t:ldoc-directive>>
 <<ti:ldoc-table>>
 <<t:ldoc-table>>
 <<t:ldoc-table-editing>>
@@ -1646,6 +1737,27 @@ The line in the chunk that looks like a heading isn't in the list, and doesn't c
       (should-not (bold-p "No")))))
 .end code
 
+.code elisp name=t:ldoc-directive refs=off end=SAMPLE
+(ert-deftest ldoc-directive ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code sh name=\"a file=b\" file=x.sh mode=755" "ls" ".end code"
+                              ".table name=tbl:x" ".end table" ".figure a.svg name=fig:a" ".unknown name=x"
+                              ".code"))
+    (ldoc-mode)
+    (let ((ldoc-open-corner "/") (ldoc-close-corner "\\"))
+      (should (equal (ldoc-tests-seen)
+                     '("/ sh  \"a file=b\"  x.sh mode=755" "ls" "\\" "/ table  tbl:x" "\\"
+                       "figure a.svg  fig:a" ".unknown name=x" ".code")))
+      (goto-char (point-min))
+      (search-forward ".end table")
+      (ldoc--after-command)
+      (let ((lines (ldoc-tests-seen)))
+        (should (member ".end table" lines))
+        (should (member "figure a.svg  fig:a" lines))))))
+.end SAMPLE
+
+The cursor is at the end of the line `.end table`, and the line below doesn't show its marks.
+
 .code elisp name=ti:ldoc-table
 (defconst ldoc-tests-table
   (ldoc-tests-lines ".table"
@@ -1796,7 +1908,10 @@ We type something in front of the element, and then something inside of it.
                 (run-hook-with-args-until-success 'eldoc-documentation-functions #'ignore)))
       (should (equal (source-at "greeting") "<# two::f:greet the greeting #>"))
       (should (equal (source-at "33333") "<# 3333333333333333333333 #>"))
-      (should-not (source-at "It has")))))
+      (should-not (source-at "It has"))
+      (should (equal (source-at "sh name") ".code sh name=main"))
+      (ldoc--after-command)
+      (should-not (source-at "sh name")))))
 .end code
 
 .code elisp name=t:ldoc-renamed

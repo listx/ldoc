@@ -22,6 +22,12 @@
 
 (defcustom ldoc-item-bullet "\N{BLACK CIRCLE}" "What to show for the `-' of a list item." :type 'string)
 
+(defcustom ldoc-open-corner "\N{BOX DRAWINGS LIGHT ARC DOWN AND RIGHT}"
+  "What to show at the start of a chunk, a table and so on." :type 'string)
+
+(defcustom ldoc-close-corner "\N{BOX DRAWINGS LIGHT ARC UP AND RIGHT}"
+  "What to show at the end of a chunk, a table and so on." :type 'string)
+
 (defcustom ldoc-language-modes
   '(("c" . c-mode) ("clojure" . clojure-mode) ("elisp" . emacs-lisp-mode) ("js" . js-mode)
     ("json" . js-json-mode) ("makefile" . makefile-gmake-mode) ("make" . makefile-gmake-mode)
@@ -377,11 +383,16 @@ Return whether there is one."
     (user-error "Showing the commit %s needs Magit" commit)))
 
 (defun ldoc--source-at-point (&rest _)
-  "Return the source of the link at point, for ElDoc."
-  (when (get-text-property (point) 'ldoc-target)
+  "Return the source of the link or the directive at point, for ElDoc."
+  (cond
+   ((get-text-property (point) 'ldoc-target)
     (buffer-substring-no-properties
      (previous-single-property-change (1+ (point)) 'ldoc-target nil (point-min))
-     (next-single-property-change (point) 'ldoc-target nil (point-max)))))
+     (next-single-property-change (point) 'ldoc-target nil (point-max))))
+   ((and (eq (char-after (line-beginning-position)) ?.)
+         (get-text-property (point) 'ldoc-element)
+         (not (ldoc--marks-shown-p (point))))
+    (buffer-substring-no-properties (line-beginning-position) (line-end-position)))))
 
 (defun ldoc--xref-backend () "Let `xref-find-definitions' follow links." 'ldoc)
 
@@ -470,7 +481,7 @@ A `face' is added to the faces that the text has already."
 (defun ldoc--marks-shown-p (position)
   "Return whether the marks at POSITION are meant to be seen."
   (or (not ldoc-hide-markup)
-      (and ldoc--shown (<= (car ldoc--shown) position (cdr ldoc--shown)))))
+      (and ldoc--shown (<= (car ldoc--shown) position) (< position (cdr ldoc--shown)))))
 
 (defun ldoc--mark-element (start end)
   "Remember that the text from START to END is one element."
@@ -541,10 +552,7 @@ A `face' is added to the faces that the text has already."
        ((looking-at "\\.\\(?:id\\|date\\|tags\\|alias\\|draft\\|heading-depth\\|list-depth\\|pad\\)\\_>.*")
         (ldoc--put (match-beginning 0) (match-end 0) 'face 'ldoc-id))
        ((looking-at "\\.[a-z].*")
-        (let ((end (match-end 0)))
-          (ldoc--put (match-beginning 0) end 'face 'ldoc-directive)
-          (when (re-search-forward " name=\\(\"[^\"\n]*\"\\|[^ \n]+\\)" end t)
-            (put-text-property (match-beginning 1) (match-end 1) 'face 'ldoc-name))))
+        (ldoc--fontify-directive (match-beginning 0) (match-end 0)))
        ((looking-at ";.*\\(?:\n.+\\)*")
         (ldoc--put (match-beginning 0) (match-end 0) 'face 'font-lock-comment-face)
         (goto-char (match-end 0)))
@@ -556,6 +564,37 @@ A `face' is added to the faces that the text has already."
         (add-face-text-property (match-beginning 0) (match-end 0) 'ldoc-table t))))
     (forward-line 1))
   nil)
+
+(defconst ldoc--environments
+  '("math" "table" "quote" "aside" "note" "tip" "important" "warning" "caution"
+    "tabs" "tab" "caption" "fragment" "footnote" "contents")
+  "The directives that open an environment, other than `.code'.")
+
+(defun ldoc--fontify-directive (start end)
+  "Color the directive from START to END, and hide its syntax."
+  (looking-at "\\.\\([a-z]+\\)")
+  (let* ((kind (match-string-no-properties 1))
+         (words (match-end 0))
+         (block (ldoc--last-before (car (ldoc--shape)) #'ldoc-block-start start))
+         (opens (or (member kind ldoc--environments) (and (equal kind "code") (< words end))))
+         (known (and (or opens (member kind '("end" "figure" "use" "print")))
+                     (< end (point-max)))))
+    (ldoc--put start end 'face 'ldoc-directive)
+    (when known
+      (ldoc--mark-element start (1+ end))
+      (cond ((equal kind "end") (ldoc--hide start end ldoc-close-corner))
+            ((equal kind "code") (ldoc--hide start (1+ words) (concat ldoc-open-corner " ")))
+            (opens (ldoc--hide start (1+ start) (concat ldoc-open-corner " ")))
+            (t (ldoc--hide start (1+ start)))))
+    (goto-char words)
+    (while (re-search-forward " \\(?:\\([a-z]+\\)=\\)?\\(\"\\(?:[^\"\\\n]\\|\\\\.\\)*\"\\|[^ \n]+\\)" end t)
+      (let ((key (match-string-no-properties 1)))
+        (when (equal key "name")
+          (put-text-property (match-beginning 2) (match-end 2) 'face 'ldoc-name))
+        (when (and known (member key '("name" "file")))
+          (ldoc--hide (match-beginning 0) (match-beginning 2) "  "))))
+    (when (and block (memq start (list (ldoc-block-start block) (ldoc-block-end block))))
+      (add-face-text-property start (min (point-max) (1+ end)) 'ldoc-block t))))
 
 (defun ldoc--fontify-inline (limit)
   "Color the markup within lines from point to LIMIT."
@@ -773,13 +812,18 @@ With NOW, count those marks that are shown at the moment."
     (unless (and wanted ldoc--shown
                  (<= (car ldoc--shown) (point)) (< (point) (cdr ldoc--shown)))
       (when ldoc--shown
-        (font-lock-flush (car ldoc--shown) (cdr ldoc--shown))
+        (ldoc--color-again (car ldoc--shown) (cdr ldoc--shown))
         (set-marker (car ldoc--shown) nil)
         (set-marker (cdr ldoc--shown) nil)
         (setq ldoc--shown nil))
       (when-let* ((element (and wanted (ldoc--element-at (point)))))
         (setq ldoc--shown (cons (copy-marker (car element)) (copy-marker (cdr element))))
-        (font-lock-flush (car element) (cdr element))))))
+        (ldoc--color-again (car element) (cdr element))))))
+
+(defun ldoc--color-again (start end)
+  "Color the text from START to END again, before it's drawn."
+  (font-lock-flush start end)
+  (font-lock-ensure start end))
 
 (defun ldoc-toggle-markup ()
   "Hide or show the marks around bold text, links and so on."
