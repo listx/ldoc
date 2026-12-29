@@ -106,25 +106,44 @@
     const chunks = document.querySelectorAll("main > .chunk");
     const wide = matchMedia("(min-width: 72rem) and (min-aspect-ratio: 1/1)");
     let height = 0;
+    let shown = Infinity;
     let waiting = false;
-    let timer = 0;
 
-    function isInTheWay() {
-      if (!root.classList.contains("tucked")) height = toc.offsetHeight;
+    function roomForList() {
+      const start = toc.getBoundingClientRect().top;
+      if (!root.classList.contains("tucked")) height = toc.scrollHeight;
+      const end = Math.min(start + height, innerHeight);
       const top = document.querySelector("header").getBoundingClientRect().bottom;
-      const bottom = toc.getBoundingClientRect().top + height;
       const right = main.getBoundingClientRect().right;
-      return [...chunks].some((chunk) => {
-        const box = chunk.getBoundingClientRect();
-        return right < box.right && box.top < bottom && top < box.bottom;
+      const isBeside = (box) => right < box.right && box.top < end && top < box.bottom;
+      const lines = [...chunks]
+        .filter((chunk) => isBeside(chunk.getBoundingClientRect()))
+        .flatMap(linesOf)
+        .filter(isBeside);
+      return Math.min(...lines.map((line) => line.top - start));
+    }
+
+    function linesOf(chunk) {
+      const parts = chunk.querySelectorAll(":scope > .caption, :is(.head, summary) > :not(.language), pre");
+      return [...parts].flatMap((part) => {
+        const range = document.createRange();
+        range.selectNodeContents(part);
+        return [...range.getClientRects()];
       });
+    }
+
+    function show(room) {
+      const least = Math.min(height, 10 * parseFloat(getComputedStyle(root).fontSize));
+      shown = room;
+      root.classList.toggle("tucked", room < least);
+      root.classList.toggle("short", least <= room && room < height);
+      toc.style.setProperty("--room", `${room}px`);
     }
 
     function update() {
       waiting = false;
-      clearTimeout(timer);
-      if (wide.matches && isInTheWay()) root.classList.add("tucked");
-      else timer = setTimeout(() => root.classList.remove("tucked"), wide.matches ? 500 : 0);
+      const room = wide.matches ? roomForList() : Infinity;
+      if (room !== shown) show(room);
     }
 
     function later() {
