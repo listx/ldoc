@@ -169,6 +169,7 @@ function later() {
 The browser can send many events before it draws the page again, and one update is enough for all of them.
 If the same sections are still there, we leave the list alone.
 So a reader can scroll through the list without it jumping back.
+But if the list gets another height, as it does <# ::js:wide-code next to wide code #>, the marked sections may be out of sight, so we look for them again.
 
 .code css name=css:following
 .toc a.around { background: var(--around); box-shadow: inset 4px 0 var(--quiet); }
@@ -318,7 +319,8 @@ Those have to give way, because wrapped code is hard to read.
   .tucked .toc:not(:hover, :focus-within, .open) a:has(.number)::before { display: none; }
   .tucked .toc:not(:hover, :focus-within, .open) a:not(:has(.number)) { padding-left: 2.75rem; }
   .tucked nav.side:not(:has(.toc:is(:hover, :focus-within, .open))) > h2:has(+ .toc) { visibility: hidden; }
-  .tucked nav.side .toc:is(:hover, :focus-within, .open) { border: solid var(--link); border-width: 0 0 2px 2px; }
+  .short .toc:not(:hover, :focus-within) { max-height: var(--room); border-bottom: 2px solid var(--quiet); }
+  :is(.tucked, .short) nav.side .toc:is(:hover, :focus-within, .open) { border: solid var(--link); border-width: 0 0 2px 2px; }
 }
 .end code
 
@@ -339,10 +341,11 @@ function makeRoom() {
   const chunks = document.querySelectorAll("main > .chunk");
   const wide = matchMedia("(min-width: 72rem) and (min-aspect-ratio: 1/1)");
   let height = 0;
+  let shown = Infinity;
   let waiting = false;
   let timer = 0;
 
-  <<js:is-in-the-way>>
+  <<js:room-for-list>>
   <<js:lines-of>>
   <<js:tuck>>
   <<js:open-by-touch>>
@@ -354,16 +357,28 @@ function makeRoom() {
 }
 .end code
 
-.code js name=js:is-in-the-way
-function isInTheWay() {
-  if (!root.classList.contains("tucked")) height = toc.offsetHeight;
+.code js name=js:room-for-list
+function roomForList() {
+  const start = toc.getBoundingClientRect().top;
+  if (!root.classList.contains("tucked")) height = toc.scrollHeight;
+  const end = Math.min(start + height, innerHeight);
   const top = document.querySelector("header").getBoundingClientRect().bottom;
-  const bottom = toc.getBoundingClientRect().top + height;
   const right = main.getBoundingClientRect().right;
-  const isBeside = (box) => right < box.right && box.top < bottom && top < box.bottom;
-  return [...chunks].some((chunk) => isBeside(chunk.getBoundingClientRect()) && linesOf(chunk).some(isBeside));
+  const isBeside = (box) => right < box.right && box.top < end && top < box.bottom;
+  const lines = [...chunks]
+    .filter((chunk) => isBeside(chunk.getBoundingClientRect()))
+    .flatMap(linesOf)
+    .filter(isBeside);
+  return Math.min(...lines.map((line) => line.top - start));
 }
 .end code
+
+This is the distance from the top of the list to the first line of code that is in its way.
+If there is no such line, the result is `Infinity`, because that's what `Math.min` returns if it gets nothing.
+
+We always compare the chunks with the height that the whole list has.
+The tucked list can be lower, because its entries never wrap.
+If we took that height, a chunk just below it could make the list open and close again and again.
 
 A single long line makes the whole chunk wide, and next to all the other lines there is only empty space.
 The page contents may cover that space, so it isn't enough to look at the box around the chunk.
@@ -384,16 +399,21 @@ Finding that out takes longer than getting the box of a chunk, so we only ask fo
 We leave out the language, which always stands at the right edge.
 If it counted, the first line of every wide chunk would be in the way.
 
-We always compare the chunks with the height that the whole list has.
-The tucked list can be lower, because its entries never wrap.
-If we took that height, a chunk just below it could make the list open and close again and again.
-
 .code js name=js:tuck
+function show(room) {
+  const least = Math.min(height, 10 * parseFloat(getComputedStyle(root).fontSize));
+  shown = room;
+  root.classList.toggle("tucked", room < least);
+  root.classList.toggle("short", least <= room && room < height);
+  toc.style.setProperty("--room", `${room}px`);
+}
+
 function update() {
   waiting = false;
   clearTimeout(timer);
-  if (wide.matches && isInTheWay()) root.classList.add("tucked");
-  else timer = setTimeout(() => root.classList.remove("tucked"), wide.matches ? 500 : 0);
+  const room = wide.matches ? roomForList() : Infinity;
+  if (room < shown) show(room);
+  else if (shown < room) timer = setTimeout(show, wide.matches ? 500 : 0, room);
 }
 
 function later() {
@@ -402,7 +422,11 @@ function later() {
 }
 .end code
 
-The list makes room at once, but it waits for half a second before it comes back.
+If there is room for only a part of the list, it ends above the code, and you can scroll through the rest of it.
+The line at its end shows that something is cut off there.
+With less than 10rem, we'd rather show all the numbers than a few of the titles.
+
+The list makes room at once, but it waits for half a second before it grows again.
 Wide chunks often follow each other with only a few lines of text between them, and without the pause, the list would flicker while you scroll past them.
 
 .code js name=js:open-by-touch
