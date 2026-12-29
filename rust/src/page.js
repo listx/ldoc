@@ -108,7 +108,6 @@
     let height = 0;
     let shown = Infinity;
     let waiting = false;
-    let timer = 0;
 
     function roomForList() {
       const start = toc.getBoundingClientRect().top;
@@ -143,10 +142,8 @@
 
     function update() {
       waiting = false;
-      clearTimeout(timer);
       const room = wide.matches ? roomForList() : Infinity;
-      if (room < shown) show(room);
-      else if (shown < room) timer = setTimeout(show, wide.matches ? 500 : 0, room);
+      if (room !== shown) show(room);
     }
 
     function later() {
