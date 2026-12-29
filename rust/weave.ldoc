@@ -868,6 +868,8 @@ pub fn fragment_in<'b>(&'b self, d: &Document, written: &'b str) -> Option<&'b P
 .id 3Asrs6MFq87dY0ue331YcB
 
 .code rust name=rust/src/render.rs file=rust/src/render.rs
+use std::slice::Iter;
+
 use rustc_hash::FxHashMap;
 
 use crate::address::*;
@@ -890,6 +892,7 @@ use crate::text::*;
 <<f:link_text>>
 <<f:link_open>>
 <<impl:Renderer>>
+<<f:references_in_a_row>>
 <<f:ref_anchor>>
 <<f:shown_again>>
 <<type:Row>>
@@ -1023,6 +1026,7 @@ impl<'a> Renderer<'_, '_, 'a> {
     <<f:Renderer.chunk>>
     <<f:Renderer.chunk_head>>
     <<f:Renderer.code_lines>>
+    <<f:Renderer.code_events>>
     <<f:Renderer.line_label>>
     <<f:Renderer.fragment>>
     <<f:Renderer.table>>
@@ -1479,11 +1483,52 @@ fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>, callers: &[Address]
 }
 .end code
 
-.code rust name=f:Renderer.code_lines refs=off
-fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
-    let bs = c.document.source;
+.code rust name=f:Renderer.code_lines
+fn code_lines(&mut self, c: Context<'_, 'a>, mut es: &[Event], calls: &[(String, Address)]) {
     let mut calls = calls.iter();
     self.out.push_str("<pre><code>");
+    while !es.is_empty() {
+        let count = references_in_a_row(c.document.source, es);
+        let (part, after) = es.split_at(if 4 <= count { 2 * count - 1 } else { 1 });
+        if 4 <= count {
+            self.within("span", &[("class", "columns")], |r| r.code_events(c, part, &mut calls));
+        } else {
+            self.code_events(c, part, &mut calls);
+        }
+        es = after;
+    }
+    self.out.push_str("</code></pre>");
+}
+.end code
+
+.code rust name=f:references_in_a_row
+fn references_in_a_row(bs: &str, es: &[Event]) -> usize {
+    let is_whole_line = |s: Span| {
+        let line = s.start.checked_sub(3).and_then(|from| bs.as_bytes().get(from..s.end + 3));
+        line.is_some_and(|line| line.starts_with(b"\n") && line.ends_with(b"\n"))
+    };
+    let mut count = 0;
+    for pair in es.chunks(2) {
+        match *pair {
+            [Event::Ref(s), Event::Raw(between)] if is_whole_line(s) => {
+                count += 1;
+                if between.end - between.start != 1 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    count
+}
+.end code
+
+How many references there are in a row, each of them on a line of its own.
+The code after the last one always starts with a line break, so every reference has a piece of code after it.
+
+.code rust name=f:Renderer.code_events refs=off
+fn code_events(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &mut Iter<'_, (String, Address)>) {
+    let bs = c.document.source;
     for e in es {
         match *e {
             Event::Raw(s) => words(&mut self.out, slice(bs, s)),
@@ -1499,7 +1544,6 @@ fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Add
             _ => {}
         }
     }
-    self.out.push_str("</code></pre>");
 }
 .end code
 

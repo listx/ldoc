@@ -5,6 +5,7 @@ import data/machine
 import data/option as option
 import data/string as string
 import ldoc/address
+import ldoc/ascii
 import ldoc/event
 import ldoc/html
 import ldoc/links
@@ -383,16 +384,53 @@ used-by callers b = if is-empty callers then b
   else element "span" [("class", "used-by")] (\x ->
     foldl (\acc to -> plain-link to (raw " " acc)) (raw "used in" x) callers) b
 
+#[diverges]
 code-lines: Context -> List Event -> List (String, Address) -> State -> State
-code-lines c es calls st =
+code-lines c es calls st = case es of
+  Nil -> st
+  Cons e rest ->
+    let (row, after) = references-in-a-row c.document.source es Nil
+        is-long = not (is-empty (drop 6 row))
+        part = if is-long then row else [e]
+        write-part = code-events c part calls
+    in code-lines c (if is-long then after else rest) (calls-after part calls)
+      (if is-long then within "span" [("class", "columns")] write-part st else write-part st)
+
+references-in-a-row: String -> List Event -> List Event -> (List Event, List Event)
+references-in-a-row bs es acc = case es of
+  Cons (Ref s) rest | is-whole-line bs s -> case rest of
+    Cons (Raw r) next | span-length r == 1 && is-reference-line bs next ->
+      references-in-a-row bs next (Cons (Raw r) (Cons (Ref s) acc))
+    _ -> (reverse (Cons (Ref s) acc), rest)
+  _ -> (Nil, es)
+
+is-reference-line: String -> List Event -> Bool
+is-reference-line bs es = case es of
+  Cons (Ref s) _ -> is-whole-line bs s
+  _ -> False
+
+is-whole-line: String -> Span -> Bool
+is-whole-line bs s =
+  let from = wrapping-sub-i64 (start-of s) 3
+      to = wrapping-add-i64 (end-of s) 2
+  in 0 <= from && to < text-length bs
+    && eq-u8 (byte-at bs from) ascii-newline && eq-u8 (byte-at bs to) ascii-newline
+
+code-events: Context -> List Event -> List (String, Address) -> State -> State
+code-events c es calls st =
   let bs = c.document.source in case es of
     Nil -> st
-    Cons (Raw s) rest -> code-lines c rest calls (write (source bs s) st)
+    Cons (Raw s) rest -> code-events c rest calls (write (source bs s) st)
     Cons (Ref s) rest -> case calls of
-      Cons to more -> code-lines c rest more (write (call c to) st)
-      Nil -> code-lines c rest Nil (write (words (angled (slice-string bs s))) st)
-    Cons (Label s) rest -> code-lines c rest calls (line-label c (slice-string bs s) st)
-    Cons _ rest -> code-lines c rest calls st
+      Cons to more -> code-events c rest more (write (call c to) st)
+      Nil -> code-events c rest Nil (write (words (angled (slice-string bs s))) st)
+    Cons (Label s) rest -> code-events c rest calls (line-label c (slice-string bs s) st)
+    Cons _ rest -> code-events c rest calls st
+
+calls-after: List Event -> List (String, Address) -> List (String, Address)
+calls-after es calls = foldl (\acc e -> case e of
+  Ref _ -> drop 1 acc
+  _ -> acc) calls es
 
 code-body: String -> List Event -> Buffer -> Buffer
 code-body bs es b = foldl (\acc e -> case e of

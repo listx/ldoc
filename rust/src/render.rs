@@ -1,3 +1,5 @@
+use std::slice::Iter;
+
 use rustc_hash::FxHashMap;
 
 use crate::address::*;
@@ -470,10 +472,24 @@ impl<'a> Renderer<'_, '_, 'a> {
         }
     }
 
-    fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
-        let bs = c.document.source;
+    fn code_lines(&mut self, c: Context<'_, 'a>, mut es: &[Event], calls: &[(String, Address)]) {
         let mut calls = calls.iter();
         self.out.push_str("<pre><code>");
+        while !es.is_empty() {
+            let count = references_in_a_row(c.document.source, es);
+            let (part, after) = es.split_at(if 4 <= count { 2 * count - 1 } else { 1 });
+            if 4 <= count {
+                self.within("span", &[("class", "columns")], |r| r.code_events(c, part, &mut calls));
+            } else {
+                self.code_events(c, part, &mut calls);
+            }
+            es = after;
+        }
+        self.out.push_str("</code></pre>");
+    }
+
+    fn code_events(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &mut Iter<'_, (String, Address)>) {
+        let bs = c.document.source;
         for e in es {
             match *e {
                 Event::Raw(s) => words(&mut self.out, slice(bs, s)),
@@ -489,7 +505,6 @@ impl<'a> Renderer<'_, '_, 'a> {
                 _ => {}
             }
         }
-        self.out.push_str("</code></pre>");
     }
 
     fn line_label(&mut self, c: Context<'_, 'a>, name: &str) {
@@ -549,6 +564,26 @@ impl<'a> Renderer<'_, '_, 'a> {
             });
         });
     }
+}
+
+fn references_in_a_row(bs: &str, es: &[Event]) -> usize {
+    let is_whole_line = |s: Span| {
+        let line = s.start.checked_sub(3).and_then(|from| bs.as_bytes().get(from..s.end + 3));
+        line.is_some_and(|line| line.starts_with(b"\n") && line.ends_with(b"\n"))
+    };
+    let mut count = 0;
+    for pair in es.chunks(2) {
+        match *pair {
+            [Event::Ref(s), Event::Raw(between)] if is_whole_line(s) => {
+                count += 1;
+                if between.end - between.start != 1 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    count
 }
 
 fn ref_anchor(n: &NoteView, times: usize) -> String {
