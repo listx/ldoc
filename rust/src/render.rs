@@ -1,3 +1,5 @@
+use std::slice::Iter;
+
 use rustc_hash::FxHashMap;
 
 use crate::address::*;
@@ -420,31 +422,20 @@ impl<'a> Renderer<'_, '_, 'a> {
         self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
             r.with_caption("div", "", "");
             let calls = view.map_or(&[][..], |v| &v.calls);
+            let callers = ours.map_or(&[][..], |v| &v.callers);
             if switched("collapsed", given) {
                 r.within("details", &[], |r| {
-                    r.within("summary", &[], |r| r.chunk_head(anchor, given));
+                    r.within("summary", &[], |r| r.chunk_head(anchor, given, callers));
                     r.code_lines(c, inside, calls);
                 });
             } else {
-                r.within("div", &[("class", "head")], |r| r.chunk_head(anchor, given));
+                r.within("div", &[("class", "head")], |r| r.chunk_head(anchor, given, callers));
                 r.code_lines(c, inside, calls);
-            }
-            let callers = ours.map_or(&[][..], |v| &v.callers);
-            if !callers.is_empty() {
-                r.within("p", &[("class", "used-by")], |r| {
-                    r.out.push_str("Used in");
-                    for to in callers {
-                        r.out.push(' ');
-                        let tag = link_open(&mut r.out, to, "");
-                        link_text(&mut r.out, to);
-                        close(&mut r.out, tag);
-                    }
-                });
             }
         });
     }
 
-    fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>) {
+    fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>, callers: &[Address]) {
         let name = value_of("name", given);
         if !name.is_empty() {
             let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
@@ -465,13 +456,40 @@ impl<'a> Renderer<'_, '_, 'a> {
                 part("setting", &format!("{key}={value}"));
             }
         }
-        part("language", argument(given));
+        if !callers.is_empty() {
+            self.within("span", &[("class", "used-by")], |r| {
+                r.out.push_str("used in");
+                for to in callers {
+                    r.out.push(' ');
+                    let tag = link_open(&mut r.out, to, "");
+                    link_text(&mut r.out, to);
+                    close(&mut r.out, tag);
+                }
+            });
+        }
+        if !argument(given).is_empty() {
+            wrapped(&mut self.out, "span", &[("class", "language")], argument(given));
+        }
     }
 
-    fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
-        let bs = c.document.source;
+    fn code_lines(&mut self, c: Context<'_, 'a>, mut es: &[Event], calls: &[(String, Address)]) {
         let mut calls = calls.iter();
         self.out.push_str("<pre><code>");
+        while !es.is_empty() {
+            let count = references_in_a_row(c.document.source, es);
+            let (part, after) = es.split_at(if 4 <= count { 2 * count - 1 } else { 1 });
+            if 4 <= count {
+                self.within("span", &[("class", "columns")], |r| r.code_events(c, part, &mut calls));
+            } else {
+                self.code_events(c, part, &mut calls);
+            }
+            es = after;
+        }
+        self.out.push_str("</code></pre>");
+    }
+
+    fn code_events(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &mut Iter<'_, (String, Address)>) {
+        let bs = c.document.source;
         for e in es {
             match *e {
                 Event::Raw(s) => words(&mut self.out, slice(bs, s)),
@@ -487,7 +505,6 @@ impl<'a> Renderer<'_, '_, 'a> {
                 _ => {}
             }
         }
-        self.out.push_str("</code></pre>");
     }
 
     fn line_label(&mut self, c: Context<'_, 'a>, name: &str) {
@@ -547,6 +564,26 @@ impl<'a> Renderer<'_, '_, 'a> {
             });
         });
     }
+}
+
+fn references_in_a_row(bs: &str, es: &[Event]) -> usize {
+    let is_whole_line = |s: Span| {
+        let line = s.start.checked_sub(3).and_then(|from| bs.as_bytes().get(from..s.end + 3));
+        line.is_some_and(|line| line.starts_with(b"\n") && line.ends_with(b"\n"))
+    };
+    let mut count = 0;
+    for pair in es.chunks(2) {
+        match *pair {
+            [Event::Ref(s), Event::Raw(between)] if is_whole_line(s) => {
+                count += 1;
+                if between.end - between.start != 1 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    count
 }
 
 fn ref_anchor(n: &NoteView, times: usize) -> String {

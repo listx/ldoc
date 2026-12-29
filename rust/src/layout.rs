@@ -19,6 +19,7 @@ const BRANCH_ICON: &str = include_str!("branch.svg");
 
 type Part = (&'static str, &'static str);
 
+const METRICS: Part = ("metrics", "Page metrics");
 const LINKS_HERE: Part = ("links-here", "Links to this page");
 const FILES: Part = ("files", "Files from this page");
 const CHUNKS: Part = ("chunks", "Chunks on this page");
@@ -153,13 +154,28 @@ fn contents(out: &mut String, page: &Page) {
         wrapped(out, "h2", &[], "Page contents");
         open(out, "ul", &[("class", "toc")]);
         contents_items(out, &sections);
-        for ((anchor, title), _) in parts.iter().filter(|(_, there)| *there) {
-            open(out, "li", &[]);
-            wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
-            close(out, "li");
-        }
+        contents_metrics(out, parts.into_iter().filter(|(_, there)| *there).map(|(part, _)| part).collect());
         close(out, "ul");
     }
+}
+
+fn contents_metrics(out: &mut String, parts: Vec<Part>) {
+    if parts.is_empty() {
+        return;
+    }
+    let link = |out: &mut String, (anchor, title): Part| {
+        wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
+    };
+    open(out, "li", &[]);
+    link(out, METRICS);
+    open(out, "ul", &[]);
+    for part in parts {
+        open(out, "li", &[]);
+        link(out, part);
+        close(out, "li");
+    }
+    close(out, "ul");
+    close(out, "li");
 }
 
 fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
@@ -192,9 +208,12 @@ fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
 }
 
 fn bottom(out: &mut String, page: &Page) {
+    if !page.below.is_empty() || !files_on(page).is_empty() || !names_on(page).is_empty() {
+        wrapped(out, "h2", &[("class", "metrics"), ("id", METRICS.0)], METRICS.1);
+    }
     if !page.below.is_empty() {
         open(out, "section", &[("class", "bottom"), ("id", LINKS_HERE.0)]);
-        wrapped(out, "h2", &[], LINKS_HERE.1);
+        wrapped(out, "h3", &[], LINKS_HERE.1);
         for below in &page.below {
             open(out, "details", &[]);
             open(out, "summary", &[]);
@@ -237,7 +256,7 @@ fn names(out: &mut String, (id, title): Part, names: Vec<(&str, &str)>) {
         return;
     }
     open(out, "section", &[("class", "bottom names"), ("id", id)]);
-    wrapped(out, "h2", &[], title);
+    wrapped(out, "h3", &[], title);
     open(out, "ul", &[]);
     for (name, anchor) in names {
         open(out, "li", &[]);
