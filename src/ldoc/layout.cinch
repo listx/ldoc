@@ -13,27 +13,30 @@ import ldoc/render
 import ldoc/text
 import ldoc/buffer
 
-export layout, PageList (..), page-lists
+export layout, Assets (..), PageList (..), page-lists
+
+data Assets = { style: String, script: String }
 
 data PageList = { before: String, entries: List (String, String), after: String }
 
 #[diverges]
-layout: String -> HashMap String PageList -> Page -> Bytes
-layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+layout: Assets -> HashMap String PageList -> Page -> Bytes
+layout assets lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
     element "main" [] (\z -> bottom page (render page (draft-mark page z)))
       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
-    (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+    (head-of assets page x)) (raw "<!DOCTYPE html>\n" b))
 
-head-of: String -> Page -> Buffer -> Buffer
-head-of style page b = element "head" [] (\x ->
+head-of: Assets -> Page -> Buffer -> Buffer
+head-of assets page b = element "head" [] (\x ->
   let site = page.site
       title = if page.title == site || site == "" then page.title
         else string/concat-all [page.title, " - ", site]
-  in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
-    (wrapped "title" [] title
-      (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
-        (empty-element "meta" [("charset", "utf-8")] x)))) b
+  in element "script" [("src", relative page.path assets.script), ("defer", "defer")] (\y -> y)
+    (empty-element "link" [("rel", "stylesheet"), ("href", relative page.path assets.style)]
+      (wrapped "title" [] title
+        (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+          (empty-element "meta" [("charset", "utf-8")] x))))) b
 
 crumbs: Page -> Buffer -> Buffer
 crumbs page b = element "header" [] (\x -> foldl (\acc e ->

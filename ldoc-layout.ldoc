@@ -1,5 +1,6 @@
 = The page around the text
 .id 1E024mAYjowymwvoOnNYMM
+.alias ldoc-browser 3jUvWpQELXZKzzu4vHN9tO
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
 .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
@@ -23,8 +24,9 @@ import ldoc/render
 import ldoc/text
 import ldoc/buffer
 
-export layout, PageList (..), page-lists
+export layout, Assets (..), PageList (..), page-lists
 
+<<data:Assets>>
 <<data:PageList>>
 <<f:layout>>
 <<f:head>>
@@ -54,26 +56,31 @@ export layout, PageList (..), page-lists
 
 .code cinch name=f:layout
 #[diverges]
-layout: String -> HashMap String PageList -> Page -> Bytes
-layout style lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
+layout: Assets -> HashMap String PageList -> Page -> Bytes
+layout assets lists page = html-of (\b -> element "html" [("lang", "en")] (\x ->
   element "body" [] (\y ->
     element "main" [] (\z -> bottom page (render page (draft-mark page z)))
       (element "nav" [("class", "side"), ("id", "lists")] (\z -> toc page (site-list lists page z)) (crumbs page y)))
-    (head-of style page x)) (raw "<!DOCTYPE html>\n" b))
+    (head-of assets page x)) (raw "<!DOCTYPE html>\n" b))
 .end code
 
-`style` is the path of the stylesheet, seen from the root of the site.
+.code cinch name=data:Assets
+data Assets = { style: String, script: String }
+.end code
+
+These are the paths of the stylesheet and of <# ldoc-browser the script #>, seen from the root of the site.
 
 .code cinch name=f:head
-head-of: String -> Page -> Buffer -> Buffer
-head-of style page b = element "head" [] (\x ->
+head-of: Assets -> Page -> Buffer -> Buffer
+head-of assets page b = element "head" [] (\x ->
   let site = page.site
       title = if page.title == site || site == "" then page.title
         else string/concat-all [page.title, " - ", site]
-  in empty-element "link" [("rel", "stylesheet"), ("href", relative page.path style)]
-    (wrapped "title" [] title
-      (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
-        (empty-element "meta" [("charset", "utf-8")] x)))) b
+  in element "script" [("src", relative page.path assets.script), ("defer", "defer")] (\y -> y)
+    (empty-element "link" [("rel", "stylesheet"), ("href", relative page.path assets.style)]
+      (wrapped "title" [] title
+        (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+          (empty-element "meta" [("charset", "utf-8")] x))))) b
 .end code
 
 == Finding your way
@@ -351,6 +358,7 @@ They all put a lot of information on a page, with thin lines and small gaps betw
 <<css:text>>
 <<css:places>>
 <<css:sidebar>>
+<<ldoc-browser::css:following>>
 <<css:headings>>
 <<css:links>>
 <<css:lists>>
@@ -376,6 +384,8 @@ They all put a lot of information on a page, with thin lines and small gaps betw
   --visited-box: light-dark(#f8e9ff, #33203c);
   --mark: light-dark(#f1ffef, #1a2b1a);
   --mark-line: light-dark(#008000, #5fbf5f);
+  --here: light-dark(#eafaff, #1b323c);
+  --around: light-dark(#ededed, #2a2d32);
   --note: light-dark(#ffe, #2b2a17);
   --alarm: light-dark(#fee, #341c1c);
 }

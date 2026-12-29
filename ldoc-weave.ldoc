@@ -26,13 +26,14 @@ import ldoc/manifest (fingerprint)
 import ldoc/model
 import ldoc/page
 import ldoc/project
+import ldoc/script
 import ldoc/store
 import ldoc/theme
 
 export site-files, linked-files, clash-in
 
 <<f:site-files>>
-<<f:style-path>>
+<<f:asset-path>>
 <<f:linked-files>>
 <<f:by-text>>
 <<f:clash-in>>
@@ -43,13 +44,14 @@ export site-files, linked-files, clash-in
 site-files: Bool -> Site -> List (String, Bytes) -> List Wanted
 site-files alone site linked =
   let css = string/to-bytes stylesheet
-      style = style-path css
+      js = string/to-bytes page-script
+      assets = Assets { style = asset-path "style-" css ".css", script = asset-path "script-" js ".js" }
       lists = page-lists site
       file = \path bs -> wanted (join site.settings.site path) None bs
-      page = \d -> file (page-path d.home) (layout style lists (make-page site d))
+      page = \d -> file (page-path d.home) (layout assets lists (make-page site d))
       shown = shown-documents site.published site.index
       pages = if alone then map page shown else parMap (\d -> page d) shown
-  in Cons (file style css) (list/append pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+  in Cons (file assets.style css) (Cons (file assets.script js) (list/append pages (map (\p -> case p of (path, bs) -> file path bs) linked)))
 .end code
 
 This is a pure function from the <# ldoc-page::data:Site record of the site #> to its files.
@@ -58,13 +60,14 @@ This is a pure function from the <# ldoc-page::data:Site record of the site #> t
 Every thread that makes pages reads the same `site` and the same `lists`, and nobody changes them.
 The <# ldoc-store fingerprint #> of a page is made together with the page, because that is also work for one page alone.
 
-.code cinch name=f:style-path
-style-path: Bytes -> String
-style-path css = string/concat-all ["style-", string/slice (fingerprint css) 0 12, ".css"]
+.code cinch name=f:asset-path
+asset-path: String -> Bytes -> String -> String
+asset-path start bs end = string/concat-all [start, string/slice (fingerprint bs) 0 12, end]
 .end code
 
 The name of the stylesheet changes whenever the stylesheet does.
 So a browser can keep it forever, and never shows a new page with an old stylesheet.
+The same goes for the script.
 
 .code cinch name=f:linked-files
 #[diverges]
@@ -277,12 +280,14 @@ These tests run the whole program on a small project.
 (let [{:keys [exit out err]} (weave)]
   (check "weaving works" [0 ""] [exit err])
   (check "it writes these files" ["wrote out/doc/guide.html" "wrote out/index.html" "wrote out/pic.svg"]
-         (remove #(re-find #"style-" %) (sort (str/split-lines out)))))
+         (remove #(re-find #"style-|script-" %) (sort (str/split-lines out)))))
 
 (let [page (slurp (str workspace "/out/doc/guide.html"))
-      has #(str/includes? page %)]
+      has #(str/includes? page %)
+      re-find? #(some? (re-find % page))]
   (check "the title is escaped" true (has "<title>The &lt;guide&gt; - Example</title>"))
   (check "a link to another page" true (has "href=\"../index.html\">the start</a>"))
+  (check "the script" true (re-find? #"<script src=\"\.\./script-[0-9a-f]{12}\.js\" defer=\"defer\"></script>"))
   (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
   (check "a reference to a chunk" true
          (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))

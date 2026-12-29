@@ -66,12 +66,14 @@
 (let [{:keys [exit out err]} (weave)]
   (check "weaving works" [0 ""] [exit err])
   (check "it writes these files" ["wrote out/doc/guide.html" "wrote out/index.html" "wrote out/pic.svg"]
-         (remove #(re-find #"style-" %) (sort (str/split-lines out)))))
+         (remove #(re-find #"style-|script-" %) (sort (str/split-lines out)))))
 
 (let [page (slurp (str workspace "/out/doc/guide.html"))
-      has #(str/includes? page %)]
+      has #(str/includes? page %)
+      re-find? #(some? (re-find % page))]
   (check "the title is escaped" true (has "<title>The &lt;guide&gt; - Example</title>"))
   (check "a link to another page" true (has "href=\"../index.html\">the start</a>"))
+  (check "the script" true (re-find? #"<script src=\"\.\./script-[0-9a-f]{12}\.js\" defer=\"defer\"></script>"))
   (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
   (check "a reference to a chunk" true
          (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))

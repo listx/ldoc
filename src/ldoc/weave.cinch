@@ -11,6 +11,7 @@ import ldoc/manifest (fingerprint)
 import ldoc/model
 import ldoc/page
 import ldoc/project
+import ldoc/script
 import ldoc/store
 import ldoc/theme
 
@@ -20,16 +21,17 @@ export site-files, linked-files, clash-in
 site-files: Bool -> Site -> List (String, Bytes) -> List Wanted
 site-files alone site linked =
   let css = string/to-bytes stylesheet
-      style = style-path css
+      js = string/to-bytes page-script
+      assets = Assets { style = asset-path "style-" css ".css", script = asset-path "script-" js ".js" }
       lists = page-lists site
       file = \path bs -> wanted (join site.settings.site path) None bs
-      page = \d -> file (page-path d.home) (layout style lists (make-page site d))
+      page = \d -> file (page-path d.home) (layout assets lists (make-page site d))
       shown = shown-documents site.published site.index
       pages = if alone then map page shown else parMap (\d -> page d) shown
-  in Cons (file style css) (list/append pages (map (\p -> case p of (path, bs) -> file path bs) linked))
+  in Cons (file assets.style css) (Cons (file assets.script js) (list/append pages (map (\p -> case p of (path, bs) -> file path bs) linked)))
 
-style-path: Bytes -> String
-style-path css = string/concat-all ["style-", string/slice (fingerprint css) 0 12, ".css"]
+asset-path: String -> Bytes -> String -> String
+asset-path start bs end = string/concat-all [start, string/slice (fingerprint bs) 0 12, end]
 
 #[diverges]
 linked-files: Bool -> Index -> List String

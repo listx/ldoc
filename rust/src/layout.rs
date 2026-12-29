@@ -8,6 +8,12 @@ use crate::path::directory;
 use crate::render::render;
 
 pub const STYLESHEET: &str = include_str!("style.css");
+pub const SCRIPT: &str = include_str!("page.js");
+
+pub struct Assets {
+    pub style: String,
+    pub script: String,
+}
 
 type Part = (&'static str, &'static str);
 
@@ -23,10 +29,10 @@ pub struct PageList {
 
 pub type PageLists = FxHashMap<usize, PageList>;
 
-pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
+pub fn layout(assets: &Assets, lists: &PageLists, page: &Page) -> String {
     let mut out = String::from("<!DOCTYPE html>\n");
     open(&mut out, "html", &[("lang", "en")]);
-    head(&mut out, style, page);
+    head(&mut out, assets, page);
     open(&mut out, "body", &[]);
     crumbs(&mut out, page);
     open(&mut out, "nav", &[("class", "side"), ("id", "lists")]);
@@ -45,7 +51,7 @@ pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
     out
 }
 
-fn head(out: &mut String, style: &str, page: &Page) {
+fn head(out: &mut String, assets: &Assets, page: &Page) {
     let site = &*page.site.settings.name;
     open(out, "head", &[]);
     open(out, "meta", &[("charset", "utf-8")]);
@@ -55,7 +61,9 @@ fn head(out: &mut String, style: &str, page: &Page) {
     } else {
         wrapped(out, "title", &[], &format!("{} - {site}", page.title));
     }
-    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, style))]);
+    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, &assets.style))]);
+    open(out, "script", &[("src", &relative(&page.path, &assets.script)), ("defer", "defer")]);
+    close(out, "script");
     close(out, "head");
 }
 

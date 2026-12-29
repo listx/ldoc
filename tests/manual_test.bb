@@ -16,7 +16,7 @@
     (let [[output others] (split-with #(not (str/starts-with? % "$ ")) more)]
       (cons [(subs command 2) (str/join "\n" output)] (commands others)))))
 
-(defn without-hash [s] (str/replace s #"style-[0-9a-f]+" "style"))
+(defn without-hash [s] (str/replace s #"(style|script)-[0-9a-f]+" "$1"))
 
 (defn run-command [dir command]
   (let [path (str (fs/path dir "bin") ":" (System/getenv "PATH"))]

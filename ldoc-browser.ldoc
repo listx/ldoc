@@ -1,0 +1,163 @@
+= In the browser
+.id 3jUvWpQELXZKzzu4vHN9tO
+.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+.alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+
+A page works without any script, and everything on it can be read and followed that way.
+The script in this document adds what HTML and a stylesheet can't do.
+
+All of it comes from Lilac, where it's written in ClojureScript.
+Here it is plain JavaScript, so we need no other compiler to build ldoc.
+
+.code cinch name=module:script file=src/ldoc/script.cinch
+
+export page-script
+
+page-script: String
+page-script = <<~'JS'
+<<js:page>>
+JS
+.end code
+
+Like <# ldoc-layout::module:theme the stylesheet #>, the script is a part of the program, and <# ldoc-weave::f:site-files we write it to the site #> with every build.
+The Rust version has the same text in a file of its own.
+
+.code js name=js:page
+(() => {
+  "use strict";
+
+  <<js:find>>
+  <<js:follow>>
+
+  followReader();
+})();
+.end code
+
+The function around everything keeps our names apart from those of <# ldoc-serve::js:reload the script that `ldoc serve` adds #>.
+A page loads the script with `defer`, so it runs when the whole page is there.
+
+.code js name=js:find
+function find(hash) {
+  const id = hash.slice(1);
+  try {
+    return document.getElementById(id) ?? document.getElementById(decodeURIComponent(id));
+  } catch {
+    return null;
+  }
+}
+.end code
+
+This finds what the address of a link leads to on this page.
+`decodeURIComponent` fails if somebody writes nonsense into the address bar, such as `#%`.
+
+== Following the reader
+.id 1xJ83rLmjj91uKWxuPfIhz
+
+The page contents show which sections are in the window right now, and also the sections around those.
+
+.code js name=js:follow
+function followReader() {
+  document.querySelector(".pages [aria-current]")?.scrollIntoView({ block: "nearest" });
+  const toc = document.querySelector("nav.side .toc");
+  if (!toc) return;
+  const entries = [];
+  for (const link of toc.querySelectorAll("a")) {
+    const start = find(link.hash);
+    if (start) entries.push({ link, start });
+  }
+  let shown = "";
+  let waiting = false;
+
+  <<js:sections-in-view>>
+  <<js:mark-sections>>
+  <<js:keep-in-view>>
+  <<js:update>>
+
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  new ResizeObserver(later).observe(document.querySelector("main"));
+  update();
+}
+.end code
+
+The first line is about the other list, because the entry of this page may be far down in it.
+
+The observer notices when the text moves without any scrolling.
+This happens when the reader opens a collapsed chunk, for example.
+
+.code js name=js:sections-in-view
+function sectionsInView() {
+  const top = document.querySelector("header").getBoundingClientRect().bottom + 16;
+  const tops = entries.map(({ start }) => start.getBoundingClientRect().top);
+  tops.push(document.querySelector("main").getBoundingClientRect().bottom);
+  return entries.filter((_, i) => tops[i] < innerHeight && top < tops[i + 1]);
+}
+.end code
+
+A section ends where the next one begins, even if that one is inside of it.
+So while you read section 2.1, section 2 only counts if some of its own text is in the window.
+
+The bar at the top covers a part of the window, which doesn't count.
+We add a bit more, because a link to a section puts its heading slightly below the bar.
+The end of the section before it is in that gap, but the reader has nothing to see there.
+
+.code js name=js:mark-sections
+function mark(inView) {
+  for (const { link } of entries) link.classList.remove("here", "around");
+  for (const { link } of inView) {
+    link.classList.add("here");
+    let item = link.parentElement.parentElement.closest("li");
+    for (; item; item = item.parentElement.closest("li")) item.querySelector("a").classList.add("around");
+  }
+}
+.end code
+
+If a section is `here` and also `around` another one, <# ::css:following the stylesheet #> lets `here` win.
+
+.code js name=js:keep-in-view
+function keepInView(inView) {
+  const box = toc.getBoundingClientRect();
+  const first = inView[0].link.getBoundingClientRect();
+  const last = inView[inView.length - 1].link.getBoundingClientRect();
+  if (first.top < box.top) toc.scrollTop += first.top - box.top;
+  else if (box.bottom < last.bottom) toc.scrollTop += Math.min(last.bottom - box.bottom, first.top - box.top);
+}
+.end code
+
+A long list has to scroll along.
+If the sections in the window don't all fit into it, we show the first ones.
+`scrollIntoView` would be shorter, but it can also move the page itself, which the reader is scrolling at that moment.
+
+.code js name=js:update
+function update() {
+  waiting = false;
+  const inView = sectionsInView();
+  const now = inView.map(({ link }) => link.hash).join();
+  if (now === shown) return;
+  shown = now;
+  mark(inView);
+  if (inView.length) keepInView(inView);
+}
+
+function later() {
+  if (!waiting) requestAnimationFrame(update);
+  waiting = true;
+}
+.end code
+
+The browser can send many events before it draws the page again, and one update is enough for all of them.
+If the same sections are still there, we leave the list alone.
+So a reader can scroll through the list without it jumping back.
+
+.code css name=css:following
+.toc a.around { background: var(--around); }
+.toc a.here { background: var(--here); }
+.end code
+
+== Tests
+.id 7LCwT5vpcn8iNvkvjpG1pM
+
+There is no browser among the things that our tests need, so they don't run the script.
+<# ldoc-weave They #> only check that every page loads it.
+We tried it by hand in Firefox.

@@ -61,8 +61,8 @@
   (let [{:keys [status body headers]} (fetch "/")]
     (check "the start page" [200 "text/html; charset=utf-8" true true]
       [status (get headers "content-type") (str/includes? body "First.") (some? (number-in body))])
-    (check "the pages on the disk have no script" false
-      (str/includes? (slurp (str workspace "/site/index.html")) "<script")))
+    (check "the pages on the disk don't ask for changes" false
+      (str/includes? (slurp (str workspace "/site/index.html")) "let seen")))
   (check "a directory" [302 "/guide/"]
     (let [r (fetch "/guide")] [(:status r) (get-in r [:headers "location"])]))
   (check "a linked file is plain text" [200 "text/plain; charset=utf-8" "<b>"]

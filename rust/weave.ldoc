@@ -1,6 +1,7 @@
 = Weaving in Rust
 .id 2g2GvJro1qJWkJ5PqP6L35
 .alias ldoc-html 6ya2k0YDXy00eIBuwgRuQ8
+.alias ldoc-browser 3jUvWpQELXZKzzu4vHN9tO
 .alias ldoc-layout 1E024mAYjowymwvoOnNYMM
 .alias ldoc-page 0VnS69chUdqWiZlPTcBSit
 .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
@@ -1747,13 +1748,24 @@ use crate::render::render;
 <<ldoc-layout::css:page>>
 .end code
 
-This is the same text as in the Cinch version, so there is only one to change.
+.code js name=rust/src/page.js file=rust/src/page.js
+<<ldoc-browser::js:page>>
+.end code
+
+These are the same texts as in the Cinch version, so there is only one of each to change.
 
 .code rust name=const:STYLESHEET
 pub const STYLESHEET: &str = include_str!("style.css");
+pub const SCRIPT: &str = include_str!("page.js");
+
+pub struct Assets {
+    pub style: String,
+    pub script: String,
+}
 .end code
 
-The compiler puts the stylesheet into the program.
+The compiler puts the stylesheet and the script into the program.
+`Assets` has their paths on the site.
 
 .code rust name=const:parts
 type Part = (&'static str, &'static str);
@@ -1781,10 +1793,10 @@ pub type PageLists = FxHashMap<usize, PageList>;
 .end code
 
 .code rust name=f:layout
-pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
+pub fn layout(assets: &Assets, lists: &PageLists, page: &Page) -> String {
     let mut out = String::from("<!DOCTYPE html>\n");
     open(&mut out, "html", &[("lang", "en")]);
-    head(&mut out, style, page);
+    head(&mut out, assets, page);
     open(&mut out, "body", &[]);
     crumbs(&mut out, page);
     open(&mut out, "nav", &[("class", "side"), ("id", "lists")]);
@@ -1805,7 +1817,7 @@ pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
 .end code
 
 .code rust name=f:head
-fn head(out: &mut String, style: &str, page: &Page) {
+fn head(out: &mut String, assets: &Assets, page: &Page) {
     let site = &*page.site.settings.name;
     open(out, "head", &[]);
     open(out, "meta", &[("charset", "utf-8")]);
@@ -1815,7 +1827,9 @@ fn head(out: &mut String, style: &str, page: &Page) {
     } else {
         wrapped(out, "title", &[], &format!("{} - {site}", page.title));
     }
-    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, style))]);
+    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, &assets.style))]);
+    open(out, "script", &[("src", &relative(&page.path, &assets.script)), ("defer", "defer")]);
+    close(out, "script");
     close(out, "head");
 }
 .end code
@@ -2029,7 +2043,7 @@ use std::fs;
 
 use crate::address::page_path;
 use crate::index::{Index, folded};
-use crate::layout::{STYLESHEET, layout, page_lists};
+use crate::layout::{Assets, SCRIPT, STYLESHEET, layout, page_lists};
 use crate::links::files_of;
 use crate::page::{Page, Site, shown_documents};
 use crate::path::join;
@@ -2078,11 +2092,13 @@ pub fn make_files(published: bool, project: &Project, s: &Sources, index: &Index
     let site = s.passes.timed("site", || Site::new(published, &project.settings, index, present));
     let files = s.passes.timed("pages", || {
         let file = |path: &str, bs| Wanted::new(join(&project.settings.site, path), None, bs);
-        let style = format!("style-{}.css", &fingerprint(STYLESHEET.as_bytes())[..12]);
+        let hash = |text: &str| fingerprint(text.as_bytes())[..12].to_string();
+        let style = format!("style-{}.css", hash(STYLESHEET));
+        let assets = Assets { style, script: format!("script-{}.js", hash(SCRIPT)) };
         let lists = page_lists(&site);
-        let mut files = vec![file(&style, STYLESHEET.into())];
+        let mut files = vec![file(&assets.style, STYLESHEET.into()), file(&assets.script, SCRIPT.into())];
         files.extend(s.passes.map("pages", &shown_documents(published, index), |d| {
-            file(&page_path(d.home), layout(&style, &lists, &Page::new(&site, d)).into_bytes())
+            file(&page_path(d.home), layout(&assets, &lists, &Page::new(&site, d)).into_bytes())
         }));
         files.extend(linked.iter().map(|(path, bs)| file(path, bs.clone())));
         files
@@ -2340,6 +2356,7 @@ This way, a browser with an open connection never keeps us from answering anothe
 fn type_of(path: &str, bs: &[u8]) -> &'static str {
     match path.rsplit_once('.').map_or("", |(_, ending)| ending) {
         "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
