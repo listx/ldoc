@@ -416,6 +416,10 @@ impl<'a> Renderer<'_, '_, 'a> {
     }
 
     fn chunk(&mut self, c: Context<'_, 'a>, at: Span, given: Given<'_, 'a>, inside: &[Event]) {
+        if switched("hidden", given) {
+            self.st.caption = None;
+            return;
+        }
         let view = self.page.chunk_at(c.document, at.start);
         let ours = view.filter(|_| !c.foreign);
         let anchor = ours.map_or("", |v| &v.anchor);

@@ -18,6 +18,7 @@ pub struct Site<'a> {
     files: FxHashSet<&'a str>,
     pub numbers: Vec<Numbers<'a>>,
     things: FxHashMap<Key<'a>, usize>,
+    hidden: FxHashSet<Key<'a>>,
     labels: FxHashMap<Key<'a>, (&'a str, usize)>,
     links: Backlinks<'a>,
     callers: FxHashMap<Key<'a>, Vec<Caller<'a>>>,
@@ -114,6 +115,7 @@ impl<'a> Site<'a> {
             index,
             files,
             things: FxHashMap::default(),
+            hidden: FxHashSet::default(),
             labels: FxHashMap::default(),
             links,
             callers: FxHashMap::default(),
@@ -130,6 +132,10 @@ impl<'a> Site<'a> {
             }
             let mut count = 0;
             for c in &d.chunks {
+                if c.is_hidden {
+                    site.hidden.extend(c.name.as_deref().map(|name| Key::Name(d.number, name)));
+                    continue;
+                }
                 for part in &c.parts {
                     if let Part::Labeled(s) = part {
                         count += 1;
@@ -216,7 +222,13 @@ impl<'a> Site<'a> {
             }, true),
             _ => ((&*n.name).into(), false),
         };
-        let href = self.place_on(path, d, &name_anchor(n.kind, number, &n.name));
+        let is_on_page = match n.kind {
+            Kind::Chunk => !self.hidden.contains(&key),
+            Kind::LineLabel => self.labels.contains_key(&key),
+            _ => true,
+        };
+        let anchor = name_anchor(n.kind, number, &n.name);
+        let href = if is_on_page { self.place_on(path, d, &anchor) } else { String::new() };
         Address { shown, is_code, href, outside: false }
     }
 
@@ -224,10 +236,11 @@ impl<'a> Site<'a> {
         let callers = chunk.name.as_deref().and_then(|name| self.callers.get(&Key::Name(d.number, name)));
         let caller_address = |c: &Caller<'a>| {
             let file = c.chunk.file.as_ref().map_or("", |(written, _)| written);
+            let there = relative(path, &page_path(c.document.home));
             Address {
                 shown: c.chunk.name.as_deref().unwrap_or(file).into(),
                 is_code: true,
-                href: with_anchor(relative(path, &page_path(c.document.home)), &c.anchor),
+                href: if c.chunk.is_hidden { String::new() } else { with_anchor(there, &c.anchor) },
                 outside: false,
             }
         };

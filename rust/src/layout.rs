@@ -199,7 +199,8 @@ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
 }
 
 fn files_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
-    page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
+    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
+    shown.filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
 }
 
 fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
