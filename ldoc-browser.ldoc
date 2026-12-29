@@ -29,13 +29,17 @@ The Rust version has the same text in a file of its own.
 
   <<js:find>>
   <<js:follow>>
+  <<js:menu>>
 
+  document.documentElement.classList.add("live");
   followReader();
+  addMenu();
 })();
 .end code
 
 The function around everything keeps our names apart from those of <# ldoc-serve::js:reload the script that `ldoc serve` adds #>.
 A page loads the script with `defer`, so it runs when the whole page is there.
+The class `live` tells the stylesheet that there is a script.
 
 .code js name=js:find
 function find(hash) {
@@ -76,7 +80,12 @@ function followReader() {
 
   addEventListener("scroll", later, { passive: true });
   addEventListener("resize", later);
-  new ResizeObserver(later).observe(document.querySelector("main"));
+  const observer = new ResizeObserver(() => {
+    shown = "";
+    later();
+  });
+  observer.observe(document.querySelector("main"));
+  observer.observe(toc);
   update();
 }
 .end code
@@ -85,6 +94,8 @@ The first line is about the other list, because the entry of this page may be fa
 
 The observer notices when the text moves without any scrolling.
 This happens when the reader opens a collapsed chunk, for example.
+It also notices when <# ::js:menu the menu on a small screen #> opens.
+Until then the list has no size, so it couldn't scroll along, and we have to look at it again.
 
 .code js name=js:sections-in-view
 function sectionsInView() {
@@ -153,6 +164,62 @@ So a reader can scroll through the list without it jumping back.
 .code css name=css:following
 .toc a.around { background: var(--around); }
 .toc a.here { background: var(--here); }
+.end code
+
+== The menu on small screens
+.id 7HDohIWRhjGzvlTbftj91z
+
+On a phone there is no room for the lists next to the text.
+<# ldoc-layout::css:small Without a script #>, they come after the text, and a link at the top jumps to them.
+With one, we can do better, and put a button there that shows the lists on top of the text.
+
+.code js name=js:menu
+function addMenu() {
+  const lists = document.getElementById("lists");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "menu";
+  button.textContent = "\u2630";
+  button.setAttribute("aria-label", "Contents");
+  document.querySelector("header .menu").replaceWith(button);
+  const show = (open) => {
+    lists.classList.toggle("open", open);
+    button.setAttribute("aria-expanded", open);
+  };
+  show(false);
+
+  document.addEventListener("click", ({ target }) => {
+    if (button.contains(target)) show(!lists.classList.contains("open"));
+    else if (!lists.contains(target) || target.closest("a")) show(false);
+  });
+  document.addEventListener("keydown", ({ key }) => {
+    if (key !== "Escape" || !lists.classList.contains("open")) return;
+    show(false);
+    button.focus();
+  });
+}
+.end code
+
+A click anywhere else closes the menu again, and so does following one of its links.
+The Escape key does too, and then the button gets the focus back, so that nobody who uses the keyboard gets lost.
+
+.code css name=css:menu
+@media (max-width: 48rem), (max-aspect-ratio: 1/1) {
+  .live header .menu {
+    float: none;
+    margin-right: 0.3em;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .live nav.side { display: none; position: fixed; width: 20rem; max-width: 100%; border-top: 0; border-right: 1px solid var(--line); }
+  .live nav.side.open { display: flex; }
+  .live nav.side .pages { max-height: 50vh; }
+  .live nav.side .toc { flex: 1 1 0; }
+}
 .end code
 
 == Tests
