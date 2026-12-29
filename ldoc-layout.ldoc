@@ -2,6 +2,7 @@
 .id 1E024mAYjowymwvoOnNYMM
 .alias ldoc-browser 3jUvWpQELXZKzzu4vHN9tO
 .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
+.alias ldoc-project 476PknRprEmB8HnaWAyHmW
 .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
 .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
 
@@ -31,6 +32,8 @@ export layout, Assets (..), PageList (..), page-lists
 <<f:layout>>
 <<f:head>>
 <<f:crumbs>>
+<<f:repository-link>>
+<<const:branch-icon>>
 <<f:site-list>>
 <<f:pages-title>>
 <<f:shared-list>>
@@ -88,13 +91,38 @@ head-of assets page b = element "head" [] (\x ->
 
 .code cinch name=f:crumbs
 crumbs: Page -> Buffer -> Buffer
-crumbs page b = element "header" [] (\x -> foldl (\acc e ->
-  wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc)
-    (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+crumbs page b =
+  let crumb = \acc e -> wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc
+  in element "header" [] (\x ->
+    let start = foldl crumb (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) (take 1 page.chain)
+    in foldl crumb (repository-link page start) (drop 1 page.chain)) b
 .end code
 
 The bar at the top shows the way from the start of the site to this page.
 The last entry is the page itself, and leads back to its top.
+
+.code cinch name=f:repository-link
+repository-link: Page -> Buffer -> Buffer
+repository-link page b =
+  if page.repository == "" then b
+  else element "a" [("class", "repository"), ("href", page.repository), ("title", "Source repository")
+    , ("aria-label", "Source repository")] (raw branch-icon) b
+.end code
+
+.code cinch name=const:branch-icon
+branch-icon: String
+branch-icon = <<~'SVG'
+<<svg:branch>>
+SVG
+.end code
+
+.code svg name=svg:branch
+<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="3" r="1.75"/><circle cx="4" cy="13" r="1.75"/><circle cx="12" cy="3" r="1.75"/><path d="M4 4.75v6.5M12 4.75c0 4-8 3-8 6.5"/></g></svg>
+.end code
+
+The <# ldoc-project::data:Settings setting #> `repository` puts this small picture of a branch behind the name of the site.
+It's the one from Lilac.
+There is a character that looks like this, but many fonts don't have it.
 
 .code cinch name=f:site-list
 #[diverges]
@@ -435,7 +463,8 @@ header {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
+header a:not(.menu, .repository) ~ a:not(.repository)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
+header svg { width: 0.75em; height: 0.75em; margin-left: 0.2em; }
 main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
 .end code
 

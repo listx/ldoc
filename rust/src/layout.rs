@@ -15,6 +15,8 @@ pub struct Assets {
     pub script: String,
 }
 
+const BRANCH_ICON: &str = include_str!("branch.svg");
+
 type Part = (&'static str, &'static str);
 
 const LINKS_HERE: Part = ("links-here", "Links to this page");
@@ -70,8 +72,15 @@ fn head(out: &mut String, assets: &Assets, page: &Page) {
 fn crumbs(out: &mut String, page: &Page) {
     open(out, "header", &[]);
     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
-    for e in &page.chain {
+    let repository = &page.site.settings.repository;
+    for (i, e) in page.chain.iter().enumerate() {
         wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
+        if i == 0 && !repository.is_empty() {
+            let name = "Source repository";
+            open(out, "a", &[("class", "repository"), ("href", repository), ("title", name), ("aria-label", name)]);
+            out.push_str(BRANCH_ICON);
+            close(out, "a");
+        }
     }
     close(out, "header");
 }
