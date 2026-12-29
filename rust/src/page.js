@@ -97,7 +97,43 @@
     });
   }
 
+  function showTargets() {
+    function activate(target) {
+      for (const old of document.querySelectorAll(".active")) old.classList.remove("active");
+      if (!target) return;
+      for (let el = target.closest("details"); el; el = el.parentElement.closest("details")) el.open = true;
+      target.classList.add("active");
+    }
+
+    function reveal(target) {
+      activate(target);
+      const { top, bottom } = target.getBoundingClientRect();
+      const bar = document.querySelector("header").getBoundingClientRect().bottom;
+      if (bottom <= bar || innerHeight <= top) target.scrollIntoView();
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+
+    document.addEventListener("click", (event) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest("a[href^='#']");
+      const target = link && find(link.hash);
+      if (!target) return;
+      event.preventDefault();
+      if (link.hash === location.hash) {
+        target.classList.toggle("active");
+        return;
+      }
+      history.pushState(null, "", link.hash);
+      reveal(target);
+    });
+    addEventListener("popstate", () => activate(find(location.hash)));
+    const target = find(location.hash);
+    if (target) reveal(target);
+  }
+
   document.documentElement.classList.add("live");
   followReader();
   addMenu();
+  showTargets();
 })();
