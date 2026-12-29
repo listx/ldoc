@@ -43,6 +43,7 @@ export ancestors, tree-of, below-in, entry-of, shares-list
 <<f:make-site>>
 <<f:shown-documents>>
 <<f:add-numbers>>
+<<f:add-hidden>>
 <<f:add-labels>>
 <<f:labels-in>>
 <<f:add-parents>>
@@ -102,7 +103,7 @@ export ancestors, tree-of, below-in, entry-of, shares-list
 .code cinch name=data:Site
 data Site =
   { settings: Settings, published: Bool, index: Index, files: HashMap String Bool, numbers: HashMap String Numbers
-  , things: HashMap String I64, labels: HashMap String (String, I64)
+  , things: HashMap String I64, hidden: HashMap String Bool, labels: HashMap String (String, I64)
   , links: HashMap String (List Backlink), callers: HashMap String (List Caller)
   , titles: HashMap String String, order: HashMap String I64, children: HashMap String (List Document)
   , parents: HashMap String Document, glossary: List Passage }
@@ -121,6 +122,7 @@ make-site published settings index files =
     { settings = settings, published = published, index = index, files = files
     , numbers = hash-map/from-pairs (map (\p -> case p of (d, n) -> (d.home, n)) numbered)
     , things = foldl add-numbers hash-map/empty numbered
+    , hidden = foldl add-hidden hash-map/empty index.documents
     , labels = foldl add-labels hash-map/empty index.documents
     , links = backlinks index (filter (\p -> case p of (d, _) -> is-shown d) numbered)
     , callers = foldl (add-callers index) hash-map/empty shown
@@ -156,10 +158,19 @@ add-numbers m p = case p of
 `things` knows the number of every figure, table and equation that has a name.
 Another page needs it to say "Table 3".
 
+.code cinch name=f:add-hidden
+add-hidden: HashMap String Bool -> Document -> HashMap String Bool
+add-hidden m d = foldl (\acc c -> case c.name of
+  Some name | c.is-hidden -> hash-map/insert-str (name-key d name) True acc
+  _ -> acc) m d.chunks
+.end code
+
+`hidden` has the names of the chunks that aren't on their page, so that no link leads to them.
+
 .code cinch name=f:add-labels
 add-labels: HashMap String (String, I64) -> Document -> HashMap String (String, I64)
 add-labels m d = case foldl (\acc c -> case acc of
-  (seen, n) -> labels-in d c.parts (option/from "" c.name) seen n) (m, 1) d.chunks of
+  (seen, n) -> labels-in d c.parts (option/from "" c.name) seen n) (m, 1) (filter (\c -> not c.is-hidden) d.chunks) of
     (done, _) -> done
 .end code
 
@@ -175,6 +186,7 @@ labels-in d parts chunk m n = case parts of
 
 The line labels of a document are numbered from 1.
 We also remember which chunk each one is in.
+The lines of hidden chunks have no number, because they aren't on the page.
 
 == Links
 .id 3Csvo3XaeacuVlIbXMbslq
@@ -263,9 +275,16 @@ name-address site path from d n =
         EquationName -> (counted "Equation", False)
         LineLabel -> (label-text site from d n.name, True)
         _ -> (n.name, False)
+      key = name-key d n.name
+      is-on-page = case n.kind of
+        ChunkName -> is-none (hash-map/lookup-str key site.hidden)
+        LineLabel -> is-some (hash-map/lookup-str key site.labels)
+        _ -> True
   in Address { shown = shown, is-code = is-code, outside = False
-      , href = place-on site path d (name-anchor n.kind number n.name) }
+      , href = if is-on-page then place-on site path d (name-anchor n.kind number n.name) else "" }
 .end code
+
+A hidden chunk isn't on its page, and neither are the lines in it.
 
 .code cinch name=f:number-of
 number-of: Site -> Document -> String -> I64
@@ -356,7 +375,7 @@ caller-address: String -> Caller -> Address
 caller-address path c =
   let file = option/from "" (option/map (\f -> case f of (written, _) -> written) c.chunk.file) in
   Address { shown = option/from file c.chunk.name, is-code = True, outside = False
-      , href = with-anchor (relative path (page-path c.document.home)) c.anchor }
+      , href = if c.chunk.is-hidden then "" else with-anchor (relative path (page-path c.document.home)) c.anchor }
 .end code
 
 == Passages
