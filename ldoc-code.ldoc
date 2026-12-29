@@ -1415,6 +1415,38 @@ See <# 0G0T7baL3zuXx9HTF68kIs Build setting #>.
 `CINCH` can name another compiler.
 The default is the `cinch` on your `PATH`, which direnv puts there (see <# index Introduction #>).
 
+=== A quick build
+.id 18ODcAo0PaveXxlQ71xfRK
+
+`make build` takes minutes, and most of that time goes into making ldoc fast.
+While we work on ldoc, we would rather have a slower program sooner, so `make dev` compiles one to `build/dev/ldoc`.
+
+.code makefile name=make:dev
+dev: tangle
+	$(MAKE) build/dev/ldoc
+.PHONY: dev
+
+build/dev/ldoc: package.toml $(cinch_files)
+	mkdir -p build/dev
+	NIX_HARDENING_ENABLE= CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 0 \
+	  --no-specialise-arguments --max-simplifier-iterations 1 src/main.cinch -o $@
+.end code
+
+`--opt-level 0` asks for a program without Clang's optimizations.
+On its own it saves almost nothing if Clang comes from Nix, because Cinch then doesn't give Clang any `-O` option, and Nix adds `-O2` when there is none.
+Nix does that for its hardening, which needs optimized code, so we turn the hardening off with an empty `NIX_HARDENING_ENABLE`.
+Without Nix, the variable does nothing.
+
+The other two options limit the optimizations that Cinch does itself, before it calls Clang.
+
+We keep `CINCH_BASE_ARTIFACT=0` here too.
+You may think that linking the prebuilt standard library would be quicker, but it makes the build slower.
+
+Cinch checks the whole program again each time, so a small change takes about as long as a fresh build.
+How long that is depends most of all on Cinch itself, which is several times slower if it was built without `--release`.
+
+The tests and the tangler keep using `build/ldoc`.
+
 === The tangler
 .id 4WWzR3FIR0mwGhSUuKKcW8
 
