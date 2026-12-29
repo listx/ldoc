@@ -1,0 +1,3121 @@
+From a3124cf66b62f7a11e77ad6fc2cbccc198526c9e Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Tue, 29 Dec 2026 13:20:52 +1100
+Subject: [PATCH] ldoc-layout: make the pages look like Lilac's
+
+ldoc has the features of Lilac's pages, but its own pages looked like
+any other documentation site: large gaps, gray headings, and long lines
+of code behind a scroll bar.
+
+Take over the look of Lilac. In the light theme, the colors, sizes and
+spacing are mostly the ones from its stylesheet, and the dark theme
+follows them. The page contents are a flat list now, because the number
+of a section already says how deep it is.
+
+Some of this needs a few changes to the HTML:
+
+  1) The bar at the top starts with the name of the site.
+
+  2) The lists at the bottom of a page are in the page contents.
+
+  3) A chunk shows its other settings, such as "mode=755", and has a link
+     to itself even if it has no name.
+
+  4) The labels of figures and tables are links too.
+
+The header of a table still sticks to the box of the table, and not to
+the window as in Lilac. Otherwise, wide tables couldn't scroll.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ cases/weave.txt       | 362 +++++++++++++++++++++++++-----------------
+ ldoc-layout.ldoc      | 335 ++++++++++++++++++++++++++------------
+ ldoc-page.ldoc        |  15 +-
+ ldoc-render.ldoc      |  43 +++--
+ rust/src/layout.rs    |  54 ++++---
+ rust/src/page.rs      |   8 +-
+ rust/src/render.rs    |  53 ++++---
+ rust/src/style.css    | 258 +++++++++++++++++++-----------
+ rust/weave.ldoc       | 128 ++++++++++-----
+ src/ldoc/layout.cinch |  68 +++++---
+ src/ldoc/page.cinch   |   8 +-
+ src/ldoc/render.cinch |  37 +++--
+ src/ldoc/theme.cinch  | 258 +++++++++++++++++++-----------
+ 13 files changed, 1066 insertions(+), 561 deletions(-)
+
+diff --git a/cases/weave.txt b/cases/weave.txt
+index e5f1be3..c7e437a 100644
+--- a/cases/weave.txt
++++ b/cases/weave.txt
+@@ -12,167 +12,241 @@ d/
+ 
+ <# file:x.txt #>
+ @@ file d/x.txt
+ x
+ @@ run ldoc weave
+-| wrote site/style-c041d2b4b3c4.css
++| wrote site/style-ec12af4881e0.css
+ | wrote site/d/index.html
+ | wrote site/index.html
+ | wrote site/d/x.txt
+ @@ run ldoc weave
+ @@ run cat site/*.css
+ | :root {
+ |   color-scheme: light dark;
+ |   --back: light-dark(#fff, #16181b);
+-|   --ink: light-dark(#1b1b1b, #dcdcdc);
++|   --ink: light-dark(#000, #dcdcdc);
+ |   --quiet: light-dark(#666, #9a9a9a);
+ |   --line: light-dark(#ccc, #3b3f45);
+ |   --panel: light-dark(#f7f7f7, #1f2226);
+ |   --link: light-dark(#2161ac, #7fb2ec);
+ |   --visited: light-dark(#7d3c98, #c39bd9);
+-|   --mark: light-dark(#fff3bf, #4a4113);
++|   --link-box: light-dark(#d8f6ff, #17303d);
++|   --visited-box: light-dark(#f8e9ff, #33203c);
++|   --mark: light-dark(#f1ffef, #1a2b1a);
++|   --mark-line: light-dark(#008000, #5fbf5f);
++|   --note: light-dark(#ffe, #2b2a17);
++|   --alarm: light-dark(#fee, #341c1c);
+ | }
+ |
+ | * { box-sizing: border-box; }
+-| html { scroll-padding-top: 3.5rem; }
++| html { scroll-padding-top: 3.625rem; overscroll-behavior: none; }
+ | body {
+ |   margin: 0;
+ |   background: var(--back);
+ |   color: var(--ink);
+-|   font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
++|   font: 1rem "Source Serif 4", Charter, Georgia, serif;
+ | }
+-| header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
++| header, nav, footer, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom, table, figcaption, dt {
+ |   font-family: "Source Sans 3", system-ui, sans-serif;
+ | }
+-| code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
++| code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.9em; }
+ | pre code { font-size: 1em; }
+-| p { margin: 0.8em 0; }
++| code, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+ | img { max-width: 100%; height: auto; }
+ |
+ | header {
+ |   position: fixed;
+-|   z-index: 1;
++|   z-index: 2;
+ |   inset: 0 0 auto 0;
+-|   height: 2.75rem;
+-|   padding: 0 1rem;
++|   height: 3rem;
++|   padding: 0 0.625rem;
+ |   overflow: hidden;
+-|   background: var(--panel);
++|   background: var(--back);
+ |   border-bottom: 1px solid var(--line);
+-|   line-height: 2.75rem;
++|   font-size: 1.6rem;
++|   line-height: 2.875rem;
+ |   white-space: nowrap;
+ |   text-overflow: ellipsis;
+ | }
+-| header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
+-| main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
++| header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++| main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ |
+ | nav.side {
++|   display: flex;
++|   flex-direction: column;
+ |   position: fixed;
+-|   inset: 2.75rem auto 0 0;
+-|   width: 17.5rem;
+-|   padding: 0 1rem 2rem;
+-|   overflow-y: auto;
++|   z-index: 1;
++|   inset: 3rem auto 0 0;
++|   width: 16.25rem;
++|   background: var(--back);
+ |   border-right: 1px solid var(--line);
+-|   font-size: 0.9rem;
+-|   line-height: 1.4;
+ | }
+-| nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
++| nav.side h2 { margin: 0.25rem 0.875rem; border-bottom: 1px solid var(--line); font-size: 1rem; }
+ | nav.side ul { margin: 0; padding: 0; list-style: none; }
+-| nav.side ul ul { padding-left: 0.9rem; }
+-| nav.side li { margin: 0.2rem 0; }
+-| nav.side a { color: inherit; }
+-| nav.side [aria-current] { font-weight: 700; }
+-| .number { color: var(--quiet); }
+-|
+-| h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
+-| h1 { margin-top: 0; font-size: 2rem; }
+-| h2 { font-size: 1.5rem; }
+-| h3 { font-size: 1.25rem; }
+-| h4, h5, h6 { font-size: 1.0625rem; }
+-| h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
+-|
+-| a { color: var(--link); text-decoration: none; }
+-| main a:visited { color: var(--visited); }
+-| main a.number:visited, main a.line-label:visited { color: var(--quiet); }
+-| a:hover { text-decoration: underline; }
+-| a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+-| :target { background: var(--mark); }
+-|
+-| main ul, main ol { padding-left: 1.6em; }
+-| li > p { margin: 0.35em 0; }
+-| dt { margin-top: 0.8em; font-weight: 700; }
+-| dd { margin-left: 1.6em; }
+-| .self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
+-| dt:hover .self, .self:focus { opacity: 1; }
+-| @media (hover: none) { .self { opacity: 0.6; } }
+-| dd > p { margin: 0.35em 0; }
+-|
+-| :not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+-| .chunk { margin: 1.2em 0; overflow: clip; border: 1px solid var(--line); border-radius: 4px; }
+-| .chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+-| .chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
+-| .chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
+-| .chunk .file::before { content: "\2192\20"; }
+-| .chunk .language { float: right; color: var(--quiet); }
+-| .chunk > .caption { padding: 0 0.8em; }
+-| .used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
+-| .used-by code { background: none; }
+-| .call { font-style: italic; }
+-| .line-label {
+-|   padding: 0 0.4em;
+-|   border: 1px solid var(--line);
+-|   border-radius: 1em;
+-|   color: var(--quiet);
+-|   font-size: 0.8em;
++| nav.side .pages, nav.side .toc { flex: none; overflow-y: auto; }
++| nav.side .pages { max-height: 50vh; padding: 0 0.625rem 0.5rem 1.875rem; list-style: disc; }
++| nav.side .pages ul { list-style: disc; }
++| nav.side .toc { flex: 1 1 0; padding-bottom: 0.5rem; }
++| nav.side .toc a { display: block; position: relative; padding: 0 0.625rem 0 1.875rem; }
++| nav.side .pages [aria-current] { font-weight: 700; }
++| .toc .number { margin-right: 0.05rem; color: var(--ink); }
++| .toc > li > a:has(.number)::before, .toc > li > ul > li > a::before {
++|   position: absolute;
++|   left: 0.6rem;
++|   font: 1.5rem/1 Arial, sans-serif;
++|   top: -0.125rem;
++|   color: var(--ink);
+ | }
++| .toc > li > a:has(.number)::before { content: "\25a0"; }
++| .toc > li > ul > li > a::before { content: "\25cb"; }
+ |
+-| .table { margin: 1.2em 0; overflow: auto; max-height: calc(100vh - 6rem); }
+-| table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+-| th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+-| th { position: sticky; top: 0; font-weight: 700; background: var(--back); box-shadow: 0 2px var(--line); }
+-| tbody { border-bottom: 1px solid var(--line); }
++| h1, h2, h3, h4, h5, h6 { position: relative; margin: 0; }
++| h1 { margin-top: 0.5rem; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; font-size: 3rem; line-height: 1; }
++| h2 { font-size: 2.4rem; }
++| h3 { font-size: 2rem; }
++| h4 { font-size: 1.6rem; }
++| h5 { font-size: 1.4rem; }
++| h6 { font-size: 1.2rem; }
++| main > h1::before, main > h2::before, main > h3::before {
++|   position: absolute;
++|   top: 0.375rem;
++|   left: -1.8rem;
++|   font: 2rem/1 Arial, sans-serif;
++| }
++| main > h1::before { content: "\25cf"; top: -0.1875rem; left: -2.1rem; font-size: 3rem; }
++| main > h2::before { content: "\25a0"; }
++| main > h3::before { content: "\25cb"; top: 0.25rem; }
++| main .number { margin-right: 0.5em; color: inherit; }
++|
++| a { color: var(--link); text-decoration: none; overflow-wrap: anywhere; }
++| a:visited { color: var(--visited); }
++| a:hover { text-decoration: underline; }
++| .number:visited, .name:visited, .label:visited, .self:visited { color: inherit; }
++| main a:not(.name) > code:only-child, .call, .line-label {
++|   padding: 0.0625rem 0.1875rem;
++|   border: 1px solid var(--line);
++|   border-radius: 0.25rem;
++|   background: var(--link-box);
++| }
++| main a:visited:not(.name) > code:only-child, .call:visited { background: var(--visited-box); }
++| main a:not(.name):hover > code:only-child, .call:hover, .line-label:hover {
++|   border-color: currentColor;
++|   text-decoration: none;
++| }
++| .call { padding: 0 0.1875rem; }
++| a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
++| :target { border-radius: 0.3125rem; background: var(--mark); outline: 1px solid var(--mark-line); }
++| a:target::after { content: " \1f448"; }
++|
++| @counter-style parenthesis { system: extends decimal; suffix: ") "; }
++| main ul, main ol { padding-left: 2rem; }
++| main ol { list-style-type: parenthesis; }
++| li > p, dd > p { margin: 0.5rem 0; }
++| dl { margin: 0.5rem 0; }
++| .term { padding: 0 0 0.5rem 1.5rem; }
++| dt { display: inline; position: relative; margin-left: -1.5rem; font-weight: 700; }
++| dd { display: inline; margin: 0; }
++| dd::before { content: " \2023\20"; }
++| dd > p:first-child { display: inline; }
++| .self { margin: 0 0.4em; color: inherit; font-weight: 400; opacity: 0; }
++| dt .self { position: absolute; left: -1.1rem; }
++| dt:hover .self, .chunk:hover .self, .self:focus { opacity: 1; }
++| @media (hover: none) { .self { opacity: 0.6; } }
++|
++| :not(pre) > code {
++|   padding: 0 0.2em;
++|   border: 1px solid var(--line);
++|   border-radius: 0.25rem;
++|   background: var(--panel);
++| }
++| .chunk { margin: 1rem 0; overflow: clip; border: 1px solid var(--line); border-radius: 0.3125rem; }
++| .chunk pre { margin: 0; padding: 0.125rem 0.5rem; background: var(--panel); font-size: 0.9rem; }
++| .chunk .head, .chunk summary { padding: 0 0.5rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
++| .chunk details:not([open]) summary { border-bottom: 0; }
++| .chunk summary::after {
++|   padding: 0 0.3em;
++|   border: 1px solid var(--line);
++|   border-radius: 0.125rem;
++|   background: var(--panel);
++|   font-size: 0.75em;
++|   content: "Expand contents";
++| }
++| .chunk [open] > summary::after { content: "Collapse contents"; }
++| .chunk .name, .chunk .file, .chunk .setting { margin-right: 1em; font-family: "Source Code Pro", ui-monospace, monospace; }
++| .chunk .name, .chunk .file { color: inherit; font-size: 0.9em; }
++| .chunk .file { font-weight: 700; }
++| .chunk .file::before { content: "\1f3af\20"; }
++| .chunk .setting { color: var(--quiet); font-size: 0.8em; }
++| .chunk .language { float: right; color: var(--quiet); }
++| .chunk > .caption { padding: 0 0.5rem; }
++| .used-by { margin: 0; padding: 0.125rem 0.5rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
++| .line-label { font-size: 0.9em; font-weight: 700; }
++|
++| .table { width: fit-content; max-width: 100%; max-height: calc(100vh - 6rem); margin: 1rem auto; overflow: auto; }
++| table { border: 2px solid var(--line); border-collapse: collapse; }
++| th, td { padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
++| th { position: sticky; top: 0; background: var(--panel); box-shadow: 0 3px var(--line); }
++| tr { border-top: 2px solid var(--line); }
++| tbody { border-top: 3px solid var(--line); }
+ | .right { text-align: right; }
+ | .center { text-align: center; }
+-| .group:not(:first-child) { border-left: 1px solid var(--line); }
+-| caption, figcaption { text-align: left; }
+-| .caption { padding: 0.3em 0; font-size: 0.95em; }
++| .group:not(:first-child) { border-left: 2px solid var(--line); }
++| .caption { margin: 0.625rem auto; }
++| caption.caption, figcaption { padding-bottom: 0.625rem; text-align: center; }
+ | .caption p { display: inline; }
+-| .caption .label { margin-right: 0.4em; font-weight: 700; }
+-| figure { margin: 1.2em 0; }
++| .caption .label { margin-right: 0.25em; color: inherit; font-weight: 700; }
++| figure { margin: 1rem 0; }
++| figure img { display: block; margin: 0 auto; }
++| figcaption { max-width: 80%; }
+ |
+-| .admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
+-| .warning, .caution { border-color: #c98a00; }
+-| .tabs { border-color: var(--line); background: none; }
+-| .admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
+-| blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
++| .admonition, .tabs, blockquote, aside {
++|   margin: 1rem 0;
++|   padding: 0.5rem 1rem;
++|   border: 1px solid var(--line);
++|   border-radius: 0.3125rem;
++| }
++| .admonition { background: var(--note); }
++| .warning, .caution { background: var(--alarm); }
++| .admonition > p, blockquote > p, aside > p { margin: 0 0 0.5rem; }
++| .admonition > .label { font-size: 1.25rem; font-variant: small-caps; }
++| .tab > .label { margin: 0; font-weight: 700; }
++| blockquote { font-style: italic; }
++| aside { background: var(--panel); }
+ | .equation { display: flex; align-items: center; justify-content: space-between; }
+-| .footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
++| .footnotes { margin-top: 2rem; border-top: 1px solid var(--line); }
++| .footnotes li > p:last-of-type { display: inline; }
+ | .back { margin-left: 0.4em; }
+ |
+-| .bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
+-| .bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
+-| .names ul { columns: 15rem; padding: 0; list-style: none; }
++| .bottom { margin-top: 1rem; font-family: "Source Sans 3", system-ui, sans-serif; }
++| .bottom h2 { border-bottom: 1px solid var(--line); font-size: 1rem; }
++| .bottom ul { margin: 0.25rem 0; }
++| main .names ul { columns: 13rem; padding: 0; list-style: none; }
++| main .bottom a > code:only-child { padding: 0; border: 0; background: none; }
++| footer { margin: 2.5rem 0 0.625rem; font-size: 0.9rem; font-style: italic; }
+ |
+ | header .menu { display: none; }
+-| @media (max-width: 60rem) {
++| @media (max-width: 48rem), (max-aspect-ratio: 1/1) {
++|   html { font-size: 12px; }
+ |   body { display: flex; flex-direction: column; }
+ |   header .menu { display: inline; float: right; }
+ |   nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
+-|   main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
++|   nav.side .pages, nav.side .toc { flex: none; max-height: none; }
++|   main { width: 100%; margin: 0; }
+ | }
+ |
+ | @media print {
+-|   header, nav.side, .bottom { display: none; }
+-|   main { max-width: none; margin: 0; padding: 0; }
+-|   .chunk pre { white-space: pre-wrap; }
++|   header, nav.side, .bottom, footer, .self { display: none; }
++|   main { max-width: none; margin: 0; padding: 0 0 0 2.5rem; }
+ |   .table { max-height: none; overflow: visible; }
+-|   .self { display: none; }
++|   figure { break-inside: avoid; }
++|   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+ | }
+ @@ run cat .ldoc/site-manifest | cut -f 1,2,4
+ | ldoc-manifest 1
+-| c041d2b4b3c4368e0aed539aff37b1191168b7cd7dda6dcb46299f4ebdc212f4	5709	site/style-c041d2b4b3c4.css
+-| 6a6174b7049a6c1a52e618db7df9bd51fc6ca25bc4d22cc55f5f4d0e5aee3f93	578	site/d/index.html
+-| dd232a1f9d46b256d695e6b0430d5db7846c4f0056a5ac96beeaab61009fd675	482	site/index.html
++| ec12af4881e0d7fca5b4c6856a4756163273335d3c0c52181d149ece67128bef	9065	site/style-ec12af4881e0.css
++| 44bcbb4fe32fe55e56e637913fefd932effda0a304d5500600cccdd22bb3ca96	660	site/d/index.html
++| d777bb8805926c5094efc82f1d8008ebddf1f24dd2458f3f90025d90932338a9	564	site/index.html
+ | 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac	2	site/d/x.txt
+ 
+ @@ case text
+ @@ file a.ldoc
+ = T
+@@ -181,12 +255,12 @@ x
+ a < b
+ c
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a &lt; b
+-| c</p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a &lt; b
++| c</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case markup
+ @@ file a.ldoc
+ = T
+@@ -194,11 +268,11 @@ c
+ 
+ <#b a #> <#i b #> `<c>`
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a character with a backslash
+ @@ file a.ldoc
+ = T
+@@ -206,11 +280,11 @@ c
+ 
+ \`a
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>`a</p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>`a</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a list
+ @@ file a.ldoc
+ = T
+@@ -220,11 +294,11 @@ c
+ 
+   - b
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ul><li><p>a</p></li><li><p>b</p></li></ul></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ul><li><p>a</p></li><li><p>b</p></li></ul><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case steps
+ @@ file a.ldoc
+ = T
+@@ -234,11 +308,11 @@ c
+ 
+   + b
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ol><li><p>a</p></li><li><p>b</p></li></ol></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ol><li><p>a</p></li><li><p>b</p></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a heading
+ @@ file a.ldoc
+ = T
+@@ -247,11 +321,11 @@ c
+ == Two `x`
+ .id 5dcMtNFwxcrdHMDGQXFuAW
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>On this page</h2><ul><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> Two x</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>Two <code>x</code></h2></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> Two x</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>Two <code>x</code></h2><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a warning
+ @@ file a.ldoc
+ = T
+@@ -261,11 +335,11 @@ c
+ Hot.
+ .end warning
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="admonition warning"><p class="label">Warning</p><p>Hot.</p></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="admonition warning"><p class="label">Warning</p><p>Hot.</p></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case tabs
+ @@ file a.ldoc
+ = T
+@@ -280,12 +354,12 @@ b
+ .end code
+ .end tabs
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="tabs"><section class="tab"><p class="label">A</p><p>a</p></section><section class="tab"><p class="label">c</p><div class="chunk" id="ba-1"><div class="head"><span class="language">c</span></div><pre><code>b
+-| </code></pre></div></section></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="tabs"><section class="tab"><p class="label">A</p><p>a</p></section><section class="tab"><p class="label">c</p><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>b
++| </code></pre></div></section></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a figure
+ @@ file a.ldoc
+ = T
+@@ -296,11 +370,11 @@ A `b`.
+ .end caption
+ .figure p.svg width=20
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><figure id="fig-1"><img src="p.svg" alt="A b." width="20"><figcaption class="caption"><span class="label">Figure 1.</span><p>A <code>b</code>.</p></figcaption></figure></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><figure id="fig-1"><img src="p.svg" alt="A b." width="20"><figcaption class="caption"><a class="label" href="#fig-1">Figure 1.</a><p>A <code>b</code>.</p></figcaption></figure><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a formula
+ @@ file a.ldoc
+ = T
+@@ -310,12 +384,12 @@ A `b`.
+ a < b
+ .end math
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="equation" id="eq-1-e"><pre class="math">a &lt; b
+-| </pre><span class="label">(1)</span></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="equation" id="eq-1-e"><pre class="math">a &lt; b
++| </pre><span class="label">(1)</span></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a document shows its title
+ @@ file a.ldoc
+ = T
+@@ -336,11 +410,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html">T</a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a chunk
+ @@ file a.ldoc
+ = T
+@@ -361,11 +435,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#b-one"><code>one</code></a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#b-one"><code>one</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a commit
+ @@ file a.ldoc
+ = T
+@@ -386,11 +460,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://c.org/7cfdf2e"><code>7cfdf2e</code></a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://c.org/7cfdf2e"><code>7cfdf2e</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a line label of another document has the name of its chunk
+ @@ file a.ldoc
+ = T
+@@ -411,11 +485,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#ll--l-"><code>one 1</code></a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#ll--l-"><code>one 1</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to another site
+ @@ file a.ldoc
+ = T
+@@ -436,11 +510,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://example.org/?a&amp;b">here</a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://example.org/?a&amp;b">here</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a file
+ @@ file a.ldoc
+ = T
+@@ -461,11 +535,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="a.txt"><code>a.txt</code></a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="a.txt"><code>a.txt</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a directory leads nowhere
+ @@ file a.ldoc
+ = T
+@@ -486,22 +560,22 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>src</code></span></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>src</code></span></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a commit without an address
+ @@ file a.ldoc
+ = T
+ .id 3fK9aLm2QxZ8vR1tB7nYc0
+ 
+ <# commit:7cfdf2e #>
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>7cfdf2e</code></span></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>7cfdf2e</code></span></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a footnote that is used twice
+ @@ file a.ldoc
+ = T
+@@ -512,11 +586,11 @@ a<#fn n #> b<#fn n #>
+ .footnote n
+ N.
+ .end footnote
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a<sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup> b<sup><a id="footnote-ref-1-2" href="#footnote-n">1</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>N.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a><a class="back" href="#footnote-ref-1-2">&#8617;</a></li></ol></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a<sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup> b<sup><a id="footnote-ref-1-2" href="#footnote-n">1</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>N.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a><a class="back" href="#footnote-ref-1-2">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a chunk without a name
+ @@ file a.ldoc
+ = T
+@@ -525,12 +599,12 @@ N.
+ .code c
+ if (a < b)
+ .end code
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="ba-1"><div class="head"><span class="language">c</span></div><pre><code>if (a &lt; b)
+-| </code></pre></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>if (a &lt; b)
++| </code></pre></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a collapsed chunk
+ @@ file a.ldoc
+ = T
+@@ -539,12 +613,12 @@ if (a < b)
+ .code c name=x collapsed
+ a
+ .end code
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="b-x"><details><summary><a class="name" href="#b-x">x</a><span class="language">c</span></summary><pre><code>a
+-| </code></pre></details></div><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-x"><details><summary><a class="name" href="#b-x">x</a><span class="language">c</span></summary><pre><code>a
++| </code></pre></details></div><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a table with a caption
+ @@ file a.ldoc
+ = T
+@@ -559,11 +633,11 @@ C.
+ | x | 1 |
+ | y | 2 |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><span class="label">Table 1.</span><p>C.</p></caption><thead><tr><th>a</th><th class="right">b</th></tr></thead><tbody><tr><td>x</td><td class="right">1</td></tr><tr><td>y</td><td class="right">2</td></tr></tbody></table></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a><p>C.</p></caption><thead><tr><th>a</th><th class="right">b</th></tr></thead><tbody><tr><td>x</td><td class="right">1</td></tr><tr><td>y</td><td class="right">2</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case marks for the columns of a table
+ @@ file a.ldoc
+ = T
+@@ -574,11 +648,11 @@ C.
+ |   | <c> | <l> |
+ |   | x | 1 |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><span class="label">Table 1.</span></caption><tbody><tr><td class="center group">x</td><td class="group">1</td></tr></tbody></table></div></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a></caption><tbody><tr><td class="center group">x</td><td class="group">1</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a fragment with a link in its argument, a link of its own, and a footnote
+ @@ file a.ldoc
+ = T
+@@ -607,11 +681,11 @@ N.
+ .table name=t
+ | a |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup></p><p><a id="linkNumber-1" href="d/b.html">T</a> <a id="linkNumber-2" href="d/b.html#tbl-1-t">Table 1</a><sup><a id="footnote-ref-2-1" href="#footnote-n~2">2</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>M.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a></li><li id="footnote-n~2"><p>N.</p><a class="back" href="#footnote-ref-2-1">&#8617;</a></li></ol></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup></p><p><a id="linkNumber-1" href="d/b.html">T</a> <a id="linkNumber-2" href="d/b.html#tbl-1-t">Table 1</a><sup><a id="footnote-ref-2-1" href="#footnote-n~2">2</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>M.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a></li><li id="footnote-n~2"><p>N.</p><a class="back" href="#footnote-ref-2-1">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a glossary, and the same one printed
+ @@ file a.ldoc
+ = T
+@@ -622,11 +696,11 @@ N.
+   - A :: One.
+ 
+ .print glossary
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><dl><dt id="glossary-b">b<a class="self" href="#glossary-b" aria-label="Link to this term">#</a></dt><dd><p>Two.</p></dd><dt id="glossary-A">A<a class="self" href="#glossary-A" aria-label="Link to this term">#</a></dt><dd><p>One.</p></dd></dl><dl class="printed"><dt>A<a class="back" href="#glossary-A">&#8617;</a></dt><dd><p>One.</p></dd><dt>b<a class="back" href="#glossary-b">&#8617;</a></dt><dd><p>Two.</p></dd></dl></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><dl><div class="term"><dt id="glossary-b">b<a class="self" href="#glossary-b" aria-label="Link to this term">#</a></dt><dd><p>Two.</p></dd></div><div class="term"><dt id="glossary-A">A<a class="self" href="#glossary-A" aria-label="Link to this term">#</a></dt><dd><p>One.</p></dd></div></dl><dl class="printed"><div class="term"><dt>A<a class="back" href="#glossary-A">&#8617;</a></dt><dd><p>One.</p></dd></div><div class="term"><dt>b<a class="back" href="#glossary-b">&#8617;</a></dt><dd><p>Two.</p></dd></div></dl><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case names that need an escape
+ @@ file a.ldoc
+ = T
+@@ -670,17 +744,17 @@ x // (ref:end)
+ .id 7Hq2pXw9LmA4cE6tR0zK1s
+ @@ file d/e/c.ldoc
+ = T
+ .id 0abcdefghijklmnopqrstu
+ @@ run ldoc weave; cat site/d/e/a.html site/d/f/b.html
+-| wrote site/style-c041d2b4b3c4.css
++| wrote site/style-ec12af4881e0.css
+ | wrote site/d/e/a.html
+ | wrote site/d/e/c.html
+ | wrote site/d/f/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../f/b.html">T</a> <a id="linkNumber-2" href="c.html">T</a></p></main></body></html><!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><section class="bottom"><h2>Links to this page</h2><details><summary><a href="../e/a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../e/a.html#linkNumber-1">at the top</a></li></ul></details></section></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../f/b.html">T</a> <a id="linkNumber-2" href="c.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><h1 id="top">T</h1><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="../e/a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../e/a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case the pages around each page, links from other pages, and callers of chunks
+ @@ file index.ldoc
+ = T
+@@ -730,27 +804,27 @@ more.ldoc
+ @@ file d/more.ldoc
+ = T
+ .id 1aB2cD3eF4gH5iJ6kL7mN8
+ @@ run ldoc weave > /dev/null; cat site/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="#top" aria-current="page">T</a><ul><li><a href="b.html">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="#top" aria-current="page">T</a><ul><li><a href="b.html">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul><h2>On this page</h2><ul><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> In</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-one"><div class="head"><a class="name" href="#b-one">one</a><span class="language">c</span></div><pre><code>1
+-| </code></pre><p class="used-by">Used in <a href="#lb-ba-1~b-one"><code>out</code></a> <a href="#lb-ba-1~b-one~2"><code>out</code></a> <a href="d/index.html#lb-b-two~b-one"><code>two</code></a></p></div><p><a id="linkNumber-1" href="#b-one"><code>one</code></a></p><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>In</h2><p><a id="linkNumber-2" href="d/index.html">T</a></p><div class="chunk" id="ba-1"><div class="head"><span class="file">out</span><span class="language">c</span></div><pre><code><a class="call" id="lb-ba-1~b-one" href="#b-one">&lt;&lt;one&gt;&gt;</a>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> In</a></li><li><a href="#links-here">Links to this page</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-one"><div class="head"><a class="name" href="#b-one">one</a><span class="language">c</span></div><pre><code>1
++| </code></pre><p class="used-by">Used in <a href="#lb-ba-1~b-one"><code>out</code></a> <a href="#lb-ba-1~b-one~2"><code>out</code></a> <a href="d/index.html#lb-b-two~b-one"><code>two</code></a></p></div><p><a id="linkNumber-1" href="#b-one"><code>one</code></a></p><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>In</h2><p><a id="linkNumber-2" href="d/index.html">T</a></p><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="file">out</span><span class="language">c</span></div><pre><code><a class="call" id="lb-ba-1~b-one" href="#b-one">&lt;&lt;one&gt;&gt;</a>
+ | <a class="call" id="lb-ba-1~b-one~2" href="#b-one">&lt;&lt;one&gt;&gt;</a>
+-| </code></pre></div><section class="bottom"><h2>Links to this page</h2><details><summary><a href="d/index.html">T</a></summary><ul><li><a href="#b-one"><code>one</code></a> from <a href="d/index.html#linkNumber-1">at the top</a></li></ul></details><details><summary><a href="index.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="index.html#linkNumber-1">at the top</a></li></ul></details></section><section class="bottom"><h2>Files from this page</h2><ul><li><a href="#ba-1"><code>out</code></a></li></ul></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-one"><code>one</code></a></li></ul></section></main></body></html>
++| </code></pre></div><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="d/index.html">T</a></summary><ul><li><a href="#b-one"><code>one</code></a> from <a href="d/index.html#linkNumber-1">at the top</a></li></ul></details><details><summary><a href="index.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="index.html#linkNumber-1">at the top</a></li></ul></details></section><section class="bottom names" id="files"><h2>Files from this page</h2><ul><li><a href="#ba-1"><code>out</code></a></li></ul></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-one"><code>one</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/d/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="#top" aria-current="page">T</a><ul><li><a href="more.html">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../b.html#b-one"><code>one</code></a></p><div class="chunk" id="b-two"><div class="head"><a class="name" href="#b-two">two</a><span class="language">c</span></div><pre><code><a class="call" id="lb-b-two~b-one" href="../b.html#b-one">&lt;&lt;one&gt;&gt;</a>
+-| </code></pre></div><section class="bottom"><h2>Links to this page</h2><details><summary><a href="../b.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../b.html#linkNumber-2">1 In</a></li></ul></details></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-two"><code>two</code></a></li></ul></section></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="#top" aria-current="page">T</a><ul><li><a href="more.html">T</a></li></ul></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../b.html#b-one"><code>one</code></a></p><div class="chunk" id="b-two"><div class="head"><a class="name" href="#b-two">two</a><span class="language">c</span></div><pre><code><a class="call" id="lb-b-two~b-one" href="../b.html#b-one">&lt;&lt;one&gt;&gt;</a>
++| </code></pre></div><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="../b.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../b.html#linkNumber-2">1 In</a></li></ul></details></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-two"><code>two</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/d/more.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="index.html">T</a><span>T</span></header><nav class="side" id="lists"><h2>Pages</h2><ul><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case sections, files and chunks at the side
+ @@ file a.ldoc
+ = T
+@@ -775,24 +849,24 @@ more.ldoc
+ @@ file ldoc.toml
+ name = "N"
+ version = "1.2"
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T - N</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"><h2>On this page</h2><ul><li><a href="#h-7Hq2pXw9LmA4cE6tR0zK1s"><span class="number">1</span> == ==</a><ul><li><a href="#h-0abcdefghijklmnopqrstu"><span class="number">1.1</span> === ===</a></li></ul></li><li><a href="#h-1aB2cD3eF4gH5iJ6kL7mN8"><span class="number">2</span> Two</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-7Hq2pXw9LmA4cE6tR0zK1s"><a class="number" href="#h-7Hq2pXw9LmA4cE6tR0zK1s">1</a>== ==</h2><h3 id="h-0abcdefghijklmnopqrstu"><a class="number" href="#h-0abcdefghijklmnopqrstu">1.1</a>=== ===</h3><h2 id="h-1aB2cD3eF4gH5iJ6kL7mN8"><a class="number" href="#h-1aB2cD3eF4gH5iJ6kL7mN8">2</a>Two</h2><div class="chunk" id="b-x"><div class="head"><a class="name" href="#b-x">x</a><span class="file">f</span><span class="language">c</span></div><pre><code></code></pre></div><div class="chunk" id="b-y"><div class="head"><a class="name" href="#b-y">y</a><span class="language">c</span></div><pre><code></code></pre></div><p><a id="linkNumber-1" href="#b-y"><code>y</code></a></p><section class="bottom"><h2>Files from this page</h2><ul><li><a href="#b-x"><code>f</code></a></li></ul></section><section class="bottom names"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T - N</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-7Hq2pXw9LmA4cE6tR0zK1s"><span class="number">1</span> == ==</a><ul><li><a href="#h-0abcdefghijklmnopqrstu"><span class="number">1.1</span> === ===</a></li></ul></li><li><a href="#h-1aB2cD3eF4gH5iJ6kL7mN8"><span class="number">2</span> Two</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-7Hq2pXw9LmA4cE6tR0zK1s"><a class="number" href="#h-7Hq2pXw9LmA4cE6tR0zK1s">1</a>== ==</h2><h3 id="h-0abcdefghijklmnopqrstu"><a class="number" href="#h-0abcdefghijklmnopqrstu">1.1</a>=== ===</h3><h2 id="h-1aB2cD3eF4gH5iJ6kL7mN8"><a class="number" href="#h-1aB2cD3eF4gH5iJ6kL7mN8">2</a>Two</h2><div class="chunk" id="b-x"><div class="head"><a class="name" href="#b-x">x</a><span class="file">f</span><span class="language">c</span></div><pre><code></code></pre></div><div class="chunk" id="b-y"><div class="head"><a class="name" href="#b-y">y</a><span class="language">c</span></div><pre><code></code></pre></div><p><a id="linkNumber-1" href="#b-y"><code>y</code></a></p><section class="bottom names" id="files"><h2>Files from this page</h2><ul><li><a href="#b-x"><code>f</code></a></li></ul></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case the version is on the first page
+ @@ file ldoc.toml
+ version = "1.2"
+ @@ file index.ldoc
+ = T
+ .id 3fK9aLm2QxZ8vR1tB7nYc0
+ @@ run ldoc weave; cat site/index.html
+-| wrote site/style-c041d2b4b3c4.css
++| wrote site/style-ec12af4881e0.css
+ | wrote site/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p class="bottom">Version 1.2</p></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p class="bottom">Version 1.2</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case drafts
+ @@ file a.ldoc
+ = T
+@@ -805,18 +879,18 @@ version = "1.2"
+ .id 7Hq2pXw9LmA4cE6tR0zK1s
+ .draft
+ 
+ Text.
+ @@ run ldoc weave; cat site/a.html site/b.html
+-| wrote site/style-c041d2b4b3c4.css
++| wrote site/style-ec12af4881e0.css
+ | wrote site/a.html
+ | wrote site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p></main></body></html><!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><p class="label">Draft</p><h1 id="top">T</h1><p>Text.</p><section class="bottom"><h2>Links to this page</h2><details><summary><a href="a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="a.html#linkNumber-1">at the top</a></li></ul></details></section></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><p class="label">Draft</p><h1 id="top">T</h1><p>Text.</p><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run ldoc weave --publish; cat site/a.html; ls site
+ | wrote site/a.html
+ | deleted site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-c041d2b4b3c4.css"></head><body><header><a class="menu" href="#lists">Contents</a><span>T</span></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1">T</span></p></main></body></html>a.html
+-| style-c041d2b4b3c4.css
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-ec12af4881e0.css"></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1">T</span></p><footer>Generated by ldoc</footer></main></body></html>a.html
++| style-ec12af4881e0.css
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index ef013ad..dca020f 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -39,10 +39,12 @@ export layout, PageList (..), page-lists
+ <<f:toc>>
+ <<f:toc-items>>
+ <<f:deeper>>
+ <<f:draft-mark>>
+ <<f:bottom>>
++<<f:bottom-parts>>
++<<f:bottom-list>>
+ <<f:version-line>>
+ <<f:backlinks>>
+ <<f:one-below>>
+ <<f:one-place>>
+ <<f:address-link>>
+@@ -78,16 +80,16 @@ head-of style page b = element "head" [] (\x ->
+ .id 29Sk2hWFO456VpCOd3w94P
+ 
+ .code cinch name=f:crumbs
+ crumbs: Page -> Buffer -> Buffer
+ crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+-  if e.here then wrapped "span" [] e.title acc
+-  else wrapped "a" [("href", e.href)] e.title acc)
++  wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc)
+     (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+ .end code
+ 
+ The bar at the top shows the way from the start of the site to this page.
++The last entry is the page itself, and leads back to its top.
+ 
+ .code cinch name=f:site-list
+ #[diverges]
+ site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+@@ -98,11 +100,11 @@ site-list lists page b = case page.tree of
+ .end code
+ 
+ .code cinch name=f:pages-title
+ #[diverges]
+ whole-list: PageLink -> Buffer -> Buffer
+-whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
++whole-list top b = element "ul" [("class", "pages")] (site-items [top]) (wrapped "h2" [] "Site contents" b)
+ .end code
+ 
+ .code cinch name=f:site-items
+ #[diverges]
+ site-items: List PageLink -> Buffer -> Buffer
+@@ -173,15 +175,21 @@ A page has its own entry, which says that this is where the reader is.
+ 
+ .code cinch name=f:toc
+ #[diverges]
+ toc: Page -> Buffer -> Buffer
+ toc page b =
+-  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+-  if is-empty sections then b
+-  else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
++  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections
++      parts = bottom-parts page
++  in if is-empty sections && is-empty parts then b
++  else element "ul" [("class", "toc")] (\x -> foldl (\acc p -> case p of
++    (anchor, title) -> element "li" [] (wrapped "a" [("href", string/concat "#" anchor)] title) acc)
++      (toc-items sections x) parts) (wrapped "h2" [] "Page contents" b)
+ .end code
+ 
++The lists at <# 5W9rc36ydhwXdRwa5ggDfS the bottom of the page #> have no number, but they can be far away.
++So they have an entry here, too.
++
+ .code cinch name=f:toc-items
+ #[diverges]
+ toc-items: List (Section, String) -> Buffer -> Buffer
+ toc-items sections b = case sections of
+   Nil -> b
+@@ -212,11 +220,40 @@ draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label
+ .end code
+ 
+ .code cinch name=f:bottom
+ #[diverges]
+ bottom: Page -> Buffer -> Buffer
+-bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
++bottom page b = wrapped "footer" [] "Generated by ldoc"
++  (version-line page (names-list page (files-list page (backlinks-list page b))))
++.end code
++
++.code cinch name=f:bottom-parts
++bottom-parts: Page -> List (String, String)
++bottom-parts page = filter-map (\p -> case p of
++  (is-there, part) -> if is-there then Some part else None)
++    [ (not (is-empty page.below), backlinks-part)
++    , (not (is-empty (files-on page)), files-part)
++    , (not (is-empty (names-on page)), names-part) ]
++
++backlinks-part: (String, String)
++backlinks-part = ("links-here", "Links to this page")
++
++files-part: (String, String)
++files-part = ("files", "Files from this page")
++
++names-part: (String, String)
++names-part = ("chunks", "Chunks on this page")
++.end code
++
++Each list has an anchor and a title.
++All other anchors on a page begin with a prefix such as `h-`, so these can't clash with them.
++
++.code cinch name=f:bottom-list
++bottom-list: String -> (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
++bottom-list class part inside b = case part of
++  (anchor, title) -> element "section" [("class", class), ("id", anchor)]
++    (\x -> inside (wrapped "h2" [] title x)) b
+ .end code
+ 
+ .code cinch name=f:version-line
+ version-line: Page -> Buffer -> Buffer
+ version-line page b =
+@@ -230,11 +267,11 @@ If all of them did, a new version would change every page.
+ .code cinch name=f:backlinks
+ #[diverges]
+ backlinks-list: Page -> Buffer -> Buffer
+ backlinks-list page b =
+   if is-empty page.below then b
+-  else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
++  else bottom-list "bottom" backlinks-part (\x -> foldl one-below x page.below) b
+ .end code
+ 
+ .code cinch name=f:one-below
+ one-below: Buffer -> Below -> Buffer
+ one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+@@ -254,34 +291,38 @@ address-link to b = element "a" [("href", to.href)]
+ .end code
+ 
+ Each entry names the thing on this page that the link leads to, and then the section that has the link.
+ 
+ .code cinch name=f:files-list
++files-on: Page -> List (String, String)
++files-on page = filter-map (\v -> case v.chunk.file of
++  Some (file, _) -> Some (file, v.anchor)
++  None -> None) page.views
++
+ files-list: Page -> Buffer -> Buffer
+ files-list page b =
+-  let files = filter-map (\v -> case v.chunk.file of
+-        Some (file, _) -> Some (file, v.anchor)
+-        None -> None) page.views
+-  in if is-empty files then b
+-  else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+-    (wrapped "h2" [] "Files from this page" x)) b
++  let files = files-on page in
++  if is-empty files then b
++  else bottom-list "bottom names" files-part (element "ul" [] (\y -> foldl one-name y files)) b
+ 
+ one-name: Buffer -> (String, String) -> Buffer
+ one-name b p = case p of
+   (name, anchor) -> element "li" [] (element "a" [("href", string/concat "#" anchor)]
+     (wrapped "code" [] name)) b
+ .end code
+ 
+ .code cinch name=f:names-list
++names-on: Page -> List (String, String)
++names-on page = filter-map (\v -> case v.chunk.name of
++  Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
++  _ -> None) page.views
++
+ names-list: Page -> Buffer -> Buffer
+ names-list page b =
+-  let names = filter-map (\v -> case v.chunk.name of
+-        Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+-        _ -> None) page.views
+-  in if is-empty names then b
+-  else element "section" [("class", "bottom names")] (\x -> element "ul" [] (\y -> foldl one-name y names)
+-    (wrapped "h2" [] "Chunks on this page" x)) b
++  let names = names-on page in
++  if is-empty names then b
++  else bottom-list "bottom names" names-part (element "ul" [] (\y -> foldl one-name y names)) b
+ .end code
+ 
+ The chunks are listed in the order of the page.
+ One with the setting `hidden` is left out.
+ 
+@@ -299,10 +340,14 @@ CSS
+ .end code
+ 
+ The stylesheet is part of the program, so there is nothing to install next to it.
+ We write it to the site with every build.
+ 
++It makes a page look like one from Lilac.
++Lilac took its look from the dictionaries of Oxford, from Japanese websites of the 1990s, and from Craigslist.
++They all put a lot of information on a page, with thin lines and small gaps between the parts instead of empty space.
++
+ .code css name=css:page
+ <<css:colors>>
+ <<css:text>>
+ <<css:places>>
+ <<css:sidebar>>
+@@ -319,192 +364,272 @@ We write it to the site with every build.
+ 
+ .code css name=css:colors
+ :root {
+   color-scheme: light dark;
+   --back: light-dark(#fff, #16181b);
+-  --ink: light-dark(#1b1b1b, #dcdcdc);
++  --ink: light-dark(#000, #dcdcdc);
+   --quiet: light-dark(#666, #9a9a9a);
+   --line: light-dark(#ccc, #3b3f45);
+   --panel: light-dark(#f7f7f7, #1f2226);
+   --link: light-dark(#2161ac, #7fb2ec);
+   --visited: light-dark(#7d3c98, #c39bd9);
+-  --mark: light-dark(#fff3bf, #4a4113);
++  --link-box: light-dark(#d8f6ff, #17303d);
++  --visited-box: light-dark(#f8e9ff, #33203c);
++  --mark: light-dark(#f1ffef, #1a2b1a);
++  --mark-line: light-dark(#008000, #5fbf5f);
++  --note: light-dark(#ffe, #2b2a17);
++  --alarm: light-dark(#fee, #341c1c);
+ }
+ .end code
+ 
+ A reader who prefers dark pages gets one.
+ The browser picks the first color of each pair or the second.
+ 
+ .code css name=css:text
+ * { box-sizing: border-box; }
+-html { scroll-padding-top: 3.5rem; }
++html { scroll-padding-top: 3.625rem; overscroll-behavior: none; }
+ body {
+   margin: 0;
+   background: var(--back);
+   color: var(--ink);
+-  font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
++  font: 1rem "Source Serif 4", Charter, Georgia, serif;
+ }
+-header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
++header, nav, footer, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom, table, figcaption, dt {
+   font-family: "Source Sans 3", system-ui, sans-serif;
+ }
+-code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
++code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.9em; }
+ pre code { font-size: 1em; }
+-p { margin: 0.8em 0; }
++code, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+ img { max-width: 100%; height: auto; }
+ .end code
+ 
+ We only name fonts and never load any.
+ If a reader doesn't have them, the next one in the list is used.
+-Lilac gets its fonts from another server, and then its pages look different without a network.
++
++Long lines of code wrap, as they do in Lilac.
++If they didn't, a reader would have to scroll sideways, and most chunks would need a bar for that.
+ 
+ .code css name=css:places
+ header {
+   position: fixed;
+-  z-index: 1;
++  z-index: 2;
+   inset: 0 0 auto 0;
+-  height: 2.75rem;
+-  padding: 0 1rem;
++  height: 3rem;
++  padding: 0 0.625rem;
+   overflow: hidden;
+-  background: var(--panel);
++  background: var(--back);
+   border-bottom: 1px solid var(--line);
+-  line-height: 2.75rem;
++  font-size: 1.6rem;
++  line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
+-main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
++header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ .end code
+ 
+ .code css name=css:sidebar
+ nav.side {
++  display: flex;
++  flex-direction: column;
+   position: fixed;
+-  inset: 2.75rem auto 0 0;
+-  width: 17.5rem;
+-  padding: 0 1rem 2rem;
+-  overflow-y: auto;
++  z-index: 1;
++  inset: 3rem auto 0 0;
++  width: 16.25rem;
++  background: var(--back);
+   border-right: 1px solid var(--line);
+-  font-size: 0.9rem;
+-  line-height: 1.4;
+ }
+-nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
++nav.side h2 { margin: 0.25rem 0.875rem; border-bottom: 1px solid var(--line); font-size: 1rem; }
+ nav.side ul { margin: 0; padding: 0; list-style: none; }
+-nav.side ul ul { padding-left: 0.9rem; }
+-nav.side li { margin: 0.2rem 0; }
+-nav.side a { color: inherit; }
+-nav.side [aria-current] { font-weight: 700; }
+-.number { color: var(--quiet); }
++nav.side .pages, nav.side .toc { flex: none; overflow-y: auto; }
++nav.side .pages { max-height: 50vh; padding: 0 0.625rem 0.5rem 1.875rem; list-style: disc; }
++nav.side .pages ul { list-style: disc; }
++nav.side .toc { flex: 1 1 0; padding-bottom: 0.5rem; }
++nav.side .toc a { display: block; position: relative; padding: 0 0.625rem 0 1.875rem; }
++nav.side .pages [aria-current] { font-weight: 700; }
++.toc .number { margin-right: 0.05rem; color: var(--ink); }
++.toc > li > a:has(.number)::before, .toc > li > ul > li > a::before {
++  position: absolute;
++  left: 0.6rem;
++  font: 1.5rem/1 Arial, sans-serif;
++  top: -0.125rem;
++  color: var(--ink);
++}
++.toc > li > a:has(.number)::before { content: "\25a0"; }
++.toc > li > ul > li > a::before { content: "\25cb"; }
+ .end code
+ 
++The two lists scroll on their own, so a long list of pages can't push the page contents out of the window.
++The sections in it aren't indented, because their numbers already say how deep they are.
++As in the text, a filled square stands in front of a section of the first level, and a circle in front of one of the second.
++
+ .code css name=css:headings
+-h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
+-h1 { margin-top: 0; font-size: 2rem; }
+-h2 { font-size: 1.5rem; }
+-h3 { font-size: 1.25rem; }
+-h4, h5, h6 { font-size: 1.0625rem; }
+-h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
++h1, h2, h3, h4, h5, h6 { position: relative; margin: 0; }
++h1 { margin-top: 0.5rem; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; font-size: 3rem; line-height: 1; }
++h2 { font-size: 2.4rem; }
++h3 { font-size: 2rem; }
++h4 { font-size: 1.6rem; }
++h5 { font-size: 1.4rem; }
++h6 { font-size: 1.2rem; }
++main > h1::before, main > h2::before, main > h3::before {
++  position: absolute;
++  top: 0.375rem;
++  left: -1.8rem;
++  font: 2rem/1 Arial, sans-serif;
++}
++main > h1::before { content: "\25cf"; top: -0.1875rem; left: -2.1rem; font-size: 3rem; }
++main > h2::before { content: "\25a0"; }
++main > h3::before { content: "\25cb"; top: 0.25rem; }
++main .number { margin-right: 0.5em; color: inherit; }
+ .end code
+ 
+ .code css name=css:links
+-a { color: var(--link); text-decoration: none; }
+-main a:visited { color: var(--visited); }
+-main a.number:visited, main a.line-label:visited { color: var(--quiet); }
++a { color: var(--link); text-decoration: none; overflow-wrap: anywhere; }
++a:visited { color: var(--visited); }
+ a:hover { text-decoration: underline; }
++.number:visited, .name:visited, .label:visited, .self:visited { color: inherit; }
++main a:not(.name) > code:only-child, .call, .line-label {
++  padding: 0.0625rem 0.1875rem;
++  border: 1px solid var(--line);
++  border-radius: 0.25rem;
++  background: var(--link-box);
++}
++main a:visited:not(.name) > code:only-child, .call:visited { background: var(--visited-box); }
++main a:not(.name):hover > code:only-child, .call:hover, .line-label:hover {
++  border-color: currentColor;
++  text-decoration: none;
++}
++.call { padding: 0 0.1875rem; }
+ a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+-:target { background: var(--mark); }
++:target { border-radius: 0.3125rem; background: var(--mark); outline: 1px solid var(--mark-line); }
++a:target::after { content: " \1f448"; }
+ .end code
+ 
+ The `:target` rule highlights what a link led to, so that a reader finds it on the page.
+ Links to other sites have a small arrow.
+ 
+ .code css name=css:lists
+-main ul, main ol { padding-left: 1.6em; }
+-li > p { margin: 0.35em 0; }
+-dt { margin-top: 0.8em; font-weight: 700; }
+-dd { margin-left: 1.6em; }
+-.self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
+-dt:hover .self, .self:focus { opacity: 1; }
++@counter-style parenthesis { system: extends decimal; suffix: ") "; }
++main ul, main ol { padding-left: 2rem; }
++main ol { list-style-type: parenthesis; }
++li > p, dd > p { margin: 0.5rem 0; }
++dl { margin: 0.5rem 0; }
++.term { padding: 0 0 0.5rem 1.5rem; }
++dt { display: inline; position: relative; margin-left: -1.5rem; font-weight: 700; }
++dd { display: inline; margin: 0; }
++dd::before { content: " \2023\20"; }
++dd > p:first-child { display: inline; }
++.self { margin: 0 0.4em; color: inherit; font-weight: 400; opacity: 0; }
++dt .self { position: absolute; left: -1.1rem; }
++dt:hover .self, .chunk:hover .self, .self:focus { opacity: 1; }
+ @media (hover: none) { .self { opacity: 0.6; } }
+-dd > p { margin: 0.35em 0; }
+ .end code
+ 
+ .code css name=css:code
+-:not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+-.chunk { margin: 1.2em 0; overflow: clip; border: 1px solid var(--line); border-radius: 4px; }
+-.chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+-.chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
+-.chunk .file::before { content: "\2192\20"; }
+-.chunk .language { float: right; color: var(--quiet); }
+-.chunk > .caption { padding: 0 0.8em; }
+-.used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.used-by code { background: none; }
+-.call { font-style: italic; }
+-.line-label {
+-  padding: 0 0.4em;
++:not(pre) > code {
++  padding: 0 0.2em;
+   border: 1px solid var(--line);
+-  border-radius: 1em;
+-  color: var(--quiet);
+-  font-size: 0.8em;
++  border-radius: 0.25rem;
++  background: var(--panel);
+ }
++.chunk { margin: 1rem 0; overflow: clip; border: 1px solid var(--line); border-radius: 0.3125rem; }
++.chunk pre { margin: 0; padding: 0.125rem 0.5rem; background: var(--panel); font-size: 0.9rem; }
++.chunk .head, .chunk summary { padding: 0 0.5rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
++.chunk details:not([open]) summary { border-bottom: 0; }
++.chunk summary::after {
++  padding: 0 0.3em;
++  border: 1px solid var(--line);
++  border-radius: 0.125rem;
++  background: var(--panel);
++  font-size: 0.75em;
++  content: "Expand contents";
++}
++.chunk [open] > summary::after { content: "Collapse contents"; }
++.chunk .name, .chunk .file, .chunk .setting { margin-right: 1em; font-family: "Source Code Pro", ui-monospace, monospace; }
++.chunk .name, .chunk .file { color: inherit; font-size: 0.9em; }
++.chunk .file { font-weight: 700; }
++.chunk .file::before { content: "\1f3af\20"; }
++.chunk .setting { color: var(--quiet); font-size: 0.8em; }
++.chunk .language { float: right; color: var(--quiet); }
++.chunk > .caption { padding: 0 0.5rem; }
++.used-by { margin: 0; padding: 0.125rem 0.5rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
++.line-label { font-size: 0.9em; font-weight: 700; }
+ .end code
+ 
+ The code has a background with square corners, and it often reaches the bottom of its chunk.
+ There it would cover the round corners of the border, so we clip it.
+ 
+ .code css name=css:tables
+-.table { margin: 1.2em 0; overflow: auto; max-height: calc(100vh - 6rem); }
+-table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+-th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+-th { position: sticky; top: 0; font-weight: 700; background: var(--back); box-shadow: 0 2px var(--line); }
+-tbody { border-bottom: 1px solid var(--line); }
++.table { width: fit-content; max-width: 100%; max-height: calc(100vh - 6rem); margin: 1rem auto; overflow: auto; }
++table { border: 2px solid var(--line); border-collapse: collapse; }
++th, td { padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
++th { position: sticky; top: 0; background: var(--panel); box-shadow: 0 3px var(--line); }
++tr { border-top: 2px solid var(--line); }
++tbody { border-top: 3px solid var(--line); }
+ .right { text-align: right; }
+ .center { text-align: center; }
+-.group:not(:first-child) { border-left: 1px solid var(--line); }
+-caption, figcaption { text-align: left; }
+-.caption { padding: 0.3em 0; font-size: 0.95em; }
++.group:not(:first-child) { border-left: 2px solid var(--line); }
++.caption { margin: 0.625rem auto; }
++caption.caption, figcaption { padding-bottom: 0.625rem; text-align: center; }
+ .caption p { display: inline; }
+-.caption .label { margin-right: 0.4em; font-weight: 700; }
+-figure { margin: 1.2em 0; }
++.caption .label { margin-right: 0.25em; color: inherit; font-weight: 700; }
++figure { margin: 1rem 0; }
++figure img { display: block; margin: 0 auto; }
++figcaption { max-width: 80%; }
+ .end code
+ 
+ .code css name=css:boxes
+-.admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
+-.warning, .caution { border-color: #c98a00; }
+-.tabs { border-color: var(--line); background: none; }
+-.admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
+-blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
++.admonition, .tabs, blockquote, aside {
++  margin: 1rem 0;
++  padding: 0.5rem 1rem;
++  border: 1px solid var(--line);
++  border-radius: 0.3125rem;
++}
++.admonition { background: var(--note); }
++.warning, .caution { background: var(--alarm); }
++.admonition > p, blockquote > p, aside > p { margin: 0 0 0.5rem; }
++.admonition > .label { font-size: 1.25rem; font-variant: small-caps; }
++.tab > .label { margin: 0; font-weight: 700; }
++blockquote { font-style: italic; }
++aside { background: var(--panel); }
+ .equation { display: flex; align-items: center; justify-content: space-between; }
+-.footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
++.footnotes { margin-top: 2rem; border-top: 1px solid var(--line); }
++.footnotes li > p:last-of-type { display: inline; }
+ .back { margin-left: 0.4em; }
+ .end code
+ 
+ .code css name=css:bottom
+-.bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
+-.bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
+-.names ul { columns: 15rem; padding: 0; list-style: none; }
++.bottom { margin-top: 1rem; font-family: "Source Sans 3", system-ui, sans-serif; }
++.bottom h2 { border-bottom: 1px solid var(--line); font-size: 1rem; }
++.bottom ul { margin: 0.25rem 0; }
++main .names ul { columns: 13rem; padding: 0; list-style: none; }
++main .bottom a > code:only-child { padding: 0; border: 0; background: none; }
++footer { margin: 2.5rem 0 0.625rem; font-size: 0.9rem; font-style: italic; }
+ .end code
+ 
+ .code css name=css:small
+ header .menu { display: none; }
+-@media (max-width: 60rem) {
++@media (max-width: 48rem), (max-aspect-ratio: 1/1) {
++  html { font-size: 12px; }
+   body { display: flex; flex-direction: column; }
+   header .menu { display: inline; float: right; }
+   nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
+-  main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
++  nav.side .pages, nav.side .toc { flex: none; max-height: none; }
++  main { width: 100%; margin: 0; }
+ }
+ .end code
+ 
+ On a phone there is no room for a second column, so the lists come after the text.
+ The bar at the top then has a link that jumps to them.
+ 
+ .code css name=css:print
+ @media print {
+-  header, nav.side, .bottom { display: none; }
+-  main { max-width: none; margin: 0; padding: 0; }
+-  .chunk pre { white-space: pre-wrap; }
++  header, nav.side, .bottom, footer, .self { display: none; }
++  main { max-width: none; margin: 0; padding: 0 0 0 2.5rem; }
+   .table { max-height: none; overflow: visible; }
+-  .self { display: none; }
++  figure { break-inside: avoid; }
++  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+ }
+ .end code
+ 
+ A long table scrolls inside of its own box, so that its header can stay in view.
+ We'd rather let the header stick to the top of the window.
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index ef97644..9249ad2 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -86,10 +86,11 @@ export ancestors, tree-of, below-in, entry-of, shares-list
+ <<f:groups-from>>
+ <<f:by-number>>
+ <<f:place-in>>
+ <<data:Page>>
+ <<f:make-page>>
++<<f:crumb>>
+ <<f:add-targets>>
+ <<f:add-views>>
+ <<f:target-in>>
+ <<f:chunk-at>>
+ <<f:fragment-in>>
+@@ -672,15 +673,27 @@ make-page site d =
+     { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map/empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+-    , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
++    , chain = map (crumb site path) chain, shared = shared
+     , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
+     , below = backlink-groups site path d }
+ .end code
+ 
++.code cinch name=f:crumb
++crumb: Site -> String -> Document -> PageLink
++crumb site path d =
++  let e = entry-of site path d Nil in
++  if d.home == "index.ldoc" && not (site.settings.name == "")
++    then PageLink { ..e, title = site.settings.name } else e
++.end code
++
++The way to a page begins with the first page of the site.
++Its title is often something like "Introduction", which doesn't tell a reader what site this is.
++So we show the name of the site there, if it has one.
++
+ .code cinch name=f:add-targets
+ #[diverges]
+ add-targets: Site -> String -> HashMap String Address -> Passage -> HashMap String Address
+ add-targets site path m p = foldl (\acc e -> case e of
+   Open (Link s) ->
+diff --git a/ldoc-render.ldoc b/ldoc-render.ldoc
+index 26532b1..7014d6e 100644
+--- a/ldoc-render.ldoc
++++ b/ldoc-render.ldoc
+@@ -269,14 +269,16 @@ definition c extra es st =
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+         _ -> ""
+   in case enclosed (drop 1 es) 0 Nil of
+     (term, body) ->
+       let link = option/from (if anchor == "" then \b -> b else self-link anchor) extra
+-          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
+-      in within "dd" [] (all-of c body) name
++          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x))
++      in within "div" [("class", "term")] (\x -> within "dd" [] (all-of c body) (name x)) st
+ .end code
+ 
++The `div` holds a term and its description together, so that the stylesheet can put both on one line.
++
+ A term can only have an anchor once on a page, and that is where it is defined.
+ A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
+ 
+ .code cinch name=f:self-link
+ self-link: String -> Buffer -> Buffer
+@@ -492,18 +494,23 @@ caption c inside st = case captured (all-of c inside) st of
+ 
+ A caption stands in front of the thing that it describes.
+ So we keep it until that comes.
+ 
+ .code cinch name=f:with-caption
+-with-caption: String -> String -> State -> State
+-with-caption tag label st = case st.caption of
+-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
+-      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
+-  None -> if label == "" then st
+-    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
++with-caption: String -> String -> String -> State -> State
++with-caption tag label anchor st =
++  let shown = if label == "" then \x -> x
++        else if anchor == "" then wrapped "span" [("class", "label")] label
++        else wrapped "a" [("class", "label"), ("href", string/concat "#" anchor)] label
++  in case st.caption of
++    Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b (shown x)))
++      (State { ..st, caption = None })
++    None -> if label == "" then st else write (element tag [("class", "caption")] shown) st
+ .end code
+ 
++The label, such as "Figure 1.", is a link to the figure itself.
++
+ .code cinch name=f:plain-text
+ plain-text: String -> List Event -> String
+ plain-text bs es = string/concat-all (concat-map (\e -> case e of
+   Text s -> [slice-string bs s]
+   Escaped s -> [slice-string bs s]
+@@ -527,11 +534,11 @@ figure c given st =
+       alt = case st.caption of
+         Some (_, plain) -> plain
+         None -> ""
+       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
+   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
+-      (string/concat-all ["Figure ", string/from-i64 n, "."]) (write (picture c given alt) x))
++      (string/concat-all ["Figure ", string/from-i64 n, "."]) anchor (write (picture c given alt) x))
+     (State { ..st, figures = n })
+ .end code
+ 
+ .code cinch name=f:picture
+ picture: Context -> List Given -> String -> Buffer -> Buffer
+@@ -584,26 +591,34 @@ chunk c at given inside st =
+         else \x -> whole (write (element "div" [("class", "head")] head) x)
+       callers = case view of
+         Some v | not c.foreign -> v.callers
+         _ -> Nil
+   in within "div" [("class", "chunk"), ("id", anchor)]
+-    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
++    (\x -> write (used-by callers) (body (with-caption "div" "" "" x))) st
+ .end code
+ 
+ .code cinch name=f:chunk-head
+ chunk-head: String -> List Given -> Buffer -> Buffer
+ chunk-head anchor given b =
+   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
+       language = option/from "" (option/map (\g -> g.value) (argument-in given))
+       name = value-of "name" given
+-      link = if name == "" then b
+-        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string/concat "#" anchor)] name b
+-  in part "language" language (part "file" (value-of "file" given) link)
++      there = if anchor == "" then "" else string/concat "#" anchor
++      link = if not (name == "") then wrapped "a" [("class", "name"), ("href", there)] name b
++        else if there == "" then b
++        else wrapped "a" [("class", "self"), ("href", there), ("aria-label", "Link to this chunk")] "#" b
++      file = part "file" (value-of "file" given) link
++      others = foldl (\acc key -> case value-of key given of
++        "" -> acc
++        value -> wrapped "span" [("class", "setting")] (string/concat-all [key, "=", value]) acc) file ["mode", "refs", "pad"]
++  in part "language" language others
+ .end code
+ 
+ The line above the code says what the chunk is called, which file it goes to, and which language it is in.
++After the file come the settings that change what ends up in it.
+ As with a heading, the name is a link to the chunk itself.
++A chunk without a name has a `#` instead.
+ 
+ .code cinch name=f:used-by
+ used-by: List Address -> Buffer -> Buffer
+ used-by callers b = if is-empty callers then b
+   else element "p" [("class", "used-by")] (\x ->
+@@ -737,11 +752,11 @@ table c given inside st =
+       rows = if special then map (option/map (drop 1)) shown else shown
+       alignment = option/from Nil (find-some (filter (is-alignment bs) trimmed))
+       cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
+       anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
+   in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
+-      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) x)) y)
++      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) anchor x)) y)
+     (State { ..st, tables = n })
+ 
+ width-of: List (Option (List (List Event))) -> List Unit
+ width-of rows = case rows of
+   Nil -> Nil
+diff --git a/rust/src/layout.rs b/rust/src/layout.rs
+index 78ddea4..ceff72d 100644
+--- a/rust/src/layout.rs
++++ b/rust/src/layout.rs
+@@ -7,10 +7,16 @@ use crate::page::{Address, Page, PageLink, Site};
+ use crate::path::directory;
+ use crate::render::render;
+ 
+ pub const STYLESHEET: &str = include_str!("style.css");
+ 
++type Part = (&'static str, &'static str);
++
++const LINKS_HERE: Part = ("links-here", "Links to this page");
++const FILES: Part = ("files", "Files from this page");
++const CHUNKS: Part = ("chunks", "Chunks on this page");
++
+ pub struct PageList {
+     before: String,
+     entries: Vec<(usize, String)>,
+     after: String,
+ }
+@@ -55,15 +61,11 @@ fn head(out: &mut String, style: &str, page: &Page) {
+ 
+ fn crumbs(out: &mut String, page: &Page) {
+     open(out, "header", &[]);
+     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
+     for e in &page.chain {
+-        if e.here {
+-            wrapped(out, "span", &[], e.title);
+-        } else {
+-            wrapped(out, "a", &[("href", &e.href)], e.title);
+-        }
++        wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
+     }
+     close(out, "header");
+ }
+ 
+ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
+@@ -83,12 +85,12 @@ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
+         out.push_str(&l.after);
+     }
+ }
+ 
+ fn whole_list(out: &mut String, top: &PageLink) {
+-    wrapped(out, "h2", &[], "Pages");
+-    open(out, "ul", &[]);
++    wrapped(out, "h2", &[], "Site contents");
++    open(out, "ul", &[("class", "pages")]);
+     site_item(out, top);
+     close(out, "ul");
+ }
+ 
+ fn site_item(out: &mut String, e: &PageLink) {
+@@ -126,14 +128,21 @@ fn page_list<'a>(site: &Site<'a>, up: &'a Document<'a>) -> PageList {
+     }
+ }
+ 
+ fn contents(out: &mut String, page: &Page) {
+     let sections: Vec<_> = page.numbers.sections.iter().filter(|(_, number)| !number.is_empty()).collect();
+-    if !sections.is_empty() {
+-        wrapped(out, "h2", &[], "On this page");
+-        open(out, "ul", &[]);
++    let parts = [(LINKS_HERE, !page.below.is_empty()), (FILES, !files_on(page).is_empty()),
++        (CHUNKS, !names_on(page).is_empty())];
++    if !sections.is_empty() || parts.iter().any(|(_, there)| *there) {
++        wrapped(out, "h2", &[], "Page contents");
++        open(out, "ul", &[("class", "toc")]);
+         contents_items(out, &sections);
++        for ((anchor, title), _) in parts.iter().filter(|(_, there)| *there) {
++            open(out, "li", &[]);
++            wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
++            close(out, "li");
++        }
+         close(out, "ul");
+     }
+ }
+ 
+ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
+@@ -154,14 +163,23 @@ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
+         close(out, "li");
+         sections = after;
+     }
+ }
+ 
++fn files_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
++    page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
++}
++
++fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
++    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
++    shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor))).collect()
++}
++
+ fn bottom(out: &mut String, page: &Page) {
+     if !page.below.is_empty() {
+-        open(out, "section", &[("class", "bottom")]);
+-        wrapped(out, "h2", &[], "Links to this page");
++        open(out, "section", &[("class", "bottom"), ("id", LINKS_HERE.0)]);
++        wrapped(out, "h2", &[], LINKS_HERE.1);
+         for below in &page.below {
+             open(out, "details", &[]);
+             open(out, "summary", &[]);
+             wrapped(out, "a", &[("href", &below.from.href)], below.from.title);
+             close(out, "summary");
+@@ -176,19 +194,17 @@ fn bottom(out: &mut String, page: &Page) {
+             close(out, "ul");
+             close(out, "details");
+         }
+         close(out, "section");
+     }
+-    let files = page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor)));
+-    names(out, "bottom", "Files from this page", files.collect());
+-    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
+-    let chunks = shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor)));
+-    names(out, "bottom names", "Chunks on this page", chunks.collect());
++    names(out, FILES, files_on(page));
++    names(out, CHUNKS, names_on(page));
+     let version = &page.site.settings.version;
+     if !version.is_empty() && page.path == "index.html" {
+         wrapped(out, "p", &[("class", "bottom")], &format!("Version {version}"));
+     }
++    wrapped(out, "footer", &[], "Generated by ldoc");
+ }
+ 
+ fn address_link(out: &mut String, to: &Address) {
+     open(out, "a", &[("href", &to.href)]);
+     if to.is_code {
+@@ -197,15 +213,15 @@ fn address_link(out: &mut String, to: &Address) {
+         words(out, &to.shown);
+     }
+     close(out, "a");
+ }
+ 
+-fn names(out: &mut String, class: &str, title: &str, names: Vec<(&str, &str)>) {
++fn names(out: &mut String, (id, title): Part, names: Vec<(&str, &str)>) {
+     if names.is_empty() {
+         return;
+     }
+-    open(out, "section", &[("class", class)]);
++    open(out, "section", &[("class", "bottom names"), ("id", id)]);
+     wrapped(out, "h2", &[], title);
+     open(out, "ul", &[]);
+     for (name, anchor) in names {
+         open(out, "li", &[]);
+         open(out, "a", &[("href", &to_anchor(anchor))]);
+diff --git a/rust/src/page.rs b/rust/src/page.rs
+index 2a95c4e..9b59143 100644
+--- a/rust/src/page.rs
++++ b/rust/src/page.rs
+@@ -398,10 +398,16 @@ fn sorted<'s, 'a>(terms: impl Iterator<Item = &'s Passage<'a>>) -> Vec<&'s Passa
+     let mut terms: Vec<_> = terms.collect();
+     terms.sort_by_cached_key(|p| (folded(p.title), p.title));
+     terms
+ }
+ 
++fn crumb<'a>(site: &Site<'a>, path: &str, d: &'a Document<'a>) -> PageLink<'a> {
++    let e = site.entry_of(path, d, Vec::new());
++    let name = &*site.settings.name;
++    if d.home == "index.ldoc" && !name.is_empty() { PageLink { title: name, ..e } } else { e }
++}
++
+ impl<'s, 'a> Page<'s, 'a> {
+     pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+         let path = page_path(d.home);
+         let mut fragments = Vec::new();
+         add_fragments(site.index, d, &d.marks, &mut fragments);
+@@ -422,11 +428,11 @@ impl<'s, 'a> Page<'s, 'a> {
+             places: FxHashMap::default(),
+             fragments: FxHashMap::default(),
+             notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
+             glossary: sorted(all_terms().filter(|p| p.document.number == d.number)),
+             glossary_all: sorted(all_terms()),
+-            chain: chain.iter().map(|a| site.entry_of(&path, a, Vec::new())).collect(),
++            chain: chain.iter().map(|a| crumb(site, &path, a)).collect(),
+             tree: if shared.is_some() { None } else { site.tree_of(&path, &chain, below()) },
+             shared,
+             below: site.backlinks_to(&path, d),
+             path,
+         };
+diff --git a/rust/src/render.rs b/rust/src/render.rs
+index b1ae069..e3c0d5f 100644
+--- a/rust/src/render.rs
++++ b/rust/src/render.rs
+@@ -173,23 +173,25 @@ impl<'a> Renderer<'_, '_, 'a> {
+         let at = first_place(&es[1..]);
+         let term = c.document.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at);
+         let anchor = term.filter(|_| c.counting && !c.foreign).map(|n| name_anchor(Kind::Term, 0, &n.name));
+         let anchor = anchor.unwrap_or_default();
+         let (term, body) = enclosed(&es[1..]);
+-        self.within("dt", &[("id", &anchor)], |r| {
+-            r.nodes(c, term);
+-            if let Some(back) = back {
+-                open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
+-                r.out.push_str(BACK);
+-                close(&mut r.out, "a");
+-            } else if !anchor.is_empty() {
+-                let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
+-                wrapped(&mut r.out, "a", &given, "#");
+-            }
+-        });
+-        self.within("dd", &[], |r| {
+-            r.nodes(c, body);
++        self.within("div", &[("class", "term")], |r| {
++            r.within("dt", &[("id", &anchor)], |r| {
++                r.nodes(c, term);
++                if let Some(back) = back {
++                    open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
++                    r.out.push_str(BACK);
++                    close(&mut r.out, "a");
++                } else if !anchor.is_empty() {
++                    let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
++                    wrapped(&mut r.out, "a", &given, "#");
++                }
++            });
++            r.within("dd", &[], |r| {
++                r.nodes(c, body);
++            });
+         });
+     }
+ 
+     fn link<'e>(&mut self, c: Context<'_, 'a>, written: &'a str, rest: &'e [Event]) -> &'e [Event] {
+         let unknown;
+@@ -352,18 +354,20 @@ impl<'a> Renderer<'_, '_, 'a> {
+                 _ => self.event(c, e, rest),
+             };
+         }
+     }
+ 
+-    fn with_caption(&mut self, tag: &str, label: &str) {
++    fn with_caption(&mut self, tag: &str, label: &str, anchor: &str) {
+         let caption = self.st.caption.take();
+         if caption.is_none() && label.is_empty() {
+             return;
+         }
+         self.within(tag, &[("class", "caption")], |r| {
+-            if !label.is_empty() {
++            if !label.is_empty() && anchor.is_empty() {
+                 wrapped(&mut r.out, "span", &[("class", "label")], label);
++            } else if !label.is_empty() {
++                wrapped(&mut r.out, "a", &[("class", "label"), ("href", &to_anchor(anchor))], label);
+             }
+             r.out.push_str(caption.as_ref().map_or("", |(text, _)| text));
+         });
+     }
+ 
+@@ -380,11 +384,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+             ("width", value_of("width", given)),
+             ("height", value_of("height", given)),
+         ];
+         self.within("figure", &[("id", &anchor)], |r| {
+             open(&mut r.out, "img", &picture);
+-            r.with_caption("figcaption", &format!("Figure {n}."));
++            r.with_caption("figcaption", &format!("Figure {n}."), &anchor);
+         });
+     }
+ 
+     fn math(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) {
+         let name = value_of("name", given);
+@@ -412,11 +416,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+     fn chunk(&mut self, c: Context<'_, 'a>, at: Span, given: Given<'_, 'a>, inside: &[Event]) {
+         let view = self.page.chunk_at(c.document, at.start);
+         let ours = view.filter(|_| !c.foreign);
+         let anchor = ours.map_or("", |v| &v.anchor);
+         self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
+-            r.with_caption("div", "");
++            r.with_caption("div", "", "");
+             let calls = view.map_or(&[][..], |v| &v.calls);
+             if switched("collapsed", given) {
+                 r.within("details", &[], |r| {
+                     r.within("summary", &[], |r| r.chunk_head(anchor, given));
+                     r.code_lines(c, inside, calls);
+@@ -443,16 +447,27 @@ impl<'a> Renderer<'_, '_, 'a> {
+     fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>) {
+         let name = value_of("name", given);
+         if !name.is_empty() {
+             let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
+             wrapped(&mut self.out, "a", &[("class", "name"), ("href", &href)], name);
++        } else if !anchor.is_empty() {
++            let given = [("class", "self"), ("href", &*to_anchor(anchor)), ("aria-label", "Link to this chunk")];
++            wrapped(&mut self.out, "a", &given, "#");
+         }
+-        for (class, text) in [("file", value_of("file", given)), ("language", argument(given))] {
++        let mut part = |class: &str, text: &str| {
+             if !text.is_empty() {
+                 wrapped(&mut self.out, "span", &[("class", class)], text);
+             }
++        };
++        part("file", value_of("file", given));
++        for key in ["mode", "refs", "pad"] {
++            let value = value_of(key, given);
++            if !value.is_empty() {
++                part("setting", &format!("{key}={value}"));
++            }
+         }
++        part("language", argument(given));
+     }
+ 
+     fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
+         let bs = c.document.source;
+         let mut calls = calls.iter();
+@@ -510,11 +525,11 @@ impl<'a> Renderer<'_, '_, 'a> {
+         self.st.tables += 1;
+         let n = self.st.tables;
+         let anchor = if c.foreign { String::new() } else { name_anchor(Kind::Table, n, value_of("name", given)) };
+         let table = Table::read(c.document.source, inside);
+         self.within("div", &[("class", "table")], |r| r.within("table", &[("id", &anchor)], |r| {
+-            r.with_caption("caption", &format!("Table {n}."));
++            r.with_caption("caption", &format!("Table {n}."), &anchor);
+             let mut parts = table.rows.split(Option::is_none).filter(|rows| !rows.is_empty()).peekable();
+             let Some(first) = parts.next() else { return };
+             let has_head = parts.peek().is_some();
+             r.table_part(c, &table.columns, if has_head { ("thead", "th") } else { ("tbody", "td") }, first);
+             for rows in parts {
+diff --git a/rust/src/style.css b/rust/src/style.css
+index 7c98a06..a4a6c05 100644
+--- a/rust/src/style.css
++++ b/rust/src/style.css
+@@ -1,146 +1,220 @@
+ :root {
+   color-scheme: light dark;
+   --back: light-dark(#fff, #16181b);
+-  --ink: light-dark(#1b1b1b, #dcdcdc);
++  --ink: light-dark(#000, #dcdcdc);
+   --quiet: light-dark(#666, #9a9a9a);
+   --line: light-dark(#ccc, #3b3f45);
+   --panel: light-dark(#f7f7f7, #1f2226);
+   --link: light-dark(#2161ac, #7fb2ec);
+   --visited: light-dark(#7d3c98, #c39bd9);
+-  --mark: light-dark(#fff3bf, #4a4113);
++  --link-box: light-dark(#d8f6ff, #17303d);
++  --visited-box: light-dark(#f8e9ff, #33203c);
++  --mark: light-dark(#f1ffef, #1a2b1a);
++  --mark-line: light-dark(#008000, #5fbf5f);
++  --note: light-dark(#ffe, #2b2a17);
++  --alarm: light-dark(#fee, #341c1c);
+ }
+ 
+ * { box-sizing: border-box; }
+-html { scroll-padding-top: 3.5rem; }
++html { scroll-padding-top: 3.625rem; overscroll-behavior: none; }
+ body {
+   margin: 0;
+   background: var(--back);
+   color: var(--ink);
+-  font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
++  font: 1rem "Source Serif 4", Charter, Georgia, serif;
+ }
+-header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
++header, nav, footer, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom, table, figcaption, dt {
+   font-family: "Source Sans 3", system-ui, sans-serif;
+ }
+-code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
++code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.9em; }
+ pre code { font-size: 1em; }
+-p { margin: 0.8em 0; }
++code, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+ img { max-width: 100%; height: auto; }
+ 
+ header {
+   position: fixed;
+-  z-index: 1;
++  z-index: 2;
+   inset: 0 0 auto 0;
+-  height: 2.75rem;
+-  padding: 0 1rem;
++  height: 3rem;
++  padding: 0 0.625rem;
+   overflow: hidden;
+-  background: var(--panel);
++  background: var(--back);
+   border-bottom: 1px solid var(--line);
+-  line-height: 2.75rem;
++  font-size: 1.6rem;
++  line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
+-main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
++header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ 
+ nav.side {
++  display: flex;
++  flex-direction: column;
+   position: fixed;
+-  inset: 2.75rem auto 0 0;
+-  width: 17.5rem;
+-  padding: 0 1rem 2rem;
+-  overflow-y: auto;
++  z-index: 1;
++  inset: 3rem auto 0 0;
++  width: 16.25rem;
++  background: var(--back);
+   border-right: 1px solid var(--line);
+-  font-size: 0.9rem;
+-  line-height: 1.4;
+ }
+-nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
++nav.side h2 { margin: 0.25rem 0.875rem; border-bottom: 1px solid var(--line); font-size: 1rem; }
+ nav.side ul { margin: 0; padding: 0; list-style: none; }
+-nav.side ul ul { padding-left: 0.9rem; }
+-nav.side li { margin: 0.2rem 0; }
+-nav.side a { color: inherit; }
+-nav.side [aria-current] { font-weight: 700; }
+-.number { color: var(--quiet); }
+-
+-h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
+-h1 { margin-top: 0; font-size: 2rem; }
+-h2 { font-size: 1.5rem; }
+-h3 { font-size: 1.25rem; }
+-h4, h5, h6 { font-size: 1.0625rem; }
+-h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
+-
+-a { color: var(--link); text-decoration: none; }
+-main a:visited { color: var(--visited); }
+-main a.number:visited, main a.line-label:visited { color: var(--quiet); }
+-a:hover { text-decoration: underline; }
+-a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+-:target { background: var(--mark); }
+-
+-main ul, main ol { padding-left: 1.6em; }
+-li > p { margin: 0.35em 0; }
+-dt { margin-top: 0.8em; font-weight: 700; }
+-dd { margin-left: 1.6em; }
+-.self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
+-dt:hover .self, .self:focus { opacity: 1; }
+-@media (hover: none) { .self { opacity: 0.6; } }
+-dd > p { margin: 0.35em 0; }
+-
+-:not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+-.chunk { margin: 1.2em 0; overflow: clip; border: 1px solid var(--line); border-radius: 4px; }
+-.chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+-.chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
+-.chunk .file::before { content: "\2192\20"; }
+-.chunk .language { float: right; color: var(--quiet); }
+-.chunk > .caption { padding: 0 0.8em; }
+-.used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.used-by code { background: none; }
+-.call { font-style: italic; }
+-.line-label {
+-  padding: 0 0.4em;
+-  border: 1px solid var(--line);
+-  border-radius: 1em;
+-  color: var(--quiet);
+-  font-size: 0.8em;
++nav.side .pages, nav.side .toc { flex: none; overflow-y: auto; }
++nav.side .pages { max-height: 50vh; padding: 0 0.625rem 0.5rem 1.875rem; list-style: disc; }
++nav.side .pages ul { list-style: disc; }
++nav.side .toc { flex: 1 1 0; padding-bottom: 0.5rem; }
++nav.side .toc a { display: block; position: relative; padding: 0 0.625rem 0 1.875rem; }
++nav.side .pages [aria-current] { font-weight: 700; }
++.toc .number { margin-right: 0.05rem; color: var(--ink); }
++.toc > li > a:has(.number)::before, .toc > li > ul > li > a::before {
++  position: absolute;
++  left: 0.6rem;
++  font: 1.5rem/1 Arial, sans-serif;
++  top: -0.125rem;
++  color: var(--ink);
+ }
++.toc > li > a:has(.number)::before { content: "\25a0"; }
++.toc > li > ul > li > a::before { content: "\25cb"; }
+ 
+-.table { margin: 1.2em 0; overflow: auto; max-height: calc(100vh - 6rem); }
+-table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+-th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+-th { position: sticky; top: 0; font-weight: 700; background: var(--back); box-shadow: 0 2px var(--line); }
+-tbody { border-bottom: 1px solid var(--line); }
++h1, h2, h3, h4, h5, h6 { position: relative; margin: 0; }
++h1 { margin-top: 0.5rem; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; font-size: 3rem; line-height: 1; }
++h2 { font-size: 2.4rem; }
++h3 { font-size: 2rem; }
++h4 { font-size: 1.6rem; }
++h5 { font-size: 1.4rem; }
++h6 { font-size: 1.2rem; }
++main > h1::before, main > h2::before, main > h3::before {
++  position: absolute;
++  top: 0.375rem;
++  left: -1.8rem;
++  font: 2rem/1 Arial, sans-serif;
++}
++main > h1::before { content: "\25cf"; top: -0.1875rem; left: -2.1rem; font-size: 3rem; }
++main > h2::before { content: "\25a0"; }
++main > h3::before { content: "\25cb"; top: 0.25rem; }
++main .number { margin-right: 0.5em; color: inherit; }
++
++a { color: var(--link); text-decoration: none; overflow-wrap: anywhere; }
++a:visited { color: var(--visited); }
++a:hover { text-decoration: underline; }
++.number:visited, .name:visited, .label:visited, .self:visited { color: inherit; }
++main a:not(.name) > code:only-child, .call, .line-label {
++  padding: 0.0625rem 0.1875rem;
++  border: 1px solid var(--line);
++  border-radius: 0.25rem;
++  background: var(--link-box);
++}
++main a:visited:not(.name) > code:only-child, .call:visited { background: var(--visited-box); }
++main a:not(.name):hover > code:only-child, .call:hover, .line-label:hover {
++  border-color: currentColor;
++  text-decoration: none;
++}
++.call { padding: 0 0.1875rem; }
++a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
++:target { border-radius: 0.3125rem; background: var(--mark); outline: 1px solid var(--mark-line); }
++a:target::after { content: " \1f448"; }
++
++@counter-style parenthesis { system: extends decimal; suffix: ") "; }
++main ul, main ol { padding-left: 2rem; }
++main ol { list-style-type: parenthesis; }
++li > p, dd > p { margin: 0.5rem 0; }
++dl { margin: 0.5rem 0; }
++.term { padding: 0 0 0.5rem 1.5rem; }
++dt { display: inline; position: relative; margin-left: -1.5rem; font-weight: 700; }
++dd { display: inline; margin: 0; }
++dd::before { content: " \2023\20"; }
++dd > p:first-child { display: inline; }
++.self { margin: 0 0.4em; color: inherit; font-weight: 400; opacity: 0; }
++dt .self { position: absolute; left: -1.1rem; }
++dt:hover .self, .chunk:hover .self, .self:focus { opacity: 1; }
++@media (hover: none) { .self { opacity: 0.6; } }
++
++:not(pre) > code {
++  padding: 0 0.2em;
++  border: 1px solid var(--line);
++  border-radius: 0.25rem;
++  background: var(--panel);
++}
++.chunk { margin: 1rem 0; overflow: clip; border: 1px solid var(--line); border-radius: 0.3125rem; }
++.chunk pre { margin: 0; padding: 0.125rem 0.5rem; background: var(--panel); font-size: 0.9rem; }
++.chunk .head, .chunk summary { padding: 0 0.5rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
++.chunk details:not([open]) summary { border-bottom: 0; }
++.chunk summary::after {
++  padding: 0 0.3em;
++  border: 1px solid var(--line);
++  border-radius: 0.125rem;
++  background: var(--panel);
++  font-size: 0.75em;
++  content: "Expand contents";
++}
++.chunk [open] > summary::after { content: "Collapse contents"; }
++.chunk .name, .chunk .file, .chunk .setting { margin-right: 1em; font-family: "Source Code Pro", ui-monospace, monospace; }
++.chunk .name, .chunk .file { color: inherit; font-size: 0.9em; }
++.chunk .file { font-weight: 700; }
++.chunk .file::before { content: "\1f3af\20"; }
++.chunk .setting { color: var(--quiet); font-size: 0.8em; }
++.chunk .language { float: right; color: var(--quiet); }
++.chunk > .caption { padding: 0 0.5rem; }
++.used-by { margin: 0; padding: 0.125rem 0.5rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
++.line-label { font-size: 0.9em; font-weight: 700; }
++
++.table { width: fit-content; max-width: 100%; max-height: calc(100vh - 6rem); margin: 1rem auto; overflow: auto; }
++table { border: 2px solid var(--line); border-collapse: collapse; }
++th, td { padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
++th { position: sticky; top: 0; background: var(--panel); box-shadow: 0 3px var(--line); }
++tr { border-top: 2px solid var(--line); }
++tbody { border-top: 3px solid var(--line); }
+ .right { text-align: right; }
+ .center { text-align: center; }
+-.group:not(:first-child) { border-left: 1px solid var(--line); }
+-caption, figcaption { text-align: left; }
+-.caption { padding: 0.3em 0; font-size: 0.95em; }
++.group:not(:first-child) { border-left: 2px solid var(--line); }
++.caption { margin: 0.625rem auto; }
++caption.caption, figcaption { padding-bottom: 0.625rem; text-align: center; }
+ .caption p { display: inline; }
+-.caption .label { margin-right: 0.4em; font-weight: 700; }
+-figure { margin: 1.2em 0; }
++.caption .label { margin-right: 0.25em; color: inherit; font-weight: 700; }
++figure { margin: 1rem 0; }
++figure img { display: block; margin: 0 auto; }
++figcaption { max-width: 80%; }
+ 
+-.admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
+-.warning, .caution { border-color: #c98a00; }
+-.tabs { border-color: var(--line); background: none; }
+-.admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
+-blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
++.admonition, .tabs, blockquote, aside {
++  margin: 1rem 0;
++  padding: 0.5rem 1rem;
++  border: 1px solid var(--line);
++  border-radius: 0.3125rem;
++}
++.admonition { background: var(--note); }
++.warning, .caution { background: var(--alarm); }
++.admonition > p, blockquote > p, aside > p { margin: 0 0 0.5rem; }
++.admonition > .label { font-size: 1.25rem; font-variant: small-caps; }
++.tab > .label { margin: 0; font-weight: 700; }
++blockquote { font-style: italic; }
++aside { background: var(--panel); }
+ .equation { display: flex; align-items: center; justify-content: space-between; }
+-.footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
++.footnotes { margin-top: 2rem; border-top: 1px solid var(--line); }
++.footnotes li > p:last-of-type { display: inline; }
+ .back { margin-left: 0.4em; }
+ 
+-.bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
+-.bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
+-.names ul { columns: 15rem; padding: 0; list-style: none; }
++.bottom { margin-top: 1rem; font-family: "Source Sans 3", system-ui, sans-serif; }
++.bottom h2 { border-bottom: 1px solid var(--line); font-size: 1rem; }
++.bottom ul { margin: 0.25rem 0; }
++main .names ul { columns: 13rem; padding: 0; list-style: none; }
++main .bottom a > code:only-child { padding: 0; border: 0; background: none; }
++footer { margin: 2.5rem 0 0.625rem; font-size: 0.9rem; font-style: italic; }
+ 
+ header .menu { display: none; }
+-@media (max-width: 60rem) {
++@media (max-width: 48rem), (max-aspect-ratio: 1/1) {
++  html { font-size: 12px; }
+   body { display: flex; flex-direction: column; }
+   header .menu { display: inline; float: right; }
+   nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
+-  main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
++  nav.side .pages, nav.side .toc { flex: none; max-height: none; }
++  main { width: 100%; margin: 0; }
+ }
+ 
+ @media print {
+-  header, nav.side, .bottom { display: none; }
+-  main { max-width: none; margin: 0; padding: 0; }
+-  .chunk pre { white-space: pre-wrap; }
++  header, nav.side, .bottom, footer, .self { display: none; }
++  main { max-width: none; margin: 0; padding: 0 0 0 2.5rem; }
+   .table { max-height: none; overflow: visible; }
+-  .self { display: none; }
++  figure { break-inside: avoid; }
++  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+ }
+diff --git a/rust/weave.ldoc b/rust/weave.ldoc
+index 63c0f51..97b24d0 100644
+--- a/rust/weave.ldoc
++++ b/rust/weave.ldoc
+@@ -225,10 +225,11 @@ use crate::text::*;
+ <<f:environment_at>>
+ <<f:add_fragments>>
+ <<f:view_note>>
+ <<f:terms_in>>
+ <<f:sorted>>
++<<f:crumb>>
+ <<impl:Page>>
+ .end code
+ 
+ .code rust name=data:Site
+ pub struct Site<'a> {
+@@ -744,10 +745,20 @@ impl<'s, 'a> Page<'s, 'a> {
+     <<f:Page.chunk_at>>
+     <<f:Page.fragment_in>>
+ }
+ .end code
+ 
++.code rust name=f:crumb
++fn crumb<'a>(site: &Site<'a>, path: &str, d: &'a Document<'a>) -> PageLink<'a> {
++    let e = site.entry_of(path, d, Vec::new());
++    let name = &*site.settings.name;
++    if d.home == "index.ldoc" && !name.is_empty() { PageLink { title: name, ..e } } else { e }
++}
++.end code
++
++The first step on the way to a page shows the name of the site, if it has one.
++
+ .code rust name=f:Page.new
+ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+     let path = page_path(d.home);
+     let mut fragments = Vec::new();
+     add_fragments(site.index, d, &d.marks, &mut fragments);
+@@ -768,11 +779,11 @@ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
+         places: FxHashMap::default(),
+         fragments: FxHashMap::default(),
+         notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
+         glossary: sorted(all_terms().filter(|p| p.document.number == d.number)),
+         glossary_all: sorted(all_terms()),
+-        chain: chain.iter().map(|a| site.entry_of(&path, a, Vec::new())).collect(),
++        chain: chain.iter().map(|a| crumb(site, &path, a)).collect(),
+         tree: if shared.is_some() { None } else { site.tree_of(&path, &chain, below()) },
+         shared,
+         below: site.backlinks_to(&path, d),
+         path,
+     };
+@@ -1136,23 +1147,25 @@ fn definition(&mut self, c: Context<'_, 'a>, back: Option<&str>, es: &[Event]) {
+     let at = first_place(&es[1..]);
+     let term = c.document.names.iter().find(|n| n.kind == Kind::Term && n.at.start == at);
+     let anchor = term.filter(|_| c.counting && !c.foreign).map(|n| name_anchor(Kind::Term, 0, &n.name));
+     let anchor = anchor.unwrap_or_default();
+     let (term, body) = enclosed(&es[1..]);
+-    self.within("dt", &[("id", &anchor)], |r| {
+-        r.nodes(c, term);
+-        if let Some(back) = back {
+-            open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
+-            r.out.push_str(BACK);
+-            close(&mut r.out, "a");
+-        } else if !anchor.is_empty() {
+-            let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
+-            wrapped(&mut r.out, "a", &given, "#");
+-        }
+-    });
+-    self.within("dd", &[], |r| {
+-        r.nodes(c, body);
++    self.within("div", &[("class", "term")], |r| {
++        r.within("dt", &[("id", &anchor)], |r| {
++            r.nodes(c, term);
++            if let Some(back) = back {
++                open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
++                r.out.push_str(BACK);
++                close(&mut r.out, "a");
++            } else if !anchor.is_empty() {
++                let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
++                wrapped(&mut r.out, "a", &given, "#");
++            }
++        });
++        r.within("dd", &[], |r| {
++            r.nodes(c, body);
++        });
+     });
+ }
+ .end code
+ 
+ A term and its description.
+@@ -1340,18 +1353,20 @@ fn tab_list(&mut self, c: Context<'_, 'a>, mut es: &[Event]) {
+     }
+ }
+ .end code
+ 
+ .code rust name=f:Renderer.with_caption
+-fn with_caption(&mut self, tag: &str, label: &str) {
++fn with_caption(&mut self, tag: &str, label: &str, anchor: &str) {
+     let caption = self.st.caption.take();
+     if caption.is_none() && label.is_empty() {
+         return;
+     }
+     self.within(tag, &[("class", "caption")], |r| {
+-        if !label.is_empty() {
++        if !label.is_empty() && anchor.is_empty() {
+             wrapped(&mut r.out, "span", &[("class", "label")], label);
++        } else if !label.is_empty() {
++            wrapped(&mut r.out, "a", &[("class", "label"), ("href", &to_anchor(anchor))], label);
+         }
+         r.out.push_str(caption.as_ref().map_or("", |(text, _)| text));
+     });
+ }
+ .end code
+@@ -1370,11 +1385,11 @@ fn figure(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>) {
+         ("width", value_of("width", given)),
+         ("height", value_of("height", given)),
+     ];
+     self.within("figure", &[("id", &anchor)], |r| {
+         open(&mut r.out, "img", &picture);
+-        r.with_caption("figcaption", &format!("Figure {n}."));
++        r.with_caption("figcaption", &format!("Figure {n}."), &anchor);
+     });
+ }
+ .end code
+ 
+ .code rust name=f:Renderer.math
+@@ -1406,11 +1421,11 @@ fn math(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) {
+ fn chunk(&mut self, c: Context<'_, 'a>, at: Span, given: Given<'_, 'a>, inside: &[Event]) {
+     let view = self.page.chunk_at(c.document, at.start);
+     let ours = view.filter(|_| !c.foreign);
+     let anchor = ours.map_or("", |v| &v.anchor);
+     self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
+-        r.with_caption("div", "");
++        r.with_caption("div", "", "");
+         let calls = view.map_or(&[][..], |v| &v.calls);
+         if switched("collapsed", given) {
+             r.within("details", &[], |r| {
+                 r.within("summary", &[], |r| r.chunk_head(anchor, given));
+                 r.code_lines(c, inside, calls);
+@@ -1439,16 +1454,27 @@ fn chunk(&mut self, c: Context<'_, 'a>, at: Span, given: Given<'_, 'a>, inside:
+ fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>) {
+     let name = value_of("name", given);
+     if !name.is_empty() {
+         let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
+         wrapped(&mut self.out, "a", &[("class", "name"), ("href", &href)], name);
++    } else if !anchor.is_empty() {
++        let given = [("class", "self"), ("href", &*to_anchor(anchor)), ("aria-label", "Link to this chunk")];
++        wrapped(&mut self.out, "a", &given, "#");
+     }
+-    for (class, text) in [("file", value_of("file", given)), ("language", argument(given))] {
++    let mut part = |class: &str, text: &str| {
+         if !text.is_empty() {
+             wrapped(&mut self.out, "span", &[("class", class)], text);
+         }
++    };
++    part("file", value_of("file", given));
++    for key in ["mode", "refs", "pad"] {
++        let value = value_of(key, given);
++        if !value.is_empty() {
++            part("setting", &format!("{key}={value}"));
++        }
+     }
++    part("language", argument(given));
+ }
+ .end code
+ 
+ .code rust name=f:Renderer.code_lines refs=off
+ fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
+@@ -1514,11 +1540,11 @@ fn table(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event])
+     self.st.tables += 1;
+     let n = self.st.tables;
+     let anchor = if c.foreign { String::new() } else { name_anchor(Kind::Table, n, value_of("name", given)) };
+     let table = Table::read(c.document.source, inside);
+     self.within("div", &[("class", "table")], |r| r.within("table", &[("id", &anchor)], |r| {
+-        r.with_caption("caption", &format!("Table {n}."));
++        r.with_caption("caption", &format!("Table {n}."), &anchor);
+         let mut parts = table.rows.split(Option::is_none).filter(|rows| !rows.is_empty()).peekable();
+         let Some(first) = parts.next() else { return };
+         let has_head = parts.peek().is_some();
+         r.table_part(c, &table.columns, if has_head { ("thead", "th") } else { ("tbody", "td") }, first);
+         for rows in parts {
+@@ -1696,10 +1722,11 @@ use crate::model::{Document, Section};
+ use crate::page::{Address, Page, PageLink, Site};
+ use crate::path::directory;
+ use crate::render::render;
+ 
+ <<const:STYLESHEET>>
++<<const:parts>>
+ <<data:PageList>>
+ <<type:PageLists>>
+ <<f:layout>>
+ <<f:head>>
+ <<f:crumbs>>
+@@ -1708,10 +1735,11 @@ use crate::render::render;
+ <<f:site_item>>
+ <<f:page_lists>>
+ <<f:page_list>>
+ <<f:contents>>
+ <<f:contents_items>>
++<<f:files_on>>
+ <<f:bottom>>
+ <<f:address_link>>
+ <<f:names>>
+ .end code
+ 
+@@ -1725,10 +1753,20 @@ This is the same text as in the Cinch version, so there is only one to change.
+ pub const STYLESHEET: &str = include_str!("style.css");
+ .end code
+ 
+ The compiler puts the stylesheet into the program.
+ 
++.code rust name=const:parts
++type Part = (&'static str, &'static str);
++
++const LINKS_HERE: Part = ("links-here", "Links to this page");
++const FILES: Part = ("files", "Files from this page");
++const CHUNKS: Part = ("chunks", "Chunks on this page");
++.end code
++
++The anchors and titles of the lists at the bottom of a page.
++
+ .code rust name=data:PageList
+ pub struct PageList {
+     before: String,
+     entries: Vec<(usize, String)>,
+     after: String,
+@@ -1785,15 +1823,11 @@ fn head(out: &mut String, style: &str, page: &Page) {
+ .code rust name=f:crumbs
+ fn crumbs(out: &mut String, page: &Page) {
+     open(out, "header", &[]);
+     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
+     for e in &page.chain {
+-        if e.here {
+-            wrapped(out, "span", &[], e.title);
+-        } else {
+-            wrapped(out, "a", &[("href", &e.href)], e.title);
+-        }
++        wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
+     }
+     close(out, "header");
+ }
+ .end code
+ 
+@@ -1817,12 +1851,12 @@ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
+ }
+ .end code
+ 
+ .code rust name=f:whole_list
+ fn whole_list(out: &mut String, top: &PageLink) {
+-    wrapped(out, "h2", &[], "Pages");
+-    open(out, "ul", &[]);
++    wrapped(out, "h2", &[], "Site contents");
++    open(out, "ul", &[("class", "pages")]);
+     site_item(out, top);
+     close(out, "ul");
+ }
+ .end code
+ 
+@@ -1870,14 +1904,21 @@ fn page_list<'a>(site: &Site<'a>, up: &'a Document<'a>) -> PageList {
+ Makes the list for a page that doesn't exist, and cuts it where the entry of that page is.
+ 
+ .code rust name=f:contents
+ fn contents(out: &mut String, page: &Page) {
+     let sections: Vec<_> = page.numbers.sections.iter().filter(|(_, number)| !number.is_empty()).collect();
+-    if !sections.is_empty() {
+-        wrapped(out, "h2", &[], "On this page");
+-        open(out, "ul", &[]);
++    let parts = [(LINKS_HERE, !page.below.is_empty()), (FILES, !files_on(page).is_empty()),
++        (CHUNKS, !names_on(page).is_empty())];
++    if !sections.is_empty() || parts.iter().any(|(_, there)| *there) {
++        wrapped(out, "h2", &[], "Page contents");
++        open(out, "ul", &[("class", "toc")]);
+         contents_items(out, &sections);
++        for ((anchor, title), _) in parts.iter().filter(|(_, there)| *there) {
++            open(out, "li", &[]);
++            wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
++            close(out, "li");
++        }
+         close(out, "ul");
+     }
+ }
+ .end code
+ 
+@@ -1901,15 +1942,26 @@ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
+         sections = after;
+     }
+ }
+ .end code
+ 
++.code rust name=f:files_on
++fn files_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
++    page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
++}
++
++fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
++    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
++    shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor))).collect()
++}
++.end code
++
+ .code rust name=f:bottom
+ fn bottom(out: &mut String, page: &Page) {
+     if !page.below.is_empty() {
+-        open(out, "section", &[("class", "bottom")]);
+-        wrapped(out, "h2", &[], "Links to this page");
++        open(out, "section", &[("class", "bottom"), ("id", LINKS_HERE.0)]);
++        wrapped(out, "h2", &[], LINKS_HERE.1);
+         for below in &page.below {
+             open(out, "details", &[]);
+             open(out, "summary", &[]);
+             wrapped(out, "a", &[("href", &below.from.href)], below.from.title);
+             close(out, "summary");
+@@ -1924,19 +1976,17 @@ fn bottom(out: &mut String, page: &Page) {
+             close(out, "ul");
+             close(out, "details");
+         }
+         close(out, "section");
+     }
+-    let files = page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor)));
+-    names(out, "bottom", "Files from this page", files.collect());
+-    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
+-    let chunks = shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor)));
+-    names(out, "bottom names", "Chunks on this page", chunks.collect());
++    names(out, FILES, files_on(page));
++    names(out, CHUNKS, names_on(page));
+     let version = &page.site.settings.version;
+     if !version.is_empty() && page.path == "index.html" {
+         wrapped(out, "p", &[("class", "bottom")], &format!("Version {version}"));
+     }
++    wrapped(out, "footer", &[], "Generated by ldoc");
+ }
+ .end code
+ 
+ .code rust name=f:address_link
+ fn address_link(out: &mut String, to: &Address) {
+@@ -1949,15 +1999,15 @@ fn address_link(out: &mut String, to: &Address) {
+     close(out, "a");
+ }
+ .end code
+ 
+ .code rust name=f:names
+-fn names(out: &mut String, class: &str, title: &str, names: Vec<(&str, &str)>) {
++fn names(out: &mut String, (id, title): Part, names: Vec<(&str, &str)>) {
+     if names.is_empty() {
+         return;
+     }
+-    open(out, "section", &[("class", class)]);
++    open(out, "section", &[("class", "bottom names"), ("id", id)]);
+     wrapped(out, "h2", &[], title);
+     open(out, "ul", &[]);
+     for (name, anchor) in names {
+         open(out, "li", &[]);
+         open(out, "a", &[("href", &to_anchor(anchor))]);
+diff --git a/src/ldoc/layout.cinch b/src/ldoc/layout.cinch
+index 303b165..e65a084 100644
+--- a/src/ldoc/layout.cinch
++++ b/src/ldoc/layout.cinch
+@@ -35,12 +35,11 @@ head-of style page b = element "head" [] (\x ->
+       (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+         (empty-element "meta" [("charset", "utf-8")] x)))) b
+ 
+ crumbs: Page -> Buffer -> Buffer
+ crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+-  if e.here then wrapped "span" [] e.title acc
+-  else wrapped "a" [("href", e.href)] e.title acc)
++  wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc)
+     (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
+ 
+ #[diverges]
+ site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+@@ -49,11 +48,11 @@ site-list lists page b = case page.tree of
+     Some up -> option/from b (option/map (\l -> shared-list page l b) (hash-map/lookup-str up lists))
+     None -> b
+ 
+ #[diverges]
+ whole-list: PageLink -> Buffer -> Buffer
+-whole-list top b = element "ul" [] (site-items [top]) (wrapped "h2" [] "Pages" b)
++whole-list top b = element "ul" [("class", "pages")] (site-items [top]) (wrapped "h2" [] "Site contents" b)
+ 
+ #[diverges]
+ shared-list: Page -> PageList -> Buffer -> Buffer
+ shared-list page l b =
+   let current = PageLink { title = page.title, href = "#top", here = True, inside = Nil } in
+@@ -96,13 +95,16 @@ page-list site up below =
+     , after = slice-string whole (span-of (wrapping-add-i64 at (text-length mark)) end) }
+ 
+ #[diverges]
+ toc: Page -> Buffer -> Buffer
+ toc page b =
+-  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections in
+-  if is-empty sections then b
+-  else element "ul" [] (toc-items sections) (wrapped "h2" [] "On this page" b)
++  let sections = filter (\p -> case p of (_, number) -> not (number == "")) page.numbers.sections
++      parts = bottom-parts page
++  in if is-empty sections && is-empty parts then b
++  else element "ul" [("class", "toc")] (\x -> foldl (\acc p -> case p of
++    (anchor, title) -> element "li" [] (wrapped "a" [("href", string/concat "#" anchor)] title) acc)
++      (toc-items sections x) parts) (wrapped "h2" [] "Page contents" b)
+ 
+ #[diverges]
+ toc-items: List (Section, String) -> Buffer -> Buffer
+ toc-items sections b = case sections of
+   Nil -> b
+@@ -122,22 +124,44 @@ deeper level sections acc = case sections of
+ draft-mark: Page -> Buffer -> Buffer
+ draft-mark page b = if page.document.is-draft then wrapped "p" [("class", "label")] "Draft" b else b
+ 
+ #[diverges]
+ bottom: Page -> Buffer -> Buffer
+-bottom page b = version-line page (names-list page (files-list page (backlinks-list page b)))
++bottom page b = wrapped "footer" [] "Generated by ldoc"
++  (version-line page (names-list page (files-list page (backlinks-list page b))))
++
++bottom-parts: Page -> List (String, String)
++bottom-parts page = filter-map (\p -> case p of
++  (is-there, part) -> if is-there then Some part else None)
++    [ (not (is-empty page.below), backlinks-part)
++    , (not (is-empty (files-on page)), files-part)
++    , (not (is-empty (names-on page)), names-part) ]
++
++backlinks-part: (String, String)
++backlinks-part = ("links-here", "Links to this page")
++
++files-part: (String, String)
++files-part = ("files", "Files from this page")
++
++names-part: (String, String)
++names-part = ("chunks", "Chunks on this page")
++
++bottom-list: String -> (String, String) -> (Buffer -> Buffer) -> Buffer -> Buffer
++bottom-list class part inside b = case part of
++  (anchor, title) -> element "section" [("class", class), ("id", anchor)]
++    (\x -> inside (wrapped "h2" [] title x)) b
+ 
+ version-line: Page -> Buffer -> Buffer
+ version-line page b =
+   if page.version == "" || not (page.path == "index.html") then b
+   else wrapped "p" [("class", "bottom")] (string/concat "Version " page.version) b
+ 
+ #[diverges]
+ backlinks-list: Page -> Buffer -> Buffer
+ backlinks-list page b =
+   if is-empty page.below then b
+-  else element "section" [("class", "bottom")] (\x -> foldl one-below (wrapped "h2" [] "Links to this page" x) page.below) b
++  else bottom-list "bottom" backlinks-part (\x -> foldl one-below x page.below) b
+ 
+ one-below: Buffer -> Below -> Buffer
+ one-below b below = element "details" [] (\x -> element "ul" [] (\y -> foldl one-place y below.places)
+   (element "summary" [] (wrapped "a" [("href", below.from.href)] below.from.title) x)) b
+ 
+@@ -147,27 +171,31 @@ one-place b p = case p of
+ 
+ address-link: Address -> Buffer -> Buffer
+ address-link to b = element "a" [("href", to.href)]
+   (if to.is-code then wrapped "code" [] to.shown else words to.shown) b
+ 
++files-on: Page -> List (String, String)
++files-on page = filter-map (\v -> case v.chunk.file of
++  Some (file, _) -> Some (file, v.anchor)
++  None -> None) page.views
++
+ files-list: Page -> Buffer -> Buffer
+ files-list page b =
+-  let files = filter-map (\v -> case v.chunk.file of
+-        Some (file, _) -> Some (file, v.anchor)
+-        None -> None) page.views
+-  in if is-empty files then b
+-  else element "section" [("class", "bottom")] (\x -> element "ul" [] (\y -> foldl one-name y files)
+-    (wrapped "h2" [] "Files from this page" x)) b
++  let files = files-on page in
++  if is-empty files then b
++  else bottom-list "bottom names" files-part (element "ul" [] (\y -> foldl one-name y files)) b
+ 
+ one-name: Buffer -> (String, String) -> Buffer
+ one-name b p = case p of
+   (name, anchor) -> element "li" [] (element "a" [("href", string/concat "#" anchor)]
+     (wrapped "code" [] name)) b
+ 
++names-on: Page -> List (String, String)
++names-on page = filter-map (\v -> case v.chunk.name of
++  Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
++  _ -> None) page.views
++
+ names-list: Page -> Buffer -> Buffer
+ names-list page b =
+-  let names = filter-map (\v -> case v.chunk.name of
+-        Some name | not v.chunk.is-hidden -> Some (name, v.anchor)
+-        _ -> None) page.views
+-  in if is-empty names then b
+-  else element "section" [("class", "bottom names")] (\x -> element "ul" [] (\y -> foldl one-name y names)
+-    (wrapped "h2" [] "Chunks on this page" x)) b
++  let names = names-on page in
++  if is-empty names then b
++  else bottom-list "bottom names" names-part (element "ul" [] (\y -> foldl one-name y names)) b
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index 4514211..e3889d1 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -383,14 +383,20 @@ make-page site d =
+     { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map/empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+-    , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
++    , chain = map (crumb site path) chain, shared = shared
+     , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
+     , below = backlink-groups site path d }
+ 
++crumb: Site -> String -> Document -> PageLink
++crumb site path d =
++  let e = entry-of site path d Nil in
++  if d.home == "index.ldoc" && not (site.settings.name == "")
++    then PageLink { ..e, title = site.settings.name } else e
++
+ #[diverges]
+ add-targets: Site -> String -> HashMap String Address -> Passage -> HashMap String Address
+ add-targets site path m p = foldl (\acc e -> case e of
+   Open (Link s) ->
+     let written = slice-string p.document.source s
+diff --git a/src/ldoc/render.cinch b/src/ldoc/render.cinch
+index 1b80954..7e098a1 100644
+--- a/src/ldoc/render.cinch
++++ b/src/ldoc/render.cinch
+@@ -133,12 +133,12 @@ definition c extra es st =
+         Some n | c.counting && not c.foreign -> name-anchor TermEntry 0 n.name
+         _ -> ""
+   in case enclosed (drop 1 es) 0 Nil of
+     (term, body) ->
+       let link = option/from (if anchor == "" then \b -> b else self-link anchor) extra
+-          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
+-      in within "dd" [] (all-of c body) name
++          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x))
++      in within "div" [("class", "term")] (\x -> within "dd" [] (all-of c body) (name x)) st
+ 
+ self-link: String -> Buffer -> Buffer
+ self-link anchor = element "a"
+   [("class", "self"), ("href", string/concat "#" anchor), ("aria-label", "Link to this term")] (words "#")
+ 
+@@ -284,16 +284,19 @@ one-tab label inside st = within "section" [("class", "tab")] (\x ->
+ #[diverges]
+ caption: Context -> List Event -> State -> State
+ caption c inside st = case captured (all-of c inside) st of
+   (b, x) -> State { ..x, caption = Some (b, plain-text c.document.source inside) }
+ 
+-with-caption: String -> String -> State -> State
+-with-caption tag label st = case st.caption of
+-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
+-      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
+-  None -> if label == "" then st
+-    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
++with-caption: String -> String -> String -> State -> State
++with-caption tag label anchor st =
++  let shown = if label == "" then \x -> x
++        else if anchor == "" then wrapped "span" [("class", "label")] label
++        else wrapped "a" [("class", "label"), ("href", string/concat "#" anchor)] label
++  in case st.caption of
++    Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b (shown x)))
++      (State { ..st, caption = None })
++    None -> if label == "" then st else write (element tag [("class", "caption")] shown) st
+ 
+ plain-text: String -> List Event -> String
+ plain-text bs es = string/concat-all (concat-map (\e -> case e of
+   Text s -> [slice-string bs s]
+   Escaped s -> [slice-string bs s]
+@@ -313,11 +316,11 @@ figure c given st =
+       alt = case st.caption of
+         Some (_, plain) -> plain
+         None -> ""
+       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
+   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
+-      (string/concat-all ["Figure ", string/from-i64 n, "."]) (write (picture c given alt) x))
++      (string/concat-all ["Figure ", string/from-i64 n, "."]) anchor (write (picture c given alt) x))
+     (State { ..st, figures = n })
+ 
+ picture: Context -> List Given -> String -> Buffer -> Buffer
+ picture c given alt b =
+   let written = option/from "" (option/map (\g -> g.value) (argument-in given))
+@@ -357,20 +360,26 @@ chunk c at given inside st =
+         else \x -> whole (write (element "div" [("class", "head")] head) x)
+       callers = case view of
+         Some v | not c.foreign -> v.callers
+         _ -> Nil
+   in within "div" [("class", "chunk"), ("id", anchor)]
+-    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
++    (\x -> write (used-by callers) (body (with-caption "div" "" "" x))) st
+ 
+ chunk-head: String -> List Given -> Buffer -> Buffer
+ chunk-head anchor given b =
+   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
+       language = option/from "" (option/map (\g -> g.value) (argument-in given))
+       name = value-of "name" given
+-      link = if name == "" then b
+-        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string/concat "#" anchor)] name b
+-  in part "language" language (part "file" (value-of "file" given) link)
++      there = if anchor == "" then "" else string/concat "#" anchor
++      link = if not (name == "") then wrapped "a" [("class", "name"), ("href", there)] name b
++        else if there == "" then b
++        else wrapped "a" [("class", "self"), ("href", there), ("aria-label", "Link to this chunk")] "#" b
++      file = part "file" (value-of "file" given) link
++      others = foldl (\acc key -> case value-of key given of
++        "" -> acc
++        value -> wrapped "span" [("class", "setting")] (string/concat-all [key, "=", value]) acc) file ["mode", "refs", "pad"]
++  in part "language" language others
+ 
+ used-by: List Address -> Buffer -> Buffer
+ used-by callers b = if is-empty callers then b
+   else element "p" [("class", "used-by")] (\x ->
+     foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
+@@ -461,11 +470,11 @@ table c given inside st =
+       rows = if special then map (option/map (drop 1)) shown else shown
+       alignment = option/from Nil (find-some (filter (is-alignment bs) trimmed))
+       cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
+       anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
+   in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
+-      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) x)) y)
++      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) anchor x)) y)
+     (State { ..st, tables = n })
+ 
+ width-of: List (Option (List (List Event))) -> List Unit
+ width-of rows = case rows of
+   Nil -> Nil
+diff --git a/src/ldoc/theme.cinch b/src/ldoc/theme.cinch
+index 40f50c9..7a3878f 100644
+--- a/src/ldoc/theme.cinch
++++ b/src/ldoc/theme.cinch
+@@ -4,149 +4,223 @@ export stylesheet
+ stylesheet: String
+ stylesheet = <<~'CSS'
+ :root {
+   color-scheme: light dark;
+   --back: light-dark(#fff, #16181b);
+-  --ink: light-dark(#1b1b1b, #dcdcdc);
++  --ink: light-dark(#000, #dcdcdc);
+   --quiet: light-dark(#666, #9a9a9a);
+   --line: light-dark(#ccc, #3b3f45);
+   --panel: light-dark(#f7f7f7, #1f2226);
+   --link: light-dark(#2161ac, #7fb2ec);
+   --visited: light-dark(#7d3c98, #c39bd9);
+-  --mark: light-dark(#fff3bf, #4a4113);
++  --link-box: light-dark(#d8f6ff, #17303d);
++  --visited-box: light-dark(#f8e9ff, #33203c);
++  --mark: light-dark(#f1ffef, #1a2b1a);
++  --mark-line: light-dark(#008000, #5fbf5f);
++  --note: light-dark(#ffe, #2b2a17);
++  --alarm: light-dark(#fee, #341c1c);
+ }
+ 
+ * { box-sizing: border-box; }
+-html { scroll-padding-top: 3.5rem; }
++html { scroll-padding-top: 3.625rem; overscroll-behavior: none; }
+ body {
+   margin: 0;
+   background: var(--back);
+   color: var(--ink);
+-  font: 1.0625rem/1.55 "Source Serif 4", Charter, Georgia, serif;
++  font: 1rem "Source Serif 4", Charter, Georgia, serif;
+ }
+-header, nav, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom {
++header, nav, footer, h1, h2, h3, h4, h5, h6, .label, .head, summary, .used-by, .bottom, table, figcaption, dt {
+   font-family: "Source Sans 3", system-ui, sans-serif;
+ }
+-code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.875em; }
++code, pre { font-family: "Source Code Pro", ui-monospace, monospace; font-size: 0.9em; }
+ pre code { font-size: 1em; }
+-p { margin: 0.8em 0; }
++code, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+ img { max-width: 100%; height: auto; }
+ 
+ header {
+   position: fixed;
+-  z-index: 1;
++  z-index: 2;
+   inset: 0 0 auto 0;
+-  height: 2.75rem;
+-  padding: 0 1rem;
++  height: 3rem;
++  padding: 0 0.625rem;
+   overflow: hidden;
+-  background: var(--panel);
++  background: var(--back);
+   border-bottom: 1px solid var(--line);
+-  line-height: 2.75rem;
++  font-size: 1.6rem;
++  line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.6em; color: var(--quiet); }
+-main { max-width: 50rem; margin-left: 19rem; padding: 3.75rem 1.5rem 6rem; }
++header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ 
+ nav.side {
++  display: flex;
++  flex-direction: column;
+   position: fixed;
+-  inset: 2.75rem auto 0 0;
+-  width: 17.5rem;
+-  padding: 0 1rem 2rem;
+-  overflow-y: auto;
++  z-index: 1;
++  inset: 3rem auto 0 0;
++  width: 16.25rem;
++  background: var(--back);
+   border-right: 1px solid var(--line);
+-  font-size: 0.9rem;
+-  line-height: 1.4;
+ }
+-nav.side h2 { margin: 1.25rem 0 0.25rem; font-size: 0.9rem; color: var(--quiet); }
++nav.side h2 { margin: 0.25rem 0.875rem; border-bottom: 1px solid var(--line); font-size: 1rem; }
+ nav.side ul { margin: 0; padding: 0; list-style: none; }
+-nav.side ul ul { padding-left: 0.9rem; }
+-nav.side li { margin: 0.2rem 0; }
+-nav.side a { color: inherit; }
+-nav.side [aria-current] { font-weight: 700; }
+-.number { color: var(--quiet); }
+-
+-h1, h2, h3, h4, h5, h6 { margin: 2em 0 0.6em; line-height: 1.25; }
+-h1 { margin-top: 0; font-size: 2rem; }
+-h2 { font-size: 1.5rem; }
+-h3 { font-size: 1.25rem; }
+-h4, h5, h6 { font-size: 1.0625rem; }
+-h2 .number, h3 .number, h4 .number, h5 .number, h6 .number { margin-right: 0.5em; font-weight: 400; }
+-
+-a { color: var(--link); text-decoration: none; }
+-main a:visited { color: var(--visited); }
+-main a.number:visited, main a.line-label:visited { color: var(--quiet); }
+-a:hover { text-decoration: underline; }
+-a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
+-:target { background: var(--mark); }
+-
+-main ul, main ol { padding-left: 1.6em; }
+-li > p { margin: 0.35em 0; }
+-dt { margin-top: 0.8em; font-weight: 700; }
+-dd { margin-left: 1.6em; }
+-.self { margin-left: 0.4em; font-weight: 400; opacity: 0; }
+-dt:hover .self, .self:focus { opacity: 1; }
+-@media (hover: none) { .self { opacity: 0.6; } }
+-dd > p { margin: 0.35em 0; }
+-
+-:not(pre) > code { padding: 0.05em 0.25em; background: var(--panel); border-radius: 3px; }
+-.chunk { margin: 1.2em 0; overflow: clip; border: 1px solid var(--line); border-radius: 4px; }
+-.chunk pre { margin: 0; padding: 0.6em 0.8em; overflow-x: auto; background: var(--panel); line-height: 1.4; }
+-.chunk .head, .chunk summary { padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.chunk .name { margin-right: 1em; color: inherit; font-weight: 700; }
+-.chunk .file::before { content: "\2192\20"; }
+-.chunk .language { float: right; color: var(--quiet); }
+-.chunk > .caption { padding: 0 0.8em; }
+-.used-by { margin: 0; padding: 0.25em 0.8em; font-size: 0.85rem; }
+-.used-by code { background: none; }
+-.call { font-style: italic; }
+-.line-label {
+-  padding: 0 0.4em;
+-  border: 1px solid var(--line);
+-  border-radius: 1em;
+-  color: var(--quiet);
+-  font-size: 0.8em;
++nav.side .pages, nav.side .toc { flex: none; overflow-y: auto; }
++nav.side .pages { max-height: 50vh; padding: 0 0.625rem 0.5rem 1.875rem; list-style: disc; }
++nav.side .pages ul { list-style: disc; }
++nav.side .toc { flex: 1 1 0; padding-bottom: 0.5rem; }
++nav.side .toc a { display: block; position: relative; padding: 0 0.625rem 0 1.875rem; }
++nav.side .pages [aria-current] { font-weight: 700; }
++.toc .number { margin-right: 0.05rem; color: var(--ink); }
++.toc > li > a:has(.number)::before, .toc > li > ul > li > a::before {
++  position: absolute;
++  left: 0.6rem;
++  font: 1.5rem/1 Arial, sans-serif;
++  top: -0.125rem;
++  color: var(--ink);
+ }
++.toc > li > a:has(.number)::before { content: "\25a0"; }
++.toc > li > ul > li > a::before { content: "\25cb"; }
+ 
+-.table { margin: 1.2em 0; overflow: auto; max-height: calc(100vh - 6rem); }
+-table { border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+-th, td { padding: 0.3em 0.7em; text-align: left; vertical-align: top; }
+-th { position: sticky; top: 0; font-weight: 700; background: var(--back); box-shadow: 0 2px var(--line); }
+-tbody { border-bottom: 1px solid var(--line); }
++h1, h2, h3, h4, h5, h6 { position: relative; margin: 0; }
++h1 { margin-top: 0.5rem; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; font-size: 3rem; line-height: 1; }
++h2 { font-size: 2.4rem; }
++h3 { font-size: 2rem; }
++h4 { font-size: 1.6rem; }
++h5 { font-size: 1.4rem; }
++h6 { font-size: 1.2rem; }
++main > h1::before, main > h2::before, main > h3::before {
++  position: absolute;
++  top: 0.375rem;
++  left: -1.8rem;
++  font: 2rem/1 Arial, sans-serif;
++}
++main > h1::before { content: "\25cf"; top: -0.1875rem; left: -2.1rem; font-size: 3rem; }
++main > h2::before { content: "\25a0"; }
++main > h3::before { content: "\25cb"; top: 0.25rem; }
++main .number { margin-right: 0.5em; color: inherit; }
++
++a { color: var(--link); text-decoration: none; overflow-wrap: anywhere; }
++a:visited { color: var(--visited); }
++a:hover { text-decoration: underline; }
++.number:visited, .name:visited, .label:visited, .self:visited { color: inherit; }
++main a:not(.name) > code:only-child, .call, .line-label {
++  padding: 0.0625rem 0.1875rem;
++  border: 1px solid var(--line);
++  border-radius: 0.25rem;
++  background: var(--link-box);
++}
++main a:visited:not(.name) > code:only-child, .call:visited { background: var(--visited-box); }
++main a:not(.name):hover > code:only-child, .call:hover, .line-label:hover {
++  border-color: currentColor;
++  text-decoration: none;
++}
++.call { padding: 0 0.1875rem; }
++a.outside::after { content: "\2197"; font-size: 0.75em; vertical-align: super; }
++:target { border-radius: 0.3125rem; background: var(--mark); outline: 1px solid var(--mark-line); }
++a:target::after { content: " \1f448"; }
++
++@counter-style parenthesis { system: extends decimal; suffix: ") "; }
++main ul, main ol { padding-left: 2rem; }
++main ol { list-style-type: parenthesis; }
++li > p, dd > p { margin: 0.5rem 0; }
++dl { margin: 0.5rem 0; }
++.term { padding: 0 0 0.5rem 1.5rem; }
++dt { display: inline; position: relative; margin-left: -1.5rem; font-weight: 700; }
++dd { display: inline; margin: 0; }
++dd::before { content: " \2023\20"; }
++dd > p:first-child { display: inline; }
++.self { margin: 0 0.4em; color: inherit; font-weight: 400; opacity: 0; }
++dt .self { position: absolute; left: -1.1rem; }
++dt:hover .self, .chunk:hover .self, .self:focus { opacity: 1; }
++@media (hover: none) { .self { opacity: 0.6; } }
++
++:not(pre) > code {
++  padding: 0 0.2em;
++  border: 1px solid var(--line);
++  border-radius: 0.25rem;
++  background: var(--panel);
++}
++.chunk { margin: 1rem 0; overflow: clip; border: 1px solid var(--line); border-radius: 0.3125rem; }
++.chunk pre { margin: 0; padding: 0.125rem 0.5rem; background: var(--panel); font-size: 0.9rem; }
++.chunk .head, .chunk summary { padding: 0 0.5rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; }
++.chunk details:not([open]) summary { border-bottom: 0; }
++.chunk summary::after {
++  padding: 0 0.3em;
++  border: 1px solid var(--line);
++  border-radius: 0.125rem;
++  background: var(--panel);
++  font-size: 0.75em;
++  content: "Expand contents";
++}
++.chunk [open] > summary::after { content: "Collapse contents"; }
++.chunk .name, .chunk .file, .chunk .setting { margin-right: 1em; font-family: "Source Code Pro", ui-monospace, monospace; }
++.chunk .name, .chunk .file { color: inherit; font-size: 0.9em; }
++.chunk .file { font-weight: 700; }
++.chunk .file::before { content: "\1f3af\20"; }
++.chunk .setting { color: var(--quiet); font-size: 0.8em; }
++.chunk .language { float: right; color: var(--quiet); }
++.chunk > .caption { padding: 0 0.5rem; }
++.used-by { margin: 0; padding: 0.125rem 0.5rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
++.line-label { font-size: 0.9em; font-weight: 700; }
++
++.table { width: fit-content; max-width: 100%; max-height: calc(100vh - 6rem); margin: 1rem auto; overflow: auto; }
++table { border: 2px solid var(--line); border-collapse: collapse; }
++th, td { padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
++th { position: sticky; top: 0; background: var(--panel); box-shadow: 0 3px var(--line); }
++tr { border-top: 2px solid var(--line); }
++tbody { border-top: 3px solid var(--line); }
+ .right { text-align: right; }
+ .center { text-align: center; }
+-.group:not(:first-child) { border-left: 1px solid var(--line); }
+-caption, figcaption { text-align: left; }
+-.caption { padding: 0.3em 0; font-size: 0.95em; }
++.group:not(:first-child) { border-left: 2px solid var(--line); }
++.caption { margin: 0.625rem auto; }
++caption.caption, figcaption { padding-bottom: 0.625rem; text-align: center; }
+ .caption p { display: inline; }
+-.caption .label { margin-right: 0.4em; font-weight: 700; }
+-figure { margin: 1.2em 0; }
++.caption .label { margin-right: 0.25em; color: inherit; font-weight: 700; }
++figure { margin: 1rem 0; }
++figure img { display: block; margin: 0 auto; }
++figcaption { max-width: 80%; }
+ 
+-.admonition, .tabs { margin: 1.2em 0; padding: 0.1em 1em; border-left: 4px solid var(--link); background: var(--panel); }
+-.warning, .caution { border-color: #c98a00; }
+-.tabs { border-color: var(--line); background: none; }
+-.admonition > .label, .tab > .label { margin: 0.5em 0; font-weight: 700; }
+-blockquote, aside { margin: 1.2em 0; padding-left: 1em; border-left: 2px solid var(--line); }
++.admonition, .tabs, blockquote, aside {
++  margin: 1rem 0;
++  padding: 0.5rem 1rem;
++  border: 1px solid var(--line);
++  border-radius: 0.3125rem;
++}
++.admonition { background: var(--note); }
++.warning, .caution { background: var(--alarm); }
++.admonition > p, blockquote > p, aside > p { margin: 0 0 0.5rem; }
++.admonition > .label { font-size: 1.25rem; font-variant: small-caps; }
++.tab > .label { margin: 0; font-weight: 700; }
++blockquote { font-style: italic; }
++aside { background: var(--panel); }
+ .equation { display: flex; align-items: center; justify-content: space-between; }
+-.footnotes { margin-top: 3em; border-top: 1px solid var(--line); font-size: 0.9em; }
++.footnotes { margin-top: 2rem; border-top: 1px solid var(--line); }
++.footnotes li > p:last-of-type { display: inline; }
+ .back { margin-left: 0.4em; }
+ 
+-.bottom { margin-top: 2em; border-top: 1px solid var(--line); font-size: 0.9rem; }
+-.bottom h2 { margin: 1em 0 0.5em; font-size: 1.1rem; }
+-.names ul { columns: 15rem; padding: 0; list-style: none; }
++.bottom { margin-top: 1rem; font-family: "Source Sans 3", system-ui, sans-serif; }
++.bottom h2 { border-bottom: 1px solid var(--line); font-size: 1rem; }
++.bottom ul { margin: 0.25rem 0; }
++main .names ul { columns: 13rem; padding: 0; list-style: none; }
++main .bottom a > code:only-child { padding: 0; border: 0; background: none; }
++footer { margin: 2.5rem 0 0.625rem; font-size: 0.9rem; font-style: italic; }
+ 
+ header .menu { display: none; }
+-@media (max-width: 60rem) {
++@media (max-width: 48rem), (max-aspect-ratio: 1/1) {
++  html { font-size: 12px; }
+   body { display: flex; flex-direction: column; }
+   header .menu { display: inline; float: right; }
+   nav.side { position: static; order: 1; width: auto; border-top: 1px solid var(--line); border-right: 0; }
+-  main { width: 100%; margin: 0 auto; padding-bottom: 2rem; }
++  nav.side .pages, nav.side .toc { flex: none; max-height: none; }
++  main { width: 100%; margin: 0; }
+ }
+ 
+ @media print {
+-  header, nav.side, .bottom { display: none; }
+-  main { max-width: none; margin: 0; padding: 0; }
+-  .chunk pre { white-space: pre-wrap; }
++  header, nav.side, .bottom, footer, .self { display: none; }
++  main { max-width: none; margin: 0; padding: 0 0 0 2.5rem; }
+   .table { max-height: none; overflow: visible; }
+-  .self { display: none; }
++  figure { break-inside: avoid; }
++  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+ }
+ CSS
+-- 
+2.56.1
+

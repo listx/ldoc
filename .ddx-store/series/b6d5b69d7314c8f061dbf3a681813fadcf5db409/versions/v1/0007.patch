@@ -1,0 +1,1167 @@
+From d6675c105427dbdb8a61f8ff6e780fb781410e87 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Tue, 29 Dec 2026 13:27:41 +1100
+Subject: [PATCH] ldoc-project: add a setting for the repository
+
+Lilac has a small link to the source next to the name of the site, but
+in ldoc there was no way to say where the source is. Add the setting
+"repository" for it, with the same picture of a branch.
+
+We don't set it for ldoc itself yet, because there is no public
+repository.
+
+Lilac also shows the version there, on every page. We still only show it
+at the bottom of the first page, because otherwise every new version
+would change all pages.
+
+Co-Authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ cases/settings.txt     |  24 +++++++++
+ cases/weave.txt        | 111 ++++++++++++++++++++++++-----------------
+ ldoc-layout.ldoc       |  37 ++++++++++++--
+ ldoc-manual.ldoc       |   1 +
+ ldoc-page.ldoc         |   4 +-
+ ldoc-project.ldoc      |  10 +++-
+ rust/project.ldoc      |  22 +++++---
+ rust/src/branch.svg    |   1 +
+ rust/src/layout.rs     |  11 +++-
+ rust/src/project.rs    |  19 ++++---
+ rust/src/style.css     |   3 +-
+ rust/weave.ldoc        |  18 ++++++-
+ src/ldoc/layout.cinch  |  19 +++++--
+ src/ldoc/page.cinch    |   4 +-
+ src/ldoc/project.cinch |   8 ++-
+ src/ldoc/theme.cinch   |   3 +-
+ 16 files changed, 219 insertions(+), 76 deletions(-)
+ create mode 100644 rust/src/branch.svg
+
+diff --git a/cases/settings.txt b/cases/settings.txt
+index 58f3959..1075073 100644
+--- a/cases/settings.txt
++++ b/cases/settings.txt
+@@ -140,10 +140,34 @@ commits = "javascript:x"
+ <# y #>
+ @@ run ldoc check
+ ! ldoc: ldoc.toml: "commits" must start with http:// or https://
+ = 2
+ 
++@@ case a repository without an address
++@@ file ldoc.toml
++repository = "javascript:x"
++@@ file index.ldoc
++= T
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++<# commit:7cfdf2e #>
++
++<# x #>
++@@ file doc/a.ldoc
++= T
++.id 0abcdefghijklmnopqrstu
++
++<# x #>
++@@ file notes/b.ldoc
++= T
++.id 7Hq2pXw9LmA4cE6tR0zK1s
++
++<# y #>
++@@ run ldoc check
++! ldoc: ldoc.toml: "repository" must start with http:// or https://
++= 2
++
+ @@ case an unknown setting
+ @@ file ldoc.toml
+ source = "doc"
+ @@ file index.ldoc
+ = T
+diff --git a/cases/weave.txt b/cases/weave.txt
+index 01f521e..020be3a 100644
+--- a/cases/weave.txt
++++ b/cases/weave.txt
+@@ -12,11 +12,11 @@ d/
+ 
+ <# file:x.txt #>
+ @@ file d/x.txt
+ x
+ @@ run ldoc weave
+-| wrote site/style-a14308e6578b.css
++| wrote site/style-93bbf44e762e.css
+ | wrote site/script-c67647d1e1ed.js
+ | wrote site/d/index.html
+ | wrote site/index.html
+ | wrote site/d/x.txt
+ @@ run ldoc weave
+@@ -68,11 +68,12 @@ x
+ |   font-size: 1.6rem;
+ |   line-height: 2.875rem;
+ |   white-space: nowrap;
+ |   text-overflow: ellipsis;
+ | }
+-| header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++| header a:not(.menu, .repository) ~ a:not(.repository)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++| header svg { width: 0.75em; height: 0.75em; margin-left: 0.2em; }
+ | main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ |
+ | nav.side {
+ |   display: flex;
+ |   flex-direction: column;
+@@ -293,14 +294,14 @@ x
+ |   figure { break-inside: avoid; }
+ |   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+ | }
+ @@ run cat .ldoc/site-manifest | cut -f 1,2,4
+ | ldoc-manifest 1
+-| a14308e6578b836850865a061a4da45abf9cd1e01c32d545a174b0913c9c2ae7	10481	site/style-a14308e6578b.css
++| 93bbf44e762e0cc518abcff085d1ab33aa8829c4fc2f4b749c51cc6c7d28b92c	10574	site/style-93bbf44e762e.css
+ | c67647d1e1ed1bd1cc244c0c4e89374cd1ad386e5b1406923f563fadf47beb26	8297	site/script-c67647d1e1ed.js
+-| 1a48a11b747257855c9cba71f226dbe5ece0c369169a7d3b7ec1b76ea9c73d1a	723	site/d/index.html
+-| 8b0b7eeae52f675e0c4906ea300cab4e504c38798413620e45034aae3dcbb845	624	site/index.html
++| e8e7e10a8279681a6b2bb2b9f6279bd67570899aaa0020fd05cda1ddbb21d340	723	site/d/index.html
++| 495e872936f91f3c4337a6832a9aa3b9e57fd241e4df6d410598d18b57c2b210	624	site/index.html
+ | 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac	2	site/d/x.txt
+ 
+ @@ case text
+ @@ file a.ldoc
+ = T
+@@ -309,11 +310,11 @@ x
+ a < b
+ c
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a &lt; b
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a &lt; b
+ | c</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case markup
+ @@ file a.ldoc
+@@ -322,11 +323,11 @@ c
+ 
+ <#b a #> <#i b #> `<c>`
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><strong>a</strong> <em>b</em> <code>&lt;c&gt;</code></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a character with a backslash
+ @@ file a.ldoc
+ = T
+@@ -334,11 +335,11 @@ c
+ 
+ \`a
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>`a</p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>`a</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a list
+ @@ file a.ldoc
+ = T
+@@ -348,11 +349,11 @@ c
+ 
+   - b
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ul><li><p>a</p></li><li><p>b</p></li></ul><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ul><li><p>a</p></li><li><p>b</p></li></ul><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case steps
+ @@ file a.ldoc
+ = T
+@@ -362,11 +363,11 @@ c
+ 
+   + b
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ol><li><p>a</p></li><li><p>b</p></li></ol><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><ol><li><p>a</p></li><li><p>b</p></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a heading
+ @@ file a.ldoc
+ = T
+@@ -375,11 +376,11 @@ c
+ == Two `x`
+ .id 5dcMtNFwxcrdHMDGQXFuAW
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> Two x</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>Two <code>x</code></h2><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> Two x</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>Two <code>x</code></h2><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a warning
+ @@ file a.ldoc
+ = T
+@@ -389,11 +390,11 @@ c
+ Hot.
+ .end warning
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="admonition warning"><p class="label">Warning</p><p>Hot.</p></div><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="admonition warning"><p class="label">Warning</p><p>Hot.</p></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case tabs
+ @@ file a.ldoc
+ = T
+@@ -408,11 +409,11 @@ b
+ .end code
+ .end tabs
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="tabs"><section class="tab"><p class="label">A</p><p>a</p></section><section class="tab"><p class="label">c</p><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>b
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="tabs"><section class="tab"><p class="label">A</p><p>a</p></section><section class="tab"><p class="label">c</p><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>b
+ | </code></pre></div></section></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a figure
+ @@ file a.ldoc
+@@ -424,11 +425,11 @@ A `b`.
+ .end caption
+ .figure p.svg width=20
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><figure id="fig-1"><img src="p.svg" alt="A b." width="20"><figcaption class="caption"><a class="label" href="#fig-1">Figure 1.</a><p>A <code>b</code>.</p></figcaption></figure><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><figure id="fig-1"><img src="p.svg" alt="A b." width="20"><figcaption class="caption"><a class="label" href="#fig-1">Figure 1.</a><p>A <code>b</code>.</p></figcaption></figure><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a formula
+ @@ file a.ldoc
+ = T
+@@ -438,11 +439,11 @@ A `b`.
+ a < b
+ .end math
+ @@ run touch p.svg
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="equation" id="eq-1-e"><pre class="math">a &lt; b
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="equation" id="eq-1-e"><pre class="math">a &lt; b
+ | </pre><span class="label">(1)</span></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a document shows its title
+ @@ file a.ldoc
+@@ -464,11 +465,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a chunk
+ @@ file a.ldoc
+ = T
+@@ -489,11 +490,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#b-one"><code>one</code></a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#b-one"><code>one</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a commit
+ @@ file a.ldoc
+ = T
+@@ -514,11 +515,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://c.org/7cfdf2e"><code>7cfdf2e</code></a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://c.org/7cfdf2e"><code>7cfdf2e</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a line label of another document has the name of its chunk
+ @@ file a.ldoc
+ = T
+@@ -539,11 +540,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#ll--l-"><code>one 1</code></a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="d/b.html#ll--l-"><code>one 1</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to another site
+ @@ file a.ldoc
+ = T
+@@ -564,11 +565,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://example.org/?a&amp;b">here</a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" class="outside" href="https://example.org/?a&amp;b">here</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a file
+ @@ file a.ldoc
+ = T
+@@ -589,11 +590,11 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="a.txt"><code>a.txt</code></a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="a.txt"><code>a.txt</code></a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a link to a directory leads nowhere
+ @@ file a.ldoc
+ = T
+@@ -614,22 +615,22 @@ commits = "https://c.org/"
+ x
+ @@ file src/x
+ x
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>src</code></span></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>src</code></span></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a commit without an address
+ @@ file a.ldoc
+ = T
+ .id 3fK9aLm2QxZ8vR1tB7nYc0
+ 
+ <# commit:7cfdf2e #>
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>7cfdf2e</code></span></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1"><code>7cfdf2e</code></span></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a footnote that is used twice
+ @@ file a.ldoc
+ = T
+@@ -640,11 +641,11 @@ a<#fn n #> b<#fn n #>
+ .footnote n
+ N.
+ .end footnote
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a<sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup> b<sup><a id="footnote-ref-1-2" href="#footnote-n">1</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>N.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a><a class="back" href="#footnote-ref-1-2">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p>a<sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup> b<sup><a id="footnote-ref-1-2" href="#footnote-n">1</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>N.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a><a class="back" href="#footnote-ref-1-2">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a chunk without a name
+ @@ file a.ldoc
+ = T
+@@ -653,11 +654,11 @@ N.
+ .code c
+ if (a < b)
+ .end code
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>if (a &lt; b)
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="language">c</span></div><pre><code>if (a &lt; b)
+ | </code></pre></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a collapsed chunk
+ @@ file a.ldoc
+@@ -667,11 +668,11 @@ if (a < b)
+ .code c name=x collapsed
+ a
+ .end code
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-x"><details><summary><a class="name" href="#b-x">x</a><span class="language">c</span></summary><pre><code>a
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-x"><details><summary><a class="name" href="#b-x">x</a><span class="language">c</span></summary><pre><code>a
+ | </code></pre></details></div><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a table with a caption
+ @@ file a.ldoc
+@@ -687,11 +688,11 @@ C.
+ | x | 1 |
+ | y | 2 |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a><p>C.</p></caption><thead><tr><th>a</th><th class="right">b</th></tr></thead><tbody><tr><td>x</td><td class="right">1</td></tr><tr><td>y</td><td class="right">2</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a><p>C.</p></caption><thead><tr><th>a</th><th class="right">b</th></tr></thead><tbody><tr><td>x</td><td class="right">1</td></tr><tr><td>y</td><td class="right">2</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case marks for the columns of a table
+ @@ file a.ldoc
+ = T
+@@ -702,11 +703,11 @@ C.
+ |   | <c> | <l> |
+ |   | x | 1 |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a></caption><tbody><tr><td class="center group">x</td><td class="group">1</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><div class="table"><table id="tbl-1"><caption class="caption"><a class="label" href="#tbl-1">Table 1.</a></caption><tbody><tr><td class="center group">x</td><td class="group">1</td></tr></tbody></table></div><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a fragment with a link in its argument, a link of its own, and a footnote
+ @@ file a.ldoc
+ = T
+@@ -735,11 +736,11 @@ N.
+ .table name=t
+ | a |
+ .end table
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup></p><p><a id="linkNumber-1" href="d/b.html">T</a> <a id="linkNumber-2" href="d/b.html#tbl-1-t">Table 1</a><sup><a id="footnote-ref-2-1" href="#footnote-n~2">2</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>M.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a></li><li id="footnote-n~2"><p>N.</p><a class="back" href="#footnote-ref-2-1">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><sup><a id="footnote-ref-1-1" href="#footnote-n">1</a></sup></p><p><a id="linkNumber-1" href="d/b.html">T</a> <a id="linkNumber-2" href="d/b.html#tbl-1-t">Table 1</a><sup><a id="footnote-ref-2-1" href="#footnote-n~2">2</a></sup></p><ol class="footnotes"><li id="footnote-n"><p>M.</p><a class="back" href="#footnote-ref-1-1">&#8617;</a></li><li id="footnote-n~2"><p>N.</p><a class="back" href="#footnote-ref-2-1">&#8617;</a></li></ol><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case a glossary, and the same one printed
+ @@ file a.ldoc
+ = T
+@@ -750,11 +751,11 @@ N.
+   - A :: One.
+ 
+ .print glossary
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><dl><div class="term"><dt id="glossary-b">b<a class="self" href="#glossary-b" aria-label="Link to this term">#</a></dt><dd><p>Two.</p></dd></div><div class="term"><dt id="glossary-A">A<a class="self" href="#glossary-A" aria-label="Link to this term">#</a></dt><dd><p>One.</p></dd></div></dl><dl class="printed"><div class="term"><dt>A<a class="back" href="#glossary-A">&#8617;</a></dt><dd><p>One.</p></dd></div><div class="term"><dt>b<a class="back" href="#glossary-b">&#8617;</a></dt><dd><p>Two.</p></dd></div></dl><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><dl><div class="term"><dt id="glossary-b">b<a class="self" href="#glossary-b" aria-label="Link to this term">#</a></dt><dd><p>Two.</p></dd></div><div class="term"><dt id="glossary-A">A<a class="self" href="#glossary-A" aria-label="Link to this term">#</a></dt><dd><p>One.</p></dd></div></dl><dl class="printed"><div class="term"><dt>A<a class="back" href="#glossary-A">&#8617;</a></dt><dd><p>One.</p></dd></div><div class="term"><dt>b<a class="back" href="#glossary-b">&#8617;</a></dt><dd><p>Two.</p></dd></div></dl><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case names that need an escape
+ @@ file a.ldoc
+ = T
+@@ -798,18 +799,18 @@ x // (ref:end)
+ .id 7Hq2pXw9LmA4cE6tR0zK1s
+ @@ file d/e/c.ldoc
+ = T
+ .id 0abcdefghijklmnopqrstu
+ @@ run ldoc weave; cat site/d/e/a.html site/d/f/b.html
+-| wrote site/style-a14308e6578b.css
++| wrote site/style-93bbf44e762e.css
+ | wrote site/script-c67647d1e1ed.js
+ | wrote site/d/e/a.html
+ | wrote site/d/e/c.html
+ | wrote site/d/f/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-a14308e6578b.css"><script src="../../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../f/b.html">T</a> <a id="linkNumber-2" href="c.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-a14308e6578b.css"><script src="../../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><h1 id="top">T</h1><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="../e/a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../e/a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-93bbf44e762e.css"><script src="../../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../f/b.html">T</a> <a id="linkNumber-2" href="c.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../../style-93bbf44e762e.css"><script src="../../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><h1 id="top">T</h1><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="../e/a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../e/a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case the pages around each page, links from other pages, and callers of chunks
+ @@ file index.ldoc
+ = T
+@@ -859,27 +860,27 @@ more.ldoc
+ @@ file d/more.ldoc
+ = T
+ .id 1aB2cD3eF4gH5iJ6kL7mN8
+ @@ run ldoc weave > /dev/null; cat site/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="#top" aria-current="page">T</a><ul><li><a href="b.html">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="#top" aria-current="page">T</a><ul><li><a href="b.html">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> In</a></li><li><a href="#links-here">Links to this page</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-one"><div class="head"><a class="name" href="#b-one">one</a><span class="language">c</span></div><pre><code>1
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li><li><a href="d/index.html">T</a></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#h-5dcMtNFwxcrdHMDGQXFuAW"><span class="number">1</span> In</a></li><li><a href="#links-here">Links to this page</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><div class="chunk" id="b-one"><div class="head"><a class="name" href="#b-one">one</a><span class="language">c</span></div><pre><code>1
+ | </code></pre><p class="used-by">Used in <a href="#lb-ba-1~b-one"><code>out</code></a> <a href="#lb-ba-1~b-one~2"><code>out</code></a> <a href="d/index.html#lb-b-two~b-one"><code>two</code></a></p></div><p><a id="linkNumber-1" href="#b-one"><code>one</code></a></p><h2 id="h-5dcMtNFwxcrdHMDGQXFuAW"><a class="number" href="#h-5dcMtNFwxcrdHMDGQXFuAW">1</a>In</h2><p><a id="linkNumber-2" href="d/index.html">T</a></p><div class="chunk" id="ba-1"><div class="head"><a class="self" href="#ba-1" aria-label="Link to this chunk">#</a><span class="file">out</span><span class="language">c</span></div><pre><code><a class="call" id="lb-ba-1~b-one" href="#b-one">&lt;&lt;one&gt;&gt;</a>
+ | <a class="call" id="lb-ba-1~b-one~2" href="#b-one">&lt;&lt;one&gt;&gt;</a>
+ | </code></pre></div><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="d/index.html">T</a></summary><ul><li><a href="#b-one"><code>one</code></a> from <a href="d/index.html#linkNumber-1">at the top</a></li></ul></details><details><summary><a href="index.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="index.html#linkNumber-1">at the top</a></li></ul></details></section><section class="bottom names" id="files"><h2>Files from this page</h2><ul><li><a href="#ba-1"><code>out</code></a></li></ul></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-one"><code>one</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/d/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-a14308e6578b.css"><script src="../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="#top" aria-current="page">T</a><ul><li><a href="more.html">T</a></li></ul></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../b.html#b-one"><code>one</code></a></p><div class="chunk" id="b-two"><div class="head"><a class="name" href="#b-two">two</a><span class="language">c</span></div><pre><code><a class="call" id="lb-b-two~b-one" href="../b.html#b-one">&lt;&lt;one&gt;&gt;</a>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-93bbf44e762e.css"><script src="../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="#top" aria-current="page">T</a><ul><li><a href="more.html">T</a></li></ul></li></ul></li></ul><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="../b.html#b-one"><code>one</code></a></p><div class="chunk" id="b-two"><div class="head"><a class="name" href="#b-two">two</a><span class="language">c</span></div><pre><code><a class="call" id="lb-b-two~b-one" href="../b.html#b-one">&lt;&lt;one&gt;&gt;</a>
+ | </code></pre></div><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="../b.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="../b.html#linkNumber-2">1 In</a></li></ul></details></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-two"><code>two</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run cat site/d/more.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-a14308e6578b.css"><script src="../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="../style-93bbf44e762e.css"><script src="../script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="../index.html">T</a><a href="index.html">T</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="../index.html">T</a><ul><li><a href="../b.html">T</a></li><li><a href="index.html">T</a><ul><li><a href="#top" aria-current="page">T</a></li></ul></li></ul></li></ul></nav><main><h1 id="top">T</h1><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case sections, files and chunks at the side
+ @@ file a.ldoc
+ = T
+@@ -904,25 +905,25 @@ more.ldoc
+ @@ file ldoc.toml
+ name = "N"
+ version = "1.2"
+ @@ run ldoc weave > /dev/null; cat site/a.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T - N</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-7Hq2pXw9LmA4cE6tR0zK1s"><span class="number">1</span> == ==</a><ul><li><a href="#h-0abcdefghijklmnopqrstu"><span class="number">1.1</span> === ===</a></li></ul></li><li><a href="#h-1aB2cD3eF4gH5iJ6kL7mN8"><span class="number">2</span> Two</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-7Hq2pXw9LmA4cE6tR0zK1s"><a class="number" href="#h-7Hq2pXw9LmA4cE6tR0zK1s">1</a>== ==</h2><h3 id="h-0abcdefghijklmnopqrstu"><a class="number" href="#h-0abcdefghijklmnopqrstu">1.1</a>=== ===</h3><h2 id="h-1aB2cD3eF4gH5iJ6kL7mN8"><a class="number" href="#h-1aB2cD3eF4gH5iJ6kL7mN8">2</a>Two</h2><div class="chunk" id="b-x"><div class="head"><a class="name" href="#b-x">x</a><span class="file">f</span><span class="language">c</span></div><pre><code></code></pre></div><div class="chunk" id="b-y"><div class="head"><a class="name" href="#b-y">y</a><span class="language">c</span></div><pre><code></code></pre></div><p><a id="linkNumber-1" href="#b-y"><code>y</code></a></p><section class="bottom names" id="files"><h2>Files from this page</h2><ul><li><a href="#b-x"><code>f</code></a></li></ul></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T - N</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#h-7Hq2pXw9LmA4cE6tR0zK1s"><span class="number">1</span> == ==</a><ul><li><a href="#h-0abcdefghijklmnopqrstu"><span class="number">1.1</span> === ===</a></li></ul></li><li><a href="#h-1aB2cD3eF4gH5iJ6kL7mN8"><span class="number">2</span> Two</a></li><li><a href="#files">Files from this page</a></li><li><a href="#chunks">Chunks on this page</a></li></ul></nav><main><h1 id="top">T</h1><h2 id="h-7Hq2pXw9LmA4cE6tR0zK1s"><a class="number" href="#h-7Hq2pXw9LmA4cE6tR0zK1s">1</a>== ==</h2><h3 id="h-0abcdefghijklmnopqrstu"><a class="number" href="#h-0abcdefghijklmnopqrstu">1.1</a>=== ===</h3><h2 id="h-1aB2cD3eF4gH5iJ6kL7mN8"><a class="number" href="#h-1aB2cD3eF4gH5iJ6kL7mN8">2</a>Two</h2><div class="chunk" id="b-x"><div class="head"><a class="name" href="#b-x">x</a><span class="file">f</span><span class="language">c</span></div><pre><code></code></pre></div><div class="chunk" id="b-y"><div class="head"><a class="name" href="#b-y">y</a><span class="language">c</span></div><pre><code></code></pre></div><p><a id="linkNumber-1" href="#b-y"><code>y</code></a></p><section class="bottom names" id="files"><h2>Files from this page</h2><ul><li><a href="#b-x"><code>f</code></a></li></ul></section><section class="bottom names" id="chunks"><h2>Chunks on this page</h2><ul><li><a href="#b-x"><code>x</code></a></li></ul></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case the version is on the first page
+ @@ file ldoc.toml
+ version = "1.2"
+ @@ file index.ldoc
+ = T
+ .id 3fK9aLm2QxZ8vR1tB7nYc0
+ @@ run ldoc weave; cat site/index.html
+-| wrote site/style-a14308e6578b.css
++| wrote site/style-93bbf44e762e.css
+ | wrote site/script-c67647d1e1ed.js
+ | wrote site/index.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p class="bottom">Version 1.2</p><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p class="bottom">Version 1.2</p><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ 
+ @@ case drafts
+ @@ file a.ldoc
+ = T
+@@ -935,20 +936,40 @@ version = "1.2"
+ .id 7Hq2pXw9LmA4cE6tR0zK1s
+ .draft
+ 
+ Text.
+ @@ run ldoc weave; cat site/a.html site/b.html
+-| wrote site/style-a14308e6578b.css
++| wrote site/style-93bbf44e762e.css
+ | wrote site/script-c67647d1e1ed.js
+ | wrote site/a.html
+ | wrote site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><p class="label">Draft</p><h1 id="top">T</h1><p>Text.</p><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><a id="linkNumber-1" href="b.html">T</a></p><footer>Generated by ldoc</footer></main></body></html><!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"><h2>Page contents</h2><ul class="toc"><li><a href="#links-here">Links to this page</a></li></ul></nav><main><p class="label">Draft</p><h1 id="top">T</h1><p>Text.</p><section class="bottom" id="links-here"><h2>Links to this page</h2><details><summary><a href="a.html">T</a></summary><ul><li><a href="#top">T</a> from <a href="a.html#linkNumber-1">at the top</a></li></ul></details></section><footer>Generated by ldoc</footer></main></body></html>
+ |...
+ @@ run ldoc weave --publish; cat site/a.html; ls site
+ | wrote site/a.html
+ | deleted site/b.html
+ | <!DOCTYPE html>
+-| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-a14308e6578b.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1">T</span></p><footer>Generated by ldoc</footer></main></body></html>a.html
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>T</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="#top" aria-current="page">T</a></header><nav class="side" id="lists"></nav><main><h1 id="top">T</h1><p><span id="linkNumber-1">T</span></p><footer>Generated by ldoc</footer></main></body></html>a.html
+ | script-c67647d1e1ed.js
+-| style-a14308e6578b.css
++| style-93bbf44e762e.css
++
++@@ case the way to a page, with a repository
++@@ file ldoc.toml
++name = "N & M"
++repository = "https://example.org/n?a=1&b=2"
++@@ file index.ldoc
++= Start
++.id 3fK9aLm2QxZ8vR1tB7nYc0
++
++.contents
++a.ldoc
++.end contents
++@@ file a.ldoc
++= A
++.id 0abcdefghijklmnopqrstu
++@@ run ldoc weave >/dev/null; cat site/a.html
++| <!DOCTYPE html>
++| <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>A - N &amp; M</title><link rel="stylesheet" href="style-93bbf44e762e.css"><script src="script-c67647d1e1ed.js" defer="defer"></script></head><body><header><a class="menu" href="#lists">Contents</a><a href="index.html">N &amp; M</a><a class="repository" href="https://example.org/n?a=1&amp;b=2" title="Source repository" aria-label="Source repository"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="3" r="1.75"/><circle cx="4" cy="13" r="1.75"/><circle cx="12" cy="3" r="1.75"/><path d="M4 4.75v6.5M12 4.75c0 4-8 3-8 6.5"/></g></svg>
++| </a><a href="#top" aria-current="page">A</a></header><nav class="side" id="lists"><h2>Site contents</h2><ul class="pages"><li><a href="index.html">Start</a><ul><li><a href="#top" aria-current="page">A</a></li></ul></li></ul></nav><main><h1 id="top">A</h1><footer>Generated by ldoc</footer></main></body></html>
++|...
+diff --git a/ldoc-layout.ldoc b/ldoc-layout.ldoc
+index 808e8c9..d0f05e7 100644
+--- a/ldoc-layout.ldoc
++++ b/ldoc-layout.ldoc
+@@ -1,9 +1,10 @@
+ = The page around the text
+ .id 1E024mAYjowymwvoOnNYMM
+ .alias ldoc-browser 3jUvWpQELXZKzzu4vHN9tO
+ .alias ldoc-cases 3U9YKMF1PAPZkjkBGLWLSC
++.alias ldoc-project 476PknRprEmB8HnaWAyHmW
+ .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
+ .alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+ 
+ The <# ldoc-render renderer #> makes HTML out of the text of a document.
+ This document adds everything around it, such as the list of pages, and also has the stylesheet.
+@@ -29,10 +30,12 @@ export layout, Assets (..), PageList (..), page-lists
+ <<data:Assets>>
+ <<data:PageList>>
+ <<f:layout>>
+ <<f:head>>
+ <<f:crumbs>>
++<<f:repository-link>>
++<<const:branch-icon>>
+ <<f:site-list>>
+ <<f:pages-title>>
+ <<f:shared-list>>
+ <<f:site-items>>
+ <<f:site-item>>
+@@ -86,18 +89,43 @@ head-of assets page b = element "head" [] (\x ->
+ == Finding your way
+ .id 29Sk2hWFO456VpCOd3w94P
+ 
+ .code cinch name=f:crumbs
+ crumbs: Page -> Buffer -> Buffer
+-crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+-  wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc)
+-    (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
++crumbs page b =
++  let crumb = \acc e -> wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc
++  in element "header" [] (\x ->
++    let start = foldl crumb (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) (take 1 page.chain)
++    in foldl crumb (repository-link page start) (drop 1 page.chain)) b
+ .end code
+ 
+ The bar at the top shows the way from the start of the site to this page.
+ The last entry is the page itself, and leads back to its top.
+ 
++.code cinch name=f:repository-link
++repository-link: Page -> Buffer -> Buffer
++repository-link page b =
++  if page.repository == "" then b
++  else element "a" [("class", "repository"), ("href", page.repository), ("title", "Source repository")
++    , ("aria-label", "Source repository")] (raw branch-icon) b
++.end code
++
++.code cinch name=const:branch-icon
++branch-icon: String
++branch-icon = <<~'SVG'
++<<svg:branch>>
++SVG
++.end code
++
++.code svg name=svg:branch
++<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="3" r="1.75"/><circle cx="4" cy="13" r="1.75"/><circle cx="12" cy="3" r="1.75"/><path d="M4 4.75v6.5M12 4.75c0 4-8 3-8 6.5"/></g></svg>
++.end code
++
++The <# ldoc-project::data:Settings setting #> `repository` puts this small picture of a branch behind the name of the site.
++It's the one from Lilac.
++There is a character that looks like this, but many fonts don't have it.
++
+ .code cinch name=f:site-list
+ #[diverges]
+ site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+   Some top -> if is-empty top.inside then b else whole-list top b
+@@ -433,11 +461,12 @@ header {
+   font-size: 1.6rem;
+   line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header a:not(.menu, .repository) ~ a:not(.repository)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header svg { width: 0.75em; height: 0.75em; margin-left: 0.2em; }
+ main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ .end code
+ 
+ .code css name=css:sidebar
+ nav.side {
+diff --git a/ldoc-manual.ldoc b/ldoc-manual.ldoc
+index cc8754d..6c18961 100644
+--- a/ldoc-manual.ldoc
++++ b/ldoc-manual.ldoc
+@@ -581,10 +581,11 @@ The settings in `ldoc.toml`.
+ | Setting | Meaning | Without it |
+ |-
+ | `name` | The name of the site, for the title of each page | No name |
+ | `site` | The directory for the site | `site` |
+ | `commits` | The address of a commit on the web, up to its hash | Links to commits are only text |
++| `repository` | The address of the source, for a link at the top of each page | No link |
+ | `version` | The version, for the bottom of the first page | No version |
+ | `sources` | A list of the documents, or of directories to search for them | The whole project |
+ .end table
+ 
+ ldoc skips files and directories that start with a dot, and doesn't follow symbolic links.
+diff --git a/ldoc-page.ldoc b/ldoc-page.ldoc
+index 9249ad2..074895c 100644
+--- a/ldoc-page.ldoc
++++ b/ldoc-page.ldoc
+@@ -642,11 +642,11 @@ place-in path b =
+ == The page
+ .id 74pj8jGJF2fwJUKnSWWCml
+ 
+ .code cinch name=data:Page
+ data Page =
+-  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
++  { site: String, version: String, repository: String, document: Document, path: String, title: String, numbers: Numbers
+   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+   , chain: List PageLink, tree: Option PageLink, shared: Option String, below: List Below }
+ .end code
+ 
+@@ -668,11 +668,11 @@ make-page site d =
+       shared = option/map (\up -> up.home) (shares-list site d)
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map/from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
+   in Page
+-    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, version = site.settings.version, repository = site.settings.repository, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map/empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (crumb site path) chain, shared = shared
+diff --git a/ldoc-project.ldoc b/ldoc-project.ldoc
+index e477560..7c653e2 100644
+--- a/ldoc-project.ldoc
++++ b/ldoc-project.ldoc
+@@ -56,33 +56,35 @@ data Project = { root: String, settings: Settings }
+ `root` is the path of the project's directory, seen from the directory that ldoc runs in.
+ It isn't an absolute path.
+ This way the paths in ldoc's messages are the ones that you would type, and they are the same on every computer.
+ 
+ .code cinch name=data:Settings
+-data Settings = { sources: List String, name: String, site: String, commits: String, version: String }
++data Settings = { sources: List String, name: String, site: String, commits: String, repository: String, version: String }
+ .end code
+ 
+ These are all the settings that there are:
+ 
+ .code toml
+ sources = ["doc", "README.ldoc"]
+ name = "The name of the site"
+ site = "public"
+ commits = "https://example.org/project/commit/"
++repository = "https://example.org/project"
+ version = "1.2"
+ .end code
+ 
+ `sources` lists the directories or files to search for documents, seen from the project's directory.
+ Without it, ldoc searches the whole project.
+ `name` is shown in the title of each page, and `site` is the directory where `ldoc weave` writes the pages.
+ `commits` is the address of a commit on the web, without its hash.
+ Links to commits lead there.
++`repository` is the address of the source, and every page has a link to it at the top.
+ `version` is shown at the bottom of the site's first page.
+ 
+ .code cinch name=f:defaults
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site", commits = "", version = "" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "", repository = "", version = "" }
+ .end code
+ 
+ .code cinch name=f:settings-file
+ settings-file: String
+ settings-file = "ldoc.toml"
+@@ -108,15 +110,19 @@ settings-in entries settings = case entries of
+     None -> Err (string/concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
+   Cons ("commits", TString s) rest ->
+     if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
+     else Err "\"commits\" must start with http:// or https://"
++  Cons ("repository", TString s) rest ->
++    if is-web-address s then settings-in rest (Settings { ..settings, repository = s })
++    else Err "\"repository\" must start with http:// or https://"
+   Cons ("version", TString s) rest -> settings-in rest (Settings { ..settings, version = s })
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
+   Cons ("commits", _) _ -> Err "\"commits\" must be a string"
++  Cons ("repository", _) _ -> Err "\"repository\" must be a string"
+   Cons ("version", _) _ -> Err "\"version\" must be a string"
+   Cons (key, _) _ -> Err (string/concat-all ["unknown setting \"", key, "\""])
+ .end code
+ 
+ .code cinch name=f:is-web-address
+diff --git a/rust/project.ldoc b/rust/project.ldoc
+index ce4a910..539ea3f 100644
+--- a/rust/project.ldoc
++++ b/rust/project.ldoc
+@@ -21,10 +21,11 @@ use crate::path::{join, normal_path};
+ 
+ <<data:Project>>
+ <<data:Settings>>
+ <<const:SETTINGS_FILE>>
+ <<f:read_settings>>
++<<f:is_web_address>>
+ <<f:source_path>>
+ <<f:find_project>>
+ <<impl:Project>>
+ <<f:add_documents>>
+ .end code
+@@ -40,10 +41,11 @@ pub struct Project {
+ pub struct Settings {
+     pub sources: Vec<String>,
+     pub name: String,
+     pub site: String,
+     pub commits: String,
++    pub repository: String,
+     pub version: String,
+ }
+ .end code
+ 
+ .code rust name=const:SETTINGS_FILE
+@@ -59,10 +61,11 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
+     let mut settings = Settings {
+         sources: vec![".".into()],
+         name: String::new(),
+         site: "site".into(),
+         commits: String::new(),
++        repository: String::new(),
+         version: String::new(),
+     };
+     for (key, value) in entries {
+         match (&*key, value) {
+             ("sources", Value::Array(values)) => {
+@@ -71,28 +74,35 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
+             ("sources", _) => return Err("\"sources\" must be a list of directories".into()),
+             ("name", Value::String(s)) => settings.name = s,
+             ("site", Value::String(s)) => {
+                 settings.site = normal_path(&s).ok_or_else(|| format!("the site \"{s}\" is outside of the project"))?;
+             }
+-            ("commits", Value::String(s)) if s.starts_with("http://") || s.starts_with("https://") => {
+-                settings.commits = s;
+-            }
+-            ("commits", Value::String(_)) => {
+-                return Err("\"commits\" must start with http:// or https://".into());
++            ("commits", Value::String(s)) if is_web_address(&s) => settings.commits = s,
++            ("repository", Value::String(s)) if is_web_address(&s) => settings.repository = s,
++            ("commits" | "repository", Value::String(_)) => {
++                return Err(format!("\"{key}\" must start with http:// or https://"));
+             }
+             ("version", Value::String(s)) => settings.version = s,
+-            ("name" | "site" | "commits" | "version", _) => return Err(format!("\"{key}\" must be a string")),
++            ("name" | "site" | "commits" | "repository" | "version", _) => {
++                return Err(format!("\"{key}\" must be a string"));
++            }
+             _ => return Err(format!("unknown setting \"{key}\"")),
+         }
+     }
+     Ok(settings)
+ }
+ .end code
+ 
+ The `toml` crate finds mistakes in the syntax, and the message after the line number is its own.
+ Everything else about the settings is up to us, and has the same messages as in the Cinch version.
+ 
++.code rust name=f:is_web_address
++fn is_web_address(s: &str) -> bool {
++    s.starts_with("http://") || s.starts_with("https://")
++}
++.end code
++
+ .code rust name=f:source_path
+ fn source_path(value: &Value) -> Result<String, String> {
+     let s = value.as_str().ok_or("\"sources\" must hold only strings")?;
+     normal_path(s).ok_or_else(|| format!("the source \"{s}\" is outside of the project"))
+ }
+diff --git a/rust/src/branch.svg b/rust/src/branch.svg
+new file mode 100644
+index 0000000..7f93dac
+--- /dev/null
++++ b/rust/src/branch.svg
+@@ -0,0 +1 @@
++<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="3" r="1.75"/><circle cx="4" cy="13" r="1.75"/><circle cx="12" cy="3" r="1.75"/><path d="M4 4.75v6.5M12 4.75c0 4-8 3-8 6.5"/></g></svg>
+diff --git a/rust/src/layout.rs b/rust/src/layout.rs
+index 3ad56cd..795ae4d 100644
+--- a/rust/src/layout.rs
++++ b/rust/src/layout.rs
+@@ -13,10 +13,12 @@ pub const SCRIPT: &str = include_str!("page.js");
+ pub struct Assets {
+     pub style: String,
+     pub script: String,
+ }
+ 
++const BRANCH_ICON: &str = include_str!("branch.svg");
++
+ type Part = (&'static str, &'static str);
+ 
+ const LINKS_HERE: Part = ("links-here", "Links to this page");
+ const FILES: Part = ("files", "Files from this page");
+ const CHUNKS: Part = ("chunks", "Chunks on this page");
+@@ -68,12 +70,19 @@ fn head(out: &mut String, assets: &Assets, page: &Page) {
+ }
+ 
+ fn crumbs(out: &mut String, page: &Page) {
+     open(out, "header", &[]);
+     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
+-    for e in &page.chain {
++    let repository = &page.site.settings.repository;
++    for (i, e) in page.chain.iter().enumerate() {
+         wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
++        if i == 0 && !repository.is_empty() {
++            let name = "Source repository";
++            open(out, "a", &[("class", "repository"), ("href", repository), ("title", name), ("aria-label", name)]);
++            out.push_str(BRANCH_ICON);
++            close(out, "a");
++        }
+     }
+     close(out, "header");
+ }
+ 
+ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
+diff --git a/rust/src/project.rs b/rust/src/project.rs
+index a2eef1a..36d0066 100644
+--- a/rust/src/project.rs
++++ b/rust/src/project.rs
+@@ -15,10 +15,11 @@ pub struct Project {
+ pub struct Settings {
+     pub sources: Vec<String>,
+     pub name: String,
+     pub site: String,
+     pub commits: String,
++    pub repository: String,
+     pub version: String,
+ }
+ 
+ const SETTINGS_FILE: &str = "ldoc.toml";
+ 
+@@ -30,10 +31,11 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
+     let mut settings = Settings {
+         sources: vec![".".into()],
+         name: String::new(),
+         site: "site".into(),
+         commits: String::new(),
++        repository: String::new(),
+         version: String::new(),
+     };
+     for (key, value) in entries {
+         match (&*key, value) {
+             ("sources", Value::Array(values)) => {
+@@ -42,24 +44,29 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
+             ("sources", _) => return Err("\"sources\" must be a list of directories".into()),
+             ("name", Value::String(s)) => settings.name = s,
+             ("site", Value::String(s)) => {
+                 settings.site = normal_path(&s).ok_or_else(|| format!("the site \"{s}\" is outside of the project"))?;
+             }
+-            ("commits", Value::String(s)) if s.starts_with("http://") || s.starts_with("https://") => {
+-                settings.commits = s;
+-            }
+-            ("commits", Value::String(_)) => {
+-                return Err("\"commits\" must start with http:// or https://".into());
++            ("commits", Value::String(s)) if is_web_address(&s) => settings.commits = s,
++            ("repository", Value::String(s)) if is_web_address(&s) => settings.repository = s,
++            ("commits" | "repository", Value::String(_)) => {
++                return Err(format!("\"{key}\" must start with http:// or https://"));
+             }
+             ("version", Value::String(s)) => settings.version = s,
+-            ("name" | "site" | "commits" | "version", _) => return Err(format!("\"{key}\" must be a string")),
++            ("name" | "site" | "commits" | "repository" | "version", _) => {
++                return Err(format!("\"{key}\" must be a string"));
++            }
+             _ => return Err(format!("unknown setting \"{key}\"")),
+         }
+     }
+     Ok(settings)
+ }
+ 
++fn is_web_address(s: &str) -> bool {
++    s.starts_with("http://") || s.starts_with("https://")
++}
++
+ fn source_path(value: &Value) -> Result<String, String> {
+     let s = value.as_str().ok_or("\"sources\" must hold only strings")?;
+     normal_path(s).ok_or_else(|| format!("the source \"{s}\" is outside of the project"))
+ }
+ 
+diff --git a/rust/src/style.css b/rust/src/style.css
+index a808499..1f6c34c 100644
+--- a/rust/src/style.css
++++ b/rust/src/style.css
+@@ -45,11 +45,12 @@ header {
+   font-size: 1.6rem;
+   line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header a:not(.menu, .repository) ~ a:not(.repository)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header svg { width: 0.75em; height: 0.75em; margin-left: 0.2em; }
+ main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ 
+ nav.side {
+   display: flex;
+   flex-direction: column;
+diff --git a/rust/weave.ldoc b/rust/weave.ldoc
+index e28072c..16be2e0 100644
+--- a/rust/weave.ldoc
++++ b/rust/weave.ldoc
+@@ -1723,10 +1723,11 @@ use crate::model::{Document, Section};
+ use crate::page::{Address, Page, PageLink, Site};
+ use crate::path::directory;
+ use crate::render::render;
+ 
+ <<const:STYLESHEET>>
++<<const:BRANCH_ICON>>
+ <<const:parts>>
+ <<data:PageList>>
+ <<type:PageLists>>
+ <<f:layout>>
+ <<f:head>>
+@@ -1765,10 +1766,18 @@ pub struct Assets {
+ .end code
+ 
+ The compiler puts the stylesheet and the script into the program.
+ `Assets` has their paths on the site.
+ 
++.code svg name=rust/src/branch.svg file=rust/src/branch.svg
++<<ldoc-layout::svg:branch>>
++.end code
++
++.code rust name=const:BRANCH_ICON
++const BRANCH_ICON: &str = include_str!("branch.svg");
++.end code
++
+ .code rust name=const:parts
+ type Part = (&'static str, &'static str);
+ 
+ const LINKS_HERE: Part = ("links-here", "Links to this page");
+ const FILES: Part = ("files", "Files from this page");
+@@ -1836,12 +1845,19 @@ fn head(out: &mut String, assets: &Assets, page: &Page) {
+ 
+ .code rust name=f:crumbs
+ fn crumbs(out: &mut String, page: &Page) {
+     open(out, "header", &[]);
+     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
+-    for e in &page.chain {
++    let repository = &page.site.settings.repository;
++    for (i, e) in page.chain.iter().enumerate() {
+         wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
++        if i == 0 && !repository.is_empty() {
++            let name = "Source repository";
++            open(out, "a", &[("class", "repository"), ("href", repository), ("title", name), ("aria-label", name)]);
++            out.push_str(BRANCH_ICON);
++            close(out, "a");
++        }
+     }
+     close(out, "header");
+ }
+ .end code
+ 
+diff --git a/src/ldoc/layout.cinch b/src/ldoc/layout.cinch
+index a733201..3bb4af5 100644
+--- a/src/ldoc/layout.cinch
++++ b/src/ldoc/layout.cinch
+@@ -37,13 +37,26 @@ head-of assets page b = element "head" [] (\x ->
+       (wrapped "title" [] title
+         (empty-element "meta" [("name", "viewport"), ("content", "width=device-width, initial-scale=1")]
+           (empty-element "meta" [("charset", "utf-8")] x))))) b
+ 
+ crumbs: Page -> Buffer -> Buffer
+-crumbs page b = element "header" [] (\x -> foldl (\acc e ->
+-  wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc)
+-    (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) page.chain) b
++crumbs page b =
++  let crumb = \acc e -> wrapped "a" [("href", e.href), ("aria-current", if e.here then "page" else "")] e.title acc
++  in element "header" [] (\x ->
++    let start = foldl crumb (wrapped "a" [("class", "menu"), ("href", "#lists")] "Contents" x) (take 1 page.chain)
++    in foldl crumb (repository-link page start) (drop 1 page.chain)) b
++
++repository-link: Page -> Buffer -> Buffer
++repository-link page b =
++  if page.repository == "" then b
++  else element "a" [("class", "repository"), ("href", page.repository), ("title", "Source repository")
++    , ("aria-label", "Source repository")] (raw branch-icon) b
++
++branch-icon: String
++branch-icon = <<~'SVG'
++<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4" cy="3" r="1.75"/><circle cx="4" cy="13" r="1.75"/><circle cx="12" cy="3" r="1.75"/><path d="M4 4.75v6.5M12 4.75c0 4-8 3-8 6.5"/></g></svg>
++SVG
+ 
+ #[diverges]
+ site-list: HashMap String PageList -> Page -> Buffer -> Buffer
+ site-list lists page b = case page.tree of
+   Some top -> if is-empty top.inside then b else whole-list top b
+diff --git a/src/ldoc/page.cinch b/src/ldoc/page.cinch
+index e3889d1..9bf01bd 100644
+--- a/src/ldoc/page.cinch
++++ b/src/ldoc/page.cinch
+@@ -354,11 +354,11 @@ place-in path b =
+   let there = with-anchor (relative path (page-path b.from.home)) (link-anchor b.number)
+       shown = if b.section == "" then "at the top" else b.section
+   in Address { shown = shown, is-code = False, href = there, outside = False }
+ 
+ data Page =
+-  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
++  { site: String, version: String, repository: String, document: Document, path: String, title: String, numbers: Numbers
+   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
+   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
+   , chain: List PageLink, tree: Option PageLink, shared: Option String, below: List Below }
+ 
+ #[diverges]
+@@ -378,11 +378,11 @@ make-page site d =
+       shared = option/map (\up -> up.home) (shares-list site d)
+       entry = entry-of site path d Nil
+       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
+       own-chunks = hash-map/from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
+   in Page
+-    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
++    { site = site.settings.name, version = site.settings.version, repository = site.settings.repository, document = d, path = path, title = entry.title, numbers = numbers
+     , events = events, targets = foldl (add-targets site path) hash-map/empty passages
+     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
+     , views = views
+     , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
+     , chain = map (crumb site path) chain, shared = shared
+diff --git a/src/ldoc/project.cinch b/src/ldoc/project.cinch
+index 1edb6c5..de433bd 100644
+--- a/src/ldoc/project.cinch
++++ b/src/ldoc/project.cinch
+@@ -12,14 +12,14 @@ import ldoc/text
+ 
+ export Project (..), Settings (..), defaults, read-settings, find-project, find-documents, normal-path, directory, join, read-file
+ 
+ data Project = { root: String, settings: Settings }
+ 
+-data Settings = { sources: List String, name: String, site: String, commits: String, version: String }
++data Settings = { sources: List String, name: String, site: String, commits: String, repository: String, version: String }
+ 
+ defaults: Settings
+-defaults = Settings { sources = ["."], name = "", site = "site", commits = "", version = "" }
++defaults = Settings { sources = ["."], name = "", site = "site", commits = "", repository = "", version = "" }
+ 
+ settings-file: String
+ settings-file = "ldoc.toml"
+ 
+ read-settings: String -> Result String Settings
+@@ -39,15 +39,19 @@ settings-in entries settings = case entries of
+     None -> Err (string/concat-all ["the site \"", s, "\" is outside of the project"])
+     Some path -> settings-in rest (Settings { ..settings, site = path })
+   Cons ("commits", TString s) rest ->
+     if is-web-address s then settings-in rest (Settings { ..settings, commits = s })
+     else Err "\"commits\" must start with http:// or https://"
++  Cons ("repository", TString s) rest ->
++    if is-web-address s then settings-in rest (Settings { ..settings, repository = s })
++    else Err "\"repository\" must start with http:// or https://"
+   Cons ("version", TString s) rest -> settings-in rest (Settings { ..settings, version = s })
+   Cons ("sources", _) _ -> Err "\"sources\" must be a list of directories"
+   Cons ("name", _) _ -> Err "\"name\" must be a string"
+   Cons ("site", _) _ -> Err "\"site\" must be a string"
+   Cons ("commits", _) _ -> Err "\"commits\" must be a string"
++  Cons ("repository", _) _ -> Err "\"repository\" must be a string"
+   Cons ("version", _) _ -> Err "\"version\" must be a string"
+   Cons (key, _) _ -> Err (string/concat-all ["unknown setting \"", key, "\""])
+ 
+ is-web-address: String -> Bool
+ is-web-address s = string/has-prefix "http://" s || string/has-prefix "https://" s
+diff --git a/src/ldoc/theme.cinch b/src/ldoc/theme.cinch
+index 9619f47..50ca9a0 100644
+--- a/src/ldoc/theme.cinch
++++ b/src/ldoc/theme.cinch
+@@ -50,11 +50,12 @@ header {
+   font-size: 1.6rem;
+   line-height: 2.875rem;
+   white-space: nowrap;
+   text-overflow: ellipsis;
+ }
+-header > :nth-child(n + 3)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header a:not(.menu, .repository) ~ a:not(.repository)::before { content: "/"; margin: 0 0.25em; color: var(--quiet); }
++header svg { width: 0.75em; height: 0.75em; margin-left: 0.2em; }
+ main { max-width: 50rem; margin-left: 16.25rem; padding: 3rem 1.25rem 1rem 2.5rem; }
+ 
+ nav.side {
+   display: flex;
+   flex-direction: column;
+-- 
+2.56.1
+
