@@ -584,21 +584,20 @@ chunk c at given inside st =
         None -> Nil
       code = \x -> code-lines c inside calls (State { ..x, out = raw "<pre><code>" x.out })
       whole = \x -> write (raw "</code></pre>") (code x)
-      head = chunk-head anchor given
+      callers = case view of
+        Some v | not c.foreign -> v.callers
+        _ -> Nil
+      head = chunk-head anchor given callers
       collapsed = switched "collapsed" given
       body = if collapsed
         then \x -> within "details" [] (\y -> whole (write (element "summary" [] head) y)) x
         else \x -> whole (write (element "div" [("class", "head")] head) x)
-      callers = case view of
-        Some v | not c.foreign -> v.callers
-        _ -> Nil
-  in within "div" [("class", "chunk"), ("id", anchor)]
-    (\x -> write (used-by callers) (body (with-caption "div" "" "" x))) st
+  in within "div" [("class", "chunk"), ("id", anchor)] (\x -> body (with-caption "div" "" "" x)) st
 .end code
 
 .code cinch name=f:chunk-head
-chunk-head: String -> List Given -> Buffer -> Buffer
-chunk-head anchor given b =
+chunk-head: String -> List Given -> List Address -> Buffer -> Buffer
+chunk-head anchor given callers b =
   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
       language = option/from "" (option/map (\g -> g.value) (argument-in given))
       name = value-of "name" given
@@ -610,19 +609,19 @@ chunk-head anchor given b =
       others = foldl (\acc key -> case value-of key given of
         "" -> acc
         value -> wrapped "span" [("class", "setting")] (string/concat-all [key, "=", value]) acc) file ["mode", "refs", "pad"]
-  in part "language" language others
+  in part "language" language (used-by callers others)
 .end code
 
 The line above the code says what the chunk is called, which file it goes to, and which language it is in.
-After the file come the settings that change what ends up in it.
+After the file come the settings that change what ends up in it, and the chunks that use this one.
 As with a heading, the name is a link to the chunk itself.
 A chunk without a name has a `#` instead.
 
 .code cinch name=f:used-by
 used-by: List Address -> Buffer -> Buffer
 used-by callers b = if is-empty callers then b
-  else element "p" [("class", "used-by")] (\x ->
-    foldl (\acc to -> plain-link to (raw " " acc)) (raw "Used in" x) callers) b
+  else element "span" [("class", "used-by")] (\x ->
+    foldl (\acc to -> plain-link to (raw " " acc)) (raw "used in" x) callers) b
 .end code
 
 .code cinch name=f:code-lines

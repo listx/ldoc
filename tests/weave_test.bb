@@ -77,7 +77,7 @@
   (check "a chunk" true (has "<div class=\"chunk\" id=\"b-one\">"))
   (check "a reference to a chunk" true
          (has "<a class=\"call\" id=\"lb-b-one~b-two\" href=\"#b-two\">&lt;&lt;two&gt;&gt;</a>"))
-  (check "the way back" true (has "Used in <a href=\"#lb-b-one~b-two\"><code>one</code></a>"))
+  (check "the way back" true (has "used in <a href=\"#lb-b-one~b-two\"><code>one</code></a>"))
   (check "a figure" true (has "<img src=\"../pic.svg\" alt=\"A small picture.\">"))
   (check "a link to the figure" true (has "href=\"#fig-1-pic\">Figure 1</a>"))
   (check "a line label" true (has "id=\"ll--here-\" href=\"#ll--here-\">1</a>"))

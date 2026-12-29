@@ -155,7 +155,7 @@
       if (target.matches(".line-label")) target.after(button);
       else if (target.matches(".chunk")) {
         const head = target.querySelector(".head, summary");
-        head.insertBefore(button, head.querySelector(".language"));
+        head.insertBefore(button, head.querySelector(".used-by, .language"));
       } else if (target.matches("figure, table")) target.querySelector(".caption").append(button);
       else if (target.matches("h1, h2, h3, h4, h5, h6, dt")) target.append(button);
     }

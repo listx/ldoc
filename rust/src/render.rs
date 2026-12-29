@@ -420,31 +420,20 @@ impl<'a> Renderer<'_, '_, 'a> {
         self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
             r.with_caption("div", "", "");
             let calls = view.map_or(&[][..], |v| &v.calls);
+            let callers = ours.map_or(&[][..], |v| &v.callers);
             if switched("collapsed", given) {
                 r.within("details", &[], |r| {
-                    r.within("summary", &[], |r| r.chunk_head(anchor, given));
+                    r.within("summary", &[], |r| r.chunk_head(anchor, given, callers));
                     r.code_lines(c, inside, calls);
                 });
             } else {
-                r.within("div", &[("class", "head")], |r| r.chunk_head(anchor, given));
+                r.within("div", &[("class", "head")], |r| r.chunk_head(anchor, given, callers));
                 r.code_lines(c, inside, calls);
-            }
-            let callers = ours.map_or(&[][..], |v| &v.callers);
-            if !callers.is_empty() {
-                r.within("p", &[("class", "used-by")], |r| {
-                    r.out.push_str("Used in");
-                    for to in callers {
-                        r.out.push(' ');
-                        let tag = link_open(&mut r.out, to, "");
-                        link_text(&mut r.out, to);
-                        close(&mut r.out, tag);
-                    }
-                });
             }
         });
     }
 
-    fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>) {
+    fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>, callers: &[Address]) {
         let name = value_of("name", given);
         if !name.is_empty() {
             let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
@@ -465,7 +454,20 @@ impl<'a> Renderer<'_, '_, 'a> {
                 part("setting", &format!("{key}={value}"));
             }
         }
-        part("language", argument(given));
+        if !callers.is_empty() {
+            self.within("span", &[("class", "used-by")], |r| {
+                r.out.push_str("used in");
+                for to in callers {
+                    r.out.push(' ');
+                    let tag = link_open(&mut r.out, to, "");
+                    link_text(&mut r.out, to);
+                    close(&mut r.out, tag);
+                }
+            });
+        }
+        if !argument(given).is_empty() {
+            wrapped(&mut self.out, "span", &[("class", "language")], argument(given));
+        }
     }
 
     fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
