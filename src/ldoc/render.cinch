@@ -135,8 +135,8 @@ definition c extra es st =
   in case enclosed (drop 1 es) 0 Nil of
     (term, body) ->
       let link = option/from (if anchor == "" then \b -> b else self-link anchor) extra
-          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
-      in within "dd" [] (all-of c body) name
+          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x))
+      in within "div" [("class", "term")] (\x -> within "dd" [] (all-of c body) (name x)) st
 
 self-link: String -> Buffer -> Buffer
 self-link anchor = element "a"
@@ -286,12 +286,15 @@ caption: Context -> List Event -> State -> State
 caption c inside st = case captured (all-of c inside) st of
   (b, x) -> State { ..x, caption = Some (b, plain-text c.document.source inside) }
 
-with-caption: String -> String -> State -> State
-with-caption tag label st = case st.caption of
-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
-      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
-  None -> if label == "" then st
-    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
+with-caption: String -> String -> String -> State -> State
+with-caption tag label anchor st =
+  let shown = if label == "" then \x -> x
+        else if anchor == "" then wrapped "span" [("class", "label")] label
+        else wrapped "a" [("class", "label"), ("href", string/concat "#" anchor)] label
+  in case st.caption of
+    Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b (shown x)))
+      (State { ..st, caption = None })
+    None -> if label == "" then st else write (element tag [("class", "caption")] shown) st
 
 plain-text: String -> List Event -> String
 plain-text bs es = string/concat-all (concat-map (\e -> case e of
@@ -315,7 +318,7 @@ figure c given st =
         None -> ""
       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
-      (string/concat-all ["Figure ", string/from-i64 n, "."]) (write (picture c given alt) x))
+      (string/concat-all ["Figure ", string/from-i64 n, "."]) anchor (write (picture c given alt) x))
     (State { ..st, figures = n })
 
 picture: Context -> List Given -> String -> Buffer -> Buffer
@@ -359,16 +362,22 @@ chunk c at given inside st =
         Some v | not c.foreign -> v.callers
         _ -> Nil
   in within "div" [("class", "chunk"), ("id", anchor)]
-    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
+    (\x -> write (used-by callers) (body (with-caption "div" "" "" x))) st
 
 chunk-head: String -> List Given -> Buffer -> Buffer
 chunk-head anchor given b =
   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
       language = option/from "" (option/map (\g -> g.value) (argument-in given))
       name = value-of "name" given
-      link = if name == "" then b
-        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string/concat "#" anchor)] name b
-  in part "language" language (part "file" (value-of "file" given) link)
+      there = if anchor == "" then "" else string/concat "#" anchor
+      link = if not (name == "") then wrapped "a" [("class", "name"), ("href", there)] name b
+        else if there == "" then b
+        else wrapped "a" [("class", "self"), ("href", there), ("aria-label", "Link to this chunk")] "#" b
+      file = part "file" (value-of "file" given) link
+      others = foldl (\acc key -> case value-of key given of
+        "" -> acc
+        value -> wrapped "span" [("class", "setting")] (string/concat-all [key, "=", value]) acc) file ["mode", "refs", "pad"]
+  in part "language" language others
 
 used-by: List Address -> Buffer -> Buffer
 used-by callers b = if is-empty callers then b
@@ -463,7 +472,7 @@ table c given inside st =
       cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
       anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
   in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
-      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) x)) y)
+      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) anchor x)) y)
     (State { ..st, tables = n })
 
 width-of: List (Option (List (List Event))) -> List Unit

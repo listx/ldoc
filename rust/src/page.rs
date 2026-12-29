@@ -400,6 +400,12 @@ fn sorted<'s, 'a>(terms: impl Iterator<Item = &'s Passage<'a>>) -> Vec<&'s Passa
     terms
 }
 
+fn crumb<'a>(site: &Site<'a>, path: &str, d: &'a Document<'a>) -> PageLink<'a> {
+    let e = site.entry_of(path, d, Vec::new());
+    let name = &*site.settings.name;
+    if d.home == "index.ldoc" && !name.is_empty() { PageLink { title: name, ..e } } else { e }
+}
+
 impl<'s, 'a> Page<'s, 'a> {
     pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
         let path = page_path(d.home);
@@ -424,7 +430,7 @@ impl<'s, 'a> Page<'s, 'a> {
             notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
             glossary: sorted(all_terms().filter(|p| p.document.number == d.number)),
             glossary_all: sorted(all_terms()),
-            chain: chain.iter().map(|a| site.entry_of(&path, a, Vec::new())).collect(),
+            chain: chain.iter().map(|a| crumb(site, &path, a)).collect(),
             tree: if shared.is_some() { None } else { site.tree_of(&path, &chain, below()) },
             shared,
             below: site.backlinks_to(&path, d),

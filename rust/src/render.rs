@@ -175,19 +175,21 @@ impl<'a> Renderer<'_, '_, 'a> {
         let anchor = term.filter(|_| c.counting && !c.foreign).map(|n| name_anchor(Kind::Term, 0, &n.name));
         let anchor = anchor.unwrap_or_default();
         let (term, body) = enclosed(&es[1..]);
-        self.within("dt", &[("id", &anchor)], |r| {
-            r.nodes(c, term);
-            if let Some(back) = back {
-                open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
-                r.out.push_str(BACK);
-                close(&mut r.out, "a");
-            } else if !anchor.is_empty() {
-                let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
-                wrapped(&mut r.out, "a", &given, "#");
-            }
-        });
-        self.within("dd", &[], |r| {
-            r.nodes(c, body);
+        self.within("div", &[("class", "term")], |r| {
+            r.within("dt", &[("id", &anchor)], |r| {
+                r.nodes(c, term);
+                if let Some(back) = back {
+                    open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
+                    r.out.push_str(BACK);
+                    close(&mut r.out, "a");
+                } else if !anchor.is_empty() {
+                    let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
+                    wrapped(&mut r.out, "a", &given, "#");
+                }
+            });
+            r.within("dd", &[], |r| {
+                r.nodes(c, body);
+            });
         });
     }
 
@@ -354,14 +356,16 @@ impl<'a> Renderer<'_, '_, 'a> {
         }
     }
 
-    fn with_caption(&mut self, tag: &str, label: &str) {
+    fn with_caption(&mut self, tag: &str, label: &str, anchor: &str) {
         let caption = self.st.caption.take();
         if caption.is_none() && label.is_empty() {
             return;
         }
         self.within(tag, &[("class", "caption")], |r| {
-            if !label.is_empty() {
+            if !label.is_empty() && anchor.is_empty() {
                 wrapped(&mut r.out, "span", &[("class", "label")], label);
+            } else if !label.is_empty() {
+                wrapped(&mut r.out, "a", &[("class", "label"), ("href", &to_anchor(anchor))], label);
             }
             r.out.push_str(caption.as_ref().map_or("", |(text, _)| text));
         });
@@ -382,7 +386,7 @@ impl<'a> Renderer<'_, '_, 'a> {
         ];
         self.within("figure", &[("id", &anchor)], |r| {
             open(&mut r.out, "img", &picture);
-            r.with_caption("figcaption", &format!("Figure {n}."));
+            r.with_caption("figcaption", &format!("Figure {n}."), &anchor);
         });
     }
 
@@ -414,7 +418,7 @@ impl<'a> Renderer<'_, '_, 'a> {
         let ours = view.filter(|_| !c.foreign);
         let anchor = ours.map_or("", |v| &v.anchor);
         self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
-            r.with_caption("div", "");
+            r.with_caption("div", "", "");
             let calls = view.map_or(&[][..], |v| &v.calls);
             if switched("collapsed", given) {
                 r.within("details", &[], |r| {
@@ -445,12 +449,23 @@ impl<'a> Renderer<'_, '_, 'a> {
         if !name.is_empty() {
             let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
             wrapped(&mut self.out, "a", &[("class", "name"), ("href", &href)], name);
+        } else if !anchor.is_empty() {
+            let given = [("class", "self"), ("href", &*to_anchor(anchor)), ("aria-label", "Link to this chunk")];
+            wrapped(&mut self.out, "a", &given, "#");
         }
-        for (class, text) in [("file", value_of("file", given)), ("language", argument(given))] {
+        let mut part = |class: &str, text: &str| {
             if !text.is_empty() {
                 wrapped(&mut self.out, "span", &[("class", class)], text);
             }
+        };
+        part("file", value_of("file", given));
+        for key in ["mode", "refs", "pad"] {
+            let value = value_of(key, given);
+            if !value.is_empty() {
+                part("setting", &format!("{key}={value}"));
+            }
         }
+        part("language", argument(given));
     }
 
     fn code_lines(&mut self, c: Context<'_, 'a>, es: &[Event], calls: &[(String, Address)]) {
@@ -512,7 +527,7 @@ impl<'a> Renderer<'_, '_, 'a> {
         let anchor = if c.foreign { String::new() } else { name_anchor(Kind::Table, n, value_of("name", given)) };
         let table = Table::read(c.document.source, inside);
         self.within("div", &[("class", "table")], |r| r.within("table", &[("id", &anchor)], |r| {
-            r.with_caption("caption", &format!("Table {n}."));
+            r.with_caption("caption", &format!("Table {n}."), &anchor);
             let mut parts = table.rows.split(Option::is_none).filter(|rows| !rows.is_empty()).peekable();
             let Some(first) = parts.next() else { return };
             let has_head = parts.peek().is_some();
