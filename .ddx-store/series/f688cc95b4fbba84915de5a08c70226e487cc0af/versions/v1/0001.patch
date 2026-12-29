@@ -1,0 +1,122 @@
+From b7dd9dd215b8c693136a2b37b14c0577757c4425 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Wed, 30 Dec 2026 02:33:14 +1100
+Subject: [PATCH] ldoc-code: add a quick build for development
+
+An optimized build of ldoc takes a bit over 2 minutes with a release
+build of Cinch, and almost 7 with a debug build of it. Clang spends more
+than half of the first number on optimizing the program. That is a long
+wait when we only want to try out a change.
+
+Add "make dev", which compiles a slower ldoc to build/dev/ldoc. With a
+release build of Cinch it takes about 33 seconds. Without the two options
+that limit Cinch's own optimizations, it takes about 45. The machine was
+busy for all of these numbers, so they are only approximate.
+
+Most of what's left is Cinch checking the program, including the parts of
+the standard library that it uses. We can't do anything about that here.
+
+The quick ldoc passes the same tests as the optimized one:
+
+    LDOC=build/dev/ldoc bb tests/run.bb _test.bb
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ Makefile       |  9 +++++++++
+ index.ldoc     |  1 +
+ ldoc-code.ldoc | 32 ++++++++++++++++++++++++++++++++
+ 3 files changed, 42 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index 81aafc8..402551b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -41,10 +41,19 @@ build: tangle
+ 
+ build/ldoc: package.toml $(cinch_files)
+ 	mkdir -p build
+ 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
+ 
++dev: tangle
++	$(MAKE) build/dev/ldoc
++.PHONY: dev
++
++build/dev/ldoc: package.toml $(cinch_files)
++	mkdir -p build/dev
++	NIX_HARDENING_ENABLE= CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 0 \
++	  --no-specialise-arguments --max-simplifier-iterations 1 src/main.cinch -o $@
++
+ tuned: tangle
+ 	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
+ .PHONY: tuned
+ 
+ STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+diff --git a/index.ldoc b/index.ldoc
+index 0d9b341..3818230 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -124,10 +124,11 @@ all: check tangle weave lint
+ <<make:tangle>>
+ <<make:weave>>
+ <<make:lint>>
+ <<make:clean>>
+ <<ldoc-code::make:build>>
++<<ldoc-code::make:dev>>
+ <<ldoc-code::make:tuned>>
+ <<ldoc-code::make:release>>
+ <<ldoc-code::make:test>>
+ <<ldoc-code::make:bench>>
+ <<rust::make:rust>>
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index fe9fc34..c71580f 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1413,10 +1413,42 @@ See <# 0G0T7baL3zuXx9HTF68kIs Build setting #>.
+ 
+ `make all` doesn't build the program, because `all` is what you run after a change to a document, and most of those don't touch the code.
+ `CINCH` can name another compiler.
+ The default is the `cinch` on your `PATH`, which direnv puts there (see <# index Introduction #>).
+ 
++=== A quick build
++.id 18ODcAo0PaveXxlQ71xfRK
++
++`make build` takes minutes, and most of that time goes into making ldoc fast.
++While we work on ldoc, we would rather have a slower program sooner, so `make dev` compiles one to `build/dev/ldoc`.
++
++.code makefile name=make:dev
++dev: tangle
++	$(MAKE) build/dev/ldoc
++.PHONY: dev
++
++build/dev/ldoc: package.toml $(cinch_files)
++	mkdir -p build/dev
++	NIX_HARDENING_ENABLE= CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 0 \
++	  --no-specialise-arguments --max-simplifier-iterations 1 src/main.cinch -o $@
++.end code
++
++`--opt-level 0` asks for a program without Clang's optimizations.
++On its own it saves almost nothing if Clang comes from Nix, because Cinch then doesn't give Clang any `-O` option, and Nix adds `-O2` when there is none.
++Nix does that for its hardening, which needs optimized code, so we turn the hardening off with an empty `NIX_HARDENING_ENABLE`.
++Without Nix, the variable does nothing.
++
++The other two options limit the optimizations that Cinch does itself, before it calls Clang.
++
++We keep `CINCH_BASE_ARTIFACT=0` here too.
++You may think that linking the prebuilt standard library would be quicker, but it makes the build slower.
++
++Cinch checks the whole program again each time, so a small change takes about as long as a fresh build.
++How long that is depends most of all on Cinch itself, which is several times slower if it was built without `--release`.
++
++The tests and the tangler keep using `build/ldoc`.
++
+ === The tangler
+ .id 4WWzR3FIR0mwGhSUuKKcW8
+ 
+ ldoc's own source is tangled with ldoc.
+ But the ldoc that we are working on may be broken, and then it couldn't tangle the change that repairs it.
+
+base-commit: 6fee59e15ff1c1eb43d58467039d1e9f9f7bd598
+-- 
+2.56.1
+
