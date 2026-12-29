@@ -92,6 +92,92 @@ echo '<<f:greet>>' # (ref:hello)
     (search-forward "9999")
     (should (memq 'ldoc-broken-link (ensure-list (get-text-property (point) 'face))))))
 
+(ert-deftest ldoc-escape ()
+  (with-temp-buffer
+    (insert "Write \\<#b or C:\\\\temp, but `\\n`.\n")
+    (ldoc-mode)
+    (should (equal (ldoc-tests-seen) '("Write <#b or C:\\temp, but \\n.")))))
+
+(ert-deftest ldoc-term ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines "  - an `a :: b` term :: What it means." "" "  - No \\:: term."))
+    (ldoc-mode)
+    (font-lock-ensure)
+    (cl-flet ((bold-p (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (memq 'bold (ensure-list (get-text-property (match-beginning 0) 'face)))))
+      (should (bold-p "an"))
+      (should (bold-p "term ::"))
+      (should-not (bold-p "What"))
+      (should-not (bold-p "No")))))
+
+(ert-deftest ldoc-directive ()
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code sh name=\"a file=b\" file=x.sh mode=755" "ls" ".end code"
+                              ".table name=tbl:x" ".end table" ".figure a.svg name=fig:a" ".unknown name=x"
+                              ".code"))
+    (ldoc-mode)
+    (let ((ldoc-open-corner "/") (ldoc-close-corner "\\"))
+      (should (equal (ldoc-tests-seen)
+                     '("/ sh  \"a file=b\"  x.sh mode=755" "ls" "\\" "/ table  tbl:x" "\\"
+                       "figure a.svg  fig:a" ".unknown name=x" ".code")))
+      (goto-char (point-min))
+      (search-forward ".end table")
+      (ldoc--after-command)
+      (let ((lines (ldoc-tests-seen)))
+        (should (member ".end table" lines))
+        (should (member "figure a.svg  fig:a" lines))))))
+
+(defconst ldoc-tests-table
+  (ldoc-tests-lines ".table"
+                    "| Name | Meaning |"
+                    "|-"
+                    "| `x|y` |    a \\| b |"
+                    "||<#b bold #>      |"
+                    "| long | See <# 3333333333333333333333 the parser #>. |"
+                    "| not closed, and very long indeed"
+                    ".end table"))
+
+(ert-deftest ldoc-table ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (should (equal (butlast (cdr (ldoc-tests-seen)))
+                   '("| Name | Meaning         |"
+                     "|------|-----------------|"
+                     "| x|y  | a | b           |"
+                     "|      |bold             |"
+                     "| long | See the parser. |"
+                     "| not closed, and very long indeed")))
+    (should (equal (buffer-substring-no-properties (point-min) (point-max)) ldoc-tests-table))))
+
+(ert-deftest ldoc-table-editing ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (search-forward "Name")
+    (insert " of it")
+    (should (member "| long       | See the parser. |" (ldoc-tests-seen)))
+    (search-forward "the par")
+    (ldoc--after-command)
+    (let ((lines (ldoc-tests-seen)))
+      (should (member "| Name of it | Meaning         |" lines))
+      (should (member "| long       | See <# 3333333333333333333333 the parser #>. |" lines)))))
+
+(ert-deftest ldoc-table-source ()
+  (with-temp-buffer
+    (insert ldoc-tests-table)
+    (ldoc-mode)
+    (ldoc-toggle-markup)
+    (should (equal (string-join (ldoc-tests-seen) "\n") (string-trim-right ldoc-tests-table))))
+  (with-temp-buffer
+    (insert (ldoc-tests-lines ".code txt end=X" ".table" "| a | b |" "| long | c |" ".end table" ".end X"))
+    (ldoc-mode)
+    (should (member "| a | b |" (ldoc-tests-seen)))))
+
 (ert-deftest ldoc-new-heading ()
   (ldoc-tests-with-project
     (let ((ldoc-heading-bullet "#"))
@@ -122,6 +208,18 @@ echo '<<f:greet>>' # (ref:hello)
       (goto-char (point-min))
       (should (seen-p "text, common code and The")))))
 
+(ert-deftest ldoc-search ()
+  (ldoc-tests-with-project
+    (ldoc-tests-seen)
+    (goto-char (point-min))
+    (isearch-mode t)
+    (isearch-yank-string "two::f:greet")
+    (ldoc--after-command)
+    (should isearch-success)
+    (should (member "See <# two::f:greet the greeting #>, main or 9999999999999999999999."
+                    (ldoc-tests-seen)))
+    (isearch-exit)))
+
 (ert-deftest ldoc-folding ()
   (ldoc-tests-with-project
     (let ((ldoc-heading-bullet "#") (this-command 'ldoc-cycle-buffer) (last-command nil))
@@ -143,7 +241,9 @@ echo '<<f:greet>>' # (ref:hello)
                  '(("<# 33333" "two.ldoc" "== The `other` one")
                    ("<# two::f:greet" "two.ldoc" ".code sh name=f:greet")
                    ("<# ::main" "one.ldoc" ".code sh name=main")
-                   ("<<two::f:greet" "two.ldoc" ".code sh name=f:greet")))
+                   ("<<two::f:greet" "two.ldoc" ".code sh name=f:greet")
+                   ("two 2222" "two.ldoc" "= Two")
+                   (" or <# 9999" "one.ldoc" ".code sh name=main")))
     (ldoc-tests-with-project
       (font-lock-ensure)
       (goto-char (point-min))
@@ -159,6 +259,21 @@ echo '<<f:greet>>' # (ref:hello)
     (font-lock-ensure)
     (search-forward "<# 9999")
     (should-error (ldoc-follow-link) :type 'user-error)))
+
+(ert-deftest ldoc-source-at-point ()
+  (ldoc-tests-with-project
+    (font-lock-ensure)
+    (cl-flet ((source-at (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (goto-char (match-beginning 0))
+                (run-hook-with-args-until-success 'eldoc-documentation-functions #'ignore)))
+      (should (equal (source-at "greeting") "<# two::f:greet the greeting #>"))
+      (should (equal (source-at "33333") "<# 3333333333333333333333 #>"))
+      (should-not (source-at "It has"))
+      (should (equal (source-at "sh name") ".code sh name=main"))
+      (ldoc--after-command)
+      (should-not (source-at "sh name")))))
 
 (ert-deftest ldoc-renamed ()
   (ldoc-tests-with-project
