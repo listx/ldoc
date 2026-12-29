@@ -88,6 +88,7 @@ export ancestors, tree-of, below-in, entry-of, shares-list
 <<f:place-in>>
 <<data:Page>>
 <<f:make-page>>
+<<f:crumb>>
 <<f:add-targets>>
 <<f:add-views>>
 <<f:target-in>>
@@ -643,7 +644,7 @@ place-in path b =
 
 .code cinch name=data:Page
 data Page =
-  { site: String, version: String, document: Document, path: String, title: String, numbers: Numbers
+  { site: String, version: String, repository: String, document: Document, path: String, title: String, numbers: Numbers
   , events: List Event, targets: HashMap String Address, chunks: HashMap String ChunkView, views: List ChunkView
   , fragments: HashMap String Passage, notes: List NoteView, glossary: List Passage, glossary-all: List Passage
   , chain: List PageLink, tree: Option PageLink, shared: Option String, below: List Below }
@@ -669,15 +670,27 @@ make-page site d =
       views = map (view-chunk site path d) (chunk-anchors d.chunks 1)
       own-chunks = hash-map/from-pairs (map (\v -> (chunk-place d (start-of v.chunk.at), v)) views)
   in Page
-    { site = site.settings.name, version = site.settings.version, document = d, path = path, title = entry.title, numbers = numbers
+    { site = site.settings.name, version = site.settings.version, repository = site.settings.repository, document = d, path = path, title = entry.title, numbers = numbers
     , events = events, targets = foldl (add-targets site path) hash-map/empty passages
     , chunks = foldl (add-views site path) own-chunks (filter (\p -> not (p.document.home == d.home)) passages)
     , views = views
     , fragments = hash-map/from-pairs fragments, notes = notes, glossary = glossary, glossary-all = glossary-all
-    , chain = map (\a -> entry-of site path a Nil) chain, shared = shared
+    , chain = map (crumb site path) chain, shared = shared
     , tree = if is-some shared then None else tree-of site path chain (map (\c -> entry-of site path c Nil) (below-in site d))
     , below = backlink-groups site path d }
 .end code
+
+.code cinch name=f:crumb
+crumb: Site -> String -> Document -> PageLink
+crumb site path d =
+  let e = entry-of site path d Nil in
+  if d.home == "index.ldoc" && not (site.settings.name == "")
+    then PageLink { ..e, title = site.settings.name } else e
+.end code
+
+The way to a page begins with the first page of the site.
+Its title is often something like "Introduction", which doesn't tell a reader what site this is.
+So we show the name of the site there, if it has one.
 
 .code cinch name=f:add-targets
 #[diverges]

@@ -3,7 +3,7 @@ use std::fs;
 
 use crate::address::page_path;
 use crate::index::{Index, folded};
-use crate::layout::{STYLESHEET, layout, page_lists};
+use crate::layout::{Assets, SCRIPT, STYLESHEET, layout, page_lists};
 use crate::links::files_of;
 use crate::page::{Page, Site, shown_documents};
 use crate::path::join;
@@ -42,11 +42,13 @@ pub fn make_files(published: bool, project: &Project, s: &Sources, index: &Index
     let site = s.passes.timed("site", || Site::new(published, &project.settings, index, present));
     let files = s.passes.timed("pages", || {
         let file = |path: &str, bs| Wanted::new(join(&project.settings.site, path), None, bs);
-        let style = format!("style-{}.css", &fingerprint(STYLESHEET.as_bytes())[..12]);
+        let hash = |text: &str| fingerprint(text.as_bytes())[..12].to_string();
+        let style = format!("style-{}.css", hash(STYLESHEET));
+        let assets = Assets { style, script: format!("script-{}.js", hash(SCRIPT)) };
         let lists = page_lists(&site);
-        let mut files = vec![file(&style, STYLESHEET.into())];
+        let mut files = vec![file(&assets.style, STYLESHEET.into()), file(&assets.script, SCRIPT.into())];
         files.extend(s.passes.map("pages", &shown_documents(published, index), |d| {
-            file(&page_path(d.home), layout(&style, &lists, &Page::new(&site, d)).into_bytes())
+            file(&page_path(d.home), layout(&assets, &lists, &Page::new(&site, d)).into_bytes())
         }));
         files.extend(linked.iter().map(|(path, bs)| file(path, bs.clone())));
         files

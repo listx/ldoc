@@ -1,6 +1,7 @@
 = Weaving in Rust
 .id 2g2GvJro1qJWkJ5PqP6L35
 .alias ldoc-html 6ya2k0YDXy00eIBuwgRuQ8
+.alias ldoc-browser 3jUvWpQELXZKzzu4vHN9tO
 .alias ldoc-layout 1E024mAYjowymwvoOnNYMM
 .alias ldoc-page 0VnS69chUdqWiZlPTcBSit
 .alias ldoc-render 3fIT5tHU3Tv7IXQp16UtiY
@@ -227,6 +228,7 @@ use crate::text::*;
 <<f:view_note>>
 <<f:terms_in>>
 <<f:sorted>>
+<<f:crumb>>
 <<impl:Page>>
 .end code
 
@@ -746,6 +748,16 @@ impl<'s, 'a> Page<'s, 'a> {
 }
 .end code
 
+.code rust name=f:crumb
+fn crumb<'a>(site: &Site<'a>, path: &str, d: &'a Document<'a>) -> PageLink<'a> {
+    let e = site.entry_of(path, d, Vec::new());
+    let name = &*site.settings.name;
+    if d.home == "index.ldoc" && !name.is_empty() { PageLink { title: name, ..e } } else { e }
+}
+.end code
+
+The first step on the way to a page shows the name of the site, if it has one.
+
 .code rust name=f:Page.new
 pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
     let path = page_path(d.home);
@@ -770,7 +782,7 @@ pub fn new(site: &'s Site<'a>, d: &'a Document<'a>) -> Page<'s, 'a> {
         notes: numbers.notes.iter().map(|n| view_note(d, n)).collect(),
         glossary: sorted(all_terms().filter(|p| p.document.number == d.number)),
         glossary_all: sorted(all_terms()),
-        chain: chain.iter().map(|a| site.entry_of(&path, a, Vec::new())).collect(),
+        chain: chain.iter().map(|a| crumb(site, &path, a)).collect(),
         tree: if shared.is_some() { None } else { site.tree_of(&path, &chain, below()) },
         shared,
         below: site.backlinks_to(&path, d),
@@ -1138,19 +1150,21 @@ fn definition(&mut self, c: Context<'_, 'a>, back: Option<&str>, es: &[Event]) {
     let anchor = term.filter(|_| c.counting && !c.foreign).map(|n| name_anchor(Kind::Term, 0, &n.name));
     let anchor = anchor.unwrap_or_default();
     let (term, body) = enclosed(&es[1..]);
-    self.within("dt", &[("id", &anchor)], |r| {
-        r.nodes(c, term);
-        if let Some(back) = back {
-            open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
-            r.out.push_str(BACK);
-            close(&mut r.out, "a");
-        } else if !anchor.is_empty() {
-            let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
-            wrapped(&mut r.out, "a", &given, "#");
-        }
-    });
-    self.within("dd", &[], |r| {
-        r.nodes(c, body);
+    self.within("div", &[("class", "term")], |r| {
+        r.within("dt", &[("id", &anchor)], |r| {
+            r.nodes(c, term);
+            if let Some(back) = back {
+                open(&mut r.out, "a", &[("class", "back"), ("href", back)]);
+                r.out.push_str(BACK);
+                close(&mut r.out, "a");
+            } else if !anchor.is_empty() {
+                let given = [("class", "self"), ("href", &*to_anchor(&anchor)), ("aria-label", "Link to this term")];
+                wrapped(&mut r.out, "a", &given, "#");
+            }
+        });
+        r.within("dd", &[], |r| {
+            r.nodes(c, body);
+        });
     });
 }
 .end code
@@ -1342,14 +1356,16 @@ fn tab_list(&mut self, c: Context<'_, 'a>, mut es: &[Event]) {
 .end code
 
 .code rust name=f:Renderer.with_caption
-fn with_caption(&mut self, tag: &str, label: &str) {
+fn with_caption(&mut self, tag: &str, label: &str, anchor: &str) {
     let caption = self.st.caption.take();
     if caption.is_none() && label.is_empty() {
         return;
     }
     self.within(tag, &[("class", "caption")], |r| {
-        if !label.is_empty() {
+        if !label.is_empty() && anchor.is_empty() {
             wrapped(&mut r.out, "span", &[("class", "label")], label);
+        } else if !label.is_empty() {
+            wrapped(&mut r.out, "a", &[("class", "label"), ("href", &to_anchor(anchor))], label);
         }
         r.out.push_str(caption.as_ref().map_or("", |(text, _)| text));
     });
@@ -1372,7 +1388,7 @@ fn figure(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>) {
     ];
     self.within("figure", &[("id", &anchor)], |r| {
         open(&mut r.out, "img", &picture);
-        r.with_caption("figcaption", &format!("Figure {n}."));
+        r.with_caption("figcaption", &format!("Figure {n}."), &anchor);
     });
 }
 .end code
@@ -1408,7 +1424,7 @@ fn chunk(&mut self, c: Context<'_, 'a>, at: Span, given: Given<'_, 'a>, inside: 
     let ours = view.filter(|_| !c.foreign);
     let anchor = ours.map_or("", |v| &v.anchor);
     self.within("div", &[("class", "chunk"), ("id", anchor)], |r| {
-        r.with_caption("div", "");
+        r.with_caption("div", "", "");
         let calls = view.map_or(&[][..], |v| &v.calls);
         if switched("collapsed", given) {
             r.within("details", &[], |r| {
@@ -1441,12 +1457,23 @@ fn chunk_head(&mut self, anchor: &str, given: Given<'_, 'a>) {
     if !name.is_empty() {
         let href = if anchor.is_empty() { String::new() } else { to_anchor(anchor) };
         wrapped(&mut self.out, "a", &[("class", "name"), ("href", &href)], name);
+    } else if !anchor.is_empty() {
+        let given = [("class", "self"), ("href", &*to_anchor(anchor)), ("aria-label", "Link to this chunk")];
+        wrapped(&mut self.out, "a", &given, "#");
     }
-    for (class, text) in [("file", value_of("file", given)), ("language", argument(given))] {
+    let mut part = |class: &str, text: &str| {
         if !text.is_empty() {
             wrapped(&mut self.out, "span", &[("class", class)], text);
         }
+    };
+    part("file", value_of("file", given));
+    for key in ["mode", "refs", "pad"] {
+        let value = value_of(key, given);
+        if !value.is_empty() {
+            part("setting", &format!("{key}={value}"));
+        }
     }
+    part("language", argument(given));
 }
 .end code
 
@@ -1516,7 +1543,7 @@ fn table(&mut self, c: Context<'_, 'a>, given: Given<'_, 'a>, inside: &[Event]) 
     let anchor = if c.foreign { String::new() } else { name_anchor(Kind::Table, n, value_of("name", given)) };
     let table = Table::read(c.document.source, inside);
     self.within("div", &[("class", "table")], |r| r.within("table", &[("id", &anchor)], |r| {
-        r.with_caption("caption", &format!("Table {n}."));
+        r.with_caption("caption", &format!("Table {n}."), &anchor);
         let mut parts = table.rows.split(Option::is_none).filter(|rows| !rows.is_empty()).peekable();
         let Some(first) = parts.next() else { return };
         let has_head = parts.peek().is_some();
@@ -1698,6 +1725,8 @@ use crate::path::directory;
 use crate::render::render;
 
 <<const:STYLESHEET>>
+<<const:BRANCH_ICON>>
+<<const:parts>>
 <<data:PageList>>
 <<type:PageLists>>
 <<f:layout>>
@@ -1710,6 +1739,7 @@ use crate::render::render;
 <<f:page_list>>
 <<f:contents>>
 <<f:contents_items>>
+<<f:files_on>>
 <<f:bottom>>
 <<f:address_link>>
 <<f:names>>
@@ -1719,13 +1749,42 @@ use crate::render::render;
 <<ldoc-layout::css:page>>
 .end code
 
-This is the same text as in the Cinch version, so there is only one to change.
+.code js name=rust/src/page.js file=rust/src/page.js
+<<ldoc-browser::js:page>>
+.end code
+
+These are the same texts as in the Cinch version, so there is only one of each to change.
 
 .code rust name=const:STYLESHEET
 pub const STYLESHEET: &str = include_str!("style.css");
+pub const SCRIPT: &str = include_str!("page.js");
+
+pub struct Assets {
+    pub style: String,
+    pub script: String,
+}
 .end code
 
-The compiler puts the stylesheet into the program.
+The compiler puts the stylesheet and the script into the program.
+`Assets` has their paths on the site.
+
+.code svg name=rust/src/branch.svg file=rust/src/branch.svg
+<<ldoc-layout::svg:branch>>
+.end code
+
+.code rust name=const:BRANCH_ICON
+const BRANCH_ICON: &str = include_str!("branch.svg");
+.end code
+
+.code rust name=const:parts
+type Part = (&'static str, &'static str);
+
+const LINKS_HERE: Part = ("links-here", "Links to this page");
+const FILES: Part = ("files", "Files from this page");
+const CHUNKS: Part = ("chunks", "Chunks on this page");
+.end code
+
+The anchors and titles of the lists at the bottom of a page.
 
 .code rust name=data:PageList
 pub struct PageList {
@@ -1743,10 +1802,10 @@ pub type PageLists = FxHashMap<usize, PageList>;
 .end code
 
 .code rust name=f:layout
-pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
+pub fn layout(assets: &Assets, lists: &PageLists, page: &Page) -> String {
     let mut out = String::from("<!DOCTYPE html>\n");
     open(&mut out, "html", &[("lang", "en")]);
-    head(&mut out, style, page);
+    head(&mut out, assets, page);
     open(&mut out, "body", &[]);
     crumbs(&mut out, page);
     open(&mut out, "nav", &[("class", "side"), ("id", "lists")]);
@@ -1767,7 +1826,7 @@ pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
 .end code
 
 .code rust name=f:head
-fn head(out: &mut String, style: &str, page: &Page) {
+fn head(out: &mut String, assets: &Assets, page: &Page) {
     let site = &*page.site.settings.name;
     open(out, "head", &[]);
     open(out, "meta", &[("charset", "utf-8")]);
@@ -1777,7 +1836,9 @@ fn head(out: &mut String, style: &str, page: &Page) {
     } else {
         wrapped(out, "title", &[], &format!("{} - {site}", page.title));
     }
-    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, style))]);
+    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, &assets.style))]);
+    open(out, "script", &[("src", &relative(&page.path, &assets.script)), ("defer", "defer")]);
+    close(out, "script");
     close(out, "head");
 }
 .end code
@@ -1786,11 +1847,14 @@ fn head(out: &mut String, style: &str, page: &Page) {
 fn crumbs(out: &mut String, page: &Page) {
     open(out, "header", &[]);
     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
-    for e in &page.chain {
-        if e.here {
-            wrapped(out, "span", &[], e.title);
-        } else {
-            wrapped(out, "a", &[("href", &e.href)], e.title);
+    let repository = &page.site.settings.repository;
+    for (i, e) in page.chain.iter().enumerate() {
+        wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
+        if i == 0 && !repository.is_empty() {
+            let name = "Source repository";
+            open(out, "a", &[("class", "repository"), ("href", repository), ("title", name), ("aria-label", name)]);
+            out.push_str(BRANCH_ICON);
+            close(out, "a");
         }
     }
     close(out, "header");
@@ -1819,8 +1883,8 @@ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
 
 .code rust name=f:whole_list
 fn whole_list(out: &mut String, top: &PageLink) {
-    wrapped(out, "h2", &[], "Pages");
-    open(out, "ul", &[]);
+    wrapped(out, "h2", &[], "Site contents");
+    open(out, "ul", &[("class", "pages")]);
     site_item(out, top);
     close(out, "ul");
 }
@@ -1872,10 +1936,17 @@ Makes the list for a page that doesn't exist, and cuts it where the entry of tha
 .code rust name=f:contents
 fn contents(out: &mut String, page: &Page) {
     let sections: Vec<_> = page.numbers.sections.iter().filter(|(_, number)| !number.is_empty()).collect();
-    if !sections.is_empty() {
-        wrapped(out, "h2", &[], "On this page");
-        open(out, "ul", &[]);
+    let parts = [(LINKS_HERE, !page.below.is_empty()), (FILES, !files_on(page).is_empty()),
+        (CHUNKS, !names_on(page).is_empty())];
+    if !sections.is_empty() || parts.iter().any(|(_, there)| *there) {
+        wrapped(out, "h2", &[], "Page contents");
+        open(out, "ul", &[("class", "toc")]);
         contents_items(out, &sections);
+        for ((anchor, title), _) in parts.iter().filter(|(_, there)| *there) {
+            open(out, "li", &[]);
+            wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
+            close(out, "li");
+        }
         close(out, "ul");
     }
 }
@@ -1903,11 +1974,22 @@ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
 }
 .end code
 
+.code rust name=f:files_on
+fn files_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
+    page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
+}
+
+fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
+    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
+    shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor))).collect()
+}
+.end code
+
 .code rust name=f:bottom
 fn bottom(out: &mut String, page: &Page) {
     if !page.below.is_empty() {
-        open(out, "section", &[("class", "bottom")]);
-        wrapped(out, "h2", &[], "Links to this page");
+        open(out, "section", &[("class", "bottom"), ("id", LINKS_HERE.0)]);
+        wrapped(out, "h2", &[], LINKS_HERE.1);
         for below in &page.below {
             open(out, "details", &[]);
             open(out, "summary", &[]);
@@ -1926,15 +2008,13 @@ fn bottom(out: &mut String, page: &Page) {
         }
         close(out, "section");
     }
-    let files = page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor)));
-    names(out, "bottom", "Files from this page", files.collect());
-    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
-    let chunks = shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor)));
-    names(out, "bottom names", "Chunks on this page", chunks.collect());
+    names(out, FILES, files_on(page));
+    names(out, CHUNKS, names_on(page));
     let version = &page.site.settings.version;
     if !version.is_empty() && page.path == "index.html" {
         wrapped(out, "p", &[("class", "bottom")], &format!("Version {version}"));
     }
+    wrapped(out, "footer", &[], "Generated by ldoc");
 }
 .end code
 
@@ -1951,11 +2031,11 @@ fn address_link(out: &mut String, to: &Address) {
 .end code
 
 .code rust name=f:names
-fn names(out: &mut String, class: &str, title: &str, names: Vec<(&str, &str)>) {
+fn names(out: &mut String, (id, title): Part, names: Vec<(&str, &str)>) {
     if names.is_empty() {
         return;
     }
-    open(out, "section", &[("class", class)]);
+    open(out, "section", &[("class", "bottom names"), ("id", id)]);
     wrapped(out, "h2", &[], title);
     open(out, "ul", &[]);
     for (name, anchor) in names {
@@ -1979,7 +2059,7 @@ use std::fs;
 
 use crate::address::page_path;
 use crate::index::{Index, folded};
-use crate::layout::{STYLESHEET, layout, page_lists};
+use crate::layout::{Assets, SCRIPT, STYLESHEET, layout, page_lists};
 use crate::links::files_of;
 use crate::page::{Page, Site, shown_documents};
 use crate::path::join;
@@ -2028,11 +2108,13 @@ pub fn make_files(published: bool, project: &Project, s: &Sources, index: &Index
     let site = s.passes.timed("site", || Site::new(published, &project.settings, index, present));
     let files = s.passes.timed("pages", || {
         let file = |path: &str, bs| Wanted::new(join(&project.settings.site, path), None, bs);
-        let style = format!("style-{}.css", &fingerprint(STYLESHEET.as_bytes())[..12]);
+        let hash = |text: &str| fingerprint(text.as_bytes())[..12].to_string();
+        let style = format!("style-{}.css", hash(STYLESHEET));
+        let assets = Assets { style, script: format!("script-{}.js", hash(SCRIPT)) };
         let lists = page_lists(&site);
-        let mut files = vec![file(&style, STYLESHEET.into())];
+        let mut files = vec![file(&assets.style, STYLESHEET.into()), file(&assets.script, SCRIPT.into())];
         files.extend(s.passes.map("pages", &shown_documents(published, index), |d| {
-            file(&page_path(d.home), layout(&style, &lists, &Page::new(&site, d)).into_bytes())
+            file(&page_path(d.home), layout(&assets, &lists, &Page::new(&site, d)).into_bytes())
         }));
         files.extend(linked.iter().map(|(path, bs)| file(path, bs.clone())));
         files
@@ -2290,6 +2372,7 @@ This way, a browser with an open connection never keeps us from answering anothe
 fn type_of(path: &str, bs: &[u8]) -> &'static str {
     match path.rsplit_once('.').map_or("", |(_, ending)| ending) {
         "css" => "text/css; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

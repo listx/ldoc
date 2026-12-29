@@ -1,0 +1,448 @@
+= In the browser
+.id 3jUvWpQELXZKzzu4vHN9tO
+.alias ldoc-layout 1E024mAYjowymwvoOnNYMM
+.alias ldoc-serve 1d8jZNM3e2tg7R3iTMldni
+.alias ldoc-weave 3BXr4My1FPwBvnWShLApvw
+
+A page works without any script, and everything on it can be read and followed that way.
+The script in this document adds what HTML and a stylesheet can't do.
+
+All of it comes from Lilac, where it's written in ClojureScript.
+Here it is plain JavaScript, so we need no other compiler to build ldoc.
+
+.code cinch name=module:script file=src/ldoc/script.cinch
+
+export page-script
+
+page-script: String
+page-script = <<~'JS'
+<<js:page>>
+JS
+.end code
+
+Like <# ldoc-layout::module:theme the stylesheet #>, the script is a part of the program, and <# ldoc-weave::f:site-files we write it to the site #> with every build.
+The Rust version has the same text in a file of its own.
+
+.code js name=js:page
+(() => {
+  "use strict";
+
+  <<js:find>>
+  <<js:follow>>
+  <<js:menu>>
+  <<js:targets>>
+  <<js:backlinks>>
+
+  document.documentElement.classList.add("live");
+  followReader();
+  addMenu();
+  showTargets();
+  addBacklinks();
+})();
+.end code
+
+The function around everything keeps our names apart from those of <# ldoc-serve::js:reload the script that `ldoc serve` adds #>.
+A page loads the script with `defer`, so it runs when the whole page is there.
+The class `live` tells the stylesheet that there is a script.
+
+.code js name=js:find
+function find(hash) {
+  const id = hash.slice(1);
+  try {
+    return document.getElementById(id) ?? document.getElementById(decodeURIComponent(id));
+  } catch {
+    return null;
+  }
+}
+.end code
+
+This finds what the address of a link leads to on this page.
+`decodeURIComponent` fails if somebody writes nonsense into the address bar, such as `#%`.
+
+== Following the reader
+.id 1xJ83rLmjj91uKWxuPfIhz
+
+The page contents show which sections are in the window right now, and also the sections around those.
+
+.code js name=js:follow
+function followReader() {
+  document.querySelector(".pages [aria-current]")?.scrollIntoView({ block: "nearest" });
+  const toc = document.querySelector("nav.side .toc");
+  if (!toc) return;
+  const entries = [];
+  for (const link of toc.querySelectorAll("a")) {
+    const start = find(link.hash);
+    if (start) entries.push({ link, start });
+  }
+  let shown = "";
+  let waiting = false;
+
+  <<js:sections-in-view>>
+  <<js:mark-sections>>
+  <<js:keep-in-view>>
+  <<js:update>>
+
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  const observer = new ResizeObserver(() => {
+    shown = "";
+    later();
+  });
+  observer.observe(document.querySelector("main"));
+  observer.observe(toc);
+  update();
+}
+.end code
+
+The first line is about the other list, because the entry of this page may be far down in it.
+
+The observer notices when the text moves without any scrolling.
+This happens when the reader opens a collapsed chunk, for example.
+It also notices when <# ::js:menu the menu on a small screen #> opens.
+Until then the list has no size, so it couldn't scroll along, and we have to look at it again.
+
+.code js name=js:sections-in-view
+function sectionsInView() {
+  const top = document.querySelector("header").getBoundingClientRect().bottom + 16;
+  const tops = entries.map(({ start }) => start.getBoundingClientRect().top);
+  tops.push(document.querySelector("main").getBoundingClientRect().bottom);
+  return entries.filter((_, i) => tops[i] < innerHeight && top < tops[i + 1]);
+}
+.end code
+
+A section ends where the next one begins, even if that one is inside of it.
+So while you read section 2.1, section 2 only counts if some of its own text is in the window.
+
+The bar at the top covers a part of the window, which doesn't count.
+We add a bit more, because a link to a section puts its heading slightly below the bar.
+The end of the section before it is in that gap, but the reader has nothing to see there.
+
+.code js name=js:mark-sections
+function mark(inView) {
+  for (const { link } of entries) link.classList.remove("here", "around");
+  for (const { link } of inView) {
+    link.classList.add("here");
+    let item = link.parentElement.parentElement.closest("li");
+    for (; item; item = item.parentElement.closest("li")) item.querySelector("a").classList.add("around");
+  }
+}
+.end code
+
+If a section is `here` and also `around` another one, <# ::css:following the stylesheet #> lets `here` win.
+
+.code js name=js:keep-in-view
+function keepInView(inView) {
+  const box = toc.getBoundingClientRect();
+  const first = inView[0].link.getBoundingClientRect();
+  const last = inView[inView.length - 1].link.getBoundingClientRect();
+  if (first.top < box.top) toc.scrollTop += first.top - box.top;
+  else if (box.bottom < last.bottom) toc.scrollTop += Math.min(last.bottom - box.bottom, first.top - box.top);
+}
+.end code
+
+A long list has to scroll along.
+If the sections in the window don't all fit into it, we show the first ones.
+`scrollIntoView` would be shorter, but it can also move the page itself, which the reader is scrolling at that moment.
+
+.code js name=js:update
+function update() {
+  waiting = false;
+  const inView = sectionsInView();
+  const now = inView.map(({ link }) => link.hash).join();
+  if (now === shown) return;
+  shown = now;
+  mark(inView);
+  if (inView.length) keepInView(inView);
+}
+
+function later() {
+  if (!waiting) requestAnimationFrame(update);
+  waiting = true;
+}
+.end code
+
+The browser can send many events before it draws the page again, and one update is enough for all of them.
+If the same sections are still there, we leave the list alone.
+So a reader can scroll through the list without it jumping back.
+
+.code css name=css:following
+.toc a.around { background: var(--around); }
+.toc a.here { background: var(--here); }
+.end code
+
+== The menu on small screens
+.id 7HDohIWRhjGzvlTbftj91z
+
+On a phone there is no room for the lists next to the text.
+<# ldoc-layout::css:small Without a script #>, they come after the text, and a link at the top jumps to them.
+With one, we can do better, and put a button there that shows the lists on top of the text.
+
+.code js name=js:menu
+function addMenu() {
+  const lists = document.getElementById("lists");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "menu";
+  button.textContent = "\u2630";
+  button.setAttribute("aria-label", "Contents");
+  document.querySelector("header .menu").replaceWith(button);
+  const show = (open) => {
+    lists.classList.toggle("open", open);
+    button.setAttribute("aria-expanded", open);
+  };
+  show(false);
+
+  document.addEventListener("click", ({ target }) => {
+    if (button.contains(target)) show(!lists.classList.contains("open"));
+    else if (!lists.contains(target) || target.closest("a")) show(false);
+  });
+  document.addEventListener("keydown", ({ key }) => {
+    if (key !== "Escape" || !lists.classList.contains("open")) return;
+    show(false);
+    button.focus();
+  });
+}
+.end code
+
+A click anywhere else closes the menu again, and so does following one of its links.
+The Escape key does too, and then the button gets the focus back, so that nobody who uses the keyboard gets lost.
+
+.code css name=css:menu
+@media (max-width: 48rem), (max-aspect-ratio: 1/1) {
+  .live header .menu {
+    float: none;
+    margin-right: 0.3em;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .live nav.side { display: none; position: fixed; width: 20rem; max-width: 100%; border-top: 0; border-right: 1px solid var(--line); }
+  .live nav.side.open { display: flex; }
+  .live nav.side .pages { max-height: 50vh; }
+  .live nav.side .toc { flex: 1 1 0; }
+}
+.end code
+
+== Links on the same page
+.id 3zDNVKVxZBsuZ0rZb1Di4J
+
+When a reader follows a link to another place on the same page, the browser puts that place at the top of the window.
+This is annoying if the place was in the window already, because then the text jumps for no reason.
+So here we only scroll if we have to.
+
+.code js name=js:targets
+function showTargets() {
+  <<js:activate>>
+  <<js:reveal>>
+
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest("a[href^='#']");
+    const target = link && find(link.hash);
+    if (!target) return;
+    event.preventDefault();
+    if (link.hash === location.hash) {
+      target.classList.toggle("active");
+      return;
+    }
+    history.pushState(null, "", link.hash);
+    reveal(target);
+  });
+  addEventListener("popstate", () => activate(find(location.hash)));
+  const target = find(location.hash);
+  if (target) reveal(target);
+}
+.end code
+
+With a key such as Ctrl, the reader wants a new tab, so we leave the click to the browser.
+A second click on the same link takes the highlight away again.
+
+If the reader goes back, the browser scrolls to where the page was before, so we only move the highlight.
+
+.code js name=js:activate
+function activate(target) {
+  for (const old of document.querySelectorAll(".active")) old.classList.remove("active");
+  if (!target) return;
+  for (let el = target.closest("details"); el; el = el.parentElement.closest("details")) el.open = true;
+  target.classList.add("active");
+}
+.end code
+
+The place may be inside of a collapsed chunk, so we open all of those around it.
+
+The browser has its own mark for the place that the address leads to, which a stylesheet knows as `:target`.
+But it doesn't notice when a script changes the address.
+So <# ldoc-layout::css:links the stylesheet #> only uses `:target` if there is no script, and `active` otherwise.
+
+.code js name=js:reveal
+function reveal(target) {
+  activate(target);
+  const { top, bottom } = target.getBoundingClientRect();
+  const bar = document.querySelector("header").getBoundingClientRect().bottom;
+  if (bottom <= bar || innerHeight <= top) target.scrollIntoView();
+  if (target.tabIndex < 0) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+}
+.end code
+
+The browser would also go on from there when the reader presses the Tab key.
+We get the same by moving the focus, and for that, the place has to be able to have it.
+
+== Who links here
+.id 7V8lFq4EB5T2dfRvzpr6s6
+
+The <# ldoc-layout::f:backlinks list of links to this page #> is far away from the things that they lead to.
+So we put a small button next to each of those things, which shows only the links to that one.
+It also has the links from the page itself, which are not in the list.
+
+.code js name=js:backlinks
+function addBacklinks() {
+  <<js:places>>
+  <<js:place-button>>
+
+  const popup = document.createElement("div");
+  popup.className = "popup";
+  popup.hidden = true;
+  document.body.append(popup);
+  let opener = null;
+
+  <<js:popup>>
+
+  for (const [target, links] of places) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "backlinks";
+    button.textContent = `\u2190${links.length}`;
+    button.setAttribute("aria-label", "Links to this");
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", (event) => {
+      const again = opener === button;
+      close();
+      if (!again) open(button, links, event.detail === 0);
+    });
+    place(target, button);
+  }
+
+  document.addEventListener("click", ({ target }) => {
+    if (!opener?.contains(target) && (!popup.contains(target) || target.closest("a"))) close();
+  });
+  document.addEventListener("keydown", ({ key }) => {
+    if (key !== "Escape" || !opener) return;
+    opener.focus({ preventScroll: true });
+    close();
+  });
+  addEventListener("scroll", close, { passive: true });
+}
+.end code
+
+The number on a button says how many links there are.
+
+.code js name=js:places
+const places = new Map();
+const add = (hash, link) => {
+  const target = find(hash);
+  if (target) places.set(target, [...(places.get(target) ?? []), link]);
+};
+let section = "";
+for (const el of document.querySelectorAll("main :is(h1, h2, h3, h4, h5, h6, a[id^='linkNumber-'])")) {
+  if (el.localName !== "a") section = [...el.childNodes].map((part) => part.textContent).join(" ");
+  else if (el.getAttribute("href").startsWith("#")) add(el.hash, { href: `#${el.id}`, text: section });
+}
+for (const group of document.querySelectorAll("#links-here details")) {
+  const title = group.querySelector("summary").textContent;
+  for (const item of group.querySelectorAll("li")) {
+    const [to, from] = item.querySelectorAll("a");
+    add(to.hash, { href: from.getAttribute("href"), text: `${title}: ${from.textContent}` });
+  }
+}
+.end code
+
+Everything that we need is on the page already, so the pages don't get any longer for this.
+Lilac puts the links into the page a second time, as data for its script.
+
+We go through the headings and links in the order of the text.
+So `section` is always the section that the next link is in.
+This has to happen before we add the first button, because a button in a heading would count as a part of its text.
+
+.code js name=js:place-button
+function place(target, button) {
+  if (target.matches(".line-label")) target.after(button);
+  else if (target.matches(".chunk")) {
+    const head = target.querySelector(".head, summary");
+    head.insertBefore(button, head.querySelector(".language"));
+  } else if (target.matches("figure, table")) target.querySelector(".caption").append(button);
+  else if (target.matches("h1, h2, h3, h4, h5, h6, dt")) target.append(button);
+}
+.end code
+
+The other things that a link can lead to, such as footnotes, don't get a button.
+A footnote has links back to its text anyway.
+
+.code js name=js:popup
+function close() {
+  popup.hidden = true;
+  opener?.setAttribute("aria-expanded", "false");
+  opener = null;
+}
+
+function open(button, links, byKeyboard) {
+  const list = document.createElement("ul");
+  for (const { href, text } of links) {
+    const item = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = href;
+    link.textContent = text;
+    item.append(link);
+    list.append(item);
+  }
+  popup.replaceChildren(list);
+  popup.hidden = false;
+  opener = button;
+  button.setAttribute("aria-expanded", "true");
+  const { left, bottom } = button.getBoundingClientRect();
+  popup.style.left = `${Math.max(0, Math.min(left, innerWidth - popup.offsetWidth - 10))}px`;
+  popup.style.top = `${Math.max(0, Math.min(bottom + 4, innerHeight - popup.offsetHeight - 10))}px`;
+  if (byKeyboard) list.querySelector("a").focus({ preventScroll: true });
+}
+.end code
+
+The popup has a fixed place in the window, so it closes when the page scrolls.
+Someone who opened it with the keyboard can go through the links right away.
+A click that comes from the keyboard has a `detail` of 0.
+
+.code css name=css:backlinks
+button.backlinks {
+  margin: 0 0.4em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--quiet);
+  font: 0.9rem "Source Sans 3", system-ui, sans-serif;
+  cursor: pointer;
+  user-select: none;
+}
+button.backlinks:hover { color: var(--link); }
+.popup {
+  position: fixed;
+  z-index: 3;
+  max-width: 30rem;
+  max-height: 50vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.3125rem;
+  background: var(--back);
+  font: 0.9rem "Source Sans 3", system-ui, sans-serif;
+}
+.popup ul { margin: 0.25rem 0.5rem; padding-left: 1rem; }
+@media print { button.backlinks, .popup { display: none; } }
+.end code
+
+== Tests
+.id 7LCwT5vpcn8iNvkvjpG1pM
+
+There is no browser among the things that our tests need, so they don't run the script.
+<# ldoc-weave They #> only check that every page loads it.
+We tried it by hand in Firefox.

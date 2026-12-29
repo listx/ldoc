@@ -17,6 +17,7 @@ pub struct Settings {
     pub name: String,
     pub site: String,
     pub commits: String,
+    pub repository: String,
     pub version: String,
 }
 
@@ -32,6 +33,7 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
         name: String::new(),
         site: "site".into(),
         commits: String::new(),
+        repository: String::new(),
         version: String::new(),
     };
     for (key, value) in entries {
@@ -44,18 +46,23 @@ pub fn read_settings(text: &str) -> Result<Settings, String> {
             ("site", Value::String(s)) => {
                 settings.site = normal_path(&s).ok_or_else(|| format!("the site \"{s}\" is outside of the project"))?;
             }
-            ("commits", Value::String(s)) if s.starts_with("http://") || s.starts_with("https://") => {
-                settings.commits = s;
-            }
-            ("commits", Value::String(_)) => {
-                return Err("\"commits\" must start with http:// or https://".into());
+            ("commits", Value::String(s)) if is_web_address(&s) => settings.commits = s,
+            ("repository", Value::String(s)) if is_web_address(&s) => settings.repository = s,
+            ("commits" | "repository", Value::String(_)) => {
+                return Err(format!("\"{key}\" must start with http:// or https://"));
             }
             ("version", Value::String(s)) => settings.version = s,
-            ("name" | "site" | "commits" | "version", _) => return Err(format!("\"{key}\" must be a string")),
+            ("name" | "site" | "commits" | "repository" | "version", _) => {
+                return Err(format!("\"{key}\" must be a string"));
+            }
             _ => return Err(format!("unknown setting \"{key}\"")),
         }
     }
     Ok(settings)
+}
+
+fn is_web_address(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
 }
 
 fn source_path(value: &Value) -> Result<String, String> {

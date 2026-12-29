@@ -271,9 +271,11 @@ definition c extra es st =
   in case enclosed (drop 1 es) 0 Nil of
     (term, body) ->
       let link = option/from (if anchor == "" then \b -> b else self-link anchor) extra
-          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x)) st
-      in within "dd" [] (all-of c body) name
+          name = within "dt" [("id", anchor)] (\x -> write link (all-of c term x))
+      in within "div" [("class", "term")] (\x -> within "dd" [] (all-of c body) (name x)) st
 .end code
+
+The `div` holds a term and its description together, so that the stylesheet can put both on one line.
 
 A term can only have an anchor once on a page, and that is where it is defined.
 A glossary that is <# ::f:print printed #> has none, but its terms have a link back to there.
@@ -494,13 +496,18 @@ A caption stands in front of the thing that it describes.
 So we keep it until that comes.
 
 .code cinch name=f:with-caption
-with-caption: String -> String -> State -> State
-with-caption tag label st = case st.caption of
-  Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b
-      (if label == "" then x else wrapped "span" [("class", "label")] label x))) (State { ..st, caption = None })
-  None -> if label == "" then st
-    else write (element tag [("class", "caption")] (wrapped "span" [("class", "label")] label)) st
+with-caption: String -> String -> String -> State -> State
+with-caption tag label anchor st =
+  let shown = if label == "" then \x -> x
+        else if anchor == "" then wrapped "span" [("class", "label")] label
+        else wrapped "a" [("class", "label"), ("href", string/concat "#" anchor)] label
+  in case st.caption of
+    Some (b, _) -> write (element tag [("class", "caption")] (\x -> add-bytes b (shown x)))
+      (State { ..st, caption = None })
+    None -> if label == "" then st else write (element tag [("class", "caption")] shown) st
 .end code
+
+The label, such as "Figure 1.", is a link to the figure itself.
 
 .code cinch name=f:plain-text
 plain-text: String -> List Event -> String
@@ -529,7 +536,7 @@ figure c given st =
         None -> ""
       anchor = if c.foreign then "" else name-anchor FigureName n (value-of "name" given)
   in within "figure" [("id", anchor)] (\x -> with-caption "figcaption"
-      (string/concat-all ["Figure ", string/from-i64 n, "."]) (write (picture c given alt) x))
+      (string/concat-all ["Figure ", string/from-i64 n, "."]) anchor (write (picture c given alt) x))
     (State { ..st, figures = n })
 .end code
 
@@ -586,7 +593,7 @@ chunk c at given inside st =
         Some v | not c.foreign -> v.callers
         _ -> Nil
   in within "div" [("class", "chunk"), ("id", anchor)]
-    (\x -> write (used-by callers) (body (with-caption "div" "" x))) st
+    (\x -> write (used-by callers) (body (with-caption "div" "" "" x))) st
 .end code
 
 .code cinch name=f:chunk-head
@@ -595,13 +602,21 @@ chunk-head anchor given b =
   let part = \class text x -> if text == "" then x else wrapped "span" [("class", class)] text x
       language = option/from "" (option/map (\g -> g.value) (argument-in given))
       name = value-of "name" given
-      link = if name == "" then b
-        else wrapped "a" [("class", "name"), ("href", if anchor == "" then "" else string/concat "#" anchor)] name b
-  in part "language" language (part "file" (value-of "file" given) link)
+      there = if anchor == "" then "" else string/concat "#" anchor
+      link = if not (name == "") then wrapped "a" [("class", "name"), ("href", there)] name b
+        else if there == "" then b
+        else wrapped "a" [("class", "self"), ("href", there), ("aria-label", "Link to this chunk")] "#" b
+      file = part "file" (value-of "file" given) link
+      others = foldl (\acc key -> case value-of key given of
+        "" -> acc
+        value -> wrapped "span" [("class", "setting")] (string/concat-all [key, "=", value]) acc) file ["mode", "refs", "pad"]
+  in part "language" language others
 .end code
 
 The line above the code says what the chunk is called, which file it goes to, and which language it is in.
+After the file come the settings that change what ends up in it.
 As with a heading, the name is a link to the chunk itself.
+A chunk without a name has a `#` instead.
 
 .code cinch name=f:used-by
 used-by: List Address -> Buffer -> Buffer
@@ -739,7 +754,7 @@ table c given inside st =
       cols = columns bs alignment marks (filter-map (\r -> r) (after-first-line rows)) (width-of rows)
       anchor = if c.foreign then "" else name-anchor TableName n (value-of "name" given)
   in within "div" [("class", "table")] (\y -> within "table" [("id", anchor)] (\x -> write-rows c cols rows
-      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) x)) y)
+      (with-caption "caption" (string/concat-all ["Table ", string/from-i64 n, "."]) anchor x)) y)
     (State { ..st, tables = n })
 
 width-of: List (Option (List (List Event))) -> List Unit

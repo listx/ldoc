@@ -8,6 +8,20 @@ use crate::path::directory;
 use crate::render::render;
 
 pub const STYLESHEET: &str = include_str!("style.css");
+pub const SCRIPT: &str = include_str!("page.js");
+
+pub struct Assets {
+    pub style: String,
+    pub script: String,
+}
+
+const BRANCH_ICON: &str = include_str!("branch.svg");
+
+type Part = (&'static str, &'static str);
+
+const LINKS_HERE: Part = ("links-here", "Links to this page");
+const FILES: Part = ("files", "Files from this page");
+const CHUNKS: Part = ("chunks", "Chunks on this page");
 
 pub struct PageList {
     before: String,
@@ -17,10 +31,10 @@ pub struct PageList {
 
 pub type PageLists = FxHashMap<usize, PageList>;
 
-pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
+pub fn layout(assets: &Assets, lists: &PageLists, page: &Page) -> String {
     let mut out = String::from("<!DOCTYPE html>\n");
     open(&mut out, "html", &[("lang", "en")]);
-    head(&mut out, style, page);
+    head(&mut out, assets, page);
     open(&mut out, "body", &[]);
     crumbs(&mut out, page);
     open(&mut out, "nav", &[("class", "side"), ("id", "lists")]);
@@ -39,7 +53,7 @@ pub fn layout(style: &str, lists: &PageLists, page: &Page) -> String {
     out
 }
 
-fn head(out: &mut String, style: &str, page: &Page) {
+fn head(out: &mut String, assets: &Assets, page: &Page) {
     let site = &*page.site.settings.name;
     open(out, "head", &[]);
     open(out, "meta", &[("charset", "utf-8")]);
@@ -49,18 +63,23 @@ fn head(out: &mut String, style: &str, page: &Page) {
     } else {
         wrapped(out, "title", &[], &format!("{} - {site}", page.title));
     }
-    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, style))]);
+    open(out, "link", &[("rel", "stylesheet"), ("href", &relative(&page.path, &assets.style))]);
+    open(out, "script", &[("src", &relative(&page.path, &assets.script)), ("defer", "defer")]);
+    close(out, "script");
     close(out, "head");
 }
 
 fn crumbs(out: &mut String, page: &Page) {
     open(out, "header", &[]);
     wrapped(out, "a", &[("class", "menu"), ("href", "#lists")], "Contents");
-    for e in &page.chain {
-        if e.here {
-            wrapped(out, "span", &[], e.title);
-        } else {
-            wrapped(out, "a", &[("href", &e.href)], e.title);
+    let repository = &page.site.settings.repository;
+    for (i, e) in page.chain.iter().enumerate() {
+        wrapped(out, "a", &[("href", &e.href), ("aria-current", if e.here { "page" } else { "" })], e.title);
+        if i == 0 && !repository.is_empty() {
+            let name = "Source repository";
+            open(out, "a", &[("class", "repository"), ("href", repository), ("title", name), ("aria-label", name)]);
+            out.push_str(BRANCH_ICON);
+            close(out, "a");
         }
     }
     close(out, "header");
@@ -85,8 +104,8 @@ fn site_list(out: &mut String, lists: &PageLists, page: &Page) {
 }
 
 fn whole_list(out: &mut String, top: &PageLink) {
-    wrapped(out, "h2", &[], "Pages");
-    open(out, "ul", &[]);
+    wrapped(out, "h2", &[], "Site contents");
+    open(out, "ul", &[("class", "pages")]);
     site_item(out, top);
     close(out, "ul");
 }
@@ -128,10 +147,17 @@ fn page_list<'a>(site: &Site<'a>, up: &'a Document<'a>) -> PageList {
 
 fn contents(out: &mut String, page: &Page) {
     let sections: Vec<_> = page.numbers.sections.iter().filter(|(_, number)| !number.is_empty()).collect();
-    if !sections.is_empty() {
-        wrapped(out, "h2", &[], "On this page");
-        open(out, "ul", &[]);
+    let parts = [(LINKS_HERE, !page.below.is_empty()), (FILES, !files_on(page).is_empty()),
+        (CHUNKS, !names_on(page).is_empty())];
+    if !sections.is_empty() || parts.iter().any(|(_, there)| *there) {
+        wrapped(out, "h2", &[], "Page contents");
+        open(out, "ul", &[("class", "toc")]);
         contents_items(out, &sections);
+        for ((anchor, title), _) in parts.iter().filter(|(_, there)| *there) {
+            open(out, "li", &[]);
+            wrapped(out, "a", &[("href", &to_anchor(anchor))], title);
+            close(out, "li");
+        }
         close(out, "ul");
     }
 }
@@ -156,10 +182,19 @@ fn contents_items(out: &mut String, mut sections: &[&(&Section, String)]) {
     }
 }
 
+fn files_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
+    page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor))).collect()
+}
+
+fn names_on<'p>(page: &'p Page) -> Vec<(&'p str, &'p str)> {
+    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
+    shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor))).collect()
+}
+
 fn bottom(out: &mut String, page: &Page) {
     if !page.below.is_empty() {
-        open(out, "section", &[("class", "bottom")]);
-        wrapped(out, "h2", &[], "Links to this page");
+        open(out, "section", &[("class", "bottom"), ("id", LINKS_HERE.0)]);
+        wrapped(out, "h2", &[], LINKS_HERE.1);
         for below in &page.below {
             open(out, "details", &[]);
             open(out, "summary", &[]);
@@ -178,15 +213,13 @@ fn bottom(out: &mut String, page: &Page) {
         }
         close(out, "section");
     }
-    let files = page.own_views().iter().filter_map(|v| Some((&*v.chunk.file.as_ref()?.0, &*v.anchor)));
-    names(out, "bottom", "Files from this page", files.collect());
-    let shown = page.own_views().iter().filter(|v| !v.chunk.is_hidden);
-    let chunks = shown.filter_map(|v| Some((v.chunk.name.as_deref()?, &*v.anchor)));
-    names(out, "bottom names", "Chunks on this page", chunks.collect());
+    names(out, FILES, files_on(page));
+    names(out, CHUNKS, names_on(page));
     let version = &page.site.settings.version;
     if !version.is_empty() && page.path == "index.html" {
         wrapped(out, "p", &[("class", "bottom")], &format!("Version {version}"));
     }
+    wrapped(out, "footer", &[], "Generated by ldoc");
 }
 
 fn address_link(out: &mut String, to: &Address) {
@@ -199,11 +232,11 @@ fn address_link(out: &mut String, to: &Address) {
     close(out, "a");
 }
 
-fn names(out: &mut String, class: &str, title: &str, names: Vec<(&str, &str)>) {
+fn names(out: &mut String, (id, title): Part, names: Vec<(&str, &str)>) {
     if names.is_empty() {
         return;
     }
-    open(out, "section", &[("class", class)]);
+    open(out, "section", &[("class", "bottom names"), ("id", id)]);
     wrapped(out, "h2", &[], title);
     open(out, "ul", &[]);
     for (name, anchor) in names {
