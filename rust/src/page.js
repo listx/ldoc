@@ -114,9 +114,16 @@
       const top = document.querySelector("header").getBoundingClientRect().bottom;
       const bottom = toc.getBoundingClientRect().top + height;
       const right = main.getBoundingClientRect().right;
-      return [...chunks].some((chunk) => {
-        const box = chunk.getBoundingClientRect();
-        return right < box.right && box.top < bottom && top < box.bottom;
+      const isBeside = (box) => right < box.right && box.top < bottom && top < box.bottom;
+      return [...chunks].some((chunk) => isBeside(chunk.getBoundingClientRect()) && linesOf(chunk).some(isBeside));
+    }
+
+    function linesOf(chunk) {
+      const parts = chunk.querySelectorAll(":scope > .caption, :is(.head, summary) > :not(.language), pre");
+      return [...parts].flatMap((part) => {
+        const range = document.createRange();
+        range.selectNodeContents(part);
+        return [...range.getClientRects()];
       });
     }
 

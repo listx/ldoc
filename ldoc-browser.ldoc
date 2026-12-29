@@ -343,6 +343,7 @@ function makeRoom() {
   let timer = 0;
 
   <<js:is-in-the-way>>
+  <<js:lines-of>>
   <<js:tuck>>
   <<js:open-by-touch>>
 
@@ -359,12 +360,29 @@ function isInTheWay() {
   const top = document.querySelector("header").getBoundingClientRect().bottom;
   const bottom = toc.getBoundingClientRect().top + height;
   const right = main.getBoundingClientRect().right;
-  return [...chunks].some((chunk) => {
-    const box = chunk.getBoundingClientRect();
-    return right < box.right && box.top < bottom && top < box.bottom;
+  const isBeside = (box) => right < box.right && box.top < bottom && top < box.bottom;
+  return [...chunks].some((chunk) => isBeside(chunk.getBoundingClientRect()) && linesOf(chunk).some(isBeside));
+}
+.end code
+
+A single long line makes the whole chunk wide, and next to all the other lines there is only empty space.
+The page contents may cover that space, so it isn't enough to look at the box around the chunk.
+
+.code js name=js:lines-of
+function linesOf(chunk) {
+  const parts = chunk.querySelectorAll(":scope > .caption, :is(.head, summary) > :not(.language), pre");
+  return [...parts].flatMap((part) => {
+    const range = document.createRange();
+    range.selectNodeContents(part);
+    return [...range.getClientRects()];
   });
 }
 .end code
+
+A range knows where each line of its text begins and ends, even if the line wraps.
+Finding that out takes longer than getting the box of a chunk, so we only ask for the chunks whose box is in the way.
+We leave out the language, which always stands at the right edge.
+If it counted, the first line of every wide chunk would be in the way.
 
 We always compare the chunks with the height that the whole list has.
 The tucked list can be lower, because its entries never wrap.
