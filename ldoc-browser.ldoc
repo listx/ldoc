@@ -30,12 +30,14 @@ The Rust version has the same text in a file of its own.
   <<js:find>>
   <<js:follow>>
   <<js:menu>>
+  <<js:wide-code>>
   <<js:targets>>
   <<js:backlinks>>
 
   document.documentElement.classList.add("live");
   followReader();
   addMenu();
+  makeRoom();
   showTargets();
   addBacklinks();
 })();
@@ -291,6 +293,112 @@ function reveal(target) {
 
 The browser would also go on from there when the reader presses the Tab key.
 We get the same by moving the focus, and for that, the place has to be able to have it.
+
+== Making room for wide code
+.id 0n86fo4cA350bs7QXOsPmP
+
+In a wide window, the page contents stand <# ldoc-layout::css:right-side at the right #> of the text.
+A chunk with long lines grows to the right until its lines fit, and then it often reaches the place of the page contents.
+Those have to give way, because wrapped code is hard to read.
+
+.code css name=css:wide-code
+@media screen and (min-width: 72rem) and (min-aspect-ratio: 1/1) {
+  .live main > .chunk { width: max-content; min-width: 100%; max-width: calc(100vw - 22.25rem); }
+  .live main > .chunk > .caption { contain: inline-size; }
+  .tucked .toc:not(:hover, :focus-within, .open) {
+    width: 2.75rem;
+    overflow-x: hidden;
+    scrollbar-width: none;
+  }
+  .tucked .toc:not(:hover, :focus-within, .open) a { height: 1.2em; padding-left: 0.5rem; overflow: hidden; white-space: nowrap; }
+  .tucked .toc:not(:hover, :focus-within, .open) .number { margin-right: 2rem; }
+  .tucked .toc:not(:hover, :focus-within, .open) a:has(.number)::before { display: none; }
+  .tucked .toc:not(:hover, :focus-within, .open) a:not(:has(.number)) { padding-left: 2.75rem; }
+  .tucked nav.side:not(:has(.toc:is(:hover, :focus-within, .open))) > h2:has(+ .toc) { visibility: hidden; }
+  .tucked nav.side .toc:is(:hover, :focus-within, .open) { border: solid var(--link); border-width: 0 0 2px 2px; }
+}
+.end code
+
+The page contents don't vanish, because then you couldn't see where you are.
+They only keep the numbers of the sections, and the ones in the window are still marked.
+The whole list comes back when you point at it, or when you get to it with the Tab key.
+
+A chunk can use everything but the site contents, the margins, and the strip for the numbers.
+If that isn't enough, its lines wrap.
+Without a script nothing would move out of the way, so all of this needs the class `live`.
+
+.code js name=js:wide-code
+function makeRoom() {
+  const root = document.documentElement;
+  const main = document.querySelector("main");
+  const toc = document.querySelector("nav.side .toc");
+  if (!toc) return;
+  const chunks = document.querySelectorAll("main > .chunk");
+  const wide = matchMedia("(min-width: 72rem) and (min-aspect-ratio: 1/1)");
+  let height = 0;
+  let waiting = false;
+  let timer = 0;
+
+  <<js:is-in-the-way>>
+  <<js:tuck>>
+  <<js:open-by-touch>>
+
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  new ResizeObserver(later).observe(main);
+  update();
+}
+.end code
+
+.code js name=js:is-in-the-way
+function isInTheWay() {
+  if (!root.classList.contains("tucked")) height = toc.offsetHeight;
+  const top = document.querySelector("header").getBoundingClientRect().bottom;
+  const bottom = toc.getBoundingClientRect().top + height;
+  const right = main.getBoundingClientRect().right;
+  return [...chunks].some((chunk) => {
+    const box = chunk.getBoundingClientRect();
+    return right < box.right && box.top < bottom && top < box.bottom;
+  });
+}
+.end code
+
+We always compare the chunks with the height that the whole list has.
+The tucked list can be lower, because its entries never wrap.
+If we took that height, a chunk just below it could make the list open and close again and again.
+
+.code js name=js:tuck
+function update() {
+  waiting = false;
+  clearTimeout(timer);
+  if (wide.matches && isInTheWay()) root.classList.add("tucked");
+  else timer = setTimeout(() => root.classList.remove("tucked"), wide.matches ? 500 : 0);
+}
+
+function later() {
+  if (!waiting) requestAnimationFrame(update);
+  waiting = true;
+}
+.end code
+
+The list makes room at once, but it waits for half a second before it comes back.
+Wide chunks often follow each other with only a few lines of text between them, and without the pause, the list would flicker while you scroll past them.
+
+.code js name=js:open-by-touch
+toc.addEventListener("click", (event) => {
+  if (!matchMedia("(hover: none)").matches || !root.classList.contains("tucked")) return;
+  if (toc.classList.contains("open")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  toc.classList.add("open");
+}, true);
+document.addEventListener("click", ({ target }) => {
+  if (!toc.contains(target) || target.closest("a")) toc.classList.remove("open");
+});
+.end code
+
+On a tablet you can't point at something without touching it.
+So the first touch only opens the list, and the second one follows a link.
 
 == Who links here
 .id 7V8lFq4EB5T2dfRvzpr6s6

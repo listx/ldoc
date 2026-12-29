@@ -97,6 +97,57 @@
     });
   }
 
+  function makeRoom() {
+    const root = document.documentElement;
+    const main = document.querySelector("main");
+    const toc = document.querySelector("nav.side .toc");
+    if (!toc) return;
+    const chunks = document.querySelectorAll("main > .chunk");
+    const wide = matchMedia("(min-width: 72rem) and (min-aspect-ratio: 1/1)");
+    let height = 0;
+    let waiting = false;
+    let timer = 0;
+
+    function isInTheWay() {
+      if (!root.classList.contains("tucked")) height = toc.offsetHeight;
+      const top = document.querySelector("header").getBoundingClientRect().bottom;
+      const bottom = toc.getBoundingClientRect().top + height;
+      const right = main.getBoundingClientRect().right;
+      return [...chunks].some((chunk) => {
+        const box = chunk.getBoundingClientRect();
+        return right < box.right && box.top < bottom && top < box.bottom;
+      });
+    }
+
+    function update() {
+      waiting = false;
+      clearTimeout(timer);
+      if (wide.matches && isInTheWay()) root.classList.add("tucked");
+      else timer = setTimeout(() => root.classList.remove("tucked"), wide.matches ? 500 : 0);
+    }
+
+    function later() {
+      if (!waiting) requestAnimationFrame(update);
+      waiting = true;
+    }
+
+    toc.addEventListener("click", (event) => {
+      if (!matchMedia("(hover: none)").matches || !root.classList.contains("tucked")) return;
+      if (toc.classList.contains("open")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toc.classList.add("open");
+    }, true);
+    document.addEventListener("click", ({ target }) => {
+      if (!toc.contains(target) || target.closest("a")) toc.classList.remove("open");
+    });
+
+    addEventListener("scroll", later, { passive: true });
+    addEventListener("resize", later);
+    new ResizeObserver(later).observe(main);
+    update();
+  }
+
   function showTargets() {
     function activate(target) {
       for (const old of document.querySelectorAll(".active")) old.classList.remove("active");
@@ -221,6 +272,7 @@
   document.documentElement.classList.add("live");
   followReader();
   addMenu();
+  makeRoom();
   showTargets();
   addBacklinks();
 })();
