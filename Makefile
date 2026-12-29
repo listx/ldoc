@@ -43,6 +43,15 @@ build/ldoc: package.toml $(cinch_files)
 	mkdir -p build
 	CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 3 src/main.cinch -o $@
 
+dev: tangle
+	$(MAKE) build/dev/ldoc
+.PHONY: dev
+
+build/dev/ldoc: package.toml $(cinch_files)
+	mkdir -p build/dev
+	NIX_HARDENING_ENABLE= CINCH_BASE_ARTIFACT=0 $(CINCH) build --opt-level 0 \
+	  --no-specialise-arguments --max-simplifier-iterations 1 src/main.cinch -o $@
+
 tuned: tangle
 	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
 .PHONY: tuned
