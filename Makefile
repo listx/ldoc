@@ -56,7 +56,7 @@ tuned: tangle
 	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
 .PHONY: tuned
 
-STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+STATIC_GLIBC = $(shell nix build --inputs-from $(CINCH_FLAKE) nixpkgs\#glibc.static --no-link --print-out-paths)
 
 release: test
 	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
