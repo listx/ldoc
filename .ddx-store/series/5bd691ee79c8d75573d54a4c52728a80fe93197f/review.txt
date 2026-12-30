@@ -1,0 +1,58 @@
+series 5bd691ee79c8d75573d54a4c52728a80fe93197f
+author noreply@anthropic.com
+
+v1 on 1bc4bf9
+  1 19f65fd
+
+v1 of 5bd691e, by noreply@anthropic.com
+
+commit 1 of 1: 19f65fd
+index: use the release build of Cinch
+
+The ".envrc" puts Cinch's debug build on the PATH. An optimized build of
+ldoc takes almost 7 minutes with it, and a bit over 2 minutes with a
+release build. The quick build from b7dd9dd2 (ldoc-code: add a quick build
+for development, 2026-12-30) needs the release build too, to get down to
+about half a minute.
+
+Put the release build on the PATH instead. The catch is that nothing
+rebuilds it when the Cinch checkout moves, so explain how to do that.
+
+After this change, direnv asks to allow the ".envrc" again.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+
+This is based on "next" and not on "main". The .envrc on "next" has
+the rust-analyzer lines right below the one that changes here, so a
+commit based on "main" would conflict with them.
+
+index.ldoc
+
+.code sh file=.envrc
+use flake "$HOME/prog/cinch"
+PATH_add "$HOME/prog/cinch/seed/target/debug"
+PATH_add "$HOME/prog/cinch/seed/target/release"
+<<sh:rust-analyzer>>
+.end code
+
+
+index.ldoc
+That shell has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+The second line puts the Cinch compiler itself on the `PATH`.
+The flake doesn't provide the compiler, so we use the one that is built in the Cinch repository.
+We take its release build, because a debug build of Cinch takes about three times as long to compile ldoc.
+
+Nothing rebuilds that compiler for us, so do it yourself whenever the Cinch checkout moves to another commit.
+Otherwise we would keep using the old one without noticing.
+It takes about ten minutes:
+
+.code sh
+cd ~/prog/cinch
+nix develop -c cargo build --release --manifest-path seed/Cargo.toml --bin cinch
+.end code
+
+Both lines expect a Cinch checkout at `~/prog/cinch`, and they use whatever is checked out there.
+This is fine while we only write throwaway experiments. ldoc itself will pin a Cinch commit.
+
+.envrc · 2 lines folded
