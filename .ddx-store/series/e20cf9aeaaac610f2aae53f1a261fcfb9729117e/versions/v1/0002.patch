@@ -1,0 +1,164 @@
+From 57bfa543eed2b90db66d1f62f2109fc0ad0be594 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Wed, 30 Dec 2026 13:05:58 +1100
+Subject: [PATCH] index: use a pinned build of Cinch
+
+The ".envrc" took Cinch from the checkout at "~/prog/cinch". When that
+checkout moved to 548a73bd0, every ldoc that we built with it crashed.
+We also had to compile Cinch ourselves after each update.
+
+Name one commit of Cinch instead, and download its compiler from the
+cache of the Cinch project. The compiler there is from 7237ff5e06d7. That
+is newer than the one that we used until now, but older than the change
+that causes the crash (fd5fddc6f).
+
+An alternative is one of the nightly releases of the self-hosted
+compiler. But the ones that we know of since 2026-12-25 have a similar
+bug, and ldoc would need many changes for it.
+
+After this change, direnv asks to allow the ".envrc" again.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ .envrc         | 15 ++++++++++++---
+ Makefile       |  2 +-
+ index.ldoc     | 45 ++++++++++++++++++++++++++++-----------------
+ ldoc-code.ldoc |  2 +-
+ 4 files changed, 42 insertions(+), 22 deletions(-)
+
+diff --git a/.envrc b/.envrc
+index 15eb80d..30e7d73 100644
+--- a/.envrc
++++ b/.envrc
+@@ -1,8 +1,17 @@
+-use flake "$HOME/prog/cinch"
+-PATH_add "$HOME/prog/cinch/seed/target/release"
++cinch=548a73bd02694fe79c9d31f074c1375c9928d44d
++export CINCH_FLAKE="github:iand675/cinch/$cinch"
+ tools=$(direnv_layout_dir)
++use flake "$CINCH_FLAKE"
++if [ ! -x "$tools/cinch-$cinch/bin/cinch" ]; then
++  nix build "$CINCH_FLAKE#cinch-seed" --out-link "$tools/cinch-$cinch" \
++    --option extra-substituters https://cinch.cachix.org \
++    --option extra-trusted-public-keys \
++    "cinch.cachix.org-1:XHvabr/CyPVM5udysOe7CNfkqfaExPWQPUiICjI7Bdk="
++fi
++PATH_add "$tools/cinch-$cinch/bin"
++
+ if [ ! -x "$tools/rust-analyzer/bin/rust-analyzer" ]; then
+-  nix build --inputs-from "$HOME/prog/cinch" nixpkgs#rust-analyzer \
++  nix build --inputs-from "$CINCH_FLAKE" nixpkgs#rust-analyzer \
+     --out-link "$tools/rust-analyzer"
+ fi
+ PATH_add "$tools/rust-analyzer/bin"
+diff --git a/Makefile b/Makefile
+index 402551b..c395cbf 100644
+--- a/Makefile
++++ b/Makefile
+@@ -54,11 +54,11 @@ build/dev/ldoc: package.toml $(cinch_files)
+ 
+ tuned: tangle
+ 	CINCH=$(CINCH) bb tools/tuned.bb build/tuned/ldoc
+ .PHONY: tuned
+ 
+-STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
++STATIC_GLIBC = $(shell nix build --inputs-from $(CINCH_FLAKE) nixpkgs\#glibc.static --no-link --print-out-paths)
+ 
+ release: test
+ 	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+ .PHONY: release
+ 
+diff --git a/index.ldoc b/index.ldoc
+index c114d1b..dae2cfe 100644
+--- a/index.ldoc
++++ b/index.ldoc
+@@ -190,40 +190,51 @@ clean:
+ 
+ ldoc is written in Cinch (see <# ldoc-design-cinch ldoc in Cinch #>), so working on it needs the Cinch toolchain.
+ This `.envrc` lets direnv load it whenever you enter the repository.
+ 
+ .code sh file=.envrc
+-use flake "$HOME/prog/cinch"
+-PATH_add "$HOME/prog/cinch/seed/target/release"
++cinch=548a73bd02694fe79c9d31f074c1375c9928d44d
++export CINCH_FLAKE="github:iand675/cinch/$cinch"
++tools=$(direnv_layout_dir)
++use flake "$CINCH_FLAKE"
++<<sh:cinch>>
+ <<sh:rust-analyzer>>
+ .end code
+ 
+-The first line loads the development shell from Cinch's own flake.
+-That shell has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+-The second line puts the Cinch compiler itself on the `PATH`.
+-The flake doesn't provide the compiler, so we use the one that is built in the Cinch repository.
+-We take its release build, because a debug build of Cinch takes about three times as long to compile ldoc.
++We pin a commit of Cinch, because it changes quickly, and not every version can build an ldoc that works.
++The development shell comes from Cinch's own flake.
++It has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+ 
+-Nothing rebuilds that compiler for us, so do it yourself whenever the Cinch checkout moves to another commit.
+-Otherwise we would keep using the old one without noticing.
+-It takes about ten minutes:
++The compiler itself isn't in that shell, so we get it separately:
+ 
+-.code sh
+-cd ~/prog/cinch
+-nix develop -c cargo build --release --manifest-path seed/Cargo.toml --bin cinch
++.code sh name=sh:cinch
++if [ ! -x "$tools/cinch-$cinch/bin/cinch" ]; then
++  nix build "$CINCH_FLAKE#cinch-seed" --out-link "$tools/cinch-$cinch" \
++    --option extra-substituters https://cinch.cachix.org \
++    --option extra-trusted-public-keys \
++    "cinch.cachix.org-1:XHvabr/CyPVM5udysOe7CNfkqfaExPWQPUiICjI7Bdk="
++fi
++PATH_add "$tools/cinch-$cinch/bin"
+ .end code
+ 
+-Both lines expect a Cinch checkout at `~/prog/cinch`, and they use whatever is checked out there.
+-This is fine while we only write throwaway experiments. ldoc itself will pin a Cinch commit.
++This downloads the compiler from the cache of the Cinch project, together with the standard library that belongs to it.
++Nix only takes a file from there if it's signed with the project's key.
++It also has to trust you (see `trusted-users` in `nix.conf`), or else it ignores the cache and compiles Cinch itself, which takes much longer.
++
++The flake's `cinch-seed` is the compiler that Cinch uses to build itself.
++Cinch pins it too, so it's often older than the commit that we name here.
++
++To move to another version of Cinch, change the commit and run `direnv reload`.
++Then run all the tests, because a compiler can also build a broken ldoc without any error.
++The cache only has some of the commits, and the newest one on Cinch's main branch is the best guess.
+ 
+ The last lines are for the Rust version of ldoc.
+ Editors and review tools ask `rust-analyzer` about Rust code, but Cinch's shell doesn't have it, so we get it ourselves:
+ 
+ .code sh name=sh:rust-analyzer
+-tools=$(direnv_layout_dir)
+ if [ ! -x "$tools/rust-analyzer/bin/rust-analyzer" ]; then
+-  nix build --inputs-from "$HOME/prog/cinch" nixpkgs#rust-analyzer \
++  nix build --inputs-from "$CINCH_FLAKE" nixpkgs#rust-analyzer \
+     --out-link "$tools/rust-analyzer" # (ref:out-link)
+ fi
+ PATH_add "$tools/rust-analyzer/bin"
+ .end code
+ 
+diff --git a/ldoc-code.ldoc b/ldoc-code.ldoc
+index af6710e..dccc096 100644
+--- a/ldoc-code.ldoc
++++ b/ldoc-code.ldoc
+@@ -1563,11 +1563,11 @@ Counts from several threads didn't make the program any faster.
+ The program in `build` only runs on computers that have the same Nix packages as this one.
+ It names a C library in `/nix/store`, and nobody else has that.
+ So for a release we link the C library into the program.
+ 
+ .code makefile name=make:release
+-STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
++STATIC_GLIBC = $(shell nix build --inputs-from $(CINCH_FLAKE) nixpkgs\#glibc.static --no-link --print-out-paths)
+ 
+ release: test
+ 	STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+ .PHONY: release
+ .end code
+-- 
+2.56.1
+

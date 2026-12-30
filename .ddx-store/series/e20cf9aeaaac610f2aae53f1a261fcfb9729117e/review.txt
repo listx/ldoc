@@ -1,0 +1,221 @@
+series e20cf9aeaaac610f2aae53f1a261fcfb9729117e
+author noreply@anthropic.com
+
+v1 on f47b266
+  cover letter:
+    index: use a pinned build of Cinch
+    
+    After an update of the Cinch checkout, every ldoc that we built with it
+    crashed. We don't want to build Cinch ourselves or depend on what is
+    checked out there. This series uses a build from the Cinch project.
+    
+    [patch 2] is what this series is for. [patch 1] is a small change that
+    ldoc needs to compile with that version. It also works with the Cinch
+    that we used until now.
+    
+    Look hardest at the cache in [patch 2:index.ldoc]. It means that we trust
+    the key of the Cinch project for this download.
+    
+    I tested it in a fresh clone, where direnv set everything up. "make dev"
+    and "make test" pass there. I didn't run "make release", which now takes
+    the static C library from the pinned version too.
+    
+    The series is based on "next", because the quick build and the lines for
+    rust-analyzer are only there.
+    
+    Living docs: none affected
+    
+      [patch 1] ldoc-expand: avoid a false error of newer Cinch
+      [patch 2] index: use a pinned build of Cinch
+  1 50a1c1b
+  2 57bfa54
+
+v1 of e20cf9a, by noreply@anthropic.com
+
+Cover letter
+index: use a pinned build of Cinch
+
+After an update of the Cinch checkout, every ldoc that we built with it
+crashed. We don't want to build Cinch ourselves or depend on what is
+checked out there. This series uses a build from the Cinch project.
+
+[patch 2] is what this series is for. [patch 1] is a small change that
+ldoc needs to compile with that version. It also works with the Cinch
+that we used until now.
+
+Look hardest at the cache in [patch 2:index.ldoc]. It means that we trust
+the key of the Cinch project for this download.
+
+I tested it in a fresh clone, where direnv set everything up. "make dev"
+and "make test" pass there. I didn't run "make release", which now takes
+the static C library from the pinned version too.
+
+The series is based on "next", because the quick build and the lines for
+rust-analyzer are only there.
+
+Living docs: none affected
+
+  [patch 1] ldoc-expand: avoid a false error of newer Cinch
+  [patch 2] index: use a pinned build of Cinch
+
+commit 1 of 2: 50a1c1b
+ldoc-expand: avoid a false error of newer Cinch
+
+Cinch versions since the end of December refuse to compile ldoc:
+
+    cinch: 135:68: stale evidence: evidence about the contents of `$byte-content` derived at 134:10 is invalidated by the write at 134:30 (in src/ldoc/expand.cinch)
+
+This is a false alarm, because there is no write at that place. Move the
+part that it complains about into a function of its own. This prepares
+for pinning one of those versions in the next commit.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+
+ldoc-expand.ldoc
+module:expand  cinch  src/ldoc/expand.cinch  [truncated]
+<<f:end-line>>
+<<f:without-comment>>
+<<f:comment-in>>
+<<f:blank-before>>
+<<f:comments>>
+<<f:is-only>>
+<<f:shorter>>
+[truncated]
+
+ldoc-expand.ldoc
+f:comment-in  cinch  [truncated]
+    (opener, closer) ->
+      let at = wrapping-sub-i64 end (text-length opener) in
+      if start-of s <= at && starts-with d.source at end opener
+          && (at == start-of s || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
+          && (at == start-of s || blank-before d at)
+        then Some (at, closer) else None) comments
+.end code
+
+.code cinch name=f:blank-before
+blank-before: Document -> I64 -> Bool
+blank-before d at = is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1))
+.end code
+
+.code cinch name=f:is-only
+#[diverges]
+is-only: Document -> Span -> String -> Bool
+[truncated]
+
+ldoc-expand.ldoc
+If the kind of comment also has an end, only that end may follow the label.
+If anything here doesn't fit, we remove the label and nothing else.
+
+You may think that <# ::f:blank-before #> is too short to be a function of its own.
+However, if we write its body into <# ::f:comment-in #>, the compiler reports "stale evidence".
+It takes the call of `starts-with` in the same condition for a write to the text, even though that function only reads.
+
+A comment that was removed leaves two `Gap` tokens.
+This is how <# ::f:ends-with-call #> can tell it from a label that stood alone.
+
+
+src/ldoc/expand.cinch · 5 lines folded
+
+commit 2 of 2: 57bfa54
+index: use a pinned build of Cinch
+
+The ".envrc" took Cinch from the checkout at "~/prog/cinch". When that
+checkout moved to 548a73bd0, every ldoc that we built with it crashed.
+We also had to compile Cinch ourselves after each update.
+
+Name one commit of Cinch instead, and download its compiler from the
+cache of the Cinch project. The compiler there is from 7237ff5e06d7. That
+is newer than the one that we used until now, but older than the change
+that causes the crash (fd5fddc6f).
+
+An alternative is one of the nightly releases of the self-hosted
+compiler. But the ones that we know of since 2026-12-25 have a similar
+bug, and ldoc would need many changes for it.
+
+After this change, direnv asks to allow the ".envrc" again.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+
+index.ldoc
+This `.envrc` lets direnv load it whenever you enter the repository.
+
+.code sh file=.envrc
+use flake "$HOME/prog/cinch"
+PATH_add "$HOME/prog/cinch/seed/target/release"
+cinch=548a73bd02694fe79c9d31f074c1375c9928d44d
+export CINCH_FLAKE="github:iand675/cinch/$cinch"
+tools=$(direnv_layout_dir)
+use flake "$CINCH_FLAKE"
+<<sh:cinch>>
+<<sh:rust-analyzer>>
+.end code
+
+The first line loads the development shell from Cinch's own flake.
+That shell has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+The second line puts the Cinch compiler itself on the `PATH`.
+The flake doesn't provide the compiler, so we use the one that is built in the Cinch repository.
+We take its release build, because a debug build of Cinch takes about three times as long to compile ldoc.
+We pin a commit of Cinch, because it changes quickly, and not every version can build an ldoc that works.
+The development shell comes from Cinch's own flake.
+It has the `cargo`, `rustc` and `clang` that `cinch run` and `cinch build` need, because they build Cinch's runtime library on demand.
+
+Nothing rebuilds that compiler for us, so do it yourself whenever the Cinch checkout moves to another commit.
+Otherwise we would keep using the old one without noticing.
+It takes about ten minutes:
+The compiler itself isn't in that shell, so we get it separately:
+
+.code sh
+cd ~/prog/cinch
+nix develop -c cargo build --release --manifest-path seed/Cargo.toml --bin cinch
+.code sh name=sh:cinch
+if [ ! -x "$tools/cinch-$cinch/bin/cinch" ]; then
+  nix build "$CINCH_FLAKE#cinch-seed" --out-link "$tools/cinch-$cinch" \
+    --option extra-substituters https://cinch.cachix.org \
+    --option extra-trusted-public-keys \
+    "cinch.cachix.org-1:XHvabr/CyPVM5udysOe7CNfkqfaExPWQPUiICjI7Bdk="
+fi
+PATH_add "$tools/cinch-$cinch/bin"
+.end code
+
+Both lines expect a Cinch checkout at `~/prog/cinch`, and they use whatever is checked out there.
+This is fine while we only write throwaway experiments. ldoc itself will pin a Cinch commit.
+This downloads the compiler from the cache of the Cinch project, together with the standard library that belongs to it.
+Nix only takes a file from there if it's signed with the project's key.
+It also has to trust you (see `trusted-users` in `nix.conf`), or else it ignores the cache and compiles Cinch itself, which takes much longer.
+
+The flake's `cinch-seed` is the compiler that Cinch uses to build itself.
+Cinch pins it too, so it's often older than the commit that we name here.
+
+To move to another version of Cinch, change the commit and run `direnv reload`.
+Then run all the tests, because a compiler can also build a broken ldoc without any error.
+The cache only has some of the commits, and the newest one on Cinch's main branch is the best guess.
+
+The last lines are for the Rust version of ldoc.
+Editors and review tools ask `rust-analyzer` about Rust code, but Cinch's shell doesn't have it, so we get it ourselves:
+
+.code sh name=sh:rust-analyzer
+tools=$(direnv_layout_dir)
+if [ ! -x "$tools/rust-analyzer/bin/rust-analyzer" ]; then
+  nix build --inputs-from "$HOME/prog/cinch" nixpkgs#rust-analyzer \
+  nix build --inputs-from "$CINCH_FLAKE" nixpkgs#rust-analyzer \
+    --out-link "$tools/rust-analyzer" # (ref:out-link)
+fi
+PATH_add "$tools/rust-analyzer/bin"
+[truncated]
+
+ldoc-code.ldoc
+So for a release we link the C library into the program.
+
+.code makefile name=make:release
+STATIC_GLIBC = $(shell nix build --inputs-from $(HOME)/prog/cinch nixpkgs\#glibc.static --no-link --print-out-paths)
+STATIC_GLIBC = $(shell nix build --inputs-from $(CINCH_FLAKE) nixpkgs\#glibc.static --no-link --print-out-paths)
+
+release: test
+        STATIC_GLIBC=$(STATIC_GLIBC) CINCH=$(CINCH) bb tools/release.bb
+[truncated]
+
+Makefile · 2 lines folded
+
+.envrc · 15 lines folded

@@ -1,0 +1,99 @@
+From 50a1c1bcf7150628a400fbbe283e884481409155 Mon Sep 17 00:00:00 2001
+From: Linus Arver <linus@ucla.edu>
+Date: Wed, 30 Dec 2026 12:11:40 +1100
+Subject: [PATCH] ldoc-expand: avoid a false error of newer Cinch
+
+Cinch versions since the end of December refuse to compile ldoc:
+
+    cinch: 135:68: stale evidence: evidence about the contents of `$byte-content` derived at 134:10 is invalidated by the write at 134:30 (in src/ldoc/expand.cinch)
+
+This is a false alarm, because there is no write at that place. Move the
+part that it complains about into a function of its own. This prepares
+for pinning one of those versions in the next commit.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Linus Arver <linus@ucla.edu>
+---
+ ldoc-expand.ldoc      | 12 +++++++++++-
+ src/ldoc/expand.cinch |  5 ++++-
+ 2 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/ldoc-expand.ldoc b/ldoc-expand.ldoc
+index 637c3a2..892c0ea 100644
+--- a/ldoc-expand.ldoc
++++ b/ldoc-expand.ldoc
+@@ -59,10 +59,11 @@ export Use (..), Piece (..), FileLine (..), Tangled (..), roots, expand-root, ex
+ <<f:cut-text>>
+ <<f:add-words>>
+ <<f:end-line>>
+ <<f:without-comment>>
+ <<f:comment-in>>
++<<f:blank-before>>
+ <<f:comments>>
+ <<f:is-only>>
+ <<f:shorter>>
+ <<f:pad-lines>>
+ <<f:ends-with-call>>
+@@ -285,14 +286,19 @@ comment-in d s =
+   let end = trimmed-end d.source (start-of s) (end-of s) in
+   find-map (\c -> case c of
+     (opener, closer) ->
+       let at = wrapping-sub-i64 end (text-length opener) in
+       if start-of s <= at && starts-with d.source at end opener
+-          && (at == start-of s || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
++          && (at == start-of s || blank-before d at)
+         then Some (at, closer) else None) comments
+ .end code
+ 
++.code cinch name=f:blank-before
++blank-before: Document -> I64 -> Bool
++blank-before d at = is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1))
++.end code
++
+ .code cinch name=f:is-only
+ #[diverges]
+ is-only: Document -> Span -> String -> Bool
+ is-only d s text =
+   let start = skip-while is-blank-byte d.source (start-of s) (end-of s) in
+@@ -310,10 +316,14 @@ shorter d s tokens =
+ The start of the comment has to stand right before the label, and after a space or at the beginning of the line.
+ This way, `http:// (ref:a)` is left alone.
+ If the kind of comment also has an end, only that end may follow the label.
+ If anything here doesn't fit, we remove the label and nothing else.
+ 
++You may think that <# ::f:blank-before #> is too short to be a function of its own.
++However, if we write its body into <# ::f:comment-in #>, the compiler reports "stale evidence".
++It takes the call of `starts-with` in the same condition for a write to the text, even though that function only reads.
++
+ A comment that was removed leaves two `Gap` tokens.
+ This is how <# ::f:ends-with-call #> can tell it from a label that stood alone.
+ 
+ == Plans
+ .id 2xCsQUPgxYqAMhMOYEUdms
+diff --git a/src/ldoc/expand.cinch b/src/ldoc/expand.cinch
+index 1e9f9b6..e793c4b 100644
+--- a/src/ldoc/expand.cinch
++++ b/src/ldoc/expand.cinch
+@@ -130,13 +130,16 @@ comment-in d s =
+   let end = trimmed-end d.source (start-of s) (end-of s) in
+   find-map (\c -> case c of
+     (opener, closer) ->
+       let at = wrapping-sub-i64 end (text-length opener) in
+       if start-of s <= at && starts-with d.source at end opener
+-          && (at == start-of s || is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1)))
++          && (at == start-of s || blank-before d at)
+         then Some (at, closer) else None) comments
+ 
++blank-before: Document -> I64 -> Bool
++blank-before d at = is-blank-byte (byte-at d.source (wrapping-sub-i64 at 1))
++
+ comments: List (String, String)
+ comments =
+   [ ("//", ""), ("#", ""), ("--", ""), (";", ""), (";;", ""), ("%", "")
+   , ("/*", "*/"), ("<!--", "-->"), ("{-", "-}"), ("(*", "*)") ]
+ 
+
+base-commit: f47b2661a4ee13de39abf95be4c9e28415435482
+-- 
+2.56.1
+
