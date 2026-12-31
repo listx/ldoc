@@ -1,8 +1,8 @@
 #!/usr/bin/env bb
-;; Throwaway parser for the grammar in ldoc-grammar.ldoc. ldoc's real parser will
+;; Throwaway parser for the grammar in grammar.ldoc. ldoc's real parser will
 ;; be written in Cinch, so this one only has to be right, not fast or pretty.
 ;;
-;;   bb check.bb ldoc-grammar.ldoc  compare every example with its outline
+;;   bb check.bb grammar.ldoc       compare every example with its outline
 ;;   bb check.bb foo.ldoc ...       print the errors in ldoc files
 ;;   bb check.bb --outline foo.ldoc print the outline, for tests/documents_test.bb
 ;;
@@ -226,5 +226,5 @@
   (run! println (outline (parse (str/replace (slurp (second *command-line-args*)) #"\n$" "")) 0))
   (doseq [[ln msg] @errs] (println (str "error " ln ": " msg)))
   (System/exit 0))
-(let [ok (mapv #(if (str/ends-with? % "ldoc-grammar.ldoc") (check-examples %) (check-file %)) *command-line-args*)]
+(let [ok (mapv #(if (str/ends-with? % "grammar.ldoc") (check-examples %) (check-file %)) *command-line-args*)]
   (System/exit (if (every? true? ok) 0 1)))
