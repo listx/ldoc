@@ -36,7 +36,7 @@
   (fs/create-dirs (fs/path dir "bin"))
   (fs/create-dirs (fs/path dir "project"))
   (fs/create-sym-link (fs/path dir "bin" "ldoc") program)
-  (let [results (doall (mapcat #(doall (check-chunk dir %)) (chunks (str/split-lines (slurp "ldoc-manual.ldoc")))))]
+  (let [results (doall (mapcat #(doall (check-chunk dir %)) (chunks (str/split-lines (slurp "manual.ldoc")))))]
     (fs/delete-tree dir)
     (println (count results) "commands," (count (remove #{:ok} results)) "failed")
     (System/exit (if (and (seq results) (every? #{:ok} results)) 0 1))))
