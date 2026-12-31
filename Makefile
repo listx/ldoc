@@ -21,8 +21,8 @@ tangle: $(documents) ldoc.toml | $(TANGLER)
 	$(TANGLER) tangle
 	touch tangle
 
-weave: | $(TANGLER)
-	$(TANGLER) weave
+weave: build
+	build/ldoc weave
 .PHONY: weave
 
 lint: tangle
