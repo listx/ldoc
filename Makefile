@@ -15,7 +15,9 @@ check: | $(TANGLER)
 	$(TANGLER) check
 .PHONY: check
 
-tangle: $(wildcard *.ldoc) ldoc.toml | $(TANGLER)
+documents = $(shell find * -name build -prune -o -type f -name '*.ldoc' -print)
+
+tangle: $(documents) ldoc.toml | $(TANGLER)
 	$(TANGLER) tangle
 	touch tangle
 

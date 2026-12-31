@@ -30,7 +30,7 @@
                [file lines]))))
 
 (let [dir (str (fs/create-temp-dir {:prefix "ldoc-grammar"}))
-      tests (vec (for [{:keys [name input] :as example} (examples (slurp "ldoc-grammar.ldoc"))
+      tests (vec (for [{:keys [name input] :as example} (examples (slurp "design/grammar.ldoc"))
                        :let [file (str dir "/" (subs name 3) ".ldoc")]]
                    (do (spit file input)
                        (assoc example :file file))))
